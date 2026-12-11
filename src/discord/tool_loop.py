@@ -607,6 +607,42 @@ class ToolLoopDeps:
     get_computer: Callable = lambda: None
 
 
+_DEFAULT_RESUME_SETTINGS = (True, 24.0)
+
+
+def _suspension_notice(
+    model: str, minutes: int, n_tools: int, auto_resume: bool, ttl_hours: float
+) -> str:
+    """What the requester is told when a capacity outage preserves the turn.
+
+    The default settings (auto-resume on, a 24h window) keep the long-standing
+    text exactly. Otherwise the text follows the settings: no promise of an
+    automatic pickup when it is off, and the window is stated as it is
+    enforced, from the turn's last progress (not a fresh interval from now).
+    """
+    head = (
+        f"{model} is out of capacity — I retried for ~{minutes} minute(s) "
+        f"without getting through. I've preserved everything done so far "
+        f"({n_tools} tool call(s))"
+    )
+    automatic = (
+        " and will pick this up automatically when capacity returns, as long as "
+        "nothing else happens in this channel."
+    )
+    if (auto_resume, ttl_hours) == _DEFAULT_RESUME_SETTINGS:
+        return f"{head}{automatic} You can also reply `resume` within 24h to continue manually."
+    retention = f"The configured retention is {ttl_hours:g}h from the last progress."
+    if auto_resume:
+        return (
+            f"{head}{automatic} You can also reply `resume` to try to continue "
+            f"manually. {retention}"
+        )
+    return (
+        f"{head}. Automatic resume is off here, so it will not continue on its own. "
+        f"Reply `resume` to try to continue. {retention}"
+    )
+
+
 def _request_envelope_text(st) -> str:
     """The text of the turn's own request: the user message after the preamble.
 
@@ -662,7 +698,16 @@ class ToolLoopRunner:
         self._turn_store = deps.turn_store
         self._window_observer = deps.window_observer
         self._on_turn_suspended = deps.on_turn_suspended
+        # The resume manager's (auto_resume, ttl_hours); see attach_turn_resume.
+        self._resume_settings: Callable[[], tuple[bool, float]] | None = None
         self._get_computer = deps.get_computer
+
+    def attach_turn_resume(self, manager) -> None:
+        """Late wiring: the resume manager is built after this runner (it needs
+        the runner), so its suspension callback and the resume settings it
+        runs with are attached here rather than through the frozen deps."""
+        self._on_turn_suspended = manager.on_turn_suspended
+        self._resume_settings = manager.resume_settings
 
     def _computer_service(self):
         return getattr(self, "_get_computer", lambda: None)()
@@ -2282,13 +2327,9 @@ class ToolLoopRunner:
         minutes = max(1, round(self._llm_gateway.recovery_policy().deadline_seconds / 60.0))
         model = cap_err.model or "The model"
         n_tools = len(st.tools_used_in_loop)
-        text = (
-            f"{model} is out of capacity — I retried for ~{minutes} minute(s) "
-            f"without getting through. I've preserved everything done so far "
-            f"({n_tools} tool call(s)) and will pick this up automatically when "
-            "capacity returns, as long as nothing else happens in this channel. "
-            "You can also reply `resume` within 24h to continue manually."
-        )
+        settings = self._resume_settings
+        auto_resume, ttl_hours = settings() if settings is not None else _DEFAULT_RESUME_SETTINGS
+        text = _suspension_notice(model, minutes, n_tools, auto_resume, ttl_hours)
         await self._turn_recorder._save_turn_trajectory(
             st._trajectory,
             final_response=text,

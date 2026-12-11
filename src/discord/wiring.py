@@ -1077,10 +1077,10 @@ def build_components(bot, services: BotServices) -> BotComponents:
             get_bot_user=lambda: bot.user,
             release_workload=_release_chat_calibration,
         )
-        # Late instance-attr wiring: the runner exists before the manager
-        # (the manager needs the runner), so the suspension callback is
+        # Late wiring: the runner exists before the manager (the manager needs
+        # the runner), so the suspension callback and the resume settings are
         # attached here rather than through the frozen deps.
-        tool_loop._on_turn_suspended = turn_resume.on_turn_suspended
+        tool_loop.attach_turn_resume(turn_resume)
 
     pipeline = MessagePipeline(
         MessagePipelineDeps(

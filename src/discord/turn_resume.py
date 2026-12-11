@@ -134,6 +134,14 @@ class TurnResumeManager:
 
     # ── suspension registration (auto-resume) ────────────────────────
 
+    def resume_settings(self) -> tuple[bool, float]:
+        """The auto-resume flag and resume window (hours) this manager runs with.
+
+        Both are restart settings captured at construction, so a suspension
+        notice describes what will really happen to the turn.
+        """
+        return self._auto_resume_enabled, self._resume_ttl_hours
+
     def on_turn_suspended(self, key: TurnKey, generation: str) -> None:
         """Called by the tool loop when a turn suspends. In-process only."""
         if not self._auto_resume_enabled:
