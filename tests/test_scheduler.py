@@ -24,7 +24,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.scheduler.scheduler import NonRetryableScheduleError, Scheduler, _cron_next_run
+from src.scheduler.scheduler import (
+    NonRetryableScheduleError,
+    Scheduler,
+    _cron_next_run,
+    _failure_text,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1974,6 +1979,140 @@ class TestOneTimeDeliveryCorrectness:
         assert s.list_all() == []
         history = await s.history.query(sched["id"])
         assert [entry["status"] for entry in reversed(history)] == ["failure", "success"]
+
+
+async def _timeout_without_text(_config: dict) -> dict:
+    # The same exception an aiohttp total timeout raises: TimeoutError, str() == "".
+    async with asyncio.timeout(0):
+        await asyncio.sleep(1)
+    raise AssertionError("unreachable")
+
+
+class TestFailureWithoutText:
+    """#777: a failure whose exception carries no text must still read as a failure."""
+
+    def test_failure_text_names_the_exception_when_it_has_no_text(self):
+        assert _failure_text(TimeoutError()) == "TimeoutError"
+        assert _failure_text(RuntimeError("   ")) == "RuntimeError"
+        assert _failure_text(RuntimeError("discord unavailable")) == "discord unavailable"
+
+    async def test_real_aiohttp_total_timeout_has_no_text(self, tmp_path):
+        from aiohttp import web
+
+        release = asyncio.Event()
+
+        async def never_answers(_request):
+            await release.wait()
+            return web.Response(text="late")
+
+        app = web.Application()
+        app.router.add_post("/hook", never_answers)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        s = _make_scheduler(tmp_path)
+        try:
+            with pytest.raises(TimeoutError) as caught:
+                await s._execute_webhook(
+                    {"url": f"http://127.0.0.1:{port}/hook", "method": "POST", "timeout": 0.2}
+                )
+        finally:
+            release.set()
+            await s.stop()
+            await runner.cleanup()
+        assert str(caught.value) == ""
+        assert _failure_text(caught.value) == "TimeoutError"
+
+    @pytest.mark.parametrize("max_retries", [0, 2])
+    async def test_one_time_webhook_timeout_is_kept_with_its_retry(self, tmp_path, max_retries):
+        s = _make_scheduler(tmp_path)
+        s._execute_webhook = _timeout_without_text
+        later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        sched = await s.add(
+            "one-time hook", "webhook", "chan1", run_at=later,
+            webhook_config={"url": "https://example.com/hook"}, max_retries=max_retries,
+        )
+
+        result = await s.run_now(sched["id"])
+
+        assert result["status"] == "failure"
+        assert result["error"] == "TimeoutError"
+        remaining = s.list_all()
+        assert [item["id"] for item in remaining] == [sched["id"]]
+        row = remaining[0]
+        assert row["last_error"] == "TimeoutError"
+        assert row["consecutive_failures"] == 1
+        if max_retries:
+            assert row["retry_at"]
+            assert row["retry_count"] == 1
+        else:
+            assert "retry_at" not in row
+            assert "next_run" not in row
+        reloaded = _make_scheduler(tmp_path)
+        assert [item["id"] for item in reloaded.list_all()] == [sched["id"]]
+        history = await s.history.query(sched["id"])
+        assert history[-1]["status"] == "failure"
+        assert history[-1]["error"] == "TimeoutError"
+
+    async def test_successful_retry_after_a_blank_failure_removes_the_row(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        calls = []
+
+        async def flaky(config):
+            calls.append(config["url"])
+            if len(calls) == 1:
+                return await _timeout_without_text(config)
+            return {"status_code": 204}
+
+        s._execute_webhook = flaky
+        later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        sched = await s.add(
+            "one-time hook", "webhook", "chan1", run_at=later,
+            webhook_config={"url": "https://example.com/hook"}, max_retries=2,
+        )
+
+        first = await s.run_now(sched["id"])
+        assert first["status"] == "failure"
+        assert [item["id"] for item in s.list_all()] == [sched["id"]]
+        async with s._lock:
+            s._schedules[0]["retry_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        await s._tick()
+
+        assert len(calls) == 2
+        assert s.list_all() == []
+        history = await s.history.query(sched["id"])
+        assert [entry["status"] for entry in reversed(history)] == ["failure", "success"]
+
+    async def test_one_time_reminder_failure_without_text_is_kept(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        s._callback = AsyncMock(side_effect=TimeoutError())
+        past = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+        sched = await s.add("keep me", "reminder", "chan1", run_at=past)
+
+        await s._tick()
+
+        remaining = s.list_all()
+        assert [item["id"] for item in remaining] == [sched["id"]]
+        assert remaining[0]["last_error"] == "TimeoutError"
+        assert "next_run" not in remaining[0]
+        history = await s.history.query(sched["id"])
+        assert history[-1]["error"] == "TimeoutError"
+
+    async def test_one_time_success_is_still_removed(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        s._execute_webhook = AsyncMock(return_value={"status_code": 204})
+        later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        sched = await s.add(
+            "one-time hook", "webhook", "chan1", run_at=later,
+            webhook_config={"url": "https://example.com/hook"},
+        )
+
+        result = await s.run_now(sched["id"])
+
+        assert result["status"] == "success"
+        assert s.list_all() == []
 
 
 _SCHEDULE_STEPS = [
