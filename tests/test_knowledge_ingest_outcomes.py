@@ -366,6 +366,27 @@ class TestSameSourceCorrection:
         finally:
             _close(store)
 
+    async def test_an_ordinary_update_reads_the_old_snapshot_once(self, tmp_path):
+        # Only the write path reads the previous snapshot (for the version
+        # diff); the same-source check stays off the full text for a new document.
+        store = _store(tmp_path)
+        try:
+            await store.ingest("The config key is EnableTLS.", "deploy.md")
+            reads = []
+            original = store.get_source_snapshot
+
+            def counting(source):
+                reads.append(source)
+                return original(source)
+
+            store.get_source_snapshot = counting
+            updated = await store.ingest("The config key is now RequireTLS.", "deploy.md")
+
+            assert updated.status == INGEST_STORED
+            assert reads == ["deploy.md"]
+        finally:
+            _close(store)
+
     async def test_case_variant_under_another_source_is_still_a_duplicate(self, tmp_path):
         store = _store(tmp_path)
         try:
