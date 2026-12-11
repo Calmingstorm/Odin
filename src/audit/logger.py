@@ -15,6 +15,7 @@ from ..observability.diagnostics import scrub_diagnostic
 from ..observability.failure_classes import classify_failure
 from ..odin_log import get_logger
 from ..permissions.persistence import write_private_atomic
+from .keyword import record_contains
 from .signer import GENESIS_HASH, AuditSigner, verify_log, verify_segment
 
 log = get_logger("audit")
@@ -749,10 +750,8 @@ class AuditLogger:
                     return False
             if date and not entry.get("timestamp", "").startswith(date):
                 return False
-            if keyword:
-                blob = json.dumps(entry).lower()
-                if keyword.lower() not in blob:
-                    return False
+            if keyword and not record_contains(entry, keyword):
+                return False
             if status:
                 entry_status = entry.get("status") or entry.get("metadata", {}).get("status", "")
                 if status.lower() != str(entry_status).lower():
@@ -806,10 +805,8 @@ class AuditLogger:
                     return False
             if tool_name and entry.get("tool_name") != tool_name:
                 return False
-            if keyword:
-                blob = json.dumps(entry).lower()
-                if keyword.lower() not in blob:
-                    return False
+            if keyword and not record_contains(entry, keyword):
+                return False
             return True
 
         results = await self._collect_matches(_match, limit)

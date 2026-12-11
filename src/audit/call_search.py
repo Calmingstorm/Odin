@@ -34,10 +34,11 @@ Raw ``AuditLogger.search`` (the REST API and WebUI) is unchanged.
 from __future__ import annotations
 
 import bisect
-import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from .keyword import record_contains
 
 # Documented and stored spellings, normalised to one outcome vocabulary.
 STATUS_ALIASES = {
@@ -202,8 +203,7 @@ def _matches(group: CallGroup, f: SearchFilters) -> bool:
     if f.date and not any_member(lambda e: str(e.get("timestamp", "")).startswith(f.date)):
         return False
     if f.keyword:
-        needle = f.keyword.lower()
-        hits = [e for e in members if needle in json.dumps(e).lower()]
+        hits = [e for e in members if record_contains(e, f.keyword)]
         if not hits:
             return False
         if group.call is None or group.call not in hits:
