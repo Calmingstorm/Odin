@@ -140,7 +140,7 @@ async def test_audit_failure_after_delivery_does_not_retry_digest(bot):
 _LINUX_PROBES = ["df -h --exclude-type=tmpfs --exclude-type=devtmpfs", "free -h"]
 _MACOS_PROBES = [
     "df -h -I -l -T nodevfs,autofs",
-    "top -l 1 -n 0 | grep '^PhysMem' && sysctl vm.swapusage",
+    "t=$(top -l 1 -n 0) && printf '%s\\n' \"$t\" | grep '^PhysMem' && sysctl vm.swapusage",
 ]
 
 
@@ -207,3 +207,26 @@ async def test_legacy_hosts_config_is_read_only_without_a_registry(bot):
     await events._format_digest_raw({"requester_id": None}, events._get_channel("55"))
 
     assert sorted(collected) == _expected([("mac", _MACOS_PROBES), ("srv", _LINUX_PROBES)])
+
+
+
+@pytest.mark.parametrize(("top_body", "sysctl_body", "exit_ok", "expected_out"), [
+    ("echo 'Load Avg: 1'; echo 'PhysMem: 9G used.'", "echo 'vm.swapusage: 0M'", True,
+     "PhysMem: 9G used.\nvm.swapusage: 0M\n"),
+    # top fails after printing a PhysMem line: a pipeline would report only grep's success.
+    ("echo 'PhysMem: 9G used.'; return 7", "echo 'vm.swapusage: 0M'", False, ""),
+    ("echo 'Load Avg: 1'", "echo 'vm.swapusage: 0M'", False, ""),
+    ("echo 'PhysMem: 9G used.'", "return 3", False, "PhysMem: 9G used.\n"),
+])
+def test_macos_memory_probe_fails_when_any_part_fails(top_body, sysctl_body, exit_ok, expected_out):
+    import subprocess
+
+    from src.discord.scheduled_events import _DIGEST_PROBES
+
+    stubs = f"top() {{ {top_body}; }}; sysctl() {{ {sysctl_body}; }}; "
+    result = subprocess.run(
+        ["sh", "-c", stubs + _DIGEST_PROBES["macos"][1]],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (result.returncode == 0) is exit_ok
+    assert result.stdout == expected_out

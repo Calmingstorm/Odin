@@ -43,13 +43,15 @@ log = get_logger("discord")
 
 # Disk and memory probe for the infrastructure digest, by the target's declared
 # OS. Stock macOS df has no --exclude-type and macOS has no `free`. Its df -I
-# drops the inode columns so the volume list fits the digest's section; the
-# memory probe fails when either part fails (a missing PhysMem line included).
+# drops the inode columns so the volume list fits the digest's section. The
+# memory probe fails when any part fails: top's own exit status is checked
+# before its output is filtered (a pipeline reports only grep's), and a
+# missing PhysMem line or a failed sysctl fails it too.
 _DIGEST_PROBES = {
     "linux": ("df -h --exclude-type=tmpfs --exclude-type=devtmpfs", "free -h"),
     "macos": (
         "df -h -I -l -T nodevfs,autofs",
-        "top -l 1 -n 0 | grep '^PhysMem' && sysctl vm.swapusage",
+        "t=$(top -l 1 -n 0) && printf '%s\\n' \"$t\" | grep '^PhysMem' && sysctl vm.swapusage",
     ),
 }
 
