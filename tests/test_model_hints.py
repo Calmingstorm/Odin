@@ -162,10 +162,13 @@ def test_gpt_6_2_seed_matches_spawn_copy_astra_first_then_sol():
     assert models[:4] == ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra"]
     descriptions = dict(SPAWN_MODEL_DESCRIPTIONS)
     assert "ahead of gpt-6-astra" in descriptions["gpt-6.2-astra"]
-    assert "after gpt-6.3-astra" in descriptions["gpt-6.2-astra"]
     assert not descriptions["gpt-6.2-astra"].startswith("newest")
     assert "ahead of gpt-6.1-sol" in descriptions["gpt-6.2-sol"]
-    assert "reserve gpt-6.3-astra for the hardest problems" in descriptions["gpt-6.2-sol"]
+    # An explicit allowlist may offer either Astra or neither: the Sol text names no
+    # sibling to use, and neither 6.2 text points at gpt-6.3-astra.
+    assert "reserve an available Astra for the hardest problems" in descriptions["gpt-6.2-sol"]
+    for model in ("gpt-6.2-astra", "gpt-6.2-sol"):
+        assert "gpt-6.3-astra" not in descriptions[model]
     # Ranking is the operator's preference, not a measured capability claim.
     assert "deepest reasoning" not in descriptions["gpt-6.2-astra"]
     for model in ("gpt-6.2-astra", "gpt-6.2-sol"):

@@ -176,6 +176,34 @@ def test_explicit_allowlist_without_gpt_6_2_does_not_advertise_them():
         assert name not in spawn["description"]
 
 
+def test_explicit_allowlist_of_both_gpt_6_2_models_never_points_at_gpt_6_3_astra():
+    # An install that upgrades with [gpt-6.2-sol, gpt-6.2-astra] keeps its offer,
+    # and neither served text sends the parent to a model the same tool refuses.
+    allowlist = ["gpt-6.2-sol", "gpt-6.2-astra"]
+    spawn = _rendered_spawn({"model": "auto", "auto_model_allowlist": allowlist})
+    model = spawn["input_schema"]["properties"]["model"]
+    assert model["enum"] == allowlist
+    assert "gpt-6.3-astra" not in model["description"]
+    assert "gpt-6.3-astra" not in spawn["description"]
+    assert "reserve an available Astra for the hardest problems" in model["description"]
+
+
+def test_explicit_allowlist_with_gpt_6_3_astra_in_gpt_6_2_astras_place_keeps_its_order():
+    allowlist = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna"]
+    spawn = _rendered_spawn({"model": "auto", "auto_model_allowlist": allowlist})
+    model = spawn["input_schema"]["properties"]["model"]
+    assert model["enum"] == allowlist
+    description = spawn["description"]
+    # An explicit allowlist renders "model: text | model: text" in the operator's order.
+    assert "Models are listed in the operator's preferred order" in description
+    assert (description.index("gpt-6.2-sol: ") < description.index("gpt-6.3-astra: ")
+            < description.index("gpt-6-luna: "))
+    # The Sol text reserves whichever Astra is offered; none is named for use.
+    assert "reserve an available Astra for the hardest problems" in model["description"]
+    assert "reserve gpt-" not in model["description"]
+    assert "reserve gpt-" not in description
+
+
 def test_default_codex_catalog_preserves_authored_model_selection_hint():
     config = Config(discord={"token": ""}, openai_codex={"enabled": True},
                     agents={"model": "auto", "model_selection_hints": {

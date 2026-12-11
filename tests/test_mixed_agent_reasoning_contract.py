@@ -39,7 +39,7 @@ def test_codex_default_spawn_requires_model_selection():
     # (2026-12-11).
     assert "model" in spawn["input_schema"]["required"]
     assert hashlib.sha256(encoded).hexdigest() == (
-        "8c06f287aa754a5f1adc325494436df7d26c35fa89675533bf6964ef7078edce"
+        "9fd4c9d458182b6f87a9e6f9110cba4191d9331ee108b1af5313c9b3aea5c85c"
     )
 
 

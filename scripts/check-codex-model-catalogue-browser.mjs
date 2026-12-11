@@ -57,7 +57,7 @@ try{
     assert.deepEqual(errors,[],`${source}: the page renders without runtime errors`);
     const offered=(await mainSelect.locator('option').evaluateAll(options=>options.map(o=>o.value)))
       .filter(value=>value.startsWith('gpt-'));
-    assert.deepEqual(offered,ORDER,`${source}: one Codex order, GPT-6.2 first, gpt-6.1-terra between the older Sols`);
+    assert.deepEqual(offered,ORDER,`${source}: one Codex order, GPT-6.3 Astra first, then GPT-6.2, gpt-6.1-terra between the older Sols`);
     await page.evaluate(()=>{view.modelSelection.main='gpt-6.1-terra';});
     assert.deepEqual(await mainEffort.locator('option').evaluateAll(options=>options.map(o=>o.value)),EFFORTS,
       `${source}: gpt-6.1-terra offers every effort, including none`);
