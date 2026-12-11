@@ -6,6 +6,13 @@ Each GitHub release body is the matching section of this file.
 
 ## [Unreleased]
 
+## [4.31.0] - 2026-12-11
+
+Ten fixes from the open-issue review. A one-time schedule that times out keeps its retry, WebUI Sessions'
+bulk Clear says when it reaches sessions the filter hides, the CLIs print a failed turn's reply, and audit
+search, MCP links, the capacity-outage notice, the macOS digest, knowledge corrections and two guides now
+work as documented. Nothing new to configure.
+
 ### Fixed
 - **A one-time schedule that fails with an exception carrying no message is kept for its retry or for
   manual recovery** (#777). An HTTP timeout on a webhook raises such an exception; the schedule was removed
