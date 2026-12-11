@@ -1467,7 +1467,11 @@ class TestRecentModelSpawnBoundary:
         )
 
     @pytest.mark.parametrize(
-        "model", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"]
+        "model",
+        [
+            "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+            "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+        ],
     )
     def test_override_parsed_on_auto_axes(self, model):
         from src.discord.native_tools.agents_tasks import _parse_spawn_overrides
@@ -1479,7 +1483,7 @@ class TestRecentModelSpawnBoundary:
         assert (selected, effort, err) == (model, "max", None)
 
     @pytest.mark.parametrize(
-        "model", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"]
+        "model", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"]
     )
     def test_pair_boundary_rejects_none_accepts_max(self, model):
         from src.discord.native_tools.agents_tasks import _spawn_pair_error

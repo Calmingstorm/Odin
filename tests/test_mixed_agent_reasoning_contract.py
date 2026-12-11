@@ -35,10 +35,11 @@ def test_codex_default_spawn_requires_model_selection():
     # Auto now requires an explicit model and an exact eligible enum.
     # The base description also carries the one upward-reports sentence, the
     # catalogue ranks gpt-6.1-terra between gpt-6.1-sol and gpt-6-sol, and
-    # gpt-6.2-astra then gpt-6.2-sol lead it (2026-11-17).
+    # gpt-6.2-astra then gpt-6.2-sol lead it (2026-11-17), now after gpt-6.3-astra
+    # (2026-12-11).
     assert "model" in spawn["input_schema"]["required"]
     assert hashlib.sha256(encoded).hexdigest() == (
-        "5f0ad47af8094cabf3570b8c17c7b474e279465f51ec6a277dc96de435bfe13a"
+        "8c06f287aa754a5f1adc325494436df7d26c35fa89675533bf6964ef7078edce"
     )
 
 

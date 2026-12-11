@@ -1227,6 +1227,15 @@ class TestContextWindowsApi:
             fresh = resolve_context_budget(model, utilization=60)
             assert row["effective"]["primary_chars"] == fresh.primary_chars
 
+    async def test_gpt_6_3_astra_row_reports_its_probed_floor(self, tmp_path):
+        app = _api_app(_observer(tmp_path))
+        async with TestClient(TestServer(app)) as c:
+            body = await (await c.get("/api/context/windows")).json()
+        row = body["models"]["gpt-6.3-astra"]
+        assert row["floor"] == 921_197
+        fresh = resolve_context_budget("gpt-6.3-astra", utilization=60)
+        assert row["effective"]["primary_chars"] == fresh.primary_chars
+
     async def test_a_model_known_only_to_calibration_still_appears(self, tmp_path):
         obs = _observer(tmp_path)
         obs._density_milli[("agent", "a1", "gpt-5.9-experimental")] = 800

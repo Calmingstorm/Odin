@@ -599,6 +599,10 @@ CODEX_REASONING_EFFORTS: frozenset[str] = frozenset(get_args(ReasoningEffort))
 CODEX_MODEL_UNSUPPORTED_EFFORTS: dict[str, frozenset[str]] = {
     "gpt-5.4": frozenset({"max"}),
     "gpt-5.4-mini": frozenset({"max"}),
+    # Probed 2026-12-11 on the Pro account, the day GPT-6.3 Astra rolled out:
+    # low..max serve; none and minimal return 400 "Unsupported value: 'none'
+    # is not supported with the 'gpt-6.3-astra' model".
+    "gpt-6.3-astra": frozenset({"none"}),
     # Probed 2026-11-17 on the Pro account (the only one serving GPT-6.2 that
     # day): low..max serve; none returns 400 "Unsupported value: 'none' is not
     # supported with the '<model>' model".
@@ -677,6 +681,10 @@ def effort_incompatibility_error(model: str | None, effort: str | None) -> str |
 # it. Serving moves silently in both directions; these floors are refreshed
 # by manual probes, bounded downward at runtime only by observed clamps.
 CODEX_MODEL_INPUT_BUDGETS: dict[str, int] = {
+    # GPT-6.3 Astra: Pro usage-echo bracketing 2026-12-11 (descending
+    # free-reject ladder from 2,300,000): accepted 921,197 (the 921,200 rung),
+    # nearest rejection at the 921,300 rung.
+    "gpt-6.3-astra": 921_197,
     # GPT-6.2: Pro usage-echo bracketing 2026-11-17 (descending free-reject
     # ladders from 2,300,000): astra accepted 921,597, nearest rejection
     # 921,627; sol accepted 921,597, nearest rejection 921,697.

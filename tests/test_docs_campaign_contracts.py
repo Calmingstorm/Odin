@@ -67,9 +67,20 @@ def test_documented_codex_effort_limits_match_authoritative_defaults():
         "reject `none`, and have a measured\ninput-budget floor of 921,597 tokens (2026-11-17)."
     )
     assert gpt_6_2_floor in guide
+    assert CODEX_MODEL_UNSUPPORTED_EFFORTS["gpt-6.3-astra"] == frozenset({"none"})
+    assert CODEX_MODEL_INPUT_BUDGETS["gpt-6.3-astra"] == 921_197
+    gpt_6_3_floor = (
+        "GPT-6.3 Astra accepts `low`, `medium`,\n`high`, `xhigh`, and `max`, rejects `none`, "
+        "and has a measured input-budget floor of 921,197\ntokens (2026-12-11)."
+    )
+    assert gpt_6_3_floor in guide
     readme = (ROOT / "README.md").read_text()
-    selectors = "The Codex model selectors include `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`"
+    selectors = (
+        "The Codex model selectors include `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, "
+        "`gpt-6-astra`"
+    )
     assert selectors in readme
+    assert "rejects `none`, and has a measured floor of 921,197 tokens." in readme
     assert "reject `none`, and each has a measured floor of\n921,597 tokens." in readme
 
 

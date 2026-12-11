@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 
-// The real LLM page offers one Codex order (gpt-6.2-astra first, gpt-6.2-sol second, then
-// gpt-6.1-terra between the two older Sols) from the backend catalogue and from the built-in
-// fallback list. It offers effort "none" for gpt-6.1-terra, while both GPT-6.2 models and
-// gpt-6.1-sol hide it in backend catalogue rows. Isolated API fixture; no live calls.
-const ORDER = ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra',
+// The real LLM page offers one Codex order (gpt-6.3-astra first, then gpt-6.2-astra and
+// gpt-6.2-sol, then gpt-6.1-terra between the two older Sols) from the backend catalogue and
+// from the built-in fallback list. It offers effort "none" for gpt-6.1-terra, while GPT-6.3
+// Astra, both GPT-6.2 models and gpt-6.1-sol hide it in backend catalogue rows. Isolated API
+// fixture; no live calls.
+const ORDER = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra',
   'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'];
 const EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
 const server = await createServer({ configFile:false, root:process.cwd(), appType:'custom',
@@ -63,7 +64,7 @@ try{
     // Per-model effort filtering applies to backend catalogue rows (the built-in fallback
     // list carries no effort sets; the server still refuses a rejected pair on save).
     if(source==='backend catalogue'){
-      for(const model of ['gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-sol']){
+      for(const model of ['gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-sol']){
         await page.evaluate(m=>{view.modelSelection.main=m;},model);
         assert.deepEqual(await mainEffort.locator('option').evaluateAll(options=>options.map(o=>o.value)),
           EFFORTS.filter(effort=>effort!=='none'),`${model} hides none`);
@@ -73,7 +74,7 @@ try{
   await check('backend catalogue');
   withCatalogue=false;
   await check('built-in fallback list');
-  console.log('codex model catalogue browser check passed: backend and fallback order, GPT-6.2 and terra efforts');
+  console.log('codex model catalogue browser check passed: backend and fallback order, GPT-6.3, GPT-6.2 and terra efforts');
 }finally{
   await browser?.close();
   await server.close();

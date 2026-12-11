@@ -8,10 +8,24 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.31.0] - 2026-12-11
 
-Ten fixes from the open-issue review. A one-time schedule that times out keeps its retry, WebUI Sessions'
-bulk Clear says when it reaches sessions the filter hides, the CLIs print a failed turn's reply, and audit
-search, MCP links, the capacity-outage notice, the macOS digest, knowledge corrections and two guides now
-work as documented. Nothing new to configure.
+A new Codex model, `gpt-6.3-astra`, now first in every model list, and ten fixes from the open-issue review.
+A one-time schedule that times out keeps its retry, WebUI Sessions' bulk Clear says when it reaches sessions
+the filter hides, the CLIs print a failed turn's reply, and audit search, MCP links, the capacity-outage
+notice, the macOS digest, knowledge corrections and two guides now work as documented. Nothing new to
+configure.
+
+### Added
+- **`gpt-6.3-astra` is a supported Codex model.** It leads every model list, ahead of `gpt-6.2-astra` and
+  `gpt-6.2-sol`: the WebUI Model, Agent Model and Auxiliary selects, the model catalogue, and the agent
+  catalogue. Every other model keeps its place below it.
+  - It accepts the reasoning efforts `low` through `max` and rejects `none`, like the GPT-6.2 models.
+  - Its measured usable-input floor is 921,197 tokens (probed 2026-12-11).
+  - The agent catalogue describes it as "newest flagship (GPT-6.3): preferred for the hardest,
+    highest-stakes work, ahead of gpt-6.2-astra; rejects effort 'none'". To match, `gpt-6.2-astra` is now
+    described as "flagship (GPT-6.2): preferred for the hardest, highest-stakes work after gpt-6.3-astra,
+    ahead of gpt-6-astra", and `gpt-6.2-sol` reserves `gpt-6.3-astra` (not `gpt-6.2-astra`) for the hardest
+    problems. An operator hint for any of them replaces that text, as for every model.
+  - Fresh-install defaults are unchanged, and an explicit agent model allowlist is not changed.
 
 ### Fixed
 - **A one-time schedule that fails with an exception carrying no message is kept for its retry or for

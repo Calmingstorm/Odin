@@ -30,21 +30,26 @@ SPAWN_AGENT_BASE_DESC = (
 # `model` property description — so the two can never disagree, and the seed
 # hints in model_hints_seed.json carry these descriptions verbatim.
 # ORDER IS BEHAVIOR: it is the operator's preference ranking, newest tier first:
-# gpt-6.2-astra, then gpt-6.2-sol (added 2026-11-17). gpt-6.1-sol stays the
-# fresh-install main default; gpt-6.1-terra sits
+# gpt-6.3-astra (added 2026-12-11), then gpt-6.2-astra and gpt-6.2-sol (added
+# 2026-11-17). gpt-6.1-sol stays the fresh-install main default; gpt-6.1-terra sits
 # just below it (slightly less capable, cheaper). The older gpt-5.6-terra costs
 # more than gpt-6-sol, so a pure-Codex install must not prefer that older tier.
 SPAWN_MODEL_DESCRIPTIONS: list[tuple[str, str]] = [
     (
+        "gpt-6.3-astra",
+        "newest flagship (GPT-6.3): preferred for the hardest, highest-stakes work, "
+        "ahead of gpt-6.2-astra; rejects effort 'none'",
+    ),
+    (
         "gpt-6.2-astra",
-        "newest flagship (GPT-6.2): preferred for the hardest, highest-stakes work, "
-        "ahead of gpt-6-astra; rejects effort 'none'",
+        "flagship (GPT-6.2): preferred for the hardest, highest-stakes work after "
+        "gpt-6.3-astra, ahead of gpt-6-astra; rejects effort 'none'",
     ),
     (
         "gpt-6.2-sol",
         "newest Sol (GPT-6.2): preferred for complex coding, debugging, and multi-step "
         "agentic work that needs applied, verified changes, ahead of gpt-6.1-sol; "
-        "reserve gpt-6.2-astra for the hardest problems; rejects effort 'none'",
+        "reserve gpt-6.3-astra for the hardest problems; rejects effort 'none'",
     ),
     (
         "gpt-6-astra",

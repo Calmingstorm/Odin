@@ -104,9 +104,9 @@ def test_allowlisted_disabled_providers_are_not_candidates():
 def test_empty_allowlist_keeps_default_auto_candidates():
     cfg, _ = setup()
     schema = apply_agent_axis_policy(TOOLS_SECTION, cfg)[0]["input_schema"]
-    assert len(schema["properties"]["model"]["enum"]) == 10
+    assert len(schema["properties"]["model"]["enum"]) == 11
     choices = schema["properties"]["model"]["enum"]
-    assert choices[:2] == ["gpt-6.2-astra", "gpt-6.2-sol"]
+    assert choices[:3] == ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]
     assert choices.index("gpt-6-astra") < choices.index("gpt-6.1-sol") < choices.index("gpt-6-sol")
     terra = choices.index("gpt-6.1-terra")
     assert choices.index("gpt-6.1-sol") < terra < choices.index("gpt-6-sol")
