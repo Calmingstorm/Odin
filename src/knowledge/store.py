@@ -289,7 +289,7 @@ class KnowledgeStore:
         if dedup:
             async with self._write_lock:
                 outcome = await self._dedup_outcome(
-                    source, chunks, doc_content_hash, log_non_durable=True
+                    source, chunks, doc_content_hash, content, log_non_durable=True
                 )
                 if outcome is not None:
                     return outcome
@@ -336,7 +336,7 @@ class KnowledgeStore:
         """Recheck duplicates and install a document under write admission."""
         if dedup:
             outcome = await self._dedup_outcome(
-                source, chunks, doc_content_hash, log_non_durable=dedup_warnings
+                source, chunks, doc_content_hash, content, log_non_durable=dedup_warnings
             )
             if outcome is not None:
                 return outcome
@@ -374,10 +374,14 @@ class KnowledgeStore:
         source: str,
         chunks: list[str],
         doc_content_hash: str,
+        content: str,
         *,
         log_non_durable: bool = True,
     ) -> IngestOutcome | None:
         """Check exact and near duplicates while the caller holds the lock."""
+        decided, outcome = await self._same_source_outcome(source, doc_content_hash, content)
+        if decided:
+            return outcome
         existing = await to_thread_settled(self._find_by_doc_hash, doc_content_hash)
         if existing:
             existing_source, count = existing
@@ -439,6 +443,45 @@ class KnowledgeStore:
                     source,
                 )
         return None
+
+    async def _same_source_outcome(
+        self, source: str, doc_content_hash: str, content: str
+    ) -> tuple[bool, IngestOutcome | None]:
+        """Decide a re-ingest of a source that already holds this document.
+
+        Returns ``(decided, outcome)``. The duplicate hash ignores letter case
+        and surrounding whitespace. When *source* itself durably holds a
+        verified snapshot with that hash, it decides: the same text
+        (surrounding whitespace aside) is unchanged; text that differs only in
+        letter case replaces it (outcome ``None``: write). Cross-source checks
+        never see this source's own update, since another owner of the same
+        text (a ``dedup=False`` import) would turn a correction into a
+        duplicate or conflict. ``decided`` False leaves it to those checks.
+        """
+        snapshot = await to_thread_settled(self.get_source_snapshot, source)
+        if snapshot is None or self._content_hash(snapshot) != doc_content_hash:
+            return False, None
+        if not await to_thread_settled(
+            self.source_is_durable, source, expected_content_hash=doc_content_hash
+        ):
+            return False, None
+        if snapshot.strip() == content.strip():
+            count = await to_thread_settled(self._source_chunk_count, source)
+            log.info(
+                "Skipping ingest of '%s': content unchanged (hash=%s)",
+                source,
+                doc_content_hash[:12],
+            )
+            return True, IngestOutcome(count, INGEST_UNCHANGED, source)
+        log.info("Re-ingesting '%s': its text changed only in letter case", source)
+        return True, None
+
+    @_serialized
+    def _source_chunk_count(self, source: str) -> int:
+        row = self._conn.execute(  # type: ignore[union-attr]
+            "SELECT COUNT(*) FROM knowledge_chunks WHERE source = ?", (source,)
+        ).fetchone()
+        return int(row[0]) if row else 0
 
     @_serialized
     def _write_chunks_sync(
