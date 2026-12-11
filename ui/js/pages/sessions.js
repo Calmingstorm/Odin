@@ -349,7 +349,12 @@ export default {
         <div class="modal-content">
           <h3 id="sess-bulk-clear-title" class="text-lg font-semibold mb-2">Clear Selected Sessions</h3>
           <p class="text-gray-400 text-sm mb-4">
-            Clear <strong>{{ selected.size }}</strong> selected session(s)? This cannot be undone.
+            Clear <strong>{{ bulkTargets.length }}</strong> selected session(s)?
+            <template v-if="bulkHiddenCount > 0">
+              <strong>{{ bulkHiddenCount }}</strong> of them {{ bulkHiddenCount === 1 ? 'is' : 'are' }}
+              not shown by the current filter.
+            </template>
+            This cannot be undone.
           </p>
           <div class="flex gap-2 justify-end">
             <button @click="bulkClearing = false" class="btn btn-ghost">Cancel</button>
@@ -377,6 +382,10 @@ export default {
     const clearing = ref(false);
     const selected = ref(new Set());
     const bulkClearing = ref(false);
+    // The sessions a bulk clear resets, fixed when its dialog opens, so the
+    // count it confirms and the request name the same IDs even when the
+    // visible list changes meanwhile (Recently Active ages rows out).
+    const bulkTargets = ref([]);
 
     // Filter + sort state
     const activePreset = ref('all');
@@ -496,9 +505,18 @@ export default {
       return groups;
     });
 
+    // Checked only when every visible row is selected: a selection kept from
+    // another filter must not make the header claim rows it does not hold.
     const allSelected = computed(() =>
-      filteredSessions.value.length > 0 && selected.value.size === filteredSessions.value.length
+      filteredSessions.value.length > 0
+      && filteredSessions.value.every(s => selected.value.has(s.channel_id))
     );
+
+    // How many sessions the open bulk clear names that the current filter hides.
+    const bulkHiddenCount = computed(() => {
+      const onScreen = new Set(filteredSessions.value.map(s => s.channel_id));
+      return bulkTargets.value.filter(id => !onScreen.has(id)).length;
+    });
 
     function threadSummary(thread) {
       const userMsg = thread.find(m => m.role === 'user');
@@ -777,21 +795,25 @@ export default {
 
     // Bulk clear
     function confirmBulkClear() {
+      bulkTargets.value = [...selected.value];
       bulkClearing.value = true;
     }
 
     async function doBulkClear() {
-      if (selected.value.size === 0) return;
+      const targets = bulkTargets.value;
+      if (clearing.value || targets.length === 0) return;
       clearing.value = true;
       try {
         await api.post('/api/sessions/clear-bulk', {
-          channel_ids: [...selected.value],
+          channel_ids: [...targets],
         });
-        if (selected.value.has(expandedId.value)) {
+        if (targets.includes(expandedId.value)) {
           expandedId.value = null;
           detail.value = null;
         }
-        selected.value = new Set();
+        const kept = new Set(selected.value);
+        for (const id of targets) kept.delete(id);
+        selected.value = kept;
         await fetchSessions();
       } catch (e) { error.value = e.message || 'Failed to clear sessions'; }
       clearing.value = false;
@@ -889,7 +911,7 @@ export default {
       sessions, loading, error,
       expandedId, detail, detailLoading,
       clearTarget, clearing,
-      selected, allSelected, bulkClearing,
+      selected, allSelected, bulkClearing, bulkTargets, bulkHiddenCount,
       // Filter/sort
       activePreset, searchQuery, sortBy, sortAsc,
       filterPresets, sortOptions,
