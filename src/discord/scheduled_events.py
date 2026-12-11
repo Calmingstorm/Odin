@@ -41,6 +41,25 @@ if TYPE_CHECKING:
 
 log = get_logger("discord")
 
+# Disk and memory probe for the infrastructure digest, by the target's declared
+# OS. Stock macOS df has no --exclude-type and macOS has no `free`. Its df -I
+# drops the inode columns so the volume list fits the digest's section; the
+# memory probe fails when either part fails (a missing PhysMem line included).
+_DIGEST_PROBES = {
+    "linux": ("df -h --exclude-type=tmpfs --exclude-type=devtmpfs", "free -h"),
+    "macos": (
+        "df -h -I -l -T nodevfs,autofs",
+        "top -l 1 -n 0 | grep '^PhysMem' && sysctl vm.swapusage",
+    ),
+}
+
+
+def _digest_probes(host_os: object) -> tuple[str, str]:
+    """(disk, memory) commands for a target; unknown or missing OS -> Linux."""
+    if isinstance(host_os, str) and host_os in _DIGEST_PROBES:
+        return _DIGEST_PROBES[host_os]
+    return _DIGEST_PROBES["linux"]
+
 
 @dataclass(frozen=True)
 class ScheduledEventsDeps:
@@ -175,13 +194,11 @@ class ScheduledEventHandlers:
             else self._get_config().tools.hosts
         )
         for host_alias in aliases:
+            disk, memory = _digest_probes(self._declared_os(host_alias, aliases))
             tasks.append(
                 self._execute_scheduled_tool(
                     "run_command",
-                    {
-                        "host": host_alias,
-                        "command": "df -h --exclude-type=tmpfs --exclude-type=devtmpfs",
-                    },
+                    {"host": host_alias, "command": disk},
                     channel,
                     req_id,
                     req_name,
@@ -191,7 +208,7 @@ class ScheduledEventHandlers:
             tasks.append(
                 self._execute_scheduled_tool(
                     "run_command",
-                    {"host": host_alias, "command": "free -h"},
+                    {"host": host_alias, "command": memory},
                     channel,
                     req_id,
                     req_name,
@@ -218,6 +235,16 @@ class ScheduledEventHandlers:
                 sections.append(f"### {label}\n{output[:800]}")
 
         return "\n\n".join(sections), failed, len(labels)
+
+    def _declared_os(self, alias: str, legacy_hosts) -> object:
+        """The target's declared OS: the registry when there is one, otherwise
+        the legacy hosts config. None when it cannot be read."""
+        if self._host_registry is not None:
+            get = getattr(self._host_registry, "get", None)
+            target = get(alias) if callable(get) else None
+            return getattr(target, "os", None)
+        entry = legacy_hosts.get(alias) if isinstance(legacy_hosts, dict) else None
+        return getattr(entry, "os", None)
 
     def _resolve_mentions(self, text: str) -> str:
         """Replace @username with proper Discord <@ID> mentions."""
