@@ -6,6 +6,43 @@ Each GitHub release body is the matching section of this file.
 
 ## [Unreleased]
 
+### Fixed
+- **A one-time schedule that fails with an exception carrying no message is kept for its retry or for
+  manual recovery** (#777). An HTTP timeout on a webhook raises such an exception; the schedule was removed
+  as if it had succeeded, its configured retry included. The error now records the exception's name
+  (`TimeoutError`) everywhere it shows: the schedule list, the WebUI, run history, a manual run's result and
+  the failure alert.
+- **WebUI Sessions: Select all reflects the rows on screen, and bulk Clear says when it includes sessions the
+  current filter hides** (#791). The header was checked whenever the selection had as many entries as the list
+  on screen, even with none of those rows selected. The Clear dialog now fixes the sessions it names when it
+  opens, says how many of them the current filter hides, and clears exactly those. Selections still carry
+  across filters.
+- **`odin --json` prints a failed turn's response object** (#787). The execution API answers a turn that ran
+  and failed with HTTP 502 and its normal response; both the Python and the Debian client treated it as a
+  transport error and printed nothing on stdout. They now print it, plain or as JSON, and still exit 1. Other
+  HTTP errors are unchanged.
+- **Audit search finds accented and non-Latin keywords** (#779). Records were compared as ASCII-escaped JSON,
+  where `café` reads `caf\u00e9`. A keyword with such letters is now also matched against the plain text, in
+  `search_audit` and in the WebUI's audit searches; every search that matched before still matches.
+- **MCP results that return a `resource_link` keep its address and name** (#783). They arrived as
+  `[resource_link content]`; they now read `[resource_link: uri="..." name="..."]`, with the title, type, size
+  and description when the server sends them. Nothing is fetched.
+- **The notice for a turn preserved during a capacity outage follows the resume settings** (#786). With
+  `turn_state.auto_resume: false` neither the notice nor the history note promises an automatic pickup, and a
+  non-default `turn_state.resume_ttl_hours` is stated as it is enforced: from the turn's last progress. With
+  the default settings both texts are unchanged.
+- **The scheduled infrastructure digest uses macOS commands on macOS hosts** (#778). Hosts declared
+  `os: macos` were sent Linux-only `df --exclude-type` and `free`, so they reported no disk or memory data.
+  They now get `df -h -I -l -T nodevfs,autofs` and top's `PhysMem` line with `sysctl vm.swapusage`. Linux
+  hosts and hosts with no declared OS are unchanged.
+- **Re-saving a knowledge document with only a letter-case correction replaces it** (#780). The duplicate check
+  ignores letter case, so a change such as `EnableTLS` to `enableTLS` was reported unchanged and the old text
+  kept. A source's own stored text now decides; a change only in surrounding whitespace is still unchanged,
+  and duplicates across different sources are still detected regardless of case.
+- **Documentation:** the skills guide lists the seven tools `execute_tool()` accepts and points to the
+  knowledge, history and schedule helpers (#784); the computer-use guides give the current session limits
+  (30 minutes without activity, four hours in all, 2,000 actions) and sequence limits (#790).
+
 ## [4.30.0] - 2026-11-17
 
 Two new Codex models, `gpt-6.2-astra` and `gpt-6.2-sol`, now first in every model list, and watching a background
