@@ -390,15 +390,9 @@ class KnowledgeStore:
                 source,
                 count,
             )
-            if same_durable and await to_thread_settled(
-                self.get_source_snapshot, source,
-            ) is not None:
-                log.info(
-                    "Skipping ingest of '%s': content unchanged (hash=%s)",
-                    source,
-                    doc_content_hash[:12],
-                )
-                return IngestOutcome(count, INGEST_UNCHANGED, source)
+            # A durable same-source match with a verified snapshot was decided by
+            # _same_source_outcome above, so a durable one here lacks its
+            # snapshot: the re-ingest repairs it.
             if same_durable:
                 log.warning("Re-ingesting '%s': missing version snapshot; repairing it", source)
             elif existing_source != source and await to_thread_settled(
