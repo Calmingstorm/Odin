@@ -50,10 +50,14 @@ _HEAD = (
     "fake-model is out of capacity — I retried for ~3 minute(s) without getting through. "
     "I've preserved everything done so far (2 tool call(s))"
 )
-_AUTO = (
-    " and will pick this up automatically when capacity returns, as long as nothing else "
-    "happens in this channel. You can also reply `resume` to try to continue manually. "
-)
+def _auto(hours):
+    return (
+        ". I'll try to pick this up automatically when capacity returns, for up to "
+        f"{hours}h and as long as nothing else happens in this channel. You can also reply "
+        "`resume` to try to continue manually. "
+    )
+
+
 _OFF = (
     ". Automatic resume is off here, so it will not continue on its own. "
     "Reply `resume` to try to continue. "
@@ -61,17 +65,19 @@ _OFF = (
 
 
 @pytest.mark.parametrize(("auto_resume", "retention", "waiter", "expected_tail"), [
-    (True, 2.0, 2.0, _AUTO + "The configured retention is 2h from the last progress."),
-    # A saved edit the running manager has not picked up: the sweep's window is stated.
-    (True, 2.0, 12.0, _AUTO + "The configured retention is 2h from the last progress."),
-    (True, 24.0, 12.0, _AUTO + "The configured retention is 24h from the last progress."),
+    (True, 2.0, 2.0, _auto("2") + "The configured retention is 2h from the last progress."),
+    # A saved edit the running manager has not picked up, in both directions: the
+    # attempt lasts the shorter window, and the sweep's window is the stated retention.
+    (True, 2.0, 12.0, _auto("2") + "The configured retention is 2h from the last progress."),
+    (True, 24.0, 12.0, _auto("12") + "The configured retention is 24h from the last progress."),
     (False, 24.0, 24.0, _OFF + "The configured retention is 24h from the last progress."),
     (False, 1.5, 24.0, _OFF + "The configured retention is 1.5h from the last progress."),
 ])
 def test_other_settings_describe_what_will_happen(auto_resume, retention, waiter, expected_tail):
     notice = _suspension_notice("fake-model", 3, 2, auto_resume, retention, waiter)
     assert notice == _HEAD + expected_tail
-    assert ("automatically when capacity returns" in notice) is auto_resume
+    assert "will pick this up automatically" not in notice
+    assert ("try to pick this up automatically" in notice) is auto_resume
     assert "within 24h" not in notice
 
 
@@ -171,7 +177,20 @@ async def test_runtime_notice_states_the_retention_the_sweep_enforces(tmp_path):
         tmp_path, resume_ttl_hours=12.0, live_ttl_hours=2.0
     )
 
-    assert "will pick this up automatically" in text
+    assert "try to pick this up automatically when capacity returns, for up to 2h" in text
     assert "The configured retention is 2h from the last progress." in text
     assert "12h" not in text
+    assert waiters == 1
+
+
+async def test_runtime_notice_bounds_the_attempt_by_the_running_waiter(tmp_path):
+    # The inverse: a 12h waiter with a saved 24h retention. The row stays
+    # resumable for 24h, but nothing picks it up automatically after 12h.
+    text, waiters = await _suspend_with(
+        tmp_path, resume_ttl_hours=12.0, live_ttl_hours=24.0
+    )
+
+    assert "will pick this up automatically" not in text
+    assert "try to pick this up automatically when capacity returns, for up to 12h" in text
+    assert "The configured retention is 24h from the last progress." in text
     assert waiters == 1

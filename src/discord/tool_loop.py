@@ -621,29 +621,32 @@ def _suspension_notice(
 ) -> str:
     """What the requester is told when a capacity outage preserves the turn.
 
-    *auto_resume* and *waiter_hours* are what the resume manager runs with;
-    *retention_hours* is the window the expiry sweep enforces, read live, and
-    counted from the turn's last progress, not from now. With auto-resume on
-    and both at 24h the long-standing text is kept exactly. Otherwise the text
-    follows the settings: no promise of an automatic pickup when it is off,
-    and the stated retention is the one that will actually expire the turn.
+    *auto_resume* and *waiter_hours* are what the resume manager runs with
+    (its waiter gives up *waiter_hours* after the suspension); *retention_hours*
+    is the window the expiry sweep enforces, read live and counted from the
+    turn's last progress. With auto-resume on and both at 24h the long-standing
+    text is kept exactly. Otherwise nothing is promised that the settings do
+    not deliver: automatic resume is stated as an attempt for the shorter of
+    the two windows, and the stored retention is stated separately.
     """
     head = (
         f"{model} is out of capacity — I retried for ~{minutes} minute(s) "
         f"without getting through. I've preserved everything done so far "
         f"({n_tools} tool call(s))"
     )
-    automatic = (
-        " and will pick this up automatically when capacity returns, as long as "
-        "nothing else happens in this channel."
-    )
     if auto_resume and retention_hours == waiter_hours == _DEFAULT_RETENTION_HOURS:
-        return f"{head}{automatic} You can also reply `resume` within 24h to continue manually."
+        return (
+            f"{head} and will pick this up automatically when capacity returns, as long "
+            "as nothing else happens in this channel. You can also reply `resume` within "
+            "24h to continue manually."
+        )
     retention = f"The configured retention is {retention_hours:g}h from the last progress."
     if auto_resume:
+        attempt_hours = min(waiter_hours, retention_hours)
         return (
-            f"{head}{automatic} You can also reply `resume` to try to continue "
-            f"manually. {retention}"
+            f"{head}. I'll try to pick this up automatically when capacity returns, for "
+            f"up to {attempt_hours:g}h and as long as nothing else happens in this channel. "
+            f"You can also reply `resume` to try to continue manually. {retention}"
         )
     return (
         f"{head}. Automatic resume is off here, so it will not continue on its own. "
