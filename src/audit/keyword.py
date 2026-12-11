@@ -12,9 +12,11 @@ def record_contains(record: Any, keyword: str) -> bool:
     The JSON is ASCII-escaped first, as it always has been, so every keyword
     that matched before still matches. Escaping turns accented and non-Latin
     letters into ``\\uXXXX`` sequences, so a keyword containing such letters is
-    also looked for in the unescaped text, where they appear as written.
+    also looked for in the unescaped text, where they appear as written. The
+    keyword as typed decides that, not its lowercase form: some non-ASCII
+    letters (the Kelvin sign) lowercase to ASCII ones.
     """
     needle = keyword.lower()
     if needle in json.dumps(record).lower():
         return True
-    return not needle.isascii() and needle in json.dumps(record, ensure_ascii=False).lower()
+    return not keyword.isascii() and needle in json.dumps(record, ensure_ascii=False).lower()

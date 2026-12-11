@@ -115,6 +115,18 @@ async def test_non_ascii_keyword_found_only_in_a_lifecycle_record_names_it(tmp_p
     assert groups[0].matched_in == ["result text"]
 
 
+async def test_keyword_whose_lowercase_is_ascii_still_matches_as_written(tmp_path):
+    # The Kelvin sign lowercases to an ASCII "k": decide by the keyword as typed.
+    kelvin_hz = chr(0x212A) + "Hz"
+    logger = _logger(tmp_path, _call(1, 10, summary=f"Clock at 9 {kelvin_hz}") + _call(2, 20))
+
+    groups = await _search(logger, keyword=kelvin_hz)
+    raw = await logger.search(keyword=kelvin_hz)
+
+    assert [g.call["call_id"] for g in groups] == ["call_1"]
+    assert [entry.get("call_id") for entry in raw] == ["call_1"]
+
+
 @pytest.mark.parametrize("keyword", ["crème", "大阪"])
 async def test_absent_non_ascii_keyword_still_matches_nothing(tmp_path, keyword):
     logger = _logger(tmp_path, _call(1, 10, summary="Backup completed: café 東京"))
