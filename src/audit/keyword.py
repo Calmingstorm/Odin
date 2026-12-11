@@ -17,6 +17,11 @@ def record_contains(record: Any, keyword: str) -> bool:
     letters (the Kelvin sign) lowercase to ASCII ones.
     """
     needle = keyword.lower()
-    if needle in json.dumps(record).lower():
+    blob = json.dumps(record).lower()
+    if needle in blob:
         return True
-    return not keyword.isascii() and needle in json.dumps(record, ensure_ascii=False).lower()
+    # Only a record whose escaped JSON holds a \u escape has non-ASCII text to
+    # look at again; most records are plain ASCII and skip the second pass.
+    if keyword.isascii() or "\\u" not in blob:
+        return False
+    return needle in json.dumps(record, ensure_ascii=False).lower()

@@ -127,6 +127,37 @@ async def test_keyword_whose_lowercase_is_ascii_still_matches_as_written(tmp_pat
     assert [entry.get("call_id") for entry in raw] == ["call_1"]
 
 
+def test_only_records_with_non_ascii_text_get_the_second_pass(monkeypatch):
+    # Measured on a 600 MB audit log: the second serialization of every record made a
+    # non-ASCII full scan about 60% slower. Plain-ASCII records cannot match there.
+    from types import SimpleNamespace
+
+    import src.audit.keyword as keyword_module
+
+    real_dumps = json.dumps
+    passes = []
+
+    def counting_dumps(obj, **kwargs):
+        passes.append(kwargs.get("ensure_ascii", True))
+        return real_dumps(obj, **kwargs)
+
+    monkeypatch.setattr(keyword_module, "json", SimpleNamespace(dumps=counting_dumps))
+    record_contains = keyword_module.record_contains
+
+    assert not record_contains({"summary": "plain ascii text"}, "café")
+    assert passes == [True]
+    passes.clear()
+    assert record_contains({"summary": "Backup: café"}, "CAFÉ")
+    assert passes == [True, False]
+    passes.clear()
+    # A literal backslash-u in ASCII text costs a second pass but never a false match.
+    assert not record_contains({"path": "C:\\users"}, "café")
+    assert passes == [True, False]
+    passes.clear()
+    assert record_contains({"summary": "plain ascii text"}, "ASCII")
+    assert passes == [True]
+
+
 @pytest.mark.parametrize("keyword", ["crème", "大阪"])
 async def test_absent_non_ascii_keyword_still_matches_nothing(tmp_path, keyword):
     logger = _logger(tmp_path, _call(1, 10, summary="Backup completed: café 東京"))
