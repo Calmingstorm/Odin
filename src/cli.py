@@ -50,7 +50,8 @@ def failed_execution(error: urllib.error.HTTPError) -> dict | None:
     if error.code != 502:
         return None
     try:
-        body = json.loads(error.read().decode("utf-8", "replace"))
+        # Strict decoding: a body that is not valid UTF-8 is not a reply.
+        body = json.loads(error.read().decode("utf-8"))
     except Exception:
         return None
     if (isinstance(body, dict) and body.get("source") == "web_api"

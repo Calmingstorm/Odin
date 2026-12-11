@@ -109,21 +109,25 @@ def main() -> int:
         data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         try:
-            error_body = e.read().decode("utf-8", "replace")
+            raw = e.read()
         except Exception:
-            error_body = ""
+            raw = b""
+        error_body = raw.decode("utf-8", "replace")  # for diagnostics only
         try:
-            err = json.loads(error_body)
+            # Strict decoding: a body that is not valid UTF-8 is not a reply.
+            err = json.loads(raw.decode("utf-8"))
         except Exception:
-            print(f"Error {e.code}: {error_body[:200]}", file=sys.stderr)
-            return 1
+            err = None
         if (e.code == 502 and isinstance(err, dict) and err.get("source") == "web_api"
                 and err.get("is_error") is True and isinstance(err.get("response"), str)):
             # A turn that ran and failed: HTTP 502 carrying the normal response
             # object. Render it like any reply; is_error makes the exit 1.
             data = err
         else:
-            detail = err.get("error", error_body) if isinstance(err, dict) else error_body
+            if isinstance(err, dict):
+                detail = err.get("error", error_body)
+            else:
+                detail = error_body[:200]
             print(f"Error {e.code}: {detail}", file=sys.stderr)
             return 1
     except urllib.error.URLError as e:
@@ -140,9 +144,9 @@ def main() -> int:
         response = data.get("response", "")
         if response:
             print(response)
-        tools = data.get("tools_used", [])
-        if tools and not response:
-            print(f"Tools used: {', '.join(tools)}")
+        tools = data.get("tools_used")
+        if isinstance(tools, list) and tools and not response:
+            print(f"Tools used: {', '.join(str(tool) for tool in tools)}")
     # Machine-readable output changes presentation, not the process outcome.
     if data.get("is_error"):
         return 1

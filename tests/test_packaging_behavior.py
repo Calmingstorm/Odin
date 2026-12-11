@@ -165,6 +165,10 @@ def test_cli_failed_turn_http_502_renders_its_reply(monkeypatch, capsys, client,
     (502, "Bad Gateway", b'[1, 2]', "[1, 2]"),
     (502, "Bad Gateway", b"\xff\xfe not utf-8", "\ufffd\ufffd not utf-8"),
     (502, "Bad Gateway", b"[" * 100000, "[[[["),
+    # A reply-shaped body that is not valid UTF-8 is not a reply (decoded strictly).
+    (502, "Bad Gateway",
+     b'{"response": "bad \xff byte", "tools_used": [], "is_error": true, "source": "web_api"}',
+     '{"response": "bad \ufffd byte"'),
 ])
 def test_cli_other_http_errors_stay_errors(
     monkeypatch, capsys, client, json_mode, status, reason, body, debian_detail
@@ -184,6 +188,44 @@ def test_cli_other_http_errors_stay_errors(
         assert output.err.strip() == f"Connection/API error: HTTP Error {status}: {reason}"
     else:
         assert output.err.startswith(f"Error {status}: {debian_detail}")
+
+
+def test_debian_client_caps_a_non_object_json_error_body(monkeypatch, capsys):
+    main = _client_main("debian")
+    body = ("[" + "1, " * 500 + "1]").encode()
+
+    def urlopen(request, timeout):
+        raise _http_error(500, "Internal Server Error", body)
+
+    monkeypatch.setattr(sys, "argv", ["odin-client", "fixture prompt", "--url", "http://inert/"])
+    with patch("urllib.request.urlopen", urlopen):
+        assert main() == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.rstrip("\n") == "Error 500: " + body.decode()[:200]
+
+
+@pytest.mark.parametrize("client", ["source", "debian"])
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_cli_failed_turn_with_an_odd_tools_field_does_not_crash(
+    monkeypatch, capsys, client, json_mode
+):
+    main = _client_main(client)
+    payload = {"response": "", "tools_used": 1, "is_error": True, "source": "web_api"}
+
+    def urlopen(request, timeout):
+        raise _http_error(502, "Bad Gateway", json.dumps(payload).encode())
+
+    monkeypatch.setattr(sys, "argv", ["odin-client", "fixture prompt", "--url", "http://inert/"]
+                        + (["--json"] if json_mode else []))
+    with patch("urllib.request.urlopen", urlopen):
+        assert main() == 1
+    output = capsys.readouterr()
+    if json_mode:
+        assert json.loads(output.out) == payload
+    else:
+        assert output.out.strip() == ""
+    assert output.err == ""
 
 
 def test_debian_server_wrapper_uses_install_cwd_from_unrelated_directory(tmp_path):
