@@ -43,28 +43,34 @@ def _isolated_cwd(tmp_path, monkeypatch):
 
 
 def test_default_settings_keep_the_notice_exactly():
-    assert _suspension_notice("fake-model", 3, 2, True, 24.0) == DEFAULT_NOTICE
+    assert _suspension_notice("fake-model", 3, 2, True, 24.0, 24.0) == DEFAULT_NOTICE
 
 
-@pytest.mark.parametrize(("auto_resume", "ttl_hours", "expected_tail"), [
-    (True, 2.0,
-     " and will pick this up automatically when capacity returns, as long as nothing else "
-     "happens in this channel. You can also reply `resume` to try to continue manually. "
-     "The configured retention is 2h from the last progress."),
-    (False, 24.0,
-     ". Automatic resume is off here, so it will not continue on its own. Reply `resume` to "
-     "try to continue. The configured retention is 24h from the last progress."),
-    (False, 1.5,
-     ". Automatic resume is off here, so it will not continue on its own. Reply `resume` to "
-     "try to continue. The configured retention is 1.5h from the last progress."),
+_HEAD = (
+    "fake-model is out of capacity — I retried for ~3 minute(s) without getting through. "
+    "I've preserved everything done so far (2 tool call(s))"
+)
+_AUTO = (
+    " and will pick this up automatically when capacity returns, as long as nothing else "
+    "happens in this channel. You can also reply `resume` to try to continue manually. "
+)
+_OFF = (
+    ". Automatic resume is off here, so it will not continue on its own. "
+    "Reply `resume` to try to continue. "
+)
+
+
+@pytest.mark.parametrize(("auto_resume", "retention", "waiter", "expected_tail"), [
+    (True, 2.0, 2.0, _AUTO + "The configured retention is 2h from the last progress."),
+    # A saved edit the running manager has not picked up: the sweep's window is stated.
+    (True, 2.0, 12.0, _AUTO + "The configured retention is 2h from the last progress."),
+    (True, 24.0, 12.0, _AUTO + "The configured retention is 24h from the last progress."),
+    (False, 24.0, 24.0, _OFF + "The configured retention is 24h from the last progress."),
+    (False, 1.5, 24.0, _OFF + "The configured retention is 1.5h from the last progress."),
 ])
-def test_other_settings_describe_what_will_happen(auto_resume, ttl_hours, expected_tail):
-    head = (
-        "fake-model is out of capacity — I retried for ~3 minute(s) without getting through. "
-        "I've preserved everything done so far (2 tool call(s))"
-    )
-    notice = _suspension_notice("fake-model", 3, 2, auto_resume, ttl_hours)
-    assert notice == head + expected_tail
+def test_other_settings_describe_what_will_happen(auto_resume, retention, waiter, expected_tail):
+    notice = _suspension_notice("fake-model", 3, 2, auto_resume, retention, waiter)
+    assert notice == _HEAD + expected_tail
     assert ("automatically when capacity returns" in notice) is auto_resume
     assert "within 24h" not in notice
 
@@ -105,7 +111,7 @@ def _capacity_forever(fake):
     return _raise
 
 
-async def _suspend_with(tmp_path, **settings):
+async def _suspend_with(tmp_path, *, live_ttl_hours=None, **settings):
     fake = FakeLLM([tool_call_response(("parse_time", {"text": "tomorrow"}))])
     bot = make_bot(fake_llm=fake)
     store = TurnStateStore(tmp_path / "ts" / "turns.sqlite3")
@@ -122,6 +128,9 @@ async def _suspend_with(tmp_path, **settings):
         get_config=lambda: bot.config, fetch_message=fetch, **settings,
     )
     bot.tool_loop.attach_turn_resume(manager)
+    if live_ttl_hours is not None:
+        # The saved setting the expiry sweep reads; the manager keeps its own.
+        bot.config.turn_state.resume_ttl_hours = live_ttl_hours
     fake.responses.append(_capacity_forever(fake))
     message = FakeMessage("do the long thing")
     text, _sent, is_error, *_ = await bot.tool_loop.run(
@@ -139,17 +148,30 @@ async def _suspend_with(tmp_path, **settings):
 async def test_runtime_notice_with_default_settings_is_unchanged(tmp_path):
     text, waiters = await _suspend_with(tmp_path)
 
-    assert text == _suspension_notice("fake-model", 1, 1, True, 24.0)
+    assert text == _suspension_notice("fake-model", 1, 1, True, 24.0, 24.0)
     assert text.endswith("You can also reply `resume` within 24h to continue manually.")
     assert waiters == 1
 
 
-async def test_runtime_notice_follows_the_managers_settings(tmp_path):
+async def test_runtime_notice_follows_the_managers_auto_resume_setting(tmp_path):
     text, waiters = await _suspend_with(
-        tmp_path, auto_resume_enabled=False, resume_ttl_hours=2.0
+        tmp_path, auto_resume_enabled=False, resume_ttl_hours=2.0, live_ttl_hours=2.0
     )
 
-    assert text == _suspension_notice("fake-model", 1, 1, False, 2.0)
+    assert text == _suspension_notice("fake-model", 1, 1, False, 2.0, 2.0)
     assert "Automatic resume is off here" in text
     assert "The configured retention is 2h from the last progress." in text
     assert waiters == 0
+
+
+async def test_runtime_notice_states_the_retention_the_sweep_enforces(tmp_path):
+    # A running manager built with 12h while the saved setting (read by the
+    # expiry sweep) is already 2h: the notice must not promise 12h.
+    text, waiters = await _suspend_with(
+        tmp_path, resume_ttl_hours=12.0, live_ttl_hours=2.0
+    )
+
+    assert "will pick this up automatically" in text
+    assert "The configured retention is 2h from the last progress." in text
+    assert "12h" not in text
+    assert waiters == 1
