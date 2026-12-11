@@ -8,10 +8,34 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.31.0] - 2026-12-11
 
-Ten fixes from the open-issue review. A one-time schedule that times out keeps its retry, WebUI Sessions'
-bulk Clear says when it reaches sessions the filter hides, the CLIs print a failed turn's reply, and audit
-search, MCP links, the capacity-outage notice, the macOS digest, knowledge corrections and two guides now
-work as documented. Nothing new to configure.
+A new Codex model, `gpt-6.3-astra`, now first in the built-in Codex model lists, and ten fixes from the
+open-issue review. A one-time schedule that times out keeps its retry, WebUI Sessions' bulk Clear says when it
+reaches sessions the filter hides, the CLIs print a failed turn's reply, and audit search, MCP links, the
+capacity-outage notice, the macOS digest, knowledge corrections and two guides now work as documented. Nothing
+new to configure.
+
+### Added
+- **`gpt-6.3-astra` is a supported Codex model.** It leads the built-in Codex model lists, ahead of
+  `gpt-6.2-astra` and `gpt-6.2-sol`: the WebUI Model, Agent Model and Auxiliary selects, the model catalogue,
+  and the default agent catalogue. Every other model keeps its place below it.
+  - It accepts the reasoning efforts `low` through `max` and rejects `none`, like the GPT-6.2 models.
+  - Its measured usable-input floor is 921,197 tokens (probed 2026-12-11).
+  - The agent catalogue describes it as "newest flagship (GPT-6.3): preferred for the hardest,
+    highest-stakes work, ahead of gpt-6.2-astra; rejects effort 'none'". An operator hint replaces that text,
+    as for every model.
+
+### Changed
+- **Installs whose agent model is `auto` with an empty allowlist can now pick `gpt-6.3-astra`** for spawned
+  agents, because that default candidate list now includes it, first.
+  - Upgrade note: an explicit `agents.auto_model_allowlist` is your policy and is not changed, nor is its
+    order; add `gpt-6.3-astra` to it yourself to let agents use it.
+  - Fresh-install defaults are unchanged: main `gpt-6.1-sol`, auxiliary `gpt-6-luna`; agent selection remains
+    `auto`.
+- **The GPT-6.2 descriptions in the agent catalogue changed.** `gpt-6.2-astra` is no longer called the newest
+  flagship ("flagship (GPT-6.2): preferred for the hardest, highest-stakes work, ahead of gpt-6-astra; rejects
+  effort 'none'"), and `gpt-6.2-sol` now says to "reserve an available Astra for the hardest problems" instead
+  of naming `gpt-6.2-astra`, which an allowlist may not offer. An operator hint for either still replaces its
+  text.
 
 ### Fixed
 - **A one-time schedule that fails with an exception carrying no message is kept for its retry or for

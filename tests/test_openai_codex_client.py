@@ -882,9 +882,10 @@ class TestKnownBadPairGuard:
             assert body["model"] == "gpt-6.1-terra"
             assert body["reasoning"] == {"effort": "none"}
 
-    @pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.2-sol"])
-    async def test_gpt_6_2_none_never_reaches_the_wire_and_low_does(self, model):
-        # Probed 2026-11-17: both GPT-6.2 models reject "none" and serve low..max.
+    @pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
+    async def test_gpt_6_3_and_6_2_none_never_reaches_the_wire_and_low_does(self, model):
+        # Probed 2026-11-17 (both GPT-6.2 models) and 2026-12-11 (GPT-6.3 Astra):
+        # each rejects "none" and serves low..max.
         from src.llm.errors import LLMRequestError
 
         client = CodexChatClient(auth=_BareAuth(), model=model, reasoning_effort="none")

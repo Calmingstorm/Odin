@@ -62,6 +62,9 @@ class TestRegistryFloors:
         # the fine-refinement acceptances (921,601); its window-mates proved
         # 917,506 (plan of record R2).
         assert CODEX_MODEL_INPUT_BUDGETS == {
+            # GPT-6.3 Astra (Pro usage echo 2026-12-11): accepted 921,197 / rejected
+            # at the 921,300 rung.
+            "gpt-6.3-astra": 921_197,
             # GPT-6.2 (Pro usage echo 2026-11-17): astra accepted 921,597 /
             # rejected 921,627; sol accepted 921,597 / rejected 921,697.
             "gpt-6.2-astra": 921_597,
@@ -96,6 +99,16 @@ class TestRegistryFloors:
         snap = resolve_context_budget("gpt-6.1-terra")
         assert (snap.canonical_model, snap.base_source) == ("gpt-6.1-terra", "floor")
         assert snap.base_budget == snap.effective_budget == 921_847
+        assert snap.primary_chars > resolve_context_budget("gpt-7-unknown").primary_chars
+
+    def test_gpt_6_3_astra_resolves_to_its_probed_floor_not_the_unknown_default(self):
+        from src.config.schema import input_budget_floor_for_model
+
+        assert input_budget_floor_for_model("gpt-6.3-astra") == 921_197
+        assert input_budget_floor_for_model(" gpt-6.3-astra ") == 921_197
+        snap = resolve_context_budget("gpt-6.3-astra")
+        assert (snap.canonical_model, snap.base_source) == ("gpt-6.3-astra", "floor")
+        assert snap.base_budget == snap.effective_budget == 921_197
         assert snap.primary_chars > resolve_context_budget("gpt-7-unknown").primary_chars
 
     @pytest.mark.parametrize("model", ["gpt-6.2-astra", "gpt-6.2-sol"])

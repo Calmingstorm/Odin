@@ -53,11 +53,11 @@ class TestSharedValidator:
         assert model_rejects_effort("  gpt-5.4  ", "max")
 
     @pytest.mark.parametrize(
-        "model", ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"]
+        "model", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"]
     )
     def test_recent_models_reject_none_only(self, model):
         # Direct probes: Astra on 2026-09-04, 6.1 Sol on 2026-09-29, both
-        # GPT-6.2 models on 2026-11-17.
+        # GPT-6.2 models on 2026-11-17, GPT-6.3 Astra on 2026-12-11.
         assert model_rejects_effort(model, "none")
         for e in ("low", "medium", "high", "xhigh", "max"):
             assert not model_rejects_effort(model, e)
@@ -89,7 +89,8 @@ class TestSharedValidator:
         # Prefix/substring matching would wrongly catch e.g. "gpt-5.4-custom".
         assert not model_rejects_effort("gpt-5.4-custom", "max")
         assert set(CODEX_MODEL_UNSUPPORTED_EFFORTS) == {
-            "gpt-5.4", "gpt-5.4-mini", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol",
+            "gpt-5.4", "gpt-5.4-mini", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+            "gpt-6-astra", "gpt-6.1-sol",
         }
 
 
