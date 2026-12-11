@@ -4,6 +4,7 @@ HTTP definite rejections, HeaderMismatch retry-once recovery."""
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -147,6 +148,28 @@ class TestResultRendering:
         )
         assert text.splitlines() == ["[resource_link]", '[resource_link: name="kept"]']
         assert not is_error
+
+    def test_invalid_unicode_in_a_link_is_escaped_and_the_result_still_delivers(self):
+        # The wire decoder accepts an escaped lone surrogate; rendered raw, it broke
+        # evidence hashing in delivery and lost the whole result.
+        from src.tools.output_delivery import deliver
+
+        bad = json.loads('"a\\ud800b"')
+        text, _ = _render_tool_result(
+            {
+                "content": [
+                    {"type": "text", "text": "Report ready."},
+                    {"type": "resource_link", "uri": "urn:r", "name": "r", "description": bad},
+                ]
+            }
+        )
+
+        assert text.splitlines()[1] == (
+            r'[resource_link: uri="urn:r" name="r" description="a\ud800b"]'
+        )
+        delivered = deliver(text)
+        assert "Report ready." in str(delivered)
+        assert r"a\ud800b" in str(delivered)
 
     def test_link_description_does_not_pass_for_the_structured_copy(self):
         # A bare JSON description equal to structuredContent would have been

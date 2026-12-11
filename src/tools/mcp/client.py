@@ -1414,7 +1414,9 @@ def _resource_link_line(item: dict) -> str:
     Only fields of the expected type are shown (strings, and an integer
     ``size``). Strings are JSON-quoted with line breaks escaped, so no value,
     the description included, can split the line or pass for a result text of
-    its own. The URI is reported, never fetched or opened.
+    its own; text that is not valid Unicode (a lone surrogate the JSON decoder
+    accepted) is escaped, so the line can always be delivered. The URI is
+    reported, never fetched or opened.
     """
     parts = []
     for key in _RESOURCE_LINK_FIELDS:
@@ -1426,6 +1428,7 @@ def _resource_link_line(item: dict) -> str:
             quoted = json.dumps(value, ensure_ascii=False)
             for separator in ("\x85", "\u2028", "\u2029"):
                 quoted = quoted.replace(separator, separator.encode("unicode_escape").decode())
+            quoted = quoted.encode("utf-8", "backslashreplace").decode("utf-8")
             parts.append(f"{key}={quoted}")
     return f"[resource_link: {' '.join(parts)}]" if parts else "[resource_link]"
 
