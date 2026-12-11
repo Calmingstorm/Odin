@@ -39,6 +39,26 @@ def legacy_server_arguments(argv: list[str]) -> bool:
     return False
 
 
+def failed_execution(error: urllib.error.HTTPError) -> dict | None:
+    """Return the execution API's failed-turn object carried by *error*, if any.
+
+    ``/api/execute`` answers a turn that ran and failed with HTTP 502 and the
+    same object a successful turn returns, ``is_error`` true and ``source``
+    ``web_api``. Any other error (authentication, a gateway's own 502 page, an
+    unreadable body) is not a reply.
+    """
+    if error.code != 502:
+        return None
+    try:
+        body = json.loads(error.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if (isinstance(body, dict) and body.get("source") == "web_api"
+            and body.get("is_error") is True and isinstance(body.get("response"), str)):
+        return body
+    return None
+
+
 def main() -> int:
     if legacy_server_arguments(sys.argv[1:]):
         print("The server command is now odin-server; no prompt was sent. "
@@ -65,7 +85,15 @@ def main() -> int:
     try:
         with urllib.request.urlopen(request, timeout=args.timeout) as response:
             data = json.loads(response.read().decode())
-    except (urllib.error.URLError, urllib.error.HTTPError) as exc:
+    except urllib.error.HTTPError as exc:
+        # A turn that ran and failed arrives as HTTP 502 carrying its normal
+        # response object; render it like any reply (exit 1 via is_error).
+        failed = failed_execution(exc)
+        if failed is None:
+            print(f"Connection/API error: {exc}", file=sys.stderr)
+            return 1
+        data = failed
+    except urllib.error.URLError as exc:
         print(f"Connection/API error: {exc}", file=sys.stderr)
         return 1
     if args.json_output:

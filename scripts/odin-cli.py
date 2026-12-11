@@ -108,13 +108,24 @@ def main() -> int:
         resp = urllib.request.urlopen(req, timeout=args.timeout)
         data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        error_body = e.read().decode()
+        try:
+            error_body = e.read().decode("utf-8", "replace")
+        except Exception:
+            error_body = ""
         try:
             err = json.loads(error_body)
-            print(f"Error {e.code}: {err.get('error', error_body)}", file=sys.stderr)
-        except json.JSONDecodeError:
+        except Exception:
             print(f"Error {e.code}: {error_body[:200]}", file=sys.stderr)
-        return 1
+            return 1
+        if (e.code == 502 and isinstance(err, dict) and err.get("source") == "web_api"
+                and err.get("is_error") is True and isinstance(err.get("response"), str)):
+            # A turn that ran and failed: HTTP 502 carrying the normal response
+            # object. Render it like any reply; is_error makes the exit 1.
+            data = err
+        else:
+            detail = err.get("error", error_body) if isinstance(err, dict) else error_body
+            print(f"Error {e.code}: {detail}", file=sys.stderr)
+            return 1
     except urllib.error.URLError as e:
         print(f"Connection error: {e.reason}", file=sys.stderr)
         print(f"Is Odin running at {args.url}?", file=sys.stderr)

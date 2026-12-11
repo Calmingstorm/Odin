@@ -109,6 +109,83 @@ def test_cli_real_request_rendering_and_exit_parity(
     assert json.loads(output) == payload if json_mode else output.strip() == "fixture response"
 
 
+def _client_main(client):
+    if client == "source":
+        from src.cli import main
+
+        return main
+    spec = importlib.util.spec_from_file_location("packaged_cli", ROOT / "scripts/odin-cli.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main
+
+
+def _http_error(status, reason, body: bytes):
+    import urllib.error
+
+    return urllib.error.HTTPError("http://inert/api/execute", status, reason, {}, io.BytesIO(body))
+
+
+@pytest.mark.parametrize("client", ["source", "debian"])
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_cli_failed_turn_http_502_renders_its_reply(monkeypatch, capsys, client, json_mode):
+    # /api/execute answers a turn that ran and failed with HTTP 502 and its normal object.
+    main = _client_main(client)
+    payload = {"response": "fixture failure", "tools_used": ["run_command"],
+               "is_error": True, "source": "web_api"}
+
+    def urlopen(request, timeout):
+        raise _http_error(502, "Bad Gateway", json.dumps(payload).encode())
+
+    monkeypatch.setattr(sys, "argv", ["odin-client", "fixture prompt", "--url", "http://inert/"]
+                        + (["--json"] if json_mode else []))
+    with patch("urllib.request.urlopen", urlopen):
+        assert main() == 1
+    output = capsys.readouterr()
+    if json_mode:
+        assert json.loads(output.out) == payload
+    else:
+        assert output.out.strip() == "fixture failure"
+    assert output.err == ""
+
+
+@pytest.mark.parametrize("client", ["source", "debian"])
+@pytest.mark.parametrize("json_mode", [False, True])
+@pytest.mark.parametrize(("status", "reason", "body", "debian_detail"), [
+    (502, "Bad Gateway", b"<html>proxy error</html>", "<html>proxy error</html>"),
+    (401, "Unauthorized", b'{"error": "Unauthorized"}', "Unauthorized"),
+    (502, "Bad Gateway", b'{"response": "x", "is_error": false}', '{"response": "x", '),
+    (502, "Bad Gateway", b'{"error": "upstream", "is_error": "yes"}', "upstream"),
+    (500, "Internal Server Error", b"", ""),
+    (403, "Forbidden",
+     b'{"response": "x", "tools_used": [], "is_error": true, "source": "web_api"}',
+     '{"response": "x", '),
+    (502, "Bad Gateway", b'{"response": "x", "is_error": true, "source": "gateway"}',
+     '{"response": "x", '),
+    (502, "Bad Gateway", b'[1, 2]', "[1, 2]"),
+    (502, "Bad Gateway", b"\xff\xfe not utf-8", "\ufffd\ufffd not utf-8"),
+    (502, "Bad Gateway", b"[" * 100000, "[[[["),
+])
+def test_cli_other_http_errors_stay_errors(
+    monkeypatch, capsys, client, json_mode, status, reason, body, debian_detail
+):
+    main = _client_main(client)
+
+    def urlopen(request, timeout):
+        raise _http_error(status, reason, body)
+
+    monkeypatch.setattr(sys, "argv", ["odin-client", "fixture prompt", "--url", "http://inert/"]
+                        + (["--json"] if json_mode else []))
+    with patch("urllib.request.urlopen", urlopen):
+        assert main() == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    if client == "source":
+        assert output.err.strip() == f"Connection/API error: HTTP Error {status}: {reason}"
+    else:
+        assert output.err.startswith(f"Error {status}: {debian_detail}")
+
+
 def test_debian_server_wrapper_uses_install_cwd_from_unrelated_directory(tmp_path):
     app = tmp_path / "package"
     shutil.copytree(ROOT / "src", app / "src", ignore=shutil.ignore_patterns("__pycache__"))
