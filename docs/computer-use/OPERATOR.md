@@ -270,6 +270,10 @@ input was inspected. A reported negative measurement prevents a complete cleanup
 certificate. Operator reconciliation preserves prior uncertainty rather than
 rewriting an interrupted action as successful.
 
-The current session deadline remains 20 minutes. Longer lifetime and explicit
-operator-approved renewal are proposals, not shipped functionality. An action
-must not renew its own authority merely by continuing to send input.
+A session expires after 30 minutes without activity. Only an authorized request
+from the session's owner, for its current generation, counts as activity and
+moves that deadline forward; internal captures, authorization probes and repeated
+receipt reads do not, and an expired session is never revived. Every session also
+ends four hours after it starts, however active it is, and is limited to 2,000
+actions. Activity cannot extend the four-hour limit, and there is no operator
+renewal past it.

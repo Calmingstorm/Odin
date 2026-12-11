@@ -18,11 +18,11 @@ the sequence; neither process absence nor a later observation permits replay.
 
 ## Limits and conservative behavior
 
-- At most eight steps, 256 total polyline points, 512 total text characters and
-  four seconds total requested stroke duration. Ordinary per-step limits still
+- At most 16 steps, 512 total polyline points, 1,024 total text characters and
+  eight seconds total requested stroke duration. Ordinary per-step limits still
   apply, including the one-second stroke duration and two-second native input
   lease. Wayland retains its stricter per-step text/postcondition limits.
-- The dispatch/capture/authorization portion has a 30-second total wall deadline,
+- The dispatch/capture/authorization portion has a 60-second total wall deadline,
   further bounded by the original observation's age and session expiry. Release
   and stop cleanup may outlive this deadline; cleanup is not abandoned to meet it.
 - All step structure, finite durations and mapped coordinates are checked before

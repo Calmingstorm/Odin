@@ -52,7 +52,7 @@ The `context` parameter passed to `execute()` provides:
 - `read_file(host, path, lines=200, start_line=1, raw=False)` → `str` — Read a contiguous file range; use `raw=True` for byte-faithful UTF-8 text in a length-framed metadata envelope
 
 ### Tool Execution
-- `execute_tool(name, input)` → `str` — Call read-only tools (http_probe, search_knowledge, browser_read_page, etc.)
+- `execute_tool(name, input)` → `str` — Call an allowlisted tool (`web_search`, `fetch_url`, `browser_read_page`, etc.; the full list is under [Safe Tools](#safe-tools))
 
 ### HTTP
 - `http_get(url, headers={})` → `dict | str | bytes`
@@ -94,9 +94,15 @@ The `context` parameter passed to `execute()` provides:
 
 ## Safe Tools
 
-Skills can only call these tools via `execute_tool()`:
+`execute_tool()` accepts only these allowlisted tools:
 
-`read_file`, `search_history`, `search_audit`, `search_knowledge`, `list_knowledge`, `list_schedules`, `list_skills`, `list_tasks`, `memory_manage`, `parse_time`, `web_search`, `fetch_url`, `http_probe`, `browser_screenshot`, `browser_read_page`, `browser_read_table`
+`read_file`, `memory_manage`, `web_search`, `fetch_url`, `http_probe`, `browser_read_page`, `browser_read_table`
+
+Any other tool name is refused with a message, before anything runs. For knowledge, history and
+schedules use the context helpers instead: `await context.search_knowledge(query)`,
+`await context.search_history(query)` and `context.list_schedules()` (synchronous). Other tools,
+such as `search_audit`, `list_knowledge`, `list_skills`, `list_tasks`, `parse_time` and
+`browser_screenshot`, are not available through `execute_tool()`.
 
 Destructive tools (`run_command`, `apply_patch`, etc.) are blocked. Use `run_on_host()` for shell access.
 
