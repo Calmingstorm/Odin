@@ -20,9 +20,9 @@ Each GitHub release body is the matching section of this file.
 - **`odin --json` prints a failed turn's response object** (#787). The execution API answers a turn that ran
   and failed with HTTP 502 and its normal response; both the Python and the Debian client treated it as a
   transport error and printed nothing on stdout. They now print it, plain or as JSON, and still exit 1. Any
-  other error response still goes to stderr with exit 1; the Debian client now also reports an error body that
-  is not valid UTF-8 or is JSON other than an object (shortened to 200 characters) instead of stopping with a
-  traceback.
+  other error response, including a reply-shaped one whose text cannot be printed, still goes to stderr with
+  exit 1; the Debian client now also reports an error body that is not valid UTF-8 or is JSON other than an
+  object (shortened to 200 characters) instead of stopping with a traceback.
 - **Audit search finds accented and non-Latin keywords** (#779). Records were compared as ASCII-escaped JSON,
   where `café` reads `caf\u00e9`. A keyword with such letters is now also matched against the plain text, in
   `search_audit` and in the WebUI's audit searches; every search that matched before still matches.
@@ -30,10 +30,11 @@ Each GitHub release body is the matching section of this file.
   `[resource_link content]`; they now read `[resource_link: uri="..." name="..."]`, with the title, type, size
   and description when the server sends them. Nothing is fetched.
 - **The notice for a turn preserved during a capacity outage follows the resume settings** (#786). With
-  `turn_state.auto_resume: false` neither the notice nor the history note promises an automatic pickup. A
-  non-default `turn_state.resume_ttl_hours` is stated as the expiry sweep enforces it: the saved setting, which
-  counts from the turn's last progress (an edit applies to the sweep before the restart that applies it to
-  automatic resume). With the default settings both texts are unchanged.
+  `turn_state.auto_resume: false` neither the notice nor the history note promises an automatic pickup. With a
+  non-default `turn_state.resume_ttl_hours`, the notice says automatic resume will be tried for up to the
+  shorter of the running window and the saved one, and states the saved retention separately, as the expiry
+  sweep enforces it from the turn's last progress (an edit applies to the sweep before the restart that applies
+  it to automatic resume). With the default settings both texts are unchanged.
 - **The scheduled infrastructure digest uses macOS commands on macOS hosts** (#778). Hosts declared
   `os: macos` were sent Linux-only `df --exclude-type` and `free`, so they reported no disk or memory data.
   They now get `df -h -I -l -T nodevfs,autofs` and top's `PhysMem` line with `sysctl vm.swapusage`; the memory
