@@ -1405,6 +1405,34 @@ def _image_media_type(data: bytes) -> str | None:
     return None
 
 
+_RESOURCE_LINK_FIELDS = ("uri", "name", "title", "mimeType", "size", "description")
+
+
+def _resource_link_line(item: dict) -> str:
+    """One line naming a ``resource_link`` result by its server-provided fields.
+
+    Only fields of the expected type are shown (strings, and an integer
+    ``size``). Strings are JSON-quoted with line breaks escaped, so no value,
+    the description included, can split the line or pass for a result text of
+    its own; text that is not valid Unicode (a lone surrogate the JSON decoder
+    accepted) is escaped, so the line can always be delivered. The URI is
+    reported, never fetched or opened.
+    """
+    parts = []
+    for key in _RESOURCE_LINK_FIELDS:
+        value = item.get(key)
+        if key == "size":
+            if type(value) is int:
+                parts.append(f"size={value}")
+        elif isinstance(value, str) and value:
+            quoted = json.dumps(value, ensure_ascii=False)
+            for separator in ("\x85", "\u2028", "\u2029"):
+                quoted = quoted.replace(separator, separator.encode("unicode_escape").decode())
+            quoted = quoted.encode("utf-8", "backslashreplace").decode("utf-8")
+            parts.append(f"{key}={quoted}")
+    return f"[resource_link: {' '.join(parts)}]" if parts else "[resource_link]"
+
+
 def _render_tool_result(
     result: dict, *, images: list[dict] | None = None,
     attachments: list[BinaryAttachment] | None = None,
@@ -1485,6 +1513,9 @@ def _render_tool_result(
                             texts.append(resource["text"])
                         if "blob" in resource:
                             binary(resource, "blob", "resource", index)
+                elif kind == "resource_link":
+                    # A link is the result: name it, never fetch it.
+                    texts.append(_resource_link_line(item))
                 else:
                     texts.append(f"[{kind or 'unknown'} content]")
             elif isinstance(item, str):

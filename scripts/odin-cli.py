@@ -55,6 +55,17 @@ def legacy_server_arguments(argv: list[str]) -> bool:
     return False
 
 
+def _printable(text: object) -> bool:
+    """A string that encodes as UTF-8 (no lone surrogate from a JSON escape)."""
+    if not isinstance(text, str):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def main() -> int:
     if legacy_server_arguments(sys.argv[1:]):
         print("The server command is now odin-server; no prompt was sent. "
@@ -108,13 +119,30 @@ def main() -> int:
         resp = urllib.request.urlopen(req, timeout=args.timeout)
         data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        error_body = e.read().decode()
         try:
-            err = json.loads(error_body)
-            print(f"Error {e.code}: {err.get('error', error_body)}", file=sys.stderr)
-        except json.JSONDecodeError:
-            print(f"Error {e.code}: {error_body[:200]}", file=sys.stderr)
-        return 1
+            raw = e.read()
+        except Exception:
+            raw = b""
+        error_body = raw.decode("utf-8", "replace")  # for diagnostics only
+        try:
+            # Strict decoding: a body that is not valid UTF-8 is not a reply.
+            err = json.loads(raw.decode("utf-8"))
+        except Exception:
+            err = None
+        if (e.code == 502 and isinstance(err, dict) and err.get("source") == "web_api"
+                and err.get("is_error") is True and _printable(err.get("response"))
+                and isinstance(err.get("tools_used", []), list)
+                and all(_printable(tool) for tool in err.get("tools_used", []))):
+            # A turn that ran and failed: HTTP 502 carrying the normal response
+            # object. Render it like any reply; is_error makes the exit 1.
+            data = err
+        else:
+            if isinstance(err, dict):
+                detail = err.get("error", error_body)
+            else:
+                detail = error_body[:200]
+            print(f"Error {e.code}: {detail}", file=sys.stderr)
+            return 1
     except urllib.error.URLError as e:
         print(f"Connection error: {e.reason}", file=sys.stderr)
         print(f"Is Odin running at {args.url}?", file=sys.stderr)

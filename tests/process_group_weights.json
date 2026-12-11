@@ -280,6 +280,7 @@
  "tests/test_restored_process_shutdown.py": 0.0,
  "tests/test_resume_admission.py": 18.7,
  "tests/test_round40_reviewer.py": 0.2,
+ "tests/test_scheduled_digest_identity.py": 1.2,
  "tests/test_self_update_campaign_rollback.py": 0.2,
  "tests/test_smoke_run_bot.py": 0.6,
  "tests/test_source_output_capture.py": 0.8,

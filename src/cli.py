@@ -39,6 +39,42 @@ def legacy_server_arguments(argv: list[str]) -> bool:
     return False
 
 
+def _printable(text: object) -> bool:
+    """A string that encodes as UTF-8 (no lone surrogate from a JSON escape)."""
+    if not isinstance(text, str):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def failed_execution(error: urllib.error.HTTPError) -> dict | None:
+    """Return the execution API's failed-turn object carried by *error*, if any.
+
+    ``/api/execute`` answers a turn that ran and failed with HTTP 502 and the
+    same object a successful turn returns: ``is_error`` true, ``source``
+    ``web_api``, a text ``response`` and a list of tool names. Anything else
+    (authentication, a gateway's own 502 page, a body that is not valid UTF-8
+    or carries text that cannot be printed) is not a reply.
+    """
+    if error.code != 502:
+        return None
+    try:
+        # Strict decoding: a body that is not valid UTF-8 is not a reply.
+        body = json.loads(error.read().decode("utf-8"))
+    except Exception:
+        return None
+    if not (isinstance(body, dict) and body.get("source") == "web_api"
+            and body.get("is_error") is True and _printable(body.get("response"))):
+        return None
+    tools = body.get("tools_used", [])
+    if not (isinstance(tools, list) and all(_printable(tool) for tool in tools)):
+        return None
+    return body
+
+
 def main() -> int:
     if legacy_server_arguments(sys.argv[1:]):
         print("The server command is now odin-server; no prompt was sent. "
@@ -65,7 +101,15 @@ def main() -> int:
     try:
         with urllib.request.urlopen(request, timeout=args.timeout) as response:
             data = json.loads(response.read().decode())
-    except (urllib.error.URLError, urllib.error.HTTPError) as exc:
+    except urllib.error.HTTPError as exc:
+        # A turn that ran and failed arrives as HTTP 502 carrying its normal
+        # response object; render it like any reply (exit 1 via is_error).
+        failed = failed_execution(exc)
+        if failed is None:
+            print(f"Connection/API error: {exc}", file=sys.stderr)
+            return 1
+        data = failed
+    except urllib.error.URLError as exc:
         print(f"Connection/API error: {exc}", file=sys.stderr)
         return 1
     if args.json_output:

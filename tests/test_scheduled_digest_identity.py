@@ -135,3 +135,98 @@ async def test_audit_failure_after_delivery_does_not_retry_digest(bot):
     assert channel.send.await_count == 1
     assert "healthy" in channel.send.await_args.args[0]
     events._audit.log_execution.assert_awaited_once()
+
+
+_LINUX_PROBES = ["df -h --exclude-type=tmpfs --exclude-type=devtmpfs", "free -h"]
+_MACOS_PROBES = [
+    "df -h -I -l -T nodevfs,autofs",
+    "t=$(top -l 1 -n 0) && printf '%s\\n' \"$t\" | grep '^PhysMem' && sysctl vm.swapusage",
+]
+
+
+def _collecting(bot, aliases):
+    collected = []
+
+    async def dispatch(name, tool_input, _proxy, _user_id):
+        collected.append((tool_input["host"], tool_input["command"]))
+        return ToolResult(output="ok", ok=True, tool_name=name)
+
+    return _wire_domain_stubs(bot, aliases, dispatch), collected
+
+
+def _expected(per_host):
+    return sorted((host, command) for host, probes in per_host for command in probes)
+
+
+@pytest.mark.asyncio
+async def test_digest_probes_follow_each_registry_targets_declared_os(bot):
+    # #778: stock macOS has no `df --exclude-type` and no `free`.
+    aliases = ("mac", "srv", "odd", "bare", "gone")
+    events, collected = _collecting(bot, aliases)
+    targets = {
+        "mac": SimpleNamespace(os="macos"),
+        "srv": SimpleNamespace(os="linux"),
+        "odd": SimpleNamespace(os="plan9"),
+        "bare": SimpleNamespace(),
+    }
+    events._host_registry = SimpleNamespace(active_aliases=lambda: aliases, get=targets.get)
+
+    _raw, failed, total = await events._format_digest_raw(
+        {"requester_id": None}, events._get_channel("55")
+    )
+
+    assert sorted(collected) == _expected([
+        ("mac", _MACOS_PROBES), ("srv", _LINUX_PROBES), ("odd", _LINUX_PROBES),
+        ("bare", _LINUX_PROBES), ("gone", _LINUX_PROBES),
+    ])
+    assert failed == []
+    assert total == 10
+
+
+@pytest.mark.asyncio
+async def test_registry_without_a_lookup_keeps_the_linux_probes(bot):
+    events, collected = _collecting(bot, ("srv",))
+
+    await events._format_digest_raw({"requester_id": None}, events._get_channel("55"))
+
+    assert sorted(collected) == _expected([("srv", _LINUX_PROBES)])
+
+
+@pytest.mark.asyncio
+async def test_legacy_hosts_config_is_read_only_without_a_registry(bot):
+    from src.config.schema import ToolHost
+
+    events, collected = _collecting(bot, ())
+    events._host_registry = None
+    hosts = {
+        "mac": ToolHost(address="192.0.2.10", os="macos"),
+        "srv": ToolHost(address="192.0.2.11"),
+    }
+    events._get_config = lambda: SimpleNamespace(tools=SimpleNamespace(hosts=hosts))
+
+    await events._format_digest_raw({"requester_id": None}, events._get_channel("55"))
+
+    assert sorted(collected) == _expected([("mac", _MACOS_PROBES), ("srv", _LINUX_PROBES)])
+
+
+
+@pytest.mark.parametrize(("top_body", "sysctl_body", "exit_ok", "expected_out"), [
+    ("echo 'Load Avg: 1'; echo 'PhysMem: 9G used.'", "echo 'vm.swapusage: 0M'", True,
+     "PhysMem: 9G used.\nvm.swapusage: 0M\n"),
+    # top fails after printing a PhysMem line: a pipeline would report only grep's success.
+    ("echo 'PhysMem: 9G used.'; return 7", "echo 'vm.swapusage: 0M'", False, ""),
+    ("echo 'Load Avg: 1'", "echo 'vm.swapusage: 0M'", False, ""),
+    ("echo 'PhysMem: 9G used.'", "return 3", False, "PhysMem: 9G used.\n"),
+])
+def test_macos_memory_probe_fails_when_any_part_fails(top_body, sysctl_body, exit_ok, expected_out):
+    import subprocess
+
+    from src.discord.scheduled_events import _DIGEST_PROBES
+
+    stubs = f"top() {{ {top_body}; }}; sysctl() {{ {sysctl_body}; }}; "
+    result = subprocess.run(
+        ["sh", "-c", stubs + _DIGEST_PROBES["macos"][1]],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (result.returncode == 0) is exit_ok
+    assert result.stdout == expected_out

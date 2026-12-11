@@ -89,6 +89,84 @@ async def test_keyword_found_only_in_result_text_returns_the_call(tmp_path):
     assert groups[0].matched_in == ["result text"]
 
 
+@pytest.mark.parametrize("keyword", ["café", "CAFÉ", "東京", "backup", "u00e9"])
+async def test_keyword_matches_non_ascii_text_as_written_on_every_surface(tmp_path, keyword):
+    # #779: records are compared as ASCII-escaped JSON, where "café" is "café".
+    # "u00e9" matched through that escape before the fix and still does.
+    logger = _logger(tmp_path, _call(1, 10, summary="Backup completed: café 東京") + _call(2, 20))
+
+    groups = await _search(logger, keyword=keyword)
+    raw = await logger.search(keyword=keyword)
+    logs = await logger.search_logs(keyword=keyword)
+
+    assert [g.call["call_id"] for g in groups] == ["call_1"]
+    assert [entry.get("call_id") for entry in raw] == ["call_1"]
+    assert [entry.get("call_id") for entry in logs] == ["call_1"]
+
+
+async def test_non_ascii_keyword_found_only_in_a_lifecycle_record_names_it(tmp_path):
+    records = _call(1, 10) + _call(2, 20)
+    records[2]["detail"] = "Résumé écrit: café 東京"  # call 1's end event only
+    logger = _logger(tmp_path, records)
+
+    groups = await _search(logger, keyword="CAFÉ")
+
+    assert [g.call["call_id"] for g in groups] == ["call_1"]
+    assert groups[0].matched_in == ["result text"]
+
+
+async def test_keyword_whose_lowercase_is_ascii_still_matches_as_written(tmp_path):
+    # The Kelvin sign lowercases to an ASCII "k": decide by the keyword as typed.
+    kelvin_hz = chr(0x212A) + "Hz"
+    logger = _logger(tmp_path, _call(1, 10, summary=f"Clock at 9 {kelvin_hz}") + _call(2, 20))
+
+    groups = await _search(logger, keyword=kelvin_hz)
+    raw = await logger.search(keyword=kelvin_hz)
+
+    assert [g.call["call_id"] for g in groups] == ["call_1"]
+    assert [entry.get("call_id") for entry in raw] == ["call_1"]
+
+
+def test_only_records_with_non_ascii_text_get_the_second_pass(monkeypatch):
+    # Measured on a 600 MB audit log: the second serialization of every record made a
+    # non-ASCII full scan about 60% slower. Plain-ASCII records cannot match there.
+    from types import SimpleNamespace
+
+    import src.audit.keyword as keyword_module
+
+    real_dumps = json.dumps
+    passes = []
+
+    def counting_dumps(obj, **kwargs):
+        passes.append(kwargs.get("ensure_ascii", True))
+        return real_dumps(obj, **kwargs)
+
+    monkeypatch.setattr(keyword_module, "json", SimpleNamespace(dumps=counting_dumps))
+    record_contains = keyword_module.record_contains
+
+    assert not record_contains({"summary": "plain ascii text"}, "café")
+    assert passes == [True]
+    passes.clear()
+    assert record_contains({"summary": "Backup: café"}, "CAFÉ")
+    assert passes == [True, False]
+    passes.clear()
+    # A literal backslash-u in ASCII text costs a second pass but never a false match.
+    assert not record_contains({"path": "C:\\users"}, "café")
+    assert passes == [True, False]
+    passes.clear()
+    assert record_contains({"summary": "plain ascii text"}, "ASCII")
+    assert passes == [True]
+
+
+@pytest.mark.parametrize("keyword", ["crème", "大阪"])
+async def test_absent_non_ascii_keyword_still_matches_nothing(tmp_path, keyword):
+    logger = _logger(tmp_path, _call(1, 10, summary="Backup completed: café 東京"))
+
+    assert await _search(logger, keyword=keyword) == []
+    assert await logger.search(keyword=keyword) == []
+    assert await logger.search_logs(keyword=keyword) == []
+
+
 async def test_handler_says_where_a_keyword_matched_outside_the_call_record(tmp_path):
     logger = _logger(tmp_path, _call(1, 10) + _call(2, 20))
     tools = KnowledgeTools.__new__(KnowledgeTools)

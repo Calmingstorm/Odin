@@ -500,6 +500,29 @@ class MessageIntake:
         return compose_reply_turn(context, content), [*image_blocks, *images], context
 
 
+def preserved_turn_marker(tools_used: list[str], turn_resume) -> str:
+    """The history note left for a turn a capacity outage preserved.
+
+    It names the resume paths that really exist: with automatic resume off
+    (the manager's own setting) it does not claim the turn resumes by itself.
+    With it on, the long-standing text is unchanged.
+    """
+    tools_note = f" after using tools ({', '.join(tools_used[:5])})" if tools_used else ""
+    try:
+        auto_resume = bool(turn_resume.resume_settings()[0])
+    except Exception:
+        auto_resume = True
+    paths = (
+        "it auto-resumes when capacity returns, or the user can say 'resume'."
+        if auto_resume
+        else "automatic resume is off, so the user can say 'resume' to continue it."
+    )
+    return (
+        "[Previous request was interrupted by a model-capacity "
+        f"outage{tools_note}. Its work is PRESERVED and resumable — {paths}]"
+    )
+
+
 @dataclass(frozen=True)
 class MessagePipelineDeps:
     """The true dependency surface of the message pipeline."""
@@ -976,17 +999,7 @@ class MessagePipeline:
                 except Exception:
                     _preserved = False
             if _preserved:
-                _tools_note = (
-                    f" after using tools ({', '.join(tools_used[:5])})"
-                    if tools_used
-                    else ""
-                )
-                sanitized = (
-                    "[Previous request was interrupted by a model-capacity "
-                    f"outage{_tools_note}. Its work is PRESERVED and resumable — "
-                    "it auto-resumes when capacity returns, or the user can "
-                    "say 'resume'.]"
-                )
+                sanitized = preserved_turn_marker(tools_used, self._turn_resume)
             elif tools_used:
                 sanitized = (
                     f"[Previous request used tools ({', '.join(tools_used[:5])}) "

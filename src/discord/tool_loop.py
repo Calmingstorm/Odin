@@ -607,6 +607,53 @@ class ToolLoopDeps:
     get_computer: Callable = lambda: None
 
 
+_DEFAULT_RESUME_SETTINGS = (True, 24.0)
+_DEFAULT_RETENTION_HOURS = 24.0
+
+
+def _suspension_notice(
+    model: str,
+    minutes: int,
+    n_tools: int,
+    auto_resume: bool,
+    retention_hours: float,
+    waiter_hours: float,
+) -> str:
+    """What the requester is told when a capacity outage preserves the turn.
+
+    *auto_resume* and *waiter_hours* are what the resume manager runs with
+    (its waiter gives up *waiter_hours* after the suspension); *retention_hours*
+    is the window the expiry sweep enforces, read live and counted from the
+    turn's last progress. With auto-resume on and both at 24h the long-standing
+    text is kept exactly. Otherwise nothing is promised that the settings do
+    not deliver: automatic resume is stated as an attempt for the shorter of
+    the two windows, and the stored retention is stated separately.
+    """
+    head = (
+        f"{model} is out of capacity — I retried for ~{minutes} minute(s) "
+        f"without getting through. I've preserved everything done so far "
+        f"({n_tools} tool call(s))"
+    )
+    if auto_resume and retention_hours == waiter_hours == _DEFAULT_RETENTION_HOURS:
+        return (
+            f"{head} and will pick this up automatically when capacity returns, as long "
+            "as nothing else happens in this channel. You can also reply `resume` within "
+            "24h to continue manually."
+        )
+    retention = f"The configured retention is {retention_hours:g}h from the last progress."
+    if auto_resume:
+        attempt_hours = min(waiter_hours, retention_hours)
+        return (
+            f"{head}. I'll try to pick this up automatically when capacity returns, for "
+            f"up to {attempt_hours:g}h and as long as nothing else happens in this channel. "
+            f"You can also reply `resume` to try to continue manually. {retention}"
+        )
+    return (
+        f"{head}. Automatic resume is off here, so it will not continue on its own. "
+        f"Reply `resume` to try to continue. {retention}"
+    )
+
+
 def _request_envelope_text(st) -> str:
     """The text of the turn's own request: the user message after the preamble.
 
@@ -662,7 +709,25 @@ class ToolLoopRunner:
         self._turn_store = deps.turn_store
         self._window_observer = deps.window_observer
         self._on_turn_suspended = deps.on_turn_suspended
+        # The resume manager's (auto_resume, ttl_hours); see attach_turn_resume.
+        self._resume_settings: Callable[[], tuple[bool, float]] | None = None
         self._get_computer = deps.get_computer
+
+    def _resume_retention_hours(self) -> float:
+        """The resume window the expiry sweep enforces: the live setting, read
+        the way housekeeping reads it, so a saved edit counts before a restart."""
+        ts = getattr(self._get_config(), "turn_state", None)
+        hours = getattr(ts, "resume_ttl_hours", _DEFAULT_RETENTION_HOURS)
+        if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+            return _DEFAULT_RETENTION_HOURS
+        return float(hours)
+
+    def attach_turn_resume(self, manager) -> None:
+        """Late wiring: the resume manager is built after this runner (it needs
+        the runner), so its suspension callback and the resume settings it
+        runs with are attached here rather than through the frozen deps."""
+        self._on_turn_suspended = manager.on_turn_suspended
+        self._resume_settings = manager.resume_settings
 
     def _computer_service(self):
         return getattr(self, "_get_computer", lambda: None)()
@@ -2282,12 +2347,12 @@ class ToolLoopRunner:
         minutes = max(1, round(self._llm_gateway.recovery_policy().deadline_seconds / 60.0))
         model = cap_err.model or "The model"
         n_tools = len(st.tools_used_in_loop)
-        text = (
-            f"{model} is out of capacity — I retried for ~{minutes} minute(s) "
-            f"without getting through. I've preserved everything done so far "
-            f"({n_tools} tool call(s)) and will pick this up automatically when "
-            "capacity returns, as long as nothing else happens in this channel. "
-            "You can also reply `resume` within 24h to continue manually."
+        settings = self._resume_settings
+        auto_resume, waiter_hours = (
+            settings() if settings is not None else _DEFAULT_RESUME_SETTINGS
+        )
+        text = _suspension_notice(
+            model, minutes, n_tools, auto_resume, self._resume_retention_hours(), waiter_hours
         )
         await self._turn_recorder._save_turn_trajectory(
             st._trajectory,
