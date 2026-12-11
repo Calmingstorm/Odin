@@ -205,13 +205,42 @@ def test_debian_client_caps_a_non_object_json_error_body(monkeypatch, capsys):
     assert output.err.rstrip("\n") == "Error 500: " + body.decode()[:200]
 
 
+_REPLY = {"response": "fixture failure", "tools_used": ["run_command"],
+          "is_error": True, "source": "web_api"}
+
+
 @pytest.mark.parametrize("client", ["source", "debian"])
 @pytest.mark.parametrize("json_mode", [False, True])
-def test_cli_failed_turn_with_an_odd_tools_field_does_not_crash(
-    monkeypatch, capsys, client, json_mode
+@pytest.mark.parametrize("body", [
+    json.dumps({**_REPLY, "response": "", "tools_used": 1}).encode(),
+    json.dumps({**_REPLY, "response": "", "tools_used": [1, None]}).encode(),
+    # A JSON escape for a lone surrogate passes strict UTF-8 decoding but cannot be printed.
+    b'{"response": "bad \\ud800 text", "tools_used": [], "is_error": true, "source": "web_api"}',
+    b'{"response": "", "tools_used": ["\\ud800"], "is_error": true, "source": "web_api"}',
+])
+def test_cli_reply_shaped_502_with_malformed_fields_stays_an_error(
+    monkeypatch, capsys, client, json_mode, body
 ):
     main = _client_main(client)
-    payload = {"response": "", "tools_used": 1, "is_error": True, "source": "web_api"}
+
+    def urlopen(request, timeout):
+        raise _http_error(502, "Bad Gateway", body)
+
+    monkeypatch.setattr(sys, "argv", ["odin-client", "fixture prompt", "--url", "http://inert/"]
+                        + (["--json"] if json_mode else []))
+    with patch("urllib.request.urlopen", urlopen):
+        assert main() == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.startswith("Connection/API error: HTTP Error 502" if client == "source"
+                                 else "Error 502: ")
+
+
+@pytest.mark.parametrize("client", ["source", "debian"])
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_cli_failed_turn_keeps_valid_non_ascii_text(monkeypatch, capsys, client, json_mode):
+    main = _client_main(client)
+    payload = {**_REPLY, "response": "échec: café 東京 ✓"}
 
     def urlopen(request, timeout):
         raise _http_error(502, "Bad Gateway", json.dumps(payload).encode())
@@ -224,7 +253,7 @@ def test_cli_failed_turn_with_an_odd_tools_field_does_not_crash(
     if json_mode:
         assert json.loads(output.out) == payload
     else:
-        assert output.out.strip() == ""
+        assert output.out.strip() == "échec: café 東京 ✓"
     assert output.err == ""
 
 

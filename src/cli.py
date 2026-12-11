@@ -39,13 +39,25 @@ def legacy_server_arguments(argv: list[str]) -> bool:
     return False
 
 
+def _printable(text: object) -> bool:
+    """A string that encodes as UTF-8 (no lone surrogate from a JSON escape)."""
+    if not isinstance(text, str):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def failed_execution(error: urllib.error.HTTPError) -> dict | None:
     """Return the execution API's failed-turn object carried by *error*, if any.
 
     ``/api/execute`` answers a turn that ran and failed with HTTP 502 and the
-    same object a successful turn returns, ``is_error`` true and ``source``
-    ``web_api``. Any other error (authentication, a gateway's own 502 page, an
-    unreadable body) is not a reply.
+    same object a successful turn returns: ``is_error`` true, ``source``
+    ``web_api``, a text ``response`` and a list of tool names. Anything else
+    (authentication, a gateway's own 502 page, a body that is not valid UTF-8
+    or carries text that cannot be printed) is not a reply.
     """
     if error.code != 502:
         return None
@@ -54,10 +66,13 @@ def failed_execution(error: urllib.error.HTTPError) -> dict | None:
         body = json.loads(error.read().decode("utf-8"))
     except Exception:
         return None
-    if (isinstance(body, dict) and body.get("source") == "web_api"
-            and body.get("is_error") is True and isinstance(body.get("response"), str)):
-        return body
-    return None
+    if not (isinstance(body, dict) and body.get("source") == "web_api"
+            and body.get("is_error") is True and _printable(body.get("response"))):
+        return None
+    tools = body.get("tools_used", [])
+    if not (isinstance(tools, list) and all(_printable(tool) for tool in tools)):
+        return None
+    return body
 
 
 def main() -> int:

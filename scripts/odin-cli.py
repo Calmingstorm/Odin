@@ -55,6 +55,17 @@ def legacy_server_arguments(argv: list[str]) -> bool:
     return False
 
 
+def _printable(text: object) -> bool:
+    """A string that encodes as UTF-8 (no lone surrogate from a JSON escape)."""
+    if not isinstance(text, str):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def main() -> int:
     if legacy_server_arguments(sys.argv[1:]):
         print("The server command is now odin-server; no prompt was sent. "
@@ -119,7 +130,9 @@ def main() -> int:
         except Exception:
             err = None
         if (e.code == 502 and isinstance(err, dict) and err.get("source") == "web_api"
-                and err.get("is_error") is True and isinstance(err.get("response"), str)):
+                and err.get("is_error") is True and _printable(err.get("response"))
+                and isinstance(err.get("tools_used", []), list)
+                and all(_printable(tool) for tool in err.get("tools_used", []))):
             # A turn that ran and failed: HTTP 502 carrying the normal response
             # object. Render it like any reply; is_error makes the exit 1.
             data = err
@@ -144,9 +157,9 @@ def main() -> int:
         response = data.get("response", "")
         if response:
             print(response)
-        tools = data.get("tools_used")
-        if isinstance(tools, list) and tools and not response:
-            print(f"Tools used: {', '.join(str(tool) for tool in tools)}")
+        tools = data.get("tools_used", [])
+        if tools and not response:
+            print(f"Tools used: {', '.join(tools)}")
     # Machine-readable output changes presentation, not the process outcome.
     if data.get("is_error"):
         return 1
