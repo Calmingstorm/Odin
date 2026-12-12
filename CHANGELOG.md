@@ -36,11 +36,12 @@ fixes from the 2026-12-11 review.
   The same holds for a reply that carries only a refusal, for a stream that breaks (or an agent's iteration
   time limit cuts it) after a refusal arrived, and for an empty reply the content filter stopped; the auxiliary model never hands a refused request to the main
   model; and a loop whose goal is refused ends after the first refusal instead of resubmitting it.
-  (OpenAI-compatible endpoints are tracked separately in #825.) A Codex stream whose tool calls are not
-  well-formed and consistent (a missing, invalid or reused call id, an argument fragment that is not text or
-  belongs to another item, copies of a call that disagree, a final output that does not account for every
-  streamed call, bytes that are not UTF-8) is never acted on: it is retried, or ends as a refusal when the model
-  had refused.
+  (OpenAI-compatible endpoints are tracked separately in #825.) A Codex stream is not acted on, and is retried
+  (or ends as a refusal when the model had refused), when one of its tool calls has a missing, invalid or reused
+  call id or position; when an argument fragment is not text, names a different provider item than its call's
+  opening item, or arrives after the call's arguments finished; when complete copies of one call's arguments
+  disagree; when a non-empty final output list does not list every streamed call at its position with the same
+  id, name and argument text; or when a data line is not UTF-8. Cross-item cases are tracked in #829.
 - A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
   variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
   new string or key the startup reader would load as a boolean, number or date, or could not read inside an
