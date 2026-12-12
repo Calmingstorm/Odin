@@ -10,15 +10,15 @@ Model failures now read the same whatever model Odin runs on, a provider refusal
 fixes from the 2026-12-11 review.
 
 ### Changed
-- **What a user is told when a model request fails is model-agnostic.** Odin answers in the first person and
+- **What a user is told in Discord and WebUI chat when a model request fails is model-agnostic.** Odin answers in the first person and
   never names the provider, the model or an error class. A refusal reads "I couldn't complete that request.
   Try rephrasing it or breaking it into smaller steps."; an outage, a timeout or a capacity shortage "I couldn't
   finish that — I'm temporarily unavailable. Please try again in a few minutes." (a usage limit says "later");
   credentials that stopped working "my setup needs attention from the operator"; a request too large even after
   compression "That's more than I can take in at once…"; a setting the backend rejects "a problem with my
   configuration"; any other failure "Something went wrong on my side while working on that. Please try again."
-  The same sentences are used for loops and the WebUI chat. The full reason stays in the journal and in the
-  turn's trace (Traces page).
+  The same sentences are used for loops, guest chat and the WebUI chat. The full reason, with its traceback,
+  stays in the journal for troubleshooting, and in the turn's trace (Traces page).
 - The capacity-pause notice no longer names the model: "I'm temporarily unavailable — I retried for ~N
   minute(s) without success. I've preserved everything…", and resumes "when I'm available again".
 - A response the model cut short ends with "[This response was cut off before it finished.]".
@@ -32,21 +32,26 @@ fixes from the 2026-12-11 review.
   `invalid_request` (not the `invalid_request_error` spelling the fast-fail path checked), so one refused
   request was resent for up to five minutes, dozens of times, and each refusal counted toward the client
   breaker, delaying other channels. It now ends the turn on the first refusal and never counts as an outage.
+  The same holds for a reply that carries only a refusal and for an empty reply the content filter stopped; the
+  auxiliary model never hands a refused request to the main model; and a loop whose goal is refused ends after
+  the first refusal instead of resubmitting it.
 - A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
-  variable) no longer stops Odin from starting (#799). The writer now quotes any string the startup reader
-  would load as a boolean, number or date; values already in the file are left exactly as written.
+  variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
+  new string or key the startup reader would load as a boolean, number or date; values already in the file are
+  left exactly as written.
 - Reading a running job's output pages no longer freezes Odin on long unbroken output (#801): holding back the
   unfinished last token took time growing with the square of its length (28 KB of compact JSON blocked the
   event loop for about 2 s). Same fix in the remote job coordinator.
 - Command and tool results keep the indentation of their first line (#802), so `git status --porcelain`, code
-  printed with `sed -n` and TSV with an empty first field read correctly. Blank lines before the output and
-  whitespace after it are still removed.
-- An MCP text item carrying a lone UTF-16 surrogate (a JavaScript server cutting a string mid-emoji) is
-  delivered with the broken unit escaped, instead of failing the call (#807).
+  printed with `sed -n` and TSV with an empty first field read correctly, including in background-task
+  summaries. Blank lines before the output and whitespace after it are still removed.
+- An MCP text item or server error message carrying a lone UTF-16 surrogate (a JavaScript server cutting a string
+  mid-emoji) is delivered with the broken unit escaped, instead of failing the call (#807).
 - A loop whose final report runs past one Discord message still stops when it asks to (#816): the display cut
-  no longer removes `LOOP_STOP`.
+  no longer removes `LOOP_STOP` or posts a fragment of it.
 - An auto-resumed turn's tool-using answer is stored whole in session history, as other answers have been since
-  v4.29.0 (#821).
+  v4.29.0, and is scrubbed of secrets before delivery and storage like any other reply (#821).
+- A structured HTTP 400 context overflow from the Codex backend now reaches the context rescue ladder.
 
 ## [4.31.0] - 2026-12-11
 
