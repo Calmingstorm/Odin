@@ -341,7 +341,7 @@ if op=="status":
             captured=total; emitted=max(emitted,captured)
             if captured<min(emitted,4194304): capture_error="process output capture incomplete"
             if exit_record is None and not request.get("tail"):
-                snapshot=re.sub(rb"\S+\Z",b"",snapshot); total=len(snapshot)
+                snapshot=snapshot[:max(snapshot.rfind(c) for c in b" \t\n\r\x0b\x0c")+1]; total=len(snapshot)
             # Withhold only an incomplete final UTF-8 sequence, not malformed bytes.
             for width in range(1,min(4,total)+1):
                 last=snapshot[-width]
@@ -980,6 +980,20 @@ SHUTDOWN_START_SETTLE_TIMEOUT = 20.0
 # Display segmentation for the ring buffer: newline AND carriage return
 # both end a display segment (progress bars redraw with bare \r).
 _SEGMENT_SPLIT = re.compile(rb"[\r\n]")
+
+
+
+_ASCII_WHITESPACE = b" \t\n\r\x0b\x0c"
+
+
+def _withhold_partial_token(data: bytes) -> bytes:
+    """Drop a trailing run of non-whitespace bytes (a token still being written).
+
+    Same result as ``re.sub(rb"\\S+\\Z", b"", data)``, in linear time: that
+    regex restarts at every byte of a long unbroken run when the data ends in
+    whitespace, which took seconds on tens of kilobytes of compact JSON.
+    """
+    return data[: max(data.rfind(c) for c in _ASCII_WHITESPACE) + 1]
 
 
 def _utf8_boundary_split(buf: bytes) -> tuple[bytes, bytes]:
@@ -2472,7 +2486,7 @@ class ProcessRegistry:
                 snapshot = _scrub_process_bytes(self._read_spool(info, 0, OUTPUT_CAPTURE_BYTES))
                 snapshot, _ = _utf8_boundary_split(snapshot)
                 if info.status == "running":
-                    snapshot = re.sub(rb"\S+\Z", b"", snapshot)
+                    snapshot = _withhold_partial_token(snapshot)
                 view = replace(info, retained_bytes=len(snapshot))
                 data = snapshot[start:start + limit]
             else:
