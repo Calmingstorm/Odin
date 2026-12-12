@@ -552,9 +552,9 @@ def _loads_as(now: Any, value: Any) -> bool:
     """True when the startup reader's *now* is the saved *value*.
 
     Compared for the types whose YAML reading is the setting itself: a string
-    without a placeholder, an integer, a boolean and null. A float, or a value
-    holding a placeholder, gets its meaning from the setting's type at
-    startup, so it is not compared here."""
+    without a placeholder, an integer, a float (by number), a boolean and
+    null. A value holding a placeholder gets its meaning from the setting's
+    type at startup, so it is not compared here."""
     if isinstance(value, str):
         if _has_placeholder(value):
             return True
@@ -563,9 +563,35 @@ def _loads_as(now: Any, value: Any) -> bool:
         return isinstance(now, bool) and now == value
     if isinstance(value, int):
         return isinstance(now, int) and not isinstance(now, bool) and now == value
+    if isinstance(value, float):
+        # The number must match; a numeric string (``1e-07``) is read as one.
+        if isinstance(now, bool) or now is None:
+            return False
+        try:
+            return float(now) == value
+        except (TypeError, ValueError):
+            return False
     if value is None:
         return now is None
     return True
+
+
+def _same_literal(old: Any, new: Any) -> bool:
+    """Equal and of the same kind, so leaving *old* in place writes *new*.
+
+    Python calls ``0 == False`` and ``3000.0 == 3000`` equal; the startup
+    reader does not, so a different kind is written rather than skipped."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return old.keys() == new.keys() and all(_same_literal(old[k], new[k]) for k in old)
+    if isinstance(old, list) and isinstance(new, list):
+        return len(old) == len(new) and all(map(_same_literal, old, new))
+    if isinstance(old, bool) or isinstance(new, bool):
+        return isinstance(old, bool) and isinstance(new, bool) and old == new
+    if isinstance(old, (int, float)) and isinstance(new, (int, float)):
+        return isinstance(old, float) == isinstance(new, float) and old == new
+    if old != new:
+        return False
+    return type(old) is type(new) or (isinstance(old, str) and isinstance(new, str))
 
 
 def _holds_nothing(value: Any) -> bool:
@@ -991,7 +1017,10 @@ def _patch_config_paths(
             and (
                 (
                     present_leaf
-                    and (previous == value or _placeholder_still_accurate(previous, value))
+                    and (
+                        _same_literal(previous, value)
+                        or _placeholder_still_accurate(previous, value)
+                    )
                 )
                 or (
                     is_image_model
@@ -1000,7 +1029,7 @@ def _patch_config_paths(
                 )
             )
         ):
-            if present_leaf and previous == value and not _placeholder_still_accurate(
+            if present_leaf and _same_literal(previous, value) and not _placeholder_still_accurate(
                 previous, value
             ):
                 # Reported as already set: startup must read it that way too

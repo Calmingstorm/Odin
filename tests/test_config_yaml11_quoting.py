@@ -355,9 +355,10 @@ def test_a_webhook_update_keeps_the_quoting_chosen_for_its_new_value(tmp_path):
     config.write_text("discord:\n  token: ''\noutbound_webhooks:\n  targets: []\n")
     target = {"id": "one", "url": "https://example.invalid/hook", "name": "off"}
     patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
-    patch_webhook_targets([dict(target, name="line one\nline two")],
-                          changed_fields={"one": {"name"}}, path=config)
-    assert load_config(config).outbound_webhooks.targets[0].name == "line one\nline two"
+    for name in ("line one\nline two", "line one\x85line two"):
+        patch_webhook_targets([dict(target, name=name)], changed_fields={"one": {"name"}},
+                              path=config)
+        assert load_config(config).outbound_webhooks.targets[0].name == name
 
 
 @pytest.mark.parametrize("hand_written, submitted", [("010", 10), ("01000", 1000)])
@@ -407,3 +408,48 @@ def test_guard_helpers_cover_lists_floats_and_kept_quoting(tmp_path):
     with pytest.raises(ConfigPersistError, match="not a section"):
         _patch_config_paths([(("env", "TZ"), "UTC")], path=config)
     assert config.read_text() == original
+
+
+@pytest.mark.parametrize("hand_written, submitted, loads", [
+    ("respond_to_bots: 0", ("discord", "respond_to_bots", False), False),
+    ("respond_to_bots: 1", ("discord", "respond_to_bots", True), True),
+])
+def test_a_numeric_boolean_restated_as_a_boolean_is_written(tmp_path, hand_written, submitted,
+                                                            loads):
+    config = tmp_path / "config.yml"
+    config.write_text(f"discord:\n  token: ''\n  {hand_written}\n  require_mention: false\n")
+    *path, value = submitted
+    _patch_config_paths([(tuple(path), value), (("discord", "require_mention"), True)],
+                        path=config)
+    data = yaml.safe_load(config.read_text())["discord"]
+    assert data["respond_to_bots"] is loads and data["require_mention"] is True
+
+
+def test_an_integral_float_restated_as_an_integer_is_written(tmp_path):
+    config = tmp_path / "config.yml"
+    config.write_text("web:\n  port: 3000.0\nlogging:\n  level: INFO\n")
+    _patch_config_paths([(("web", "port"), 3000), (("logging", "level"), "DEBUG")], path=config)
+    assert yaml.safe_load(config.read_text())["web"]["port"] == 3000
+
+
+@pytest.mark.parametrize("hand_written, submitted", [("0100", 100.0), ("010", 10.0)])
+def test_a_float_setting_written_over_an_integer_reads_as_the_number(tmp_path, hand_written,
+                                                                     submitted):
+    config = tmp_path / "config.yml"
+    config.write_text(f"llm_recovery:\n  generation_deadline_seconds: {hand_written}\n")
+    _patch_config_paths([(("llm_recovery", "generation_deadline_seconds"), submitted)],
+                        path=config)
+    assert yaml.safe_load(config.read_text())["llm_recovery"]["generation_deadline_seconds"] == \
+        submitted
+
+
+def test_float_comparison_is_by_number():
+    from src.config.persistence import _loads_as, _same_literal
+
+    assert _loads_as(100.0, 100.0) and _loads_as("1e-07", 1e-07)
+    assert not _loads_as(64, 100.0) and not _loads_as(None, 1.5) and not _loads_as(True, 1.0)
+    assert not _loads_as("x", 1.5)
+    assert _same_literal({"a": [1, "x"]}, {"a": [1, "x"]})
+    assert not _same_literal(0, False) and not _same_literal(3000.0, 3000)
+    assert not _same_literal({"a": 1}, {"a": 1, "b": 2}) and not _same_literal([1], [1, 2])
+    assert not _same_literal("1", 1)
