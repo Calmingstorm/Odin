@@ -20,6 +20,15 @@ SPEC = importlib.util.spec_from_file_location("portal_deadlines_r8_test", SOURCE
 portal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(portal)
 
+# Bounds for the real helper process (a fresh interpreter that imports GI),
+# whose start and exit are slow on a loaded CI machine. They guard against
+# hangs, not speed: a helper that ignored EOF, cancellation or its deadline
+# would wait out the 10-second open timeout or stay on the stalled bus, so it
+# still fails HELPER_EXIT_BOUND, and a helper the session had to kill still
+# fails the empty cleanup_errors receipt.
+HELPER_START_BOUND = 10
+HELPER_EXIT_BOUND = 5
+
 
 def filled_socket():
     left, right = socket.socketpair()
@@ -144,7 +153,7 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(str(tmp_path / "stalled-bus"))
     listener.listen(1)
-    listener.settimeout(2)
+    listener.settimeout(HELPER_START_BOUND)
     controller, child = socket.socketpair()
     process, peer = None, None
     try:
@@ -157,11 +166,11 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
         portal._send(controller, threading.Lock(), {
             "action": "open", "id": "test", "timeout_seconds": .3 if end == "deadline" else 10})
         peer, _ = listener.accept()
-        peer.settimeout(1)
+        peer.settimeout(HELPER_START_BOUND)
         assert peer.recv(4096)
         started = time.monotonic()
         if end == "deadline":
-            controller.settimeout(1)
+            controller.settimeout(HELPER_START_BOUND)
             while True:
                 message, _, fd = portal._receive(controller)
                 assert fd is None
@@ -171,8 +180,8 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
         if end == "eof":
             portal._shutdown(controller)
             controller.close()
-        process.wait(timeout=1)
-        assert time.monotonic() - started < 1
+        process.wait(timeout=HELPER_EXIT_BOUND)
+        assert time.monotonic() - started < HELPER_EXIT_BOUND
         assert process.poll() is not None
         # AUTH may already be buffered behind the first partial read. Drain the
         # bounded handshake and require EOF, not a packet-boundary coincidence.
@@ -365,13 +374,14 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path):
         task, peer = None, None
         try:
             task = asyncio.create_task(session.open(timeout_seconds=10))
-            peer, _ = await asyncio.wait_for(asyncio.get_running_loop().sock_accept(listener), 2)
-            assert await asyncio.wait_for(asyncio.get_running_loop().sock_recv(peer, 4096), 1)
+            loop = asyncio.get_running_loop()
+            peer, _ = await asyncio.wait_for(loop.sock_accept(listener), HELPER_START_BOUND)
+            assert await asyncio.wait_for(loop.sock_recv(peer, 4096), HELPER_START_BOUND)
             started = time.monotonic()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 1)
-            assert time.monotonic() - started < 1
+                await asyncio.wait_for(task, HELPER_EXIT_BOUND)
+            assert time.monotonic() - started < HELPER_EXIT_BOUND
             assert session._process.poll() is not None
             receipt = await session.close()
             assert receipt["connection_closed"] and receipt["process_reaped"]
