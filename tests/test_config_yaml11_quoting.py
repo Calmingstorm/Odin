@@ -5,10 +5,20 @@ a number. Values already in the file are never rewritten."""
 
 from __future__ import annotations
 
+import pytest
 import yaml
 
-from src.config.persistence import _patch_config_paths, _yaml11_misreads
+from src.config import schema
+from src.config.persistence import ConfigPersistError, _patch_config_paths, _yaml11_misreads
 from src.config.schema import Config
+
+
+@pytest.fixture(autouse=True)
+def _restore_config_paths(monkeypatch):
+    """load_config() records the active and launch config paths globally;
+    keep both from leaking into later tests (restored even on failure)."""
+    monkeypatch.setattr(schema, "_ACTIVE_CONFIG_PATH", schema._ACTIVE_CONFIG_PATH)
+    monkeypatch.setattr(schema, "_LAUNCH_CONFIG_PATH", schema._LAUNCH_CONFIG_PATH)
 
 MISREAD = ["off", "no", "on", "yes", "Off", "NO", "true", "null", "~", "1:30", "0x1F", "1.5e+3",
            "017", "0b101", "12_000", ".inf", "2026-12-11"]
@@ -130,12 +140,66 @@ def test_a_webhook_url_in_a_flow_list_loads_at_startup(tmp_path):
 
 
 def test_a_save_the_startup_reader_cannot_load_is_refused_and_the_file_kept(tmp_path):
-    import pytest
-
-    from src.config.persistence import ConfigPersistError, _dump_atomic
+    from src.config.persistence import _dump_atomic
 
     config = tmp_path / "config.yml"
     config.write_text("kept: true\n")
     with pytest.raises(ConfigPersistError):
         _dump_atomic(None, config, 0o600, raw_text="env: {LANG: C, SCREEN: :0}\n")
     assert config.read_text() == "kept: true\n"
+
+
+def test_a_placeholder_stays_unquoted_and_loads_with_any_value(tmp_path, monkeypatch):
+    from src.config.schema import load_config
+
+    monkeypatch.setenv("ODIN_TEST_PERSON_NAME", "O'Brien")
+    config = tmp_path / "config.yml"
+    config.write_text("discord: {token: ''}\nmcp:\n  servers:\n    local:\n      command: uvx\n"
+                      "      env:\n        LANG: C\n")
+    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"),
+                          "${ODIN_TEST_PERSON_NAME}")], path=config)
+    assert "LABEL: ${ODIN_TEST_PERSON_NAME}" in config.read_text()
+    assert load_config(config).mcp.servers["local"].env["LABEL"] == "O'Brien"
+
+
+def test_an_existing_placeholder_in_a_flow_mapping_never_blocks_a_save(tmp_path):
+    config = tmp_path / "config.yml"
+    config.write_text('headers: {Authorization: "Bearer ${SOME_TOKEN}"}\nweb:\n  port: 3002\n')
+    _patch_config_paths([(("web", "port"), 3003)], path=config)
+    assert 'headers: {Authorization: "Bearer ${SOME_TOKEN}"}' in config.read_text()
+
+
+def test_a_save_that_would_change_an_untouched_value_is_refused(tmp_path):
+    config = tmp_path / "config.yml"
+    original = "env:\n  OFFSET: -08\nlogging:\n  level: INFO\n"
+    config.write_text(original)
+    assert yaml.safe_load(original)["env"]["OFFSET"] == "-08"  # a string to the startup reader
+    with pytest.raises(ConfigPersistError, match="env.OFFSET"):
+        _patch_config_paths([(("logging", "level"), "DEBUG")], path=config)
+    assert config.read_text() == original
+
+
+@pytest.mark.parametrize("value", ["a" * 80 + "  b", "a\x85b", "line one\nline two"])
+def test_a_new_string_loads_back_exactly(tmp_path, value):
+    config = tmp_path / "config.yml"
+    config.write_text("env:\n  LANG: C\n")
+    _patch_config_paths([(("env", "TEST"), value)], path=config)
+    assert yaml.safe_load(config.read_text())["env"]["TEST"] == value
+
+
+def test_an_existing_unset_placeholder_never_blocks_an_unrelated_save(tmp_path, monkeypatch):
+    monkeypatch.delenv("ODIN_TEST_UNSET_TOKEN", raising=False)
+    config = tmp_path / "config.yml"
+    config.write_text("env:\n  TOKEN: ${ODIN_TEST_UNSET_TOKEN}\nlogging:\n  level: INFO\n")
+    _patch_config_paths([(("logging", "level"), "DEBUG")], path=config)
+    assert "TOKEN: ${ODIN_TEST_UNSET_TOKEN}" in config.read_text()
+
+
+def test_the_guard_checks_submitted_strings_and_skips_an_unreadable_old_file():
+    from src.config.persistence import _assert_lossless
+
+    with pytest.raises(ConfigPersistError, match="env.TEST"):
+        _assert_lossless("env: {}\n", "env:\n  TEST: 'other'\n", [("env", "TEST")],
+                         {("env", "TEST"): "value"})
+    # An old file the startup reader cannot parse has nothing to compare.
+    _assert_lossless("env: [unclosed\n", "env:\n  TEST: value\n", [("env", "TEST")], {})

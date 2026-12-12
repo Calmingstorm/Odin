@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -338,14 +339,20 @@ def _dump_atomic(
     *,
     raw_text: str | None = None,
     sequence_indent: int | None = None,
+    guard: tuple[str, list[tuple], Mapping[tuple, Any]] | None = None,
 ) -> None:
-    """Serialize *document* over *config_path* atomically, preserving mode."""
+    """Serialize *document* over *config_path* atomically, preserving mode.
+
+    *guard* is ``(old_text, edited_paths, submitted_values)``: the write is
+    refused if anything outside the edited paths would load differently at
+    startup, or a submitted string would not load back exactly."""
     import io
 
     from ruamel.yaml import YAML
 
     ry = YAML()
     ry.preserve_quotes = True
+    ry.width = 1000000  # never fold a long scalar (folding can change it)
     if sequence_indent is not None:
         ry.indent(mapping=2, sequence=sequence_indent, offset=2)
     buf = io.StringIO()
@@ -354,6 +361,8 @@ def _dump_atomic(
     else:
         buf.write(raw_text)
     _assert_startup_reader_loads(buf.getvalue())
+    if guard is not None:
+        _assert_lossless(guard[0], buf.getvalue(), guard[1], guard[2])
 
     parent = str(config_path.parent or ".")
     fd, tmp = tempfile.mkstemp(dir=parent, suffix=".yml.tmp")
@@ -416,6 +425,9 @@ def _yaml11_misreads(text: str) -> bool:
 # Characters that can make a plain scalar unreadable to PyYAML inside a flow
 # collection (``{...}``/``[...]``) or change how it splits there.
 _FLOW_SENSITIVE = frozenset(":?,[]{}#&*!|>'\"%@`")
+# Characters YAML treats as line breaks inside a scalar: a value holding one is
+# written escaped in double quotes so it loads back exactly.
+_LINE_BREAKS = ("\n", "\r", "\x85", "\u2028", "\u2029")
 
 
 def _needs_quotes(text: str) -> bool:
@@ -427,6 +439,21 @@ def _needs_quotes(text: str) -> bool:
     )
 
 
+_PLACEHOLDER_RE = re.compile(r"\$\{[^}\n]*\}")
+_NEUTRAL = "odin-placeholder-0b8f"
+
+
+def _startup_view(text: str) -> Any:
+    """What the startup reader (PyYAML) makes of *text*.
+
+    Startup substitutes ``${VAR}`` placeholders before parsing; each one is
+    replaced here by a neutral word, so the check needs no environment and
+    never sees a secret."""
+    import yaml
+
+    return yaml.safe_load(_PLACEHOLDER_RE.sub(_NEUTRAL, text))
+
+
 def _assert_startup_reader_loads(text: str) -> None:
     """Refuse to write a config the startup reader (PyYAML) cannot parse.
 
@@ -436,12 +463,68 @@ def _assert_startup_reader_loads(text: str) -> None:
     import yaml
 
     try:
-        yaml.safe_load(text)
+        _startup_view(text)
     except yaml.YAMLError as exc:
         raise ConfigPersistError(
             "refusing to save: the result would not load at the next start "
             f"({type(exc).__name__})"
         ) from None
+
+
+def _flatten(data: Any, prefix: tuple = ()) -> Any:
+    if isinstance(data, dict):
+        for key, value in data.items():
+            yield from _flatten(value, (*prefix, key))
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            yield from _flatten(value, (*prefix, index))
+    else:
+        yield prefix, data
+
+
+def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
+                     submitted: Mapping[tuple, Any]) -> None:
+    """Refuse a write that changes what startup reads anywhere it was not asked to.
+
+    Every leaf of the old file outside the edited paths must load back with
+    the same value and type (a re-emitted ``-08`` must not become the number
+    -8), and every submitted string must load back exactly (no folding or
+    normalization). Placeholders are compared as written."""
+    import yaml
+
+    try:
+        old = _startup_view(old_text)
+    except yaml.YAMLError:
+        return  # the file on disk does not load today; nothing to compare
+    new_leaves = dict(_flatten(_startup_view(new_text)))
+
+    def under_edit(path: tuple) -> bool:
+        # Inside an edited subtree, or an ancestor an edit turned into a mapping.
+        return any(path[: len(e)] == tuple(e) or tuple(e)[: len(path)] == path for e in edited)
+
+    for path, value in _flatten(old):
+        if under_edit(path):
+            continue
+        now = new_leaves.get(path, _MISSING)
+        if now is _MISSING or type(now) is not type(value) or now != value:
+            raise ConfigPersistError(
+                "refusing to save: an unrelated setting would change at the next start ("
+                + ".".join(str(p) for p in path) + ")"
+            )
+    for path, value in submitted.items():
+        if path not in new_leaves:
+            continue  # written under another spelling the file uses
+        now = new_leaves[path]
+        if isinstance(now, str) and _NEUTRAL in now:
+            continue  # the file keeps its placeholder for this value
+        if isinstance(value, str) and "${" not in value and now != value:
+            raise ConfigPersistError(
+                "refusing to save: a new value would not load back exactly ("
+                + ".".join(str(p) for p in path) + ")"
+            )
+
+
+_MISSING = object()
 
 
 def _yaml11_safe(value: Any) -> Any:
@@ -451,12 +534,22 @@ def _yaml11_safe(value: Any) -> Any:
     never touched, so an operator's hand-written ``enabled: off`` keeps its
     YAML 1.1 meaning.
     """
-    from ruamel.yaml.scalarstring import ScalarString, SingleQuotedScalarString
+    from ruamel.yaml.scalarstring import (
+        DoubleQuotedScalarString,
+        ScalarString,
+        SingleQuotedScalarString,
+    )
 
     if isinstance(value, ScalarString):
         return value
     if isinstance(value, str):
-        return SingleQuotedScalarString(value) if value and _needs_quotes(value) else value
+        if not value or "${" in value:
+            # Placeholders are substituted textually at startup: quoting one
+            # breaks when its value holds a quote. Left as written before.
+            return value
+        if any(ch in value for ch in _LINE_BREAKS):
+            return DoubleQuotedScalarString(value)  # escaped, never normalized
+        return SingleQuotedScalarString(value) if _needs_quotes(value) else value
     if isinstance(value, Mapping):
         return {_yaml11_safe(k): _yaml11_safe(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -571,7 +664,8 @@ def patch_webhook_targets(
     with _config_file_lock(config_path):
         document, orig_mode = _load_document(config_path)
         with config_path.open(newline="") as stream:
-            source = WebhookTextPatch(stream.read())
+            original_text = stream.read()
+            source = WebhookTextPatch(original_text)
         # Validate source spans before any mutation, and reject shared YAML
         # anchors rather than editing another row through its alias.
         source._nodes()
@@ -689,7 +783,10 @@ def patch_webhook_targets(
 
         if changed:
             source.validate(document)
-            _dump_atomic(document, config_path, orig_mode, raw_text=source.text)
+            _dump_atomic(
+                document, config_path, orig_mode, raw_text=source.text,
+                guard=(original_text, [("outbound_webhooks", "targets")], {}),
+            )
 
 
 async def persist_webhook_targets_locked(
@@ -756,6 +853,20 @@ def _patch_config_paths(
     if not config_path.exists():
         raise ConfigPersistError("config file does not exist")
     document, orig_mode = _load_document(config_path)
+    old_text = config_path.read_text()
+    edited: list[tuple] = []
+    submitted: dict[tuple, Any] = {}
+    for change in changes:
+        if not change[0]:
+            continue
+        seg = tuple(change[0])
+        spellings = [seg, *((*seg[:-1], alias) for alias in (change[2] if len(change) > 2 else ()))]
+        edited.extend(spellings)
+        if change[1] is not DELETE_CONFIG_PATH:
+            for spelling in spellings:
+                submitted.update(
+                    ((*spelling, *sub), leaf) for sub, leaf in _flatten(change[1])
+                )
     changed = False
 
     for change in changes:
@@ -878,7 +989,7 @@ def _patch_config_paths(
             changed = True
 
     if changed:
-        _dump_atomic(document, config_path, orig_mode)
+        _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, submitted))
 
 
 async def _run_settled(write: Callable[[], None]) -> PersistOutcome:
