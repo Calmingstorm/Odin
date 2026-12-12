@@ -6,7 +6,7 @@ Each GitHub release body is the matching section of this file.
 
 ## [Unreleased]
 
-Model failures now read the same whatever model Odin runs on, a provider refusal is never resent, and six
+Model failures now read the same whatever model Odin runs on, a refused Codex request is never resent, and six
 fixes from the 2026-12-11 review.
 
 ### Changed
@@ -28,17 +28,18 @@ fixes from the 2026-12-11 review.
   not by the reply text, which no longer starts with "LLM API error:".
 
 ### Fixed
-- A provider content-policy refusal is no longer retried (#800). The Codex stream reports it as
+- A Codex content refusal is no longer retried (#800). The Codex stream reports it as
   `invalid_request` (not the `invalid_request_error` spelling the fast-fail path checked), so one refused
   request was resent for up to five minutes, dozens of times, and each refusal counted toward the client
   breaker, delaying other channels. It now ends the turn on the first refusal and never counts as an outage.
   The same holds for a reply that carries only a refusal and for an empty reply the content filter stopped; the
   auxiliary model never hands a refused request to the main model; and a loop whose goal is refused ends after
-  the first refusal instead of resubmitting it.
+  the first refusal instead of resubmitting it. (OpenAI-compatible endpoints are tracked separately in #825.)
 - A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
   variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
-  new string or key the startup reader would load as a boolean, number or date; values already in the file are
-  left exactly as written.
+  new string or key the startup reader would load as a boolean, number or date, or could not read inside an
+  inline `{...}` or `[...]` collection; values already in the file are left exactly as written. A save whose
+  result the startup reader could not load is refused and leaves the file unchanged.
 - Reading a running job's output pages no longer freezes Odin on long unbroken output (#801): holding back the
   unfinished last token took time growing with the square of its length (28 KB of compact JSON blocked the
   event loop for about 2 s). Same fix in the remote job coordinator.
