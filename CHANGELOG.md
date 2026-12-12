@@ -17,8 +17,9 @@ fixes from the 2026-12-11 review.
   credentials that stopped working "my setup needs attention from the operator"; a request too large even after
   compression "That's more than I can take in at once…"; a setting the backend rejects "a problem with my
   configuration"; any other failure "Something went wrong on my side while working on that. Please try again."
-  The same sentences are used for loops, guest chat and the WebUI chat. The full reason, with its traceback,
-  stays in the journal for troubleshooting, and in the turn's trace (Traces page).
+  The same sentences are used for loops, guest chat and the WebUI chat. For troubleshooting, the full reason stays
+  in the journal, with a traceback where the failure is caught; a turn's trace (Traces page) keeps a short
+  summary.
 - The capacity-pause notice no longer names the model: "I'm temporarily unavailable — I retried for ~N
   minute(s) without success. I've preserved everything…", and resumes "when I'm available again".
 - A response the model cut short ends with "[This response was cut off before it finished.]".
@@ -38,8 +39,10 @@ fixes from the 2026-12-11 review.
 - A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
   variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
   new string or key the startup reader would load as a boolean, number or date, or could not read inside an
-  inline `{...}` or `[...]` collection; values already in the file are left exactly as written. A save whose
-  result the startup reader could not load is refused and leaves the file unchanged.
+  inline `{...}` or `[...]` collection; `${VAR}` placeholders are written as before. A save is refused, and the
+  file left unchanged, if the startup reader could not load the result, if any setting the save did not touch
+  would load differently (for example `-08` turning into the number -8), or if a new value would not load back
+  exactly. Long values are no longer folded across lines.
 - Reading a running job's output pages no longer freezes Odin on long unbroken output (#801): holding back the
   unfinished last token took time growing with the square of its length (28 KB of compact JSON blocked the
   event loop for about 2 s). Same fix in the remote job coordinator.
