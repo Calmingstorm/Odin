@@ -6,6 +6,7 @@ import fcntl
 import importlib.util
 import os
 import resource
+import signal
 import socket
 import subprocess
 import threading
@@ -20,14 +21,54 @@ SPEC = importlib.util.spec_from_file_location("portal_deadlines_r8_test", SOURCE
 portal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(portal)
 
-# Bounds for the real helper process (a fresh interpreter that imports GI),
-# whose start and exit are slow on a loaded CI machine. They guard against
-# hangs, not speed: a helper that ignored EOF, cancellation or its deadline
-# would wait out the 10-second open timeout or stay on the stalled bus, so it
-# still fails HELPER_EXIT_BOUND, and a helper the session had to kill still
-# fails the empty cleanup_errors receipt.
+# Bounds for the real helper process (a fresh interpreter that imports GI).
+# HELPER_START_BOUND only waits for it to start and connect. HELPER_EXIT_BOUND
+# is the property: the helper's worker caps its synchronous bus auth at 3 s
+# from just before it connects, so a helper that ignored EOF, cancellation or
+# its deadline would still exit at that cap. The exit is therefore timed from
+# the bus connection and must beat the cap with room to spare; a prompt exit
+# takes about 0.1 s. (A session that had to kill the helper also fails the
+# empty cleanup_errors receipt.)
 HELPER_START_BOUND = 10
-HELPER_EXIT_BOUND = 5
+HELPER_EXIT_BOUND = 2
+# Starts the helper exactly as its own __main__ would, with all-thread Python
+# stacks on SIGUSR1, so a helper that outlives HELPER_EXIT_BOUND explains why.
+HELPER_LAUNCHER = (
+    "import faulthandler, runpy, signal, sys; "
+    "faulthandler.register(signal.SIGUSR1, all_threads=True); "
+    "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+)
+
+
+def helper_stuck_report(process, stderr_path=None):
+    """Thread states (and Python stacks, if launched with HELPER_LAUNCHER) of a
+    helper still running HELPER_EXIT_BOUND seconds after connecting."""
+    lines = [f"helper {process.pid} still running {HELPER_EXIT_BOUND} s after connecting"]
+    tasks = Path(f"/proc/{process.pid}/task")
+    try:
+        for tid in sorted(os.listdir(tasks)):
+            fields = []
+            for name in ("comm", "wchan", "syscall"):
+                try:
+                    fields.append((tasks / tid / name).read_text().split("\n")[0][:60])
+                except OSError as exc:
+                    fields.append(type(exc).__name__)
+            try:
+                state = (tasks / tid / "stat").read_text().rsplit(")", 1)[1].split()[0]
+            except (OSError, IndexError):
+                state = "?"
+            lines.append(f"  thread {tid} {fields[0]!r} state {state} wchan {fields[1]} "
+                         f"syscall {fields[2]}")
+    except OSError as exc:
+        lines.append(f"  no thread states: {exc}")
+    if stderr_path is not None:
+        try:
+            os.kill(process.pid, signal.SIGUSR1)
+            time.sleep(0.5)
+            lines.append("Python stacks:\n" + Path(stderr_path).read_text(errors="replace")[-8000:])
+        except OSError as exc:
+            lines.append(f"  no Python stacks: {exc}")
+    return "\n".join(lines)
 
 
 def filled_socket():
@@ -156,19 +197,22 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
     listener.settimeout(HELPER_START_BOUND)
     controller, child = socket.socketpair()
     process, peer = None, None
+    stderr_path = tmp_path / "helper-stderr.txt"
     try:
-        process = subprocess.Popen(
-            ["/usr/bin/python3", "-I", str(SOURCE), "--helper", str(child.fileno()),
-             "unix:path=" + str(tmp_path / "stalled-bus"), str(os.getuid())],
-            pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL)
+        with open(stderr_path, "wb") as stderr_file:
+            process = subprocess.Popen(
+                ["/usr/bin/python3", "-I", "-c", HELPER_LAUNCHER, str(SOURCE), "--helper",
+                 str(child.fileno()), "unix:path=" + str(tmp_path / "stalled-bus"),
+                 str(os.getuid())],
+                pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=stderr_file)
         child.close()
         portal._send(controller, threading.Lock(), {
             "action": "open", "id": "test", "timeout_seconds": .3 if end == "deadline" else 10})
         peer, _ = listener.accept()
+        connected = time.monotonic()
         peer.settimeout(HELPER_START_BOUND)
         assert peer.recv(4096)
-        started = time.monotonic()
         if end == "deadline":
             controller.settimeout(HELPER_START_BOUND)
             while True:
@@ -180,8 +224,11 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
         if end == "eof":
             portal._shutdown(controller)
             controller.close()
-        process.wait(timeout=HELPER_EXIT_BOUND)
-        assert time.monotonic() - started < HELPER_EXIT_BOUND
+        try:
+            process.wait(timeout=max(0.0, HELPER_EXIT_BOUND - (time.monotonic() - connected)))
+        except subprocess.TimeoutExpired:
+            pytest.fail(helper_stuck_report(process, stderr_path))
+        assert time.monotonic() - connected < HELPER_EXIT_BOUND
         assert process.poll() is not None
         # AUTH may already be buffered behind the first partial read. Drain the
         # bounded handshake and require EOF, not a packet-boundary coincidence.
@@ -376,12 +423,16 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path):
             task = asyncio.create_task(session.open(timeout_seconds=10))
             loop = asyncio.get_running_loop()
             peer, _ = await asyncio.wait_for(loop.sock_accept(listener), HELPER_START_BOUND)
+            connected = time.monotonic()
             assert await asyncio.wait_for(loop.sock_recv(peer, 4096), HELPER_START_BOUND)
-            started = time.monotonic()
             task.cancel()
+            remaining = max(0.0, HELPER_EXIT_BOUND - (time.monotonic() - connected))
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            if not done:
+                pytest.fail(helper_stuck_report(session._process))
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, HELPER_EXIT_BOUND)
-            assert time.monotonic() - started < HELPER_EXIT_BOUND
+                await task
+            assert time.monotonic() - connected < HELPER_EXIT_BOUND
             assert session._process.poll() is not None
             receipt = await session.close()
             assert receipt["connection_closed"] and receipt["process_reaped"]
