@@ -621,7 +621,7 @@ def patch_webhook_targets(
                     raise ConfigPersistError("webhook target identity conflicts with config")
                 from ruamel.yaml.comments import CommentedMap
 
-                source.append(row)
+                source.append(_yaml11_safe(row))
                 new_row = CommentedMap(_yaml11_safe(row))
                 sequence.append(new_row)
                 existing_ids.append(ident)
@@ -645,7 +645,7 @@ def patch_webhook_targets(
                     continue
                 if old_value != new_value:
                     current[field] = _yaml11_safe(new_value)
-                    edits[field] = new_value
+                    edits[field] = _yaml11_safe(new_value)
                     changed = True
             # A legacy target's URL-derived ID would otherwise change after a
             # rename. Persist its runtime ID only when the URL actually changes.
@@ -766,9 +766,10 @@ def _patch_config_paths(
             child = node.get(segment) if hasattr(node, "get") else None
             if not isinstance(child, dict):
                 # ruamel maps are dict subclasses; a plain dict inserted here
-                # round-trips fine as a new block.
+                # round-trips fine as a new block. A new key the startup reader
+                # would misread (``off``, ``on``) is quoted.
                 child = {}
-                node[segment] = child
+                node[_yaml11_safe(segment) if segment not in node else segment] = child
             node = child
             _assert_not_shared(node, tuple(segments[: depth + 1]))
         leaf = segments[-1]
@@ -785,7 +786,7 @@ def _patch_config_paths(
                 del node[target]
                 changed = True
             continue
-        for target in present or [leaf]:
+        for target in present or [_yaml11_safe(leaf)]:
             if not explicit_pin and _placeholder_still_accurate(
                 node.get(target) if hasattr(node, "get") else None, value
             ):

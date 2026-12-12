@@ -60,3 +60,40 @@ def test_misread_check_matches_the_startup_reader():
     for s in ("hello", "gpt-6.3-astra", "2x", "offline", "no-cache", "y", "1.5e3"):
         assert _yaml11_misreads(s) is False
         assert yaml.safe_load(s) == s
+
+
+def test_webhook_names_survive_create_and_update_in_the_committed_bytes(tmp_path):
+    from src.config.persistence import patch_webhook_targets
+    from src.config.schema import load_config
+
+    config = tmp_path / "config.yml"
+    config.write_text("discord:\n  token: ''\noutbound_webhooks:\n  targets: []\n")
+    target = {"id": "one", "url": "https://example.invalid/test", "name": "off"}
+    patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
+    assert yaml.safe_load(config.read_text())["outbound_webhooks"]["targets"][0]["name"] == "off"
+    patch_webhook_targets([dict(target, name="no")], changed_fields={"one": {"name"}},
+                          path=config)
+    assert yaml.safe_load(config.read_text())["outbound_webhooks"]["targets"][0]["name"] == "no"
+    load_config(config)  # startup validation of the committed bytes
+
+
+def test_new_keys_from_path_segments_round_trip_as_strings(tmp_path):
+    from src.config.schema import load_config
+
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "discord:\n  token: ''\nmcp:\n  servers:\n    local:\n      command: uvx\n      env: {}\n"
+    )
+    _patch_config_paths([(("mcp", "servers", "off"), {"command": "uvx"})], path=config)
+    _patch_config_paths([(("mcp", "servers", "local", "env", "ON"), "value")], path=config)
+    loaded = yaml.safe_load(config.read_text())
+    assert "off" in loaded["mcp"]["servers"]
+    assert loaded["mcp"]["servers"]["local"]["env"] == {"ON": "value"}
+    load_config(config)
+
+
+def test_existing_keys_are_not_reformatted(tmp_path):
+    config = tmp_path / "config.yml"
+    config.write_text("values:\n  plain: 1\n")
+    _patch_config_paths([(("values", "plain"), 2)], path=config)
+    assert config.read_text() == "values:\n  plain: 2\n"
