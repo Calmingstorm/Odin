@@ -281,7 +281,11 @@ class TestFailClosed:
             await asyncio.sleep(3600)
 
         bot.tool_executor.execute = blocking
-        bot.tool_loop._outer_tool_timeout = lambda name, inp: 0.2
+        # The outer timeout covers the whole dispatch, including the durable
+        # ledger writes before the executor runs. At 0.2 s it could expire
+        # before the tool started on a loaded CI disk; this case needs a tool
+        # that is running when the timeout interrupts it.
+        bot.tool_loop._outer_tool_timeout = lambda name, inp: 2.0
         real_settle = store.settle_interrupted_sync
         failures = []
 

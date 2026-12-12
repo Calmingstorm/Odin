@@ -15,6 +15,15 @@ from src.discord.tool_loop import ToolLoopRunner
 from src.observability.correlation import reset_turn, set_turn
 from src.tools.result_validator import ToolResult
 
+# Bounds for waits in these tests. Durable audit appends fsync the file and its
+# directory, so waits on them are disk-bound on a loaded CI machine
+# (DISK_BOUND). A call that must not wait for a stalled audit observer is
+# checked with NO_WAIT_BOUND: each stalled observer is released only after the
+# checked call returns, so a call that waited would never finish and the bound
+# still fails it. Neither is a speed limit.
+DISK_BOUND = 30
+NO_WAIT_BOUND = 5
+
 
 def harness(tmp_path, result="ok", error=None):
     runner = object.__new__(ToolLoopRunner)
@@ -270,14 +279,14 @@ async def test_cancellation_during_durable_audit_keeps_terminal_pair(tmp_path, b
 
     runner._audit._append_durable = append
     task = asyncio.create_task(invoke(runner, proxy, agent))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), DISK_BOUND)
     task.cancel()
     await asyncio.sleep(0)
     release.set()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, DISK_BOUND)
     if _pending_observers:
-        await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), 2)
+        await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), DISK_BOUND)
     entries = list(reversed(await runner._audit.search()))
     assert [entry.get("type", "execution") for entry in entries] == [
         "loop_tool_start",
@@ -348,15 +357,15 @@ async def test_stop_does_not_wait_for_hung_terminal_observer(tmp_path):
 
     runner._audit.log_execution = blocked
     task = asyncio.create_task(invoke(runner, proxy, agent))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), DISK_BOUND)
     task.cancel()
     try:
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 0.2)
+            await asyncio.wait_for(task, NO_WAIT_BOUND)
         assert _pending_observers
     finally:
         release.set()
-        await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), 2)
+        await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), DISK_BOUND)
     assert len(await runner._audit.search()) == 3
 
 
@@ -544,19 +553,19 @@ async def test_stalled_start_audit_never_blocks_dispatch_completion_or_stop(tmp_
 
     task = asyncio.create_task(dispatch())
     try:
-        await asyncio.wait_for(tool_entered.wait(), 0.2)
-        await asyncio.wait_for(audit_entered.wait(), 0.2)
+        await asyncio.wait_for(tool_entered.wait(), NO_WAIT_BOUND)
+        await asyncio.wait_for(audit_entered.wait(), NO_WAIT_BOUND)
         if stop:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 0.2)
+                await asyncio.wait_for(task, NO_WAIT_BOUND)
         else:
-            assert await asyncio.wait_for(task, 0.2) == "unchanged result"
+            assert await asyncio.wait_for(task, NO_WAIT_BOUND) == "unchanged result"
         assert not release_audit.is_set()
         assert _pending_observers
     finally:
         release_audit.set()
-        await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), 2)
+        await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), DISK_BOUND)
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
