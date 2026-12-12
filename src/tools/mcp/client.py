@@ -1542,4 +1542,8 @@ def _render_tool_result(
             except (TypeError, ValueError):
                 texts.append("[unrenderable structured content]")
     text = "\n".join(t for t in texts if t) or "(no output)"
+    # Text that is not valid Unicode (a lone UTF-16 surrogate the JSON decoder
+    # accepted, e.g. a JavaScript server cutting a string mid-emoji) is
+    # escaped like the resource_link line, so the result can be delivered.
+    text = text.encode("utf-8", "backslashreplace").decode("utf-8")
     return text, is_error
