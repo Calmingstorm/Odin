@@ -323,3 +323,27 @@ async def test_the_agent_wall_never_resends_an_attempt_that_already_refused(refu
         assert agent.error == "refused by the model"
     else:
         assert result["text"] == "second" and calls == 2 and agent.recovery_attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_decided_at_the_wall_is_journaled_with_its_reason(caplog):
+    import asyncio
+
+    from src.agents.manager import AgentInfo, AgentState, _call_llm_with_recovery
+    from src.llm.openai_codex import _note_attempt_refusal
+
+    agent = AgentInfo(id="wall-log", label="t", goal="t", channel_id="c1", requester_id="u1",
+                      requester_name="user", iteration_timeout=0.2)
+    agent.transition(AgentState.READY)
+    agent.transition(AgentState.EXECUTING)
+
+    async def callback(*_args, **_kwargs):
+        _note_attempt_refusal()
+        await asyncio.sleep(30)
+
+    with caplog.at_level("ERROR"):
+        await _call_llm_with_recovery(agent, callback, "sys", [],
+                                      generation_state={"plan": {"is_codex": True}})
+    record = [r for r in caplog.records if "iteration wall" in r.getMessage()][-1]
+    assert record.exc_info and record.exc_info[0] is TimeoutError
+    assert record.exc_info[2] is not None and "refused by the model" in record.getMessage()

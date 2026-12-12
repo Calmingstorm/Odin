@@ -2538,7 +2538,7 @@ async def _call_llm_with_recovery(
                     except Exception:
                         log.exception("agent window-evidence recording failed (non-fatal)")
             return response
-        except TimeoutError:
+        except TimeoutError as wall_timeout:
             if _remaining_lifetime(agent) <= 0:
                 # The wait was lifetime-capped and the deadline has passed:
                 # this is lifetime exhaustion, not a stuck LLM call.
@@ -2553,7 +2553,11 @@ async def _call_llm_with_recovery(
                     "Codex returned only a refusal", provider="codex", code="refusal"
                 )
                 err_desc = agent_llm_failure_label(refused)
-                log.error("Agent %s LLM call failed (no retry): %s", agent.id, err_desc)
+                log.error(
+                    "Agent %s LLM call failed (no retry): %s (the iteration wall ended a "
+                    "stream after the model's refusal arrived)",
+                    agent.id, err_desc, exc_info=wall_timeout,
+                )
                 agent.transition(AgentState.FAILED, err_desc)
                 agent.error = err_desc
                 agent.ended_at = time.time()
