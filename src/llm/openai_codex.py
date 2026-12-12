@@ -450,6 +450,11 @@ class _SSEDataDecoder:
             self._pending_chars = 0
             self._collect(data)
             return None
+        except (ValueError, RecursionError):
+            # Text the decoder refuses (too many digits, nesting too deep):
+            # one malformed event, and the stream reads on.
+            self.malformed += 1
+            return None
         return self._event(value)
 
     def _collect(self, data: str) -> None:
@@ -469,7 +474,7 @@ class _SSEDataDecoder:
             return None
         try:
             value = json.loads("\n".join(pending))
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # invalid, or beyond the decoder's limits
             self.malformed += 1
             return None
         return self._event(value)
@@ -2095,6 +2100,11 @@ class CodexChatClient(ClientLifecycle):
                     key in event and event[key] != call_info[field]
                     for key, field in (("call_id", "call_id"), ("name", "name"))
                 ):
+                    damaged = True
+                    continue
+                if call_info["item_done"]:
+                    # The item already closed: a late copy cannot make the call
+                    # executable (the final output may still supply its text).
                     damaged = True
                     continue
                 arguments = settle_arguments(call_info, event.get("arguments"))

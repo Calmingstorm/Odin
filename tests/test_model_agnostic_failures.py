@@ -1917,6 +1917,10 @@ async def test_a_no_parameter_call_runs_once_from_the_only_copy(monkeypatch, sha
     result = await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [tool])
     assert [(c.id, c.input, c.parse_error) for c in result.tool_calls] == [("once", {}, None)]
     assert counts == {"posts": 1, "breaker_failures": 0}
+    # The text replayed is the copy the call ran with: the final list's, or the
+    # legacy empty default only when no frame supplied any.
+    assert result.tool_calls[0].codex_replay.arguments == (
+        "" if shape == "no final list" else n["arguments"])
 
 
 R12_REJECTED = {
@@ -1963,3 +1967,134 @@ async def test_compatible_shapes_still_run_once(monkeypatch, tmp_path, name):
     counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq)
     assert [c.args[1]["command"] for c in effects] == ["echo ok"]
     assert counts == {"posts": 2, "breaker_failures": 0}
+
+
+# ---------------------------------------------------------------------------
+# Round 13: closed items stay closed; envelope decoder limits; close-state pins
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loop", [False, True])
+async def test_a_late_arguments_copy_never_reopens_a_closed_item(monkeypatch, tmp_path, loop):
+    f, other, finish, closed, full, identity = _r11()
+    close = dict(f["item"], item=identity)
+    late = dict(f["done"], arguments=f["args"], call_id="once", name="run_command")
+    counts, effects, result = await _dispatch(
+        monkeypatch, tmp_path, [f["add"], f["done"], close, late, _end()], loop=loop)
+    assert not effects and _recovered(result, loop)
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_late_arguments_copy_after_a_refusal_still_refuses(monkeypatch, tmp_path):
+    f, other, finish, closed, full, identity = _r11()
+    close = dict(f["item"], item=identity)
+    refused = {"type": "response.output_item.done", "output_index": 1, "item": REFUSAL_ITEM}
+    late = dict(f["done"], arguments=f["args"], call_id="once", name="run_command")
+    counts, effects, result = await _dispatch(
+        monkeypatch, tmp_path, [f["add"], f["done"], close, refused, late, _end()])
+    assert not effects and counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_the_final_copy_still_supplies_a_closed_calls_text(monkeypatch, tmp_path):
+    f, other, finish, closed, full, identity = _r11()
+    close = dict(f["item"], item=identity)
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path,
+                                              [f["add"], f["done"], close, _end(full)])
+    assert [e.args[1]["command"] for e in effects] == ["echo ok"]
+    assert _recovered(result, False) and counts == {"posts": 2, "breaker_failures": 0}
+
+
+def _envelope_beyond_the_decoder(form):
+    import sys
+
+    digits = "1" * (sys.get_int_max_str_digits() + 1)
+    if form == "split":
+        return ['data: {"type":"response.in_progress",\n',
+                'data: "response":{"meta":' + digits + "}}\n", "\n"]
+    return ['data:{"type":"response.in_progress","response":{"meta":' + digits + "}}\n", "\n"]
+
+
+def _lines_of(event):
+    return [_sse(event) + "\n", "\n"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["split", "single line"])
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("case", ["partial", "answer", "refused", "overflow"])
+async def test_an_envelope_beyond_the_decoder_never_aborts_the_reader(monkeypatch, form, reader,
+                                                                      case):
+    from src.llm.errors import LLMIncompleteResponseError
+
+    bad = _envelope_beyond_the_decoder(form)
+    fail = {"type": "response.failed", "response": {"status": "failed", "error": {
+        "type": "invalid_request_error", "code": "content_policy_violation"}}}
+    wire = {
+        "partial": _lines_of(_delta("partial")) + bad + _lines_of(_cut(reason="max_output_tokens")),
+        "answer": bad + _lines_of(_delta("answer")) + _lines_of(_end()),
+        "refused": _lines_of(REFUSAL_DELTA) + bad + _lines_of(fail),
+        "overflow": bad + _lines_of(_ev({"type": "invalid_request_error",
+                                         "code": "context_length_exceeded"})),
+    }[case]
+    client, counts = _client_with(monkeypatch, [_raw(wire), _ok()])
+    if case == "answer":
+        result = await _read_with(client, reader)
+        assert str(getattr(result, "text", result)) == "answer"
+    elif case == "partial":
+        if reader == "plain":
+            with pytest.raises(LLMIncompleteResponseError) as ei:
+                await _read_with(client, reader)
+            assert str(ei.value.partial_text) == "partial"
+        else:
+            result = await _read_with(client, reader)
+            assert (result.stop_reason, result.text, result.tool_calls) == (
+                "incomplete", "partial", [])
+    else:
+        with pytest.raises(LLMRequestError) as ei:
+            await _read_with(client, reader)
+        assert ei.value.code == ("refusal" if case == "refused" else "context_length_exceeded")
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+def _close_state_frames():
+    f, other, finish, closed, full, identity = _r11()
+    close = dict(f["item"], item=identity)
+    return f, finish, full, close
+
+
+CLOSE_STATE_REJECTED = {
+    "fragment after arguments.done": lambda f, fin, full, close: [
+        f["add"], f["done"], f["delta"], _end(full)],
+    "fragment after the item closed": lambda f, fin, full, close: [
+        f["add"], close, f["delta"], _end(full)],
+    "the item closed twice": lambda f, fin, full, close: [f["add"], close, close, _end(full)],
+    "explicit empty copy on arguments.done": lambda f, fin, full, close: [
+        f["add"], dict(f["done"], arguments=""), close, _end(full)],
+    "explicit empty copy on the done item": lambda f, fin, full, close: [
+        f["add"], dict(f["item"], item=dict(full, arguments="")), _end(full)],
+}
+CLOSE_STATE_ACCEPTED = {
+    "null item id on a fragment": lambda f, fin, full, close: [
+        f["add"], dict(f["delta"], item_id=None), f["done"], fin(f), _end(full)],
+    "null item id on arguments.done": lambda f, fin, full, close: [
+        f["add"], f["delta"], dict(f["done"], item_id=None), fin(f), _end(full)],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", CLOSE_STATE_REJECTED)
+async def test_each_close_state_rule_rejects_on_its_own(monkeypatch, tmp_path, name):
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path,
+                                              CLOSE_STATE_REJECTED[name](*_close_state_frames()))
+    assert not effects and _recovered(result, False)
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", CLOSE_STATE_ACCEPTED)
+async def test_a_null_item_id_on_a_frame_is_unbound(monkeypatch, tmp_path, name):
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path,
+                                              CLOSE_STATE_ACCEPTED[name](*_close_state_frames()))
+    assert [e.args[1]["command"] for e in effects] == ["echo ok"]
+    assert _recovered(result, False) and counts == {"posts": 2, "breaker_failures": 0}
