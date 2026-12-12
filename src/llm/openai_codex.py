@@ -2078,7 +2078,7 @@ class CodexChatClient(ClientLifecycle):
                     continue
                 idx = _call_index(event)
                 pending = pending_calls.get(idx) if idx is not None else None
-                if pending is None or not _call_done_ok(item, pending) or (
+                if idx is None or pending is None or not _call_done_ok(item, pending) or (
                     "id" in item and pending["item_id"] is not None
                     and item["id"] != pending["item_id"]
                 ):
