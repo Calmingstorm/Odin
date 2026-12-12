@@ -525,6 +525,34 @@ def _refusal_text(part: object) -> bool:
     return isinstance(text, str) and bool(text.strip())
 
 
+def _response_has_refusal_text(event: dict) -> bool:
+    """True when a failed or settled response's own output holds refusal text."""
+    response = event.get("response")
+    output = response.get("output") if isinstance(response, dict) else None
+    for item in output if isinstance(output, list) else ():
+        content = item.get("content") if isinstance(item, dict) else None
+        if _refusal_text(item) or (
+            isinstance(content, list) and any(_refusal_text(block) for block in content)
+        ):
+            return True
+    return False
+
+
+def _usable_calls(calls: object) -> list:
+    """Calls the dispatcher can run: named, with arguments that parsed. A call
+    it would only send back for reissue is not an answer to a refusal."""
+    return [
+        call for call in (calls if isinstance(calls, list) else [])
+        if getattr(call, "name", "") and not getattr(call, "parse_error", None)
+    ]
+
+
+def _output_index(event: dict) -> int | None:
+    """An event's output index: an integer (0 when absent), else None."""
+    index = event.get("output_index", 0)
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
+
+
 def _completed_refusal(event_type: str, event: dict) -> bool:
     """Definitive refusal evidence: refusal text the model sent, as a delta, a
     finished refusal, or a done part or output item that holds it. A started
@@ -1658,6 +1686,15 @@ class CodexChatClient(ClientLifecycle):
         resolution_seen = False
 
         def finish_call(call_id: str, name: str, raw_args: str) -> ToolCall:
+            call_id = call_id if isinstance(call_id, str) else ""
+            name = name if isinstance(name, str) else ""
+            if not isinstance(raw_args, str):
+                return ToolCall(
+                    id=call_id,
+                    name=name,
+                    input={},
+                    parse_error="malformed tool arguments (not a string)",
+                )
             try:
                 byte_count = len(raw_args.encode("utf-8"))
             except UnicodeEncodeError:
@@ -1778,9 +1815,12 @@ class CodexChatClient(ClientLifecycle):
             # New output item — detect function_call type
             elif event_type == "response.output_item.added":
                 item = event.get("item", {})
+                idx = _output_index(event)
+                if not isinstance(item, dict) or idx is None:
+                    malformed_frames += 1
+                    continue
                 if item.get("type") == "function_call":
                     emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
-                    idx = event.get("output_index", 0)
                     call_indices[item.get("call_id", "")] = idx
                     pending_calls[idx] = {
                         "call_id": item.get("call_id", ""),
@@ -1790,9 +1830,13 @@ class CodexChatClient(ClientLifecycle):
 
             # Streaming function call arguments
             elif event_type == "response.function_call_arguments.delta":
-                idx = event.get("output_index", 0)
+                idx = _output_index(event)
+                delta = event.get("delta", "")
+                if idx is None or not isinstance(delta, str):
+                    malformed_frames += 1
+                    continue
                 if idx in pending_calls:
-                    pending_calls[idx]["args"] += event.get("delta", "")
+                    pending_calls[idx]["args"] += delta
                     if event.get("delta"):
                         emit_progress(
                             progress_observer,
@@ -1805,7 +1849,10 @@ class CodexChatClient(ClientLifecycle):
 
             # Function call arguments complete
             elif event_type == "response.function_call_arguments.done":
-                idx = event.get("output_index", 0)
+                idx = _output_index(event)
+                if idx is None:
+                    malformed_frames += 1
+                    continue
                 if idx in pending_calls:
                     call_info = pending_calls[idx]
                     if not any(tc.id == call_info["call_id"] for tc in tool_calls):
@@ -1820,7 +1867,10 @@ class CodexChatClient(ClientLifecycle):
             # Output item done — finalize any remaining pending call at this index
             elif event_type == "response.output_item.done":
                 item = event.get("item", {})
-                idx = event.get("output_index", 0)
+                idx = _output_index(event)
+                if not isinstance(item, dict) or idx is None:
+                    malformed_frames += 1
+                    continue
                 if item.get("type") == "function_call" and idx in pending_calls:
                     # If arguments.done wasn't received, try to parse from the done item
                     # Standard pop-with-None-sentinel idiom; guarded by
@@ -1837,7 +1887,7 @@ class CodexChatClient(ClientLifecycle):
             # error instead of returning partial output as a completed turn.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
-                refused = refusal_done or _response_has_refusal(event)
+                refused = refusal_done or _response_has_refusal_text(event)
                 if (
                     refused
                     and exc.error_code != "context_length_exceeded"
@@ -1875,9 +1925,15 @@ class CodexChatClient(ClientLifecycle):
 
             # Final response object — fallback
             elif event_type == "response.completed":
+                response_obj = event.get("response", {})
+                if not isinstance(response_obj, dict) or not isinstance(
+                    response_obj.get("output", []), list
+                ):
+                    # Not proof of completion: never settle on it, and never
+                    # release the calls collected so far for execution.
+                    malformed_frames += 1
+                    continue
                 terminal_received = True
-                response_obj = event.get("response")
-                response_obj = response_obj if isinstance(response_obj, dict) else {}
                 completed_payload_ok = _completed_payload_allows_empty_final(response_obj)
                 # Server-authoritative accepted input from the usage echo —
                 # strictly parsed; the client estimate is a separate field
@@ -1887,9 +1943,9 @@ class CodexChatClient(ClientLifecycle):
                 server_output_tokens = _usage_token_from_field(usage, "output_tokens")
                 cached_tokens, cache_write_tokens = _cache_tokens_from_usage(usage)
                 reasoning_tokens = _reasoning_tokens_from_usage(usage)
-                output = response_obj.get("output")
+                output = response_obj.get("output", [])
                 _reconcile_terminal_text(text_parts, response_obj)
-                for output_index, item in enumerate(output if isinstance(output, list) else ()):
+                for output_index, item in enumerate(output):
                     item_type = item.get("type", "") if isinstance(item, dict) else ""
                     if item_type == "function_call":
                         # Fallback: pick up function calls from completed event
@@ -1898,7 +1954,8 @@ class CodexChatClient(ClientLifecycle):
                         if not any(tc.id == call_id for tc in tool_calls):
                             args_str = item.get("arguments", "")
                             tool_calls.append(finish_call(call_id, item.get("name", ""), args_str))
-                _raise_if_refused("".join(text_parts), tool_calls, refusal_seen, False)
+                _raise_if_refused("".join(text_parts), _usable_calls(tool_calls), refusal_seen,
+                                  False)
                 break  # the response is settled; a later read error cannot overturn it
 
         if wire.lost is not None and not terminal_received:
@@ -1932,7 +1989,7 @@ class CodexChatClient(ClientLifecycle):
             )
         text = "".join(text_parts)
         _raise_if_refused(
-            text, [] if incomplete else tool_calls, refusal_seen,
+            text, [] if incomplete else _usable_calls(tool_calls), refusal_seen,
             incomplete and incomplete_reason == "content_filter",
         )
         settled_empty_final = (
@@ -2024,7 +2081,7 @@ class CodexChatClient(ClientLifecycle):
             # returning partial output as a normal completion.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
-                refused = refusal_done or _response_has_refusal(event)
+                refused = refusal_done or _response_has_refusal_text(event)
                 if (
                     refused
                     and exc.error_code != "context_length_exceeded"
@@ -2054,9 +2111,12 @@ class CodexChatClient(ClientLifecycle):
 
             # response.completed — final response object
             elif event_type == "response.completed":
+                response = event.get("response", {})
+                if not isinstance(response, dict) or not isinstance(
+                    response.get("output", []), list
+                ):
+                    continue  # not proof of completion (as in the tool reader)
                 terminal_received = True
-                response = event.get("response")
-                response = response if isinstance(response, dict) else {}
                 usage = response.get("usage")
                 server_input_tokens = _usage_token_from_field(usage, "input_tokens")
                 server_output_tokens = _usage_token_from_field(usage, "output_tokens")

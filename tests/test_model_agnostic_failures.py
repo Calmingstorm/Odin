@@ -1115,3 +1115,81 @@ async def test_the_end_of_stream_flush_is_not_wire_progress(monkeypatch, lines, 
                                      progress_observer=events.append)
     kinds = [getattr(e, "kind", None) or getattr(e, "phase", None) or e for e in events]
     assert sum(1 for k in kinds if k == "wire") == wire_events
+
+
+# ---------------------------------------------------------------------------
+# Round 7: malformed completions, failed snapshots, unusable calls, frame shapes
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [{"type": "response.completed", "response": None},
+                                 {"type": "response.completed", "response": {"output": 1}}])
+async def test_a_malformed_completion_never_releases_calls_for_execution(monkeypatch, bad,
+                                                                        tmp_path):
+    from unittest.mock import AsyncMock
+
+    from src.tools.result_validator import ToolResult
+    from tests.characterization.test_chat_tool_loop import build, run_loop
+    from tests.fakes import FakeMessage
+    from tests.test_provider_stream_acceptance import events
+
+    monkeypatch.chdir(tmp_path)
+    first = _stream(*events("arguments")[1:], bad)
+    client, _ = _client_with(monkeypatch, [first, _ok()])
+    bot, _ = build([])
+    bot.llm_gateway.codex_client = client
+    client.chat = AsyncMock(return_value="COMPLETE")
+    effect = bot.tool_executor.execute = AsyncMock(return_value=ToolResult(output="ok"))
+    await run_loop(bot, FakeMessage("go"))
+    effect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_a_legacy_empty_completion_object_still_settles(monkeypatch, reader):
+    client, counts = _client_with(
+        monkeypatch, [_stream(_delta("answer"), {"type": "response.completed", "response": {}})])
+    result = await _read_with(client, reader)
+    assert str(getattr(result, "text", result)) == "answer" and counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_an_empty_refusal_in_a_failed_snapshot_never_overrides_an_outage(monkeypatch):
+    from src.llm.errors import LLMCapacityError
+
+    empty = {"type": "message", "status": "incomplete",
+             "content": [{"type": "refusal", "refusal": ""}]}
+    busy = {"type": "service_unavailable_error", "code": "server_is_overloaded"}
+    failed = {"type": "response.failed",
+              "response": {"status": "failed", "error": busy, "output": [empty]}}
+    client, _ = _client_with(monkeypatch, [_stream(failed)])
+    with pytest.raises(LLMCapacityError):
+        await _send(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_call", [
+    {"type": "function_call", "call_id": "c1", "name": "parse_time", "arguments": "not-json"},
+    {"type": "function_call"},
+    {"type": "function_call", "call_id": "c1", "name": "parse_time", "arguments": None},
+])
+@pytest.mark.parametrize("reader", ["tools", "observed"])
+async def test_a_call_that_cannot_run_never_answers_a_refusal(monkeypatch, bad_call, reader):
+    client, counts = _client_with(monkeypatch, [_stream(_end(REFUSAL_ITEM, bad_call)), _ok()])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert is_content_refusal(ei.value) and counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [
+    {"type": "response.output_item.done", "output_index": 0, "item": None},
+    {"type": "response.output_item.added", "output_index": 0, "item": None},
+    {"type": "response.function_call_arguments.delta", "output_index": [], "delta": "x"},
+    {"type": "response.function_call_arguments.done", "output_index": [], "arguments": "{}"},
+])
+@pytest.mark.parametrize("reader", ["tools", "observed"])
+async def test_malformed_item_and_argument_frames_are_skipped(monkeypatch, bad, reader):
+    client, counts = _client_with(monkeypatch, [_stream(REFUSAL_DELTA, bad, REFUSAL_EVENT), _ok()])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert is_content_refusal(ei.value) and counts == {"posts": 1, "breaker_failures": 0}
