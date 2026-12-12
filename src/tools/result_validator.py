@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 
 from .execution_outcome import is_tool_failure
@@ -179,6 +180,19 @@ def _truncate_smart(text: str, max_chars: int) -> str:
                    status="failed" if _is_error_result(text) else "succeeded")
 
 
+
+_LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t\r\f\v]*\n)+")
+
+
+def trim_output(text: str) -> str:
+    """Remove blank lines before the output and whitespace after it.
+
+    The first line's own indentation is kept: it is part of the output
+    (``git status --porcelain`` status columns, indented code from
+    ``sed -n``, an empty first TSV field). A plain ``strip()`` dropped it.
+    """
+    return _LEADING_BLANK_LINES.sub("", text).rstrip()
+
 def validate_tool_result(
     tool_name: str,
     result: object,
@@ -216,7 +230,7 @@ def validate_tool_result(
     from .output_delivery import DeliveredOutput, RankedOutput
 
     if tool_name != "read_file" and not isinstance(text, (DeliveredOutput, RankedOutput)):
-        text = text.strip()
+        text = trim_output(text)
 
     # --- 3. Empty check -----------------------------------------------------
     if not text and not s.allow_empty and not _is_error_result(text):
