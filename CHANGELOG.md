@@ -4,7 +4,7 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
-## [Unreleased]
+## [4.32.0] - 2026-12-12
 
 Model failures now read the same whatever model Odin runs on, a refused Codex request is never resent, and six
 fixes from the 2026-12-11 review.
