@@ -149,7 +149,7 @@ def test_a_save_the_startup_reader_cannot_load_is_refused_and_the_file_kept(tmp_
     assert config.read_text() == "kept: true\n"
 
 
-def test_a_placeholder_stays_unquoted_and_loads_with_any_value(tmp_path, monkeypatch):
+def test_a_placeholder_is_kept_and_loads_with_a_quote_in_its_value(tmp_path, monkeypatch):
     from src.config.schema import load_config
 
     monkeypatch.setenv("ODIN_TEST_PERSON_NAME", "O'Brien")
@@ -158,7 +158,7 @@ def test_a_placeholder_stays_unquoted_and_loads_with_any_value(tmp_path, monkeyp
                       "      env:\n        LANG: C\n")
     _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"),
                           "${ODIN_TEST_PERSON_NAME}")], path=config)
-    assert "LABEL: ${ODIN_TEST_PERSON_NAME}" in config.read_text()
+    assert '"${ODIN_TEST_PERSON_NAME}"' in config.read_text()  # the placeholder, not the value
     assert load_config(config).mcp.servers["local"].env["LABEL"] == "O'Brien"
 
 
@@ -200,6 +200,124 @@ def test_the_guard_checks_submitted_strings_and_skips_an_unreadable_old_file():
 
     with pytest.raises(ConfigPersistError, match="env.TEST"):
         _assert_lossless("env: {}\n", "env:\n  TEST: 'other'\n", [("env", "TEST")],
-                         {("env", "TEST"): "value"})
+                         [((("env", "TEST"),), "value")])
     # An old file the startup reader cannot parse has nothing to compare.
-    _assert_lossless("env: [unclosed\n", "env:\n  TEST: value\n", [("env", "TEST")], {})
+    _assert_lossless("env: [unclosed\n", "env:\n  TEST: value\n", [("env", "TEST")], [])
+
+
+MCP_FIXTURE = "discord: {token: ''}\nmcp:\n  servers:\n    local:\n      command: uvx\n"
+
+
+@pytest.mark.parametrize("value, env, loads", [
+    ("${ODIN_823_OPTION:-off}", {}, "off"),
+    ("${ODIN_823_OPTION:-}", {}, ""),
+    ("${ODIN_823_MODE}", {"ODIN_823_MODE": "off"}, "off"),
+    ("${ODIN_823_NAME}", {"ODIN_823_NAME": "O'Brien"}, "O'Brien"),
+    ("it's ${ODIN_823_NAME}", {"ODIN_823_NAME": "O'Brien"}, "it's O'Brien"),
+])
+@pytest.mark.parametrize("env_style", ["block", "flow"])
+def test_a_new_placeholder_loads_as_startup_substitutes_it(
+    tmp_path, monkeypatch, value, env, loads, env_style
+):
+    from src.config.schema import load_config
+
+    for name in ("ODIN_823_OPTION", "ODIN_823_MODE", "ODIN_823_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, val in env.items():
+        monkeypatch.setenv(name, val)
+    config = tmp_path / "config.yml"
+    env_text = "      env:\n        LANG: C\n" if env_style == "block" else "      env: {LANG: C}\n"
+    config.write_text(MCP_FIXTURE + env_text)
+    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), value)], path=config)
+    assert value in config.read_text()  # the placeholder stays on disk
+    assert load_config(config).mcp.servers["local"].env["LABEL"] == loads
+
+
+def test_updating_a_quoted_value_to_a_placeholder_with_a_quote_loads(tmp_path, monkeypatch):
+    from src.config.schema import load_config
+
+    monkeypatch.setenv("ODIN_823_NAME", "O'Brien")
+    config = tmp_path / "config.yml"
+    config.write_text(MCP_FIXTURE + "      env:\n        LABEL: 'old'\n")
+    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
+                        path=config)
+    assert load_config(config).mcp.servers["local"].env["LABEL"] == "O'Brien"
+
+
+def test_a_value_no_quoting_can_carry_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("ODIN_823_NAME", "O'Brien said \"hi\"")
+    config = tmp_path / "config.yml"
+    original = MCP_FIXTURE + "      env:\n        LANG: C\n"
+    config.write_text(original)
+    with pytest.raises(ConfigPersistError):
+        _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
+                            path=config)
+    assert config.read_text() == original
+
+
+def test_literal_dollar_brace_text_is_not_a_placeholder(tmp_path):
+    config = tmp_path / "config.yml"
+    config.write_text("env: {LANG: C, LABEL: 'price ${x'}\nlogging:\n  level: INFO\n")
+    _patch_config_paths([(("logging", "level"), "DEBUG")], path=config)
+    assert yaml.safe_load(config.read_text())["env"]["LABEL"] == "price ${x"
+    _patch_config_paths([(("env", "NOTE"), "a\x85b${A-B}")], path=config)
+    assert yaml.safe_load(config.read_text())["env"]["NOTE"] == "a\x85b${A-B}"
+
+
+def test_a_re_emitted_key_or_empty_entry_refuses_an_unrelated_save(tmp_path):
+    config = tmp_path / "config.yml"
+    original = "personality:\n  user_presets:\n    -08: {}\nlogging:\n  level: INFO\n"
+    config.write_text(original)
+    with pytest.raises(ConfigPersistError, match="user_presets"):
+        _patch_config_paths([(("logging", "level"), "DEBUG")], path=config)
+    assert config.read_text() == original
+
+
+def test_a_key_the_two_readers_read_differently_is_never_half_edited(tmp_path):
+    from src.config.persistence import DELETE_CONFIG_PATH
+
+    config = tmp_path / "config.yml"
+    original = "env: {-08: old}\n"
+    config.write_text(original)
+    with pytest.raises(ConfigPersistError):
+        _patch_config_paths([(("env", "-08"), "new")], path=config)
+    with pytest.raises(ConfigPersistError, match="could not be removed"):
+        _patch_config_paths([(("env", "-08"), DELETE_CONFIG_PATH)], path=config)
+    assert config.read_text() == original
+
+
+def test_a_section_held_by_a_placeholder_is_never_replaced(tmp_path, monkeypatch):
+    from src.config.persistence import DELETE_CONFIG_PATH
+
+    monkeypatch.setenv("ODIN_823_MAPPING", "{LANG: C, TZ: UTC}")
+    config = tmp_path / "config.yml"
+    original = MCP_FIXTURE + "      env: ${ODIN_823_MAPPING}\n"
+    config.write_text(original)
+    with pytest.raises(ConfigPersistError, match="not a section"):
+        _patch_config_paths([(("mcp", "servers", "local", "env", "TZ"), "EST")], path=config)
+    with pytest.raises(ConfigPersistError, match="could not be removed"):
+        _patch_config_paths(
+            [(("mcp", "servers", "local", "env", "LANG"), DELETE_CONFIG_PATH)], path=config)
+    assert config.read_text() == original
+
+
+
+@pytest.mark.parametrize("name, env, loads", [
+    ("${ODIN_823_NAME}", {"ODIN_823_NAME": "O'Brien"}, "O'Brien"),
+    ("${ODIN_823_OPTION:-off}", {}, "off"),
+])
+@pytest.mark.parametrize("targets", ["discord: {token: ''}\noutbound_webhooks: {targets: []}\n",
+                                     "discord:\n  token: ''\noutbound_webhooks:\n  targets: []\n"])
+def test_a_webhook_name_placeholder_loads_at_startup(tmp_path, monkeypatch, name, env, loads,
+                                                     targets):
+    from src.config.persistence import patch_webhook_targets
+    from src.config.schema import load_config
+
+    monkeypatch.delenv("ODIN_823_OPTION", raising=False)
+    for key, val in env.items():
+        monkeypatch.setenv(key, val)
+    config = tmp_path / "config.yml"
+    config.write_text(targets)
+    target = {"id": "one", "url": "https://example.invalid/hook?project=test", "name": name}
+    patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
+    assert load_config(config).outbound_webhooks.targets[0].name == loads
