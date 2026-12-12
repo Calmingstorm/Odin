@@ -33,10 +33,12 @@ fixes from the 2026-12-11 review.
   `invalid_request` (not the `invalid_request_error` spelling the fast-fail path checked), so one refused
   request was resent for up to five minutes, dozens of times, and each refusal counted toward the client
   breaker, delaying other channels. It now ends the turn on the first refusal and never counts as an outage.
-  The same holds for a reply that carries only a refusal, for a stream that breaks after a refusal arrived, and
-  for an empty reply the content filter stopped; the auxiliary model never hands a refused request to the main
+  The same holds for a reply that carries only a refusal, for a stream that breaks (or an agent's iteration
+  time limit cuts it) after a refusal arrived, and for an empty reply the content filter stopped; the auxiliary model never hands a refused request to the main
   model; and a loop whose goal is refused ends after the first refusal instead of resubmitting it.
-  (OpenAI-compatible endpoints are tracked separately in #825.)
+  (OpenAI-compatible endpoints are tracked separately in #825.) A Codex stream whose tool-call frames are
+  malformed (a missing or invalid call id, an argument fragment that is not text, an unusable completion) is
+  never acted on: it is retried, or ends as a refusal when the model had refused.
 - A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
   variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
   new string or key the startup reader would load as a boolean, number or date, or could not read inside an
