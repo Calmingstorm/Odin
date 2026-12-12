@@ -441,3 +441,141 @@ async def test_the_auxiliary_fallback_still_covers_an_outage():
     client = AuxiliaryLLMClient(aux, primary)
     assert await client.chat([], "sys", task="background_followup") == "ok"
     primary.chat.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Round 3: settlement at the terminal, terminal output, framing, metadata
+# ---------------------------------------------------------------------------
+class _LinesThenError:
+    """Stream lines, then a read error (the terminal already arrived)."""
+
+    def __init__(self, lines, exc):
+        self._lines = [ln.encode() for ln in lines]
+        self._exc = exc
+
+    def __aiter__(self):
+        async def gen():
+            for ln in self._lines:
+                yield ln
+            raise self._exc
+        return gen()
+
+
+def _raw(lines) -> object:
+    return type("R", (), {"status": 200, "headers": {}, "content": _Lines(lines)})()
+
+
+FILTERED = {"type": "response.incomplete",
+            "response": {"status": "incomplete",
+                         "incomplete_details": {"reason": "content_filter"}}}
+COMPLETED_REFUSAL = {"type": "response.completed",
+                     "response": {"status": "completed", "output": [REFUSAL_ITEM]}}
+
+
+@pytest.mark.asyncio
+async def test_a_discarded_call_does_not_count_as_output_before_a_filter_stop(monkeypatch):
+    events = [
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {"type": "function_call", "call_id": "c1", "name": "demo"}},
+        {"type": "response.function_call_arguments.done", "output_index": 0, "arguments": "{}"},
+        FILTERED,
+    ]
+    client, counts = _client_with(monkeypatch, [_stream(*events)])
+    with pytest.raises(LLMRequestError) as ei:
+        await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [])
+    assert ei.value.code == "content_filter"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", [COMPLETED_REFUSAL, FILTERED])
+@pytest.mark.parametrize("reader", ["plain", "tools"])
+async def test_a_refusal_at_the_terminal_survives_a_later_read_error(monkeypatch, terminal, reader):
+    import aiohttp
+
+    resp = _stream(terminal)
+    resp.content = _LinesThenError([_sse(terminal) + "\n", "\n"],
+                                   aiohttp.ClientPayloadError("truncated trailers"))
+    client, counts = _client_with(monkeypatch, [resp])
+    with pytest.raises(LLMRequestError) as ei:
+        if reader == "plain":
+            await _send(client)
+        else:
+            await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [])
+    assert is_content_refusal(ei.value)
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_inside_an_incomplete_terminal_is_a_refusal(monkeypatch):
+    cut = {"type": "response.incomplete", "response": {
+        "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [dict(REFUSAL_ITEM, status="incomplete")]}}
+    client, counts = _client_with(monkeypatch, [_stream(cut)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "refusal"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_terminal_only_text_before_a_filter_stop_is_kept(monkeypatch):
+    from src.llm.errors import LLMIncompleteResponseError
+
+    cut = {"type": "response.incomplete", "response": {
+        "status": "incomplete", "incomplete_details": {"reason": "content_filter"},
+        "output": [{"type": "message", "status": "incomplete",
+                    "content": [{"type": "output_text", "text": "partial"}]}]}}
+    client, _ = _client_with(monkeypatch, [_stream(cut)])
+    with pytest.raises(LLMIncompleteResponseError) as ei:
+        await _send(client)
+    assert str(ei.value.partial_text) == "partial"
+
+
+@pytest.mark.asyncio
+async def test_whitespace_beside_a_refusal_is_not_an_answer(monkeypatch):
+    item = dict(REFUSAL_ITEM, content=[{"type": "output_text", "text": "\n"},
+                                       *REFUSAL_ITEM["content"]])
+    done = {"type": "response.completed", "response": {"status": "completed", "output": [item]}}
+    client, counts = _client_with(monkeypatch, [_stream(done)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "refusal"
+    assert counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["data:", "data: "])
+async def test_sse_data_lines_parse_with_or_without_the_space(monkeypatch, prefix):
+    client, counts = _client_with(monkeypatch, [_raw([prefix + json.dumps(REFUSAL_EVENT), ""])])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "cyber_policy"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_http_400_overflow_names_the_rejecting_account(monkeypatch):
+    body = {"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}}
+    client, _ = _client_with(monkeypatch, [_http_error(400, body)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.account_key  # the observer can learn this account's limit
+
+
+@pytest.mark.asyncio
+async def test_a_reader_refusal_names_the_request_model(monkeypatch):
+    client, _ = _client_with(monkeypatch, [_stream(COMPLETED_REFUSAL)])
+    with pytest.raises(LLMRequestError) as ei:
+        await client._send_with_retries({"model": "request-model"}, client._read_stream,
+                                        lambda r: not r)
+    assert ei.value.model == "request-model"
+
+
+def test_local_unavailability_and_missing_provider_read_correctly():
+    from src.error_presentation import LLM_SETUP_TEXT
+    from src.llm.errors import LLMNotConfiguredError, LLMUnavailableError
+
+    assert user_facing_llm_failure(LLMUnavailableError("guard")) == LLM_UNAVAILABLE_TEXT
+    assert user_facing_llm_failure(LLMNotConfiguredError("none")) == LLM_SETUP_TEXT
+    assert isinstance(LLMUnavailableError("x"), RuntimeError)  # old RuntimeError catches still hold

@@ -381,6 +381,19 @@ def _has_refusal(part: object) -> bool:
     )
 
 
+def _terminal_output_text(response_obj: object) -> str:
+    """The message text carried by a terminal response payload."""
+    output = response_obj.get("output") if isinstance(response_obj, dict) else None
+    parts: list[str] = []
+    for item in output if isinstance(output, list) else ():
+        if isinstance(item, dict) and item.get("type") == "message":
+            for block in item.get("content") or ():
+                text = block.get("text") if isinstance(block, dict) else None
+                if isinstance(text, str) and text:
+                    parts.append(text)
+    return "".join(parts)
+
+
 def _response_has_refusal(event: dict) -> bool:
     """True when a terminal response payload's output holds a refusal."""
     response = event.get("response")
@@ -388,13 +401,15 @@ def _response_has_refusal(event: dict) -> bool:
     return isinstance(output, list) and any(_has_refusal(item) for item in output)
 
 
-def _raise_if_refused(produced: object, refusal_seen: bool, filtered: bool,
-                      model: str | None) -> None:
+def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bool,
+                      model: str | None = None) -> None:
     """Fast-fail a reply that carried only a refusal, or that the content
     filter stopped before any output. Resending the same input only collects
     more refusals, so neither is treated as an empty reply worth retrying.
-    Output that did arrive is returned as before."""
-    if produced:
+    Substantive output that did arrive (text beyond whitespace, or a call
+    that survives settlement) is returned as before. The request's model is
+    stamped by the retry engine."""
+    if (text or "").strip() or calls:
         return
     if refusal_seen:
         raise LLMRequestError(
@@ -1148,6 +1163,12 @@ class CodexChatClient(ClientLifecycle):
 
                                 e.partial_text.account_key = opaque_account_key(account_id)
                             raise
+                        except LLMRequestError as e:
+                            # A refusal the reader settled: name the request's
+                            # own model (the reader cannot see the body).
+                            if e.model is None:
+                                e.model = str(body.get("model") or self.model)
+                            raise
                         except CodexStreamError as e:
                             if e.is_capacity:
                                 # Model-tier capacity exhaustion (e.g.
@@ -1364,11 +1385,16 @@ class CodexChatClient(ClientLifecycle):
                     # context overflow keeps its code (presentation, and the
                     # overflow rescue ladder, key on it); other codes are left
                     # as they were.
+                    from .account_key import opaque_account_key
+
                     raise LLMRequestError(
                         f"Codex API error ({resp.status}): {descriptor}",
                         provider="codex",
                         model=str(body.get("model") or self.model),
                         code=_structured_error_code(structured),
+                        # The rejecting attempt's account, as the stream path
+                        # records it: the window observer learns from it.
+                        account_key=opaque_account_key(account_id),
                     )
 
             except (TimeoutError, aiohttp.ClientError) as e:
@@ -1503,10 +1529,11 @@ class CodexChatClient(ClientLifecycle):
             emit_progress(progress_observer, GenerationProgress("wire", "codex"))
             line = raw_line.decode("utf-8", errors="replace").strip()
 
-            if not line.startswith("data: "):
+            if not line.startswith("data:"):
                 continue
 
-            data_str = line[6:]
+            # The space after the field colon is optional in SSE.
+            data_str = line[5:].removeprefix(" ")
             if data_str == "[DONE]":
                 break
 
@@ -1522,7 +1549,8 @@ class CodexChatClient(ClientLifecycle):
                 "refusal" in str(event_type)
                 or _has_refusal(event.get("item"))
                 or _has_refusal(event.get("part"))
-                or (event_type == "response.completed" and _response_has_refusal(event))
+                or (event_type in ("response.completed", "response.incomplete")
+                    and _response_has_refusal(event))
             ):
                 refusal_seen = True
             if event_type == "response.created" and adapter is not None:
@@ -1640,10 +1668,19 @@ class CodexChatClient(ClientLifecycle):
                     "reason"
                 ) or "unknown"
                 incomplete_reason = reason
+                if not text_parts:
+                    terminal_text = _terminal_output_text(response_obj)
+                    if terminal_text:
+                        text_parts.append(terminal_text)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
                 )
+                # Settled at the terminal, so a later read error cannot turn a
+                # refusal into a retryable transport failure. An incomplete
+                # response's calls are discarded, so only text counts here.
+                _raise_if_refused("".join(text_parts), (), refusal_seen,
+                                  reason == "content_filter")
 
             # Final response object — fallback
             elif event_type == "response.completed":
@@ -1673,6 +1710,7 @@ class CodexChatClient(ClientLifecycle):
                         if not any(tc.id == call_id for tc in tool_calls):
                             args_str = item.get("arguments", "")
                             tool_calls.append(finish_call(call_id, item.get("name", ""), args_str))
+                _raise_if_refused("".join(text_parts), tool_calls, refusal_seen, False)
 
         # Argument completion may arrive interleaved. Replay the provider's
         # output order, not the order in which parallel calls happened to finish.
@@ -1692,8 +1730,8 @@ class CodexChatClient(ClientLifecycle):
             )
         text = "".join(text_parts)
         _raise_if_refused(
-            text or tool_calls, refusal_seen, incomplete and incomplete_reason == "content_filter",
-            getattr(self, "model", None),
+            text, [] if incomplete else tool_calls, refusal_seen,
+            incomplete and incomplete_reason == "content_filter",
         )
         settled_empty_final = (
             not text
@@ -1748,10 +1786,11 @@ class CodexChatClient(ClientLifecycle):
         async for raw_line in resp.content:
             line = raw_line.decode("utf-8", errors="replace").strip()
 
-            if not line.startswith("data: "):
+            if not line.startswith("data:"):
                 continue
 
-            data_str = line[6:]  # strip "data: " prefix
+            # The space after the field colon is optional in SSE.
+            data_str = line[5:].removeprefix(" ")
             if data_str == "[DONE]":
                 break
 
@@ -1766,7 +1805,8 @@ class CodexChatClient(ClientLifecycle):
                 "refusal" in str(event_type)
                 or _has_refusal(event.get("item"))
                 or _has_refusal(event.get("part"))
-                or (event_type == "response.completed" and _response_has_refusal(event))
+                or (event_type in ("response.completed", "response.incomplete")
+                    and _response_has_refusal(event))
             ):
                 refusal_seen = True
 
@@ -1798,10 +1838,16 @@ class CodexChatClient(ClientLifecycle):
                 details = response.get("incomplete_details")
                 reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
                 incomplete_reason = reason
+                if not text_parts:
+                    terminal_text = _terminal_output_text(response)
+                    if terminal_text:
+                        text_parts.append(terminal_text)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
                 )
+                _raise_if_refused("".join(text_parts), (), refusal_seen,
+                                  reason == "content_filter")
 
             # response.completed — final response object
             elif event_type == "response.completed":
@@ -1824,6 +1870,7 @@ class CodexChatClient(ClientLifecycle):
                                 # Only use completed output if we didn't get deltas
                                 if not text_parts:
                                     text_parts.append(text)
+                _raise_if_refused("".join(text_parts), (), refusal_seen, False)
 
         if not terminal_received:
             raise CodexStreamError(
@@ -1832,8 +1879,8 @@ class CodexChatClient(ClientLifecycle):
                 error_code="unexpected_eof",
             )
         _raise_if_refused(
-            "".join(text_parts), refusal_seen,
-            incomplete and incomplete_reason == "content_filter", getattr(self, "model", None),
+            "".join(text_parts), (), refusal_seen,
+            incomplete and incomplete_reason == "content_filter",
         )
         result = ChatText(
             "".join(text_parts), model="", input_tokens=0, output_tokens=0,
