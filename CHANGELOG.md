@@ -6,6 +6,10 @@ Each GitHub release body is the matching section of this file.
 
 ## [Unreleased]
 
+### Fixed
+- `parse_time` honors offsets such as `UTC-03:30` and rejects unsupported names such as
+  `Pacific Time` instead of scheduling in the bot's timezone.
+
 ## [4.31.0] - 2026-12-11
 
 A new Codex model, `gpt-6.3-astra`, now first in the built-in Codex model lists, and ten fixes from the
