@@ -579,3 +579,207 @@ def test_local_unavailability_and_missing_provider_read_correctly():
     assert user_facing_llm_failure(LLMUnavailableError("guard")) == LLM_UNAVAILABLE_TEXT
     assert user_facing_llm_failure(LLMNotConfiguredError("none")) == LLM_SETUP_TEXT
     assert isinstance(LLMUnavailableError("x"), RuntimeError)  # old RuntimeError catches still hold
+
+
+# ---------------------------------------------------------------------------
+# Round 4: answer blocks only, settle at the terminal, signal normalization
+# ---------------------------------------------------------------------------
+async def _read_with(client, reader):
+    msgs = [{"role": "user", "content": "hi"}]
+    if reader == "plain":
+        return await _send(client)
+    if reader == "tools":
+        return await client.chat_with_tools(msgs, "sys", [])
+    return await client.chat_with_tools(msgs, "sys", [], progress_observer=lambda e: None)
+
+
+READERS = ["plain", "tools", "observed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("prefix", ["data:", "data: "])
+async def test_every_reader_parses_data_lines_with_or_without_the_space(
+    monkeypatch, reader, prefix
+):
+    client, counts = _client_with(monkeypatch, [_raw([prefix + json.dumps(REFUSAL_EVENT), ""])])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert ei.value.code == "cyber_policy"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_every_reader_uses_terminal_only_text_before_a_filter_stop(monkeypatch, reader):
+    from src.llm.errors import LLMIncompleteResponseError
+
+    cut = {"type": "response.incomplete", "response": {
+        "status": "incomplete", "incomplete_details": {"reason": "content_filter"},
+        "output": [{"type": "message", "status": "incomplete",
+                    "content": [{"type": "output_text", "text": "partial"}]}]}}
+    client, _ = _client_with(monkeypatch, [_stream(cut)])
+    if reader == "plain":
+        with pytest.raises(LLMIncompleteResponseError) as ei:
+            await _read_with(client, reader)
+        assert str(ei.value.partial_text) == "partial"
+    else:
+        result = await _read_with(client, reader)
+        assert (result.text, result.stop_reason) == ("partial", "incomplete")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["response.incomplete", "response.completed"])
+async def test_a_refusal_parts_own_text_is_not_answer_text(monkeypatch, terminal):
+    part = dict(REFUSAL_ITEM["content"][0], text="DETAIL FROM SERVER")
+    response = {"status": "completed", "output": [dict(REFUSAL_ITEM, content=[part])]}
+    if terminal == "response.incomplete":
+        response.update(status="incomplete", incomplete_details={"reason": "content_filter"})
+    client, counts = _client_with(monkeypatch, [_stream({"type": terminal, "response": response})])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert is_content_refusal(ei.value)
+    assert counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_declared_partial_survives_a_later_read_error(monkeypatch):
+    import aiohttp
+
+    from src.llm.errors import LLMIncompleteResponseError
+
+    cut = {"type": "response.incomplete", "response": {
+        "status": "incomplete", "incomplete_details": {"reason": "content_filter"},
+        "output": [{"type": "message", "status": "incomplete",
+                    "content": [{"type": "output_text", "text": "partial"}]}]}}
+    resp = _stream(cut)
+    resp.content = _LinesThenError([_sse(cut) + "\n", "\n"],
+                                   aiohttp.ClientPayloadError("truncated trailers"))
+    client, counts = _client_with(monkeypatch, [resp])
+    with pytest.raises(LLMIncompleteResponseError) as ei:
+        await _send(client)
+    assert str(ei.value.partial_text) == "partial"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_a_failed_response_carrying_a_refusal_is_a_refusal(monkeypatch, reader):
+    failed = {"type": "response.failed", "response": {"status": "failed", "output": [REFUSAL_ITEM]}}
+    client, counts = _client_with(monkeypatch, [_stream(failed)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert ei.value.code == "refusal"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_refusal_evidence_before_a_lost_stream_is_a_refusal(monkeypatch, reader):
+    lines = [_sse({"type": "response.output_item.done", "output_index": 0,
+                   "item": REFUSAL_ITEM}) + "\n", "data: [DONE]\n"]
+    client, counts = _client_with(monkeypatch, [_raw(lines)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert ei.value.code == "refusal"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_flat_invalid_request_code_fast_fails(monkeypatch):
+    flat = {"type": "error", "code": "invalid_request"}
+    client, counts = _client_with(monkeypatch, [_stream(flat)])
+    with pytest.raises(LLMRequestError):
+        await _send(client)
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_an_unwrapped_http_400_refusal_keeps_its_code(monkeypatch):
+    body = {"type": "invalid_request", "code": "cyber_policy", "message": "no"}
+    client, _ = _client_with(monkeypatch, [_http_error(400, body)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "cyber_policy"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_code_wins_over_a_generic_capacity_marker(monkeypatch):
+    mixed = _ev({"type": "server_error", "code": "cyber_policy"})
+    client, counts = _client_with(monkeypatch, [_stream(mixed)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert is_content_refusal(ei.value)
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+class _RotatingAuth(_Auth):
+    """Serves acct-1 until it is rate limited, then acct-2."""
+
+    def __init__(self):
+        self.account = "acct-1"
+
+    def get_account_id(self):
+        return self.account
+
+    def mark_rate_limited(self):
+        self.account = "acct-2"
+
+
+@pytest.mark.asyncio
+async def test_http_400_overflow_names_the_account_that_rejected_it_after_rotation(monkeypatch):
+    from src.llm.account_key import opaque_account_key
+
+    body = {"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}}
+    client, counts = _client_with(
+        monkeypatch, [_http_error(429, {"error": {"type": "rate_limit"}}), _http_error(400, body)]
+    )
+    client.auth = _RotatingAuth()
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert counts["posts"] == 2
+    assert ei.value.account_key == opaque_account_key("acct-2")
+    assert ei.value.account_key != opaque_account_key("acct-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_an_error_event_split_across_data_lines_is_one_event(monkeypatch, reader):
+    split = _raw(['event: error\n', 'data: {"type":"error",\n',
+                  'data: "error":{"type":"invalid_request","code":"cyber_policy"}}\n', '\n'])
+    client, counts = _client_with(monkeypatch, [split])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert ei.value.code == "cyber_policy"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_a_byte_order_mark_does_not_hide_the_first_event(monkeypatch, reader):
+    client, counts = _client_with(
+        monkeypatch, [_raw(["﻿data: " + json.dumps(REFUSAL_EVENT) + "\n", "\n"])]
+    )
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert ei.value.code == "cyber_policy"
+    assert counts["posts"] == 1
+
+
+def test_a_malformed_line_never_swallows_the_next_event():
+    from src.llm.openai_codex import _SSE_DONE, _SSEDataDecoder
+
+    sse = _SSEDataDecoder()
+    assert sse.feed(b"data: {not json\n") is None
+    assert sse.feed(b'data: {"type":"response.created"}\n') == {"type": "response.created"}
+    assert sse.feed(b"data: [DONE]\n") is _SSE_DONE
+    assert sse.finish() == 1
+
+
+def test_an_event_that_never_completes_is_dropped_at_the_bound():
+    from src.llm.openai_codex import _SSEDataDecoder
+
+    sse = _SSEDataDecoder()
+    sse._MAX_PENDING_CHARS = 64
+    assert sse.feed(b"data: {" + b'"a":' * 40 + b"\n") is None
+    assert sse._pending == [] and sse.malformed == 1

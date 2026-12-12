@@ -158,6 +158,8 @@ def _structured_error_code(structured: dict | None) -> str | None:
     """The ``error.code`` of a structured error body, when it is a recognized
     content refusal or a context overflow."""
     err = structured.get("error") if isinstance(structured, dict) else None
+    if not isinstance(err, dict):
+        err = structured if isinstance(structured, dict) else None  # an unwrapped body
     code = err.get("code") if isinstance(err, dict) else None
     if is_refusal_code(code) or code == "context_length_exceeded":
         return code
@@ -381,6 +383,86 @@ def _has_refusal(part: object) -> bool:
     )
 
 
+_SSE_DONE = object()
+
+
+class _SSEDataDecoder:
+    """Decode the JSON payloads of a Codex SSE stream.
+
+    The backend sends each event as one ``data:`` line. SSE also allows one
+    event's data across several ``data:`` lines (joined with newlines) and a
+    byte-order mark at the start of the stream. A payload that does not parse
+    on its own is held and joined with the event's next data lines; one that
+    never parses (the event ends, a later line parses alone, or the bound is
+    passed) counts as malformed. A single-line stream decodes exactly as it
+    did before."""
+
+    _MAX_PENDING_CHARS = 1 << 20
+
+    def __init__(self) -> None:
+        self._pending: list[str] = []
+        self._pending_chars = 0
+        self._started = False
+        self.malformed = 0
+
+    def feed(self, raw_line: bytes) -> object:
+        """A parsed event, ``_SSE_DONE``, or None when there is nothing yet."""
+        line = raw_line.decode("utf-8", errors="replace")
+        if not self._started:
+            self._started = True
+            line = line.removeprefix("\ufeff")
+        line = line.strip()
+        if not line:
+            self._drop()  # the event ended
+            return None
+        if not line.startswith("data:"):
+            return None
+        # The space after the field colon is optional in SSE.
+        data = line[5:].removeprefix(" ")
+        if data == "[DONE]":
+            self._drop()
+            return _SSE_DONE
+        if self._pending:
+            try:
+                event = json.loads("\n".join([*self._pending, data]))
+            except json.JSONDecodeError:
+                pass
+            else:
+                self._pending.clear()
+                self._pending_chars = 0
+                return event
+        try:
+            event = json.loads(data)
+        except json.JSONDecodeError:
+            self._pending.append(data)
+            self._pending_chars += len(data) + 1
+            if self._pending_chars > self._MAX_PENDING_CHARS:
+                self._drop()
+            return None
+        self._drop()  # held lines that never completed an event
+        return event
+
+    def _drop(self) -> None:
+        if self._pending:
+            self.malformed += 1
+            self._pending.clear()
+            self._pending_chars = 0
+
+    def finish(self) -> int:
+        """Count anything still held as malformed; the total malformed count."""
+        self._drop()
+        return self.malformed
+
+
+def _answer_text(block: object) -> str:
+    """Text of an answer-bearing content block: ``output_text`` or an untyped
+    legacy block. A refusal or other typed block's ``text`` is not an answer."""
+    if not isinstance(block, dict) or block.get("type") not in (None, "output_text", "text"):
+        return ""
+    text = block.get("text")
+    return text if isinstance(text, str) else ""
+
+
 def _terminal_output_text(response_obj: object) -> str:
     """The message text carried by a terminal response payload."""
     output = response_obj.get("output") if isinstance(response_obj, dict) else None
@@ -388,8 +470,8 @@ def _terminal_output_text(response_obj: object) -> str:
     for item in output if isinstance(output, list) else ():
         if isinstance(item, dict) and item.get("type") == "message":
             for block in item.get("content") or ():
-                text = block.get("text") if isinstance(block, dict) else None
-                if isinstance(text, str) and text:
+                text = _answer_text(block)
+                if text:
                     parts.append(text)
     return "".join(parts)
 
@@ -1170,7 +1252,9 @@ class CodexChatClient(ClientLifecycle):
                                 e.model = str(body.get("model") or self.model)
                             raise
                         except CodexStreamError as e:
-                            if e.is_capacity:
+                            # An explicit content refusal takes precedence over a
+                            # generic capacity marker in the same event.
+                            if e.is_capacity and not is_refusal_code(e.error_code):
                                 # Model-tier capacity exhaustion (e.g.
                                 # server_is_overloaded) inside a 200. Every
                                 # account shares it, so: no account rotation,
@@ -1187,6 +1271,7 @@ class CodexChatClient(ClientLifecycle):
                                 ) from e
                             if (
                                 e.error_type in _INVALID_REQUEST_TYPES
+                                or e.error_code in _INVALID_REQUEST_TYPES
                                 or e.error_code == "context_length_exceeded"
                                 or is_refusal_code(e.error_code)
                             ):
@@ -1525,23 +1610,14 @@ class CodexChatClient(ClientLifecycle):
                     )
             return ToolCall(id=call_id, name=name, input=arguments, codex_replay=replay)
 
+        sse = _SSEDataDecoder()
         async for raw_line in resp.content:
             emit_progress(progress_observer, GenerationProgress("wire", "codex"))
-            line = raw_line.decode("utf-8", errors="replace").strip()
-
-            if not line.startswith("data:"):
+            event = sse.feed(raw_line)
+            if event is None:
                 continue
-
-            # The space after the field colon is optional in SSE.
-            data_str = line[5:].removeprefix(" ")
-            if data_str == "[DONE]":
+            if event is _SSE_DONE:
                 break
-
-            try:
-                event = json.loads(data_str)
-            except json.JSONDecodeError:
-                malformed_frames += 1
-                continue
 
             event_type = event.get("type", "")
             event_types_seen.append(event_type)
@@ -1652,6 +1728,9 @@ class CodexChatClient(ClientLifecycle):
             # error instead of returning partial output as a completed turn.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
+                refused = refusal_seen or _response_has_refusal(event)
+                if refused and not "".join(text_parts).strip():
+                    exc.error_code = "refusal"  # definitive refusal evidence wins
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
@@ -1681,6 +1760,7 @@ class CodexChatClient(ClientLifecycle):
                 # response's calls are discarded, so only text counts here.
                 _raise_if_refused("".join(text_parts), (), refusal_seen,
                                   reason == "content_filter")
+                break  # the response is settled; a later read error cannot overturn it
 
             # Final response object — fallback
             elif event_type == "response.completed":
@@ -1700,7 +1780,7 @@ class CodexChatClient(ClientLifecycle):
                     item_type = item.get("type", "")
                     if item_type == "message" and not text_parts:
                         for block in item.get("content", []):
-                            text = block.get("text", "")
+                            text = _answer_text(block)
                             if text:
                                 text_parts.append(text)
                     elif item_type == "function_call":
@@ -1711,6 +1791,9 @@ class CodexChatClient(ClientLifecycle):
                             args_str = item.get("arguments", "")
                             tool_calls.append(finish_call(call_id, item.get("name", ""), args_str))
                 _raise_if_refused("".join(text_parts), tool_calls, refusal_seen, False)
+                break  # the response is settled; a later read error cannot overturn it
+
+        malformed_frames += sse.finish()
 
         # Argument completion may arrive interleaved. Replay the provider's
         # output order, not the order in which parallel calls happened to finish.
@@ -1719,6 +1802,10 @@ class CodexChatClient(ClientLifecycle):
 
         if adapter is not None and not resolution_seen:
             adapter.record_resolution(None)
+        if not terminal_received and refusal_seen:
+            # Definitive refusal evidence before the stream was lost: a refusal,
+            # never a retryable outage (unfinished calls do not count).
+            _raise_if_refused("".join(text_parts), (), True, False)
         if not terminal_received:
             # Argument/item completion and [DONE] are not response acceptance.
             # Nothing has escaped this reader or executed; the existing transport
@@ -1783,21 +1870,13 @@ class CodexChatClient(ClientLifecycle):
         server_input_tokens = server_output_tokens = None
         cached_tokens = cache_write_tokens = reasoning_tokens = None
 
+        sse = _SSEDataDecoder()
         async for raw_line in resp.content:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-
-            if not line.startswith("data:"):
+            event = sse.feed(raw_line)
+            if event is None:
                 continue
-
-            # The space after the field colon is optional in SSE.
-            data_str = line[5:].removeprefix(" ")
-            if data_str == "[DONE]":
+            if event is _SSE_DONE:
                 break
-
-            try:
-                event = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
 
             # Handle different SSE event types
             event_type = event.get("type", "")
@@ -1826,6 +1905,9 @@ class CodexChatClient(ClientLifecycle):
             # returning partial output as a normal completion.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
+                refused = refusal_seen or _response_has_refusal(event)
+                if refused and not "".join(text_parts).strip():
+                    exc.error_code = "refusal"  # definitive refusal evidence wins
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
@@ -1848,6 +1930,7 @@ class CodexChatClient(ClientLifecycle):
                 )
                 _raise_if_refused("".join(text_parts), (), refusal_seen,
                                   reason == "content_filter")
+                break  # the response is settled; a later read error cannot overturn it
 
             # response.completed — final response object
             elif event_type == "response.completed":
@@ -1865,14 +1948,19 @@ class CodexChatClient(ClientLifecycle):
                 for item in output:
                     if item.get("type") == "message":
                         for block in item.get("content", []):
-                            text = block.get("text", "")
+                            text = _answer_text(block)
                             if text:
                                 # Only use completed output if we didn't get deltas
                                 if not text_parts:
                                     text_parts.append(text)
                 _raise_if_refused("".join(text_parts), (), refusal_seen, False)
+                break  # the response is settled; a later read error cannot overturn it
 
         if not terminal_received:
+            if refusal_seen:
+                # Definitive refusal evidence before the stream was lost: a
+                # refusal, never a retryable outage.
+                _raise_if_refused("".join(text_parts), (), True, False)
             raise CodexStreamError(
                 "Unexpected stream EOF without response terminal "
                 f"(partial_chars={sum(map(len, text_parts))})",
