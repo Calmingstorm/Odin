@@ -291,3 +291,35 @@ async def test_a_client_removed_mid_chat_is_setup_even_with_an_open_breaker():
     assert len(fake.calls) == 0
     # Only the failures that opened it: nothing more was charged.
     assert breaker.snapshot()["failed_generations"] == breaker.generation_threshold
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [True, False])
+async def test_the_agent_wall_never_resends_an_attempt_that_already_refused(refused):
+    import asyncio
+
+    from src.agents.manager import AgentInfo, AgentState, _call_llm_with_recovery
+    from src.llm.openai_codex import _note_attempt_refusal
+
+    agent = AgentInfo(id="wall", label="t", goal="t", channel_id="c1", requester_id="u1",
+                      requester_name="user", iteration_timeout=0.2)
+    agent.transition(AgentState.READY)
+    agent.transition(AgentState.EXECUTING)
+    calls = 0
+
+    async def callback(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if refused:
+                _note_attempt_refusal()  # what the reader does when refusal text arrives
+            await asyncio.sleep(30)  # the stream then stalls past the wall
+        return {"text": "second", "tool_calls": []}
+
+    result = await _call_llm_with_recovery(agent, callback, "sys", [],
+                                           generation_state={"plan": {"is_codex": True}})
+    if refused:
+        assert result is None and calls == 1 and agent.recovery_attempts == 0
+        assert agent.error == "refused by the model"
+    else:
+        assert result["text"] == "second" and calls == 2 and agent.recovery_attempts == 1

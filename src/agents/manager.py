@@ -2465,6 +2465,12 @@ async def _call_llm_with_recovery(
             is_codex=_is_codex,
             workload_scope=_workload_scope,
         )
+        # The reader records finished refusal text here as it arrives, so a
+        # wall that cuts the stream after it does not send the request again.
+        from ..llm.openai_codex import attempt_refusal_evidence
+
+        refusal_evidence: list = []
+        evidence_token = attempt_refusal_evidence.set(refusal_evidence)
         try:
             response = await asyncio.wait_for(
                 iteration_callback(
@@ -2537,6 +2543,20 @@ async def _call_llm_with_recovery(
                 # The wait was lifetime-capped and the deadline has passed:
                 # this is lifetime exhaustion, not a stuck LLM call.
                 _lifetime_timeout(agent)
+                return None
+            if refusal_evidence:
+                # The model had already refused in this attempt when the wall
+                # cut its stream: a refusal, never a retry of the same request.
+                from ..llm.errors import LLMRequestError
+
+                refused = LLMRequestError(
+                    "Codex returned only a refusal", provider="codex", code="refusal"
+                )
+                err_desc = agent_llm_failure_label(refused)
+                log.error("Agent %s LLM call failed (no retry): %s", agent.id, err_desc)
+                agent.transition(AgentState.FAILED, err_desc)
+                agent.error = err_desc
+                agent.ended_at = time.time()
                 return None
             if _is_codex and edge_retries < MAX_AGENT_EDGE_RETRIES:
                 edge_retries += 1
@@ -2729,6 +2749,8 @@ async def _call_llm_with_recovery(
             agent.error = err_desc
             agent.ended_at = time.time()
             return None
+        finally:
+            attempt_refusal_evidence.reset(evidence_token)
 
 
 def _get_last_progress(agent: AgentInfo) -> str:
