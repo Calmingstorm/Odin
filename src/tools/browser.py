@@ -566,6 +566,11 @@ async def handle_browser_read_page(
     return f"**{title}** ({final_url})\n\n{text}"
 
 
+def _markdown_table_cell(cell: str) -> str:
+    text = re.sub(r"[\r\n]+", " ", cell)
+    return text.replace("\\", "\\\\").replace("|", "\\|")
+
+
 async def handle_browser_read_table(
     manager: BrowserManager,
     inp: dict,
@@ -612,7 +617,7 @@ async def handle_browser_read_table(
     # Format as markdown table
     lines = []
     for i, row in enumerate(table_data):
-        line = "| " + " | ".join(str(cell) for cell in row) + " |"
+        line = "| " + " | ".join(_markdown_table_cell(str(cell)) for cell in row) + " |"
         lines.append(line)
         if i == 0:
             # Add header separator
