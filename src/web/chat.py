@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+from ..error_presentation import LLM_SETUP_TEXT, user_facing_llm_failure
 from ..llm.cache_session import bind_session, channel_session_id
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
@@ -565,7 +566,7 @@ async def _do_process_web_chat(
     if not bot.llm_gateway.active_client:
         bot.sessions.remove_last_message(channel_id, "user")
         return {
-            "response": "No LLM backend available.",
+            "response": LLM_SETUP_TEXT,
             "tools_used": [],
             "is_error": True,
         }
@@ -653,8 +654,8 @@ async def _do_process_web_chat(
             if value is not None and bot.sessions.has_message_id(channel_id, value)
         }
         return {
-            "response": "Something went wrong processing your message. "
-                        "Check server logs for details.",
+            # Neutral, model-agnostic text (the detail is logged above).
+            "response": user_facing_llm_failure(e),
             "tools_used": [],
             "is_error": True,
             "files": [],

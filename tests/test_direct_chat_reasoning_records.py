@@ -8,6 +8,8 @@ import pytest
 from src.discord.intake_pipeline import MessagePipeline
 from src.discord.llm_gateway import LLMGateway
 from src.discord.turn_recorder import TurnRecorder
+from src.error_presentation import LLM_UNAVAILABLE_TEXT
+from src.llm.errors import LLMTransportError
 from src.llm.types import ChatText
 from src.trajectories.saver import TrajectorySaver, TrajectoryTurn
 from tests.test_provider_reasoning_usage import accepted_events, client_for, endpoint
@@ -106,12 +108,13 @@ async def test_guest_actual_wire_persists_nullable_reasoning(
 async def test_guest_transport_failure_does_not_fabricate_generation(tmp_path):
     saver = TrajectorySaver(str(tmp_path))
     gateway = SimpleNamespace(
-        active_client=object(), chat=AsyncMock(side_effect=RuntimeError("down")),
+        active_client=object(), chat=AsyncMock(side_effect=LLMTransportError("down")),
     )
     pipeline, delivery, _tools = pipeline_for(recorder_for(saver), gateway)
     await pipeline._run_inner(message(), "Hello", "42")
     assert await saver.find_by_message_id("99") is None
-    assert "unavailable" in delivery.send_chunked.await_args.args[1]
+    # A transport failure reads as the neutral "temporarily unavailable" sentence.
+    assert delivery.send_chunked.await_args.args[1] == LLM_UNAVAILABLE_TEXT
 
 
 async def test_legacy_plain_chat_string_stores_unknown_reasoning(tmp_path):

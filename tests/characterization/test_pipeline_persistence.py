@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import discord
-from src.error_presentation import INTERNAL_ERROR_TEXT
+from src.error_presentation import INTERNAL_ERROR_TEXT, LLM_SETUP_TEXT
 from tests.fakes import (
     FakeChannel,
     FakeLLM,
@@ -188,7 +188,7 @@ class TestRouting:
         bot.llm_gateway.codex_client = None  # llm_client property now resolves to None
         msg = FakeMessage("hello")
         await bot.pipeline.run(msg, "hello")
-        assert any("No LLM provider available" in t for t in msg.reply_texts)
+        assert LLM_SETUP_TEXT in msg.reply_texts  # neutral, model-agnostic
         assert history_of(bot, str(msg.channel.id)) == []
 
     async def test_skill_handoff_routes_result_through_chat(self):

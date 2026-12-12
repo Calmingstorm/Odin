@@ -28,3 +28,11 @@ def test_resource_text_with_a_lone_surrogate_is_deliverable():
     text, _ = _render_tool_result({"content": [item]})
     deliver(text, tool="mcp_demo_tool")  # used to raise UnicodeEncodeError
     assert "\\udfff" in text
+
+
+def test_a_server_error_message_with_a_lone_surrogate_is_deliverable():
+    from src.tools.mcp.client import _clean_text
+
+    cleaned = _clean_text("cut\ud83d", 300)
+    assert cleaned == "cut\\ud83d"
+    deliver(f"MCP error: {cleaned}", tool="mcp_demo_tool")  # used to raise

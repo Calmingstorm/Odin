@@ -41,6 +41,7 @@ from ..tools.effect_classifier import ToolEffectClass
 from ..turn_state.codec import compute_content_digest, restore_field_values
 from ..turn_state.durability import TurnDurability
 from ..turn_state.store import OpState, TurnKey, TurnStateStore, TurnStatus
+from .response_guards import scrub_response_secrets
 from .tool_loop import CHAT_POLICY, ToolLoopRunner, _ChatTurn
 
 log = get_logger("turn_resume")
@@ -273,6 +274,9 @@ class TurnResumeManager:
                 # its presence activity here.
                 await self._delivery.set_status(None, task_end=True)
             text, already_sent, is_error, tools_used, _handoff = result
+            # Scrubbed once, before both consumers, as the intake path does: the
+            # reply is delivered and (for a tool-using turn) stored whole.
+            text = scrub_response_secrets(text) if text else text
             self._append_session(key.channel_id, text, is_error, tools_used)
             if not already_sent and message is not None:
                 try:

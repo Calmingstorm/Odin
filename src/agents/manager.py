@@ -2541,8 +2541,8 @@ async def _call_llm_with_recovery(
             if _is_codex and edge_retries < MAX_AGENT_EDGE_RETRIES:
                 edge_retries += 1
                 agent.recovery_attempts += 1
-                agent.transition(AgentState.RECOVERING, "Codex generation hit iteration wall")
-                agent.transition(AgentState.EXECUTING, "retrying Codex generation")
+                agent.transition(AgentState.RECOVERING, "model generation hit the iteration wall")
+                agent.transition(AgentState.EXECUTING, "retrying the model generation")
                 call_timeout = min(agent.iteration_timeout, _remaining_lifetime(agent))
                 iteration_deadline = time.monotonic() + call_timeout
                 first_attempt = True
@@ -2594,8 +2594,13 @@ async def _call_llm_with_recovery(
                 images_omitted += omitted
                 if request_fits and agent.messages is not before:
                     continue
-                err_desc = "Request exceeds the provider's size limit even without images"
-                log.error("Agent %s: %s", agent.id, err_desc)
+                # Provider-free label for the parent and the API; the detail
+                # (even without images) stays in the journal.
+                err_desc = agent_llm_failure_label(exc)
+                log.error(
+                    "Agent %s: request exceeds the provider's size limit even without images",
+                    agent.id,
+                )
                 agent.transition(AgentState.FAILED, err_desc)
                 agent.error = err_desc
                 agent.ended_at = time.time()

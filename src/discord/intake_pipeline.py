@@ -35,6 +35,7 @@ from ..credential_redaction import check_for_secrets as check_for_secrets
 from ..credential_redaction import redact_credentials
 from ..error_presentation import (
     INCOMPLETE_RESPONSE_NOTE,
+    LLM_SETUP_TEXT,
     TURN_TIME_LIMIT_TEXT,
     format_user_facing_error,
     user_facing_llm_failure,
@@ -707,7 +708,7 @@ class MessagePipeline:
                         log.info("LLM response: %r", response[:200])
                     except Exception as e:
                         log.warning("LLM chat failed: %s", e)
-                        response = "Chat is temporarily unavailable. Please try again in a moment."
+                        response = user_facing_llm_failure(e)
                         from ..llm.errors import LLMIncompleteResponseError
 
                         if isinstance(e, LLMIncompleteResponseError):
@@ -723,15 +724,12 @@ class MessagePipeline:
                         is_error = True
                 else:
                     log.info("No chat backend configured for guest user")
-                    response = "Chat backend is not configured."
+                    response = LLM_SETUP_TEXT
                     is_error = True
             else:
                 # Everyone else: Codex with ALL tools
                 if not self._llm_gateway.active_client:
-                    await self._delivery.send_with_retry(
-                        message,
-                        "No LLM provider available. Please try again later.",
-                    )
+                    await self._delivery.send_with_retry(message, LLM_SETUP_TEXT)
                     self._sessions.remove_last_message(channel_id, "user")
                     return
                 # A bare `resume`/`continue` with preserved work in this
@@ -922,9 +920,14 @@ class MessagePipeline:
                 log.warning(
                     "Cleaned %d leaked pending file(s) for channel %s", len(leaked), channel_id
                 )
-            await self._delivery.send_with_retry(
-                message, scrub_response_secrets(f"Something went wrong: {_err}")
+            # A timeout here is Odin's own (history, setup), not a Discord
+            # delivery error: it gets the neutral sentence. Discord's errors
+            # keep their text.
+            reply = (
+                user_facing_llm_failure(e) if isinstance(e, TimeoutError)
+                else f"Something went wrong: {_err}"
             )
+            await self._delivery.send_with_retry(message, scrub_response_secrets(reply))
             self._sessions.remove_last_message(channel_id, "user")
             return
         except asyncio.CancelledError:

@@ -1,0 +1,144 @@
+"""The remaining places a user can see a model failure use the neutral,
+model-agnostic sentences (PR #823 round 2): guest chat, an intake timeout,
+web chat's own checks, auto-resume delivery, background summaries and agent
+retry reasons."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.error_presentation import LLM_CONFIG_TEXT, LLM_REFUSED_TEXT, LLM_UNAVAILABLE_TEXT
+from src.llm.errors import LLMRequestError
+from tests.fakes import FakeLLM, FakeMessage, make_bot
+
+SECRET_LINE = "my password is example_placeholder"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+def _bot(script=None, chat=None, **overrides):
+    fake = FakeLLM(script or [], chat_responses=chat)
+    return make_bot(fake_llm=fake, config_overrides=overrides or None), fake
+
+
+@pytest.mark.asyncio
+async def test_guest_chat_refusal_reads_as_a_refusal():
+    bot, _ = _bot(chat=[LLMRequestError("no", code="cyber_policy")])
+    bot.permissions.is_guest = lambda uid: True
+    msg = FakeMessage("hi")
+    await bot.pipeline.run(msg, "hi")
+    assert LLM_REFUSED_TEXT in msg.reply_texts
+
+
+@pytest.mark.asyncio
+async def test_an_intake_timeout_never_shows_exception_text():
+    bot, _ = _bot()
+    bot.sessions.get_task_history = AsyncMock(side_effect=TimeoutError("sample timeout"))
+    msg = FakeMessage("hi")
+    await bot.pipeline.run(msg, "hi")
+    sent = list(msg.reply_texts) + [getattr(m, "content", "") for m in msg.channel.sent]
+    assert LLM_UNAVAILABLE_TEXT in sent
+    assert not any("sample timeout" in (t or "") or "TimeoutError" in (t or "") for t in sent)
+
+
+@pytest.mark.asyncio
+async def test_web_chat_preflight_rejection_reads_as_configuration():
+    from src.web.chat import _do_process_web_chat
+
+    bot, fake = _bot()
+    bot.config.llm_provider.model = "gpt-5.4"
+    fake.reasoning_effort = "max"
+    result = await _do_process_web_chat(bot, "hi", "w", "u", "tester", None)
+    assert result["is_error"] is True
+    assert result["response"] == LLM_CONFIG_TEXT
+    assert fake.calls == [] or len(fake.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_resume_scrubs_the_reply_before_delivery_and_history():
+    from src.discord.turn_resume import TurnResumeManager
+
+    m = object.__new__(TurnResumeManager)
+    stored, delivered = [], []
+    m._sessions = N(add_message=lambda cid, role, text, **kw: stored.append(text),
+                    prune=lambda: None)
+    m._delivery = N(send_chunked=AsyncMock(side_effect=lambda msg, text: delivered.append(text)),
+                    set_status=AsyncMock())
+    m._channel_state = N(active_requests={})
+    m._unresolved_ops = lambda row: []
+    m._session_revision = lambda cid: 1
+    text = "x" * 4_050 + "\n" + SECRET_LINE
+    m._tool_loop = N(run_resumed=AsyncMock(return_value=(text, False, False, ["read_file"], False)))
+
+    async def rebuild(key, row):
+        return object(), object(), ""
+
+    m._validate_and_rebuild = rebuild
+    import asyncio
+
+    locks: dict = {}
+    m._channel_lock = lambda cid: locks.setdefault(cid, asyncio.Lock())
+    await m._run_auto_resume(N(channel_id="c1"), {}, {1})
+    assert delivered and stored
+    for out in (delivered[0], stored[0]):
+        assert "example_placeholder" not in out
+        assert out.startswith("x" * 4_050)  # the long answer survives whole
+
+
+@pytest.mark.asyncio
+async def test_background_summaries_keep_the_first_output_column():
+    from src.discord.background_task import BackgroundTask, StepResult, _send_summary
+
+    channel = N(send=AsyncMock())
+    task = BackgroundTask(task_id="t", description="files", steps=[{"tool_name": "run_command"}],
+                          channel=channel, requester="u")
+    task.status = "completed"
+    task.results = [StepResult(index=0, tool_name="run_command", description="files",
+                               status="ok", output=" M demo.py\n M later.py")]
+    await _send_summary(task)
+    posted = "\n".join(c.args[0] for c in channel.send.await_args_list)
+    assert "**files**:  M demo.py" in posted  # the status column survives the separator
+
+
+@pytest.mark.asyncio
+async def test_agent_retry_reasons_name_no_provider():
+    from src.agents.manager import AgentState, _call_llm_with_recovery
+    from tests.test_agent_lifecycle import _exec_agent
+
+    agent = _exec_agent(iteration_timeout=0.05, max_lifetime=100000.0)
+
+    async def always_timeout(coro, *, timeout=None):
+        try:
+            coro.close()
+        except Exception:
+            pass
+        raise TimeoutError()
+
+    from unittest.mock import patch
+
+    iter_cb = AsyncMock(return_value={"text": "x", "tool_calls": []})
+    with patch("src.agents.manager.asyncio.wait_for", side_effect=always_timeout):
+        await _call_llm_with_recovery(agent, iter_cb, "sys", [],
+                                      generation_state={"plan": {"is_codex": True}})
+    assert agent.state == AgentState.FAILED
+    reasons = " ".join(t.reason or "" for t in agent.state_history)
+    assert "model generation hit the iteration wall" in reasons  # the retry branch ran
+    assert "Codex" not in reasons
+
+
+@pytest.mark.asyncio
+async def test_chat_shows_the_neutral_sentence_while_the_log_keeps_the_detail(caplog):
+    detail = "Codex stream failed: error: flagged; invalid_request; cyber_policy"
+    bot, _ = _bot([LLMRequestError(detail, code="cyber_policy")])
+    msg = FakeMessage("hi")
+    with caplog.at_level("WARNING"):
+        await bot.pipeline.run(msg, "hi")
+    assert LLM_REFUSED_TEXT in msg.reply_texts
+    assert not any("cyber_policy" in t for t in msg.reply_texts)
+    assert "cyber_policy" in caplog.text  # troubleshooting detail stays in the log
