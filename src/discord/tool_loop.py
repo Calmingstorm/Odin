@@ -2040,6 +2040,15 @@ class ToolLoopRunner:
                 self._llm_gateway, fallback_client=request_client
             )
         request_client = serving_identity.client
+        if request_client is None:
+            # Removed after the turn started: a setup failure, decided before any
+            # breaker admits (or waits on) a request.
+            return (
+                "done",
+                await self._llm_error_done(
+                    st, LLMNotConfiguredError("No LLM provider configured")
+                ),
+            )
         st._computer_serving = serving_identity
         # Pre-admission and breaker identity are frozen beside the client that
         # every physical attempt will invoke.
@@ -3933,9 +3942,6 @@ class ToolLoopRunner:
                 st.system_prompt,
                 getattr(st, "user_id", None),
             )
-            if serving_identity.client is None:
-                # Removed between generations: a setup failure, never a crash.
-                raise LLMNotConfiguredError("No LLM provider configured")
             return await serving_identity.client.chat_with_tools(
                 messages=st.messages,
                 system=st.system_prompt,
@@ -3973,6 +3979,10 @@ class ToolLoopRunner:
                     st.messages, _snapshot, serving_identity, self._workload_scope(st)
                 )
                 try:
+                    if serving_identity.client is None:
+                        # Removed between generations: a setup failure, decided
+                        # before any breaker admits (or waits on) a request.
+                        raise LLMNotConfiguredError("No LLM provider configured")
                     preflight_incompatible_effort(
                         serving_identity.client,
                         model=serving_identity.model,

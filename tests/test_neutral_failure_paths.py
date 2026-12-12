@@ -241,3 +241,53 @@ async def test_an_agent_whose_client_disappeared_fails_as_setup_without_a_reques
             tool_defs=[], agent_effort="medium", resolved_model="gpt-5.6-terra",
         )
     assert agent_llm_failure_label(ei.value) == "model setup needs attention from the operator"
+
+
+@pytest.mark.asyncio
+async def test_a_missing_agent_client_is_decided_before_an_open_breaker():
+    from src.error_presentation import agent_llm_failure_label
+    from src.llm.errors import LLMNotConfiguredError
+    from src.llm.recovery import RecoveryPolicy
+    from tests.test_native_agents_tasks import _tools
+
+    tools = _tools()
+    gw = tools._llm_gateway
+    breaker = gw.capacity_breaker_for("gpt-5.6-terra", provider="codex")
+    for _ in range(breaker.generation_threshold):
+        breaker.record_generation_failure()
+    before = breaker.snapshot()["failed_generations"]
+    gw.recovery_policy = lambda: RecoveryPolicy(deadline_seconds=0)
+    with pytest.raises(LLMNotConfiguredError) as ei:
+        await tools._agent_generate(
+            None, messages=[{"role": "user", "content": "hi"}], sys_prompt="s",
+            tool_defs=[], agent_effort="medium", resolved_model="gpt-5.6-terra",
+        )
+    assert agent_llm_failure_label(ei.value) == "model setup needs attention from the operator"
+    assert breaker.snapshot()["failed_generations"] == before
+
+
+@pytest.mark.asyncio
+async def test_a_client_removed_mid_chat_is_setup_even_with_an_open_breaker():
+    from src.error_presentation import LLM_SETUP_TEXT
+    from src.llm.recovery import RecoveryPolicy
+    from src.web.chat import _do_process_web_chat
+
+    bot, fake = _bot()
+    breaker = bot.llm_gateway.capacity_breaker_for(bot.config.llm_provider.model,
+                                                   provider="codex")
+    bot.llm_gateway.recovery_policy = lambda: RecoveryPolicy(deadline_seconds=0)
+    original = bot.sessions.get_task_history
+
+    async def history_then_remove(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        for _ in range(breaker.generation_threshold):
+            breaker.record_generation_failure()
+        bot.llm_gateway.codex_client = None
+        return result
+
+    bot.sessions.get_task_history = history_then_remove
+    result = await _do_process_web_chat(bot, "hi", "w", "u", "tester", None)
+    assert result["response"] == LLM_SETUP_TEXT
+    assert len(fake.calls) == 0
+    # Only the failures that opened it: nothing more was charged.
+    assert breaker.snapshot()["failed_generations"] == breaker.generation_threshold

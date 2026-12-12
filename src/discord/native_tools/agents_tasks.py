@@ -1113,6 +1113,12 @@ class AgentTaskTools:
         iteration wall (wait_for) hard-bounds this call INCLUDING recovery
         waits; cancellation propagates and releases any held probe.
         """
+        if client is None:
+            # Removed after the spawn: a setup failure, decided before any
+            # breaker admits (or waits on) a request.
+            from ...llm.errors import LLMNotConfiguredError
+
+            raise LLMNotConfiguredError("No LLM provider configured")
         # ONE immutable effective effort per generation: the value preflight
         # approves IS the value every attempt of this generation carries (an
         # inherited None used to re-resolve the client's live effort inside
@@ -1155,11 +1161,6 @@ class AgentTaskTools:
                 request_kwargs["thinking_mode"] = thinking_mode
             if provider == "compat":
                 request_kwargs["apply_reasoning"] = reasoning_capable
-            if client is None:
-                # Removed after the spawn: a setup failure, never a crash.
-                from ...llm.errors import LLMNotConfiguredError
-
-                raise LLMNotConfiguredError("No LLM provider configured")
             return await client.chat_with_tools(**request_kwargs)
 
         resp = await generate_with_recovery(
