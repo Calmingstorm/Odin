@@ -59,6 +59,27 @@ def _session_patch(session):
 
 
 class TestHtmlToText:
+    @pytest.mark.parametrize("boundary", ["</head><body>", "<body>", ""])
+    def test_implicit_head_end(self, boundary):
+        html = (
+            "<html><head><title>Title</title><meta charset='utf-8'>"
+            "<style>p { color: red }</style><script>hidden()</script>"
+            "<template><p>Hidden</p></template>"
+            f"{boundary}<p>Visible</p><nav>Menu</nav></html>"
+        )
+        assert web._html_to_text(html) == "Visible"
+
+    def test_compact_table_separates_cells(self):
+        html = (
+            "<table><tr><th>A</th><th>B</th></tr>"
+            "<tr><td>1</td><td>234</td></tr><tr><td>12</td><td>34</td></tr></table>"
+        )
+        assert web._html_to_text(html) == "A B\n1 234\n12 34"
+
+    def test_body_can_start_with_text(self):
+        html = "<head>\n<title>Hidden</title>\n<meta charset='utf-8'>First<p>Second"
+        assert web._html_to_text(html) == "First\nSecond"
+
     def test_skips_script_keeps_block_text(self):
         out = web._html_to_text(
             "<script>var x=1;</script><style>.a{}</style><p>Hello</p><div>World</div>")

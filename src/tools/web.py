@@ -35,22 +35,41 @@ class _HTMLToText(HTMLParser):
     def __init__(self):
         super().__init__()
         self._text: list[str] = []
+        self._in_head = False
         self._skip_depth = 0
-        self._skip_tags = {"script", "style", "noscript", "head", "nav", "footer", "header"}
+        self._skip_tags = {"script", "style", "noscript", "nav", "footer", "header"}
+
+    def _skip_contents(self, tag: str) -> bool:
+        return tag in self._skip_tags or (self._in_head and tag in ("title", "template"))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
-        if tag in self._skip_tags:
+        if self._skip_contents(tag):
             self._skip_depth += 1
+        if self._skip_depth:
+            return
+        if tag == "head":
+            self._in_head = True
+            return
+        if self._in_head and tag in ("base", "link", "meta"):
+            return
+        # HTML permits omitting both </head> and the opening <body>.
+        self._in_head = False
         if tag in ("br", "p", "div", "h1", "h2", "h3", "h4", "li", "tr"):
             self._text.append("\n")
+        elif tag in ("td", "th") and self._text and not self._text[-1].endswith("\n"):
+            self._text.append(" ")
 
     def handle_endtag(self, tag: str):
-        if tag in self._skip_tags and self._skip_depth > 0:
+        if tag == "head":
+            self._in_head = False
+        if self._skip_contents(tag) and self._skip_depth > 0:
             self._skip_depth -= 1
 
     def handle_data(self, data: str):
-        if self._skip_depth == 0:
-            self._text.append(data)
+        if self._skip_depth or (self._in_head and not data.strip()):
+            return
+        self._in_head = False
+        self._text.append(data)
 
     def get_text(self) -> str:
         text = "".join(self._text)
