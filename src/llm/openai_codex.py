@@ -8,6 +8,7 @@ import string
 import time
 import unicodedata
 from contextvars import ContextVar
+from typing import Any
 
 import aiohttp
 
@@ -405,7 +406,7 @@ class _SSEDataDecoder:
         self._started = False
         self.malformed = 0
 
-    def feed(self, raw_line: bytes) -> object:
+    def feed(self, raw_line: bytes) -> Any:
         """A parsed event, ``_SSE_DONE``, or None when there is nothing yet."""
         line = raw_line.decode("utf-8", errors="replace")
         if not self._started:
