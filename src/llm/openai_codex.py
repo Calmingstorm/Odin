@@ -398,8 +398,8 @@ class _SSEDataDecoder:
     collected and parsed once, joined with newlines, when the event ends (a
     blank line or the end of the stream). Each line is parsed at most twice.
     A line that fails inside its own text is malformed on its own. A
-    byte-order mark at the start is ignored. Only JSON objects are events;
-    anything else counts as malformed and is skipped."""
+    byte-order mark at the start is ignored. Only JSON objects with a string
+    ``type`` are events; anything else counts as malformed and is skipped."""
 
     _MAX_PENDING_CHARS = 1 << 20
 
@@ -464,7 +464,9 @@ class _SSEDataDecoder:
         return self._event(value)
 
     def _event(self, value: object) -> dict | None:
-        if isinstance(value, dict):
+        # An event is an object with a string type; unknown names stay
+        # forward-compatible, anything else is malformed.
+        if isinstance(value, dict) and isinstance(value.get("type"), str):
             return value
         self.malformed += 1
         return None
@@ -481,11 +483,14 @@ class _WireLines:
     """Iterate a response's lines. The stream's end, or a transport failure
     (kept in ``lost``), yields one final blank line so an event still being
     collected is decided, then ends the iteration; the reader decides what a
-    lost stream means after its loop."""
+    lost stream means after its loop. That final line is not network
+    progress (``flushing`` is set while it is handed out). A raw connection
+    error is kept as the aiohttp payload error the retry paths handle."""
 
     def __init__(self, content: object) -> None:
         self._lines = content.__aiter__()  # type: ignore[attr-defined]
         self._ended = False
+        self.flushing = False
         self.lost: BaseException | None = None
 
     def __aiter__(self) -> _WireLines:
@@ -498,23 +503,41 @@ class _WireLines:
             return await self._lines.__anext__()
         except StopAsyncIteration:
             pass
-        except (aiohttp.ClientError, OSError) as exc:
+        except (aiohttp.ClientError, TimeoutError) as exc:
             self.lost = exc
+        except ConnectionError as exc:
+            lost = aiohttp.ClientPayloadError(f"stream read failed: {type(exc).__name__}")
+            lost.__cause__ = exc
+            self.lost = lost
         self._ended = True
+        self.flushing = True
         return b"\n"
 
 
 _REFUSAL_EVENTS = frozenset({"response.refusal.delta", "response.refusal.done"})
 
 
+def _refusal_text(part: object) -> bool:
+    """True for a refusal part that carries refusal text."""
+    if not isinstance(part, dict) or part.get("type") != "refusal":
+        return False
+    text = part.get("refusal")
+    return isinstance(text, str) and bool(text.strip())
+
+
 def _completed_refusal(event_type: str, event: dict) -> bool:
-    """Definitive refusal evidence: a finished refusal part or output item."""
-    if event_type == "response.refusal.done":
-        return True
+    """Definitive refusal evidence: refusal text the model sent, as a delta, a
+    finished refusal, or a done part or output item that holds it. A started
+    but empty refusal part is not."""
+    if event_type in ("response.refusal.delta", "response.refusal.done"):
+        text = event.get("delta" if event_type.endswith(".delta") else "refusal")
+        return isinstance(text, str) and bool(text.strip())
     if event_type == "response.content_part.done":
-        return _has_refusal(event.get("part"))
+        return _refusal_text(event.get("part"))
     if event_type == "response.output_item.done":
-        return _has_refusal(event.get("item"))
+        item = event.get("item")
+        content = item.get("content") if isinstance(item, dict) else None
+        return isinstance(content, list) and any(_refusal_text(block) for block in content)
     return False
 
 
@@ -543,11 +566,13 @@ def _terminal_output_text(response_obj: object) -> str:
     output = response_obj.get("output") if isinstance(response_obj, dict) else None
     parts: list[str] = []
     for item in output if isinstance(output, list) else ():
-        if isinstance(item, dict) and item.get("type") == "message":
-            for block in item.get("content") or ():
-                text = _answer_text(block)
-                if text:
-                    parts.append(text)
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content = item.get("content")
+        for block in content if isinstance(content, list) else ():
+            text = _answer_text(block)
+            if text:
+                parts.append(text)
     return "".join(parts)
 
 
@@ -1693,7 +1718,8 @@ class CodexChatClient(ClientLifecycle):
         sse = _SSEDataDecoder()
         wire = _WireLines(resp.content)
         async for raw_line in wire:
-            emit_progress(progress_observer, GenerationProgress("wire", "codex"))
+            if not wire.flushing:
+                emit_progress(progress_observer, GenerationProgress("wire", "codex"))
             event = sse.feed(raw_line)
             if event is None:
                 continue
@@ -1736,7 +1762,7 @@ class CodexChatClient(ClientLifecycle):
             # Incremental text
             if event_type == "response.output_text.delta":
                 delta = event.get("delta", "")
-                if delta:
+                if isinstance(delta, str) and delta:
                     text_parts.append(delta)
                     emit_progress(
                         progress_observer,
@@ -1746,7 +1772,7 @@ class CodexChatClient(ClientLifecycle):
             # Complete text (sometimes sent instead of deltas)
             elif event_type == "response.output_text.done":
                 done_text = event.get("text", "")
-                if done_text and not text_parts:
+                if isinstance(done_text, str) and done_text and not text_parts:
                     text_parts.append(done_text)
 
             # New output item — detect function_call type
@@ -1830,9 +1856,10 @@ class CodexChatClient(ClientLifecycle):
                 reasoning_tokens = _reasoning_tokens_from_usage(
                     response_obj.get("usage") if isinstance(response_obj, dict) else None
                 )
-                reason = ((event.get("response") or {}).get("incomplete_details") or {}).get(
-                    "reason"
-                ) or "unknown"
+                details = (response_obj if isinstance(response_obj, dict) else {}).get(
+                    "incomplete_details"
+                )
+                reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
                 incomplete_reason = reason
                 _reconcile_terminal_text(text_parts, response_obj)
                 log.warning(
@@ -1849,7 +1876,8 @@ class CodexChatClient(ClientLifecycle):
             # Final response object — fallback
             elif event_type == "response.completed":
                 terminal_received = True
-                response_obj = event.get("response", {})
+                response_obj = event.get("response")
+                response_obj = response_obj if isinstance(response_obj, dict) else {}
                 completed_payload_ok = _completed_payload_allows_empty_final(response_obj)
                 # Server-authoritative accepted input from the usage echo —
                 # strictly parsed; the client estimate is a separate field
@@ -1859,10 +1887,10 @@ class CodexChatClient(ClientLifecycle):
                 server_output_tokens = _usage_token_from_field(usage, "output_tokens")
                 cached_tokens, cache_write_tokens = _cache_tokens_from_usage(usage)
                 reasoning_tokens = _reasoning_tokens_from_usage(usage)
-                output = response_obj.get("output", [])
+                output = response_obj.get("output")
                 _reconcile_terminal_text(text_parts, response_obj)
-                for output_index, item in enumerate(output):
-                    item_type = item.get("type", "")
+                for output_index, item in enumerate(output if isinstance(output, list) else ()):
+                    item_type = item.get("type", "") if isinstance(item, dict) else ""
                     if item_type == "function_call":
                         # Fallback: pick up function calls from completed event
                         call_id = item.get("call_id", "")
@@ -1873,7 +1901,7 @@ class CodexChatClient(ClientLifecycle):
                 _raise_if_refused("".join(text_parts), tool_calls, refusal_seen, False)
                 break  # the response is settled; a later read error cannot overturn it
 
-        if wire.lost is not None:
+        if wire.lost is not None and not terminal_received:
             if refusal_done and not "".join(text_parts).strip():
                 try:
                     _raise_if_refused("".join(text_parts), (), True, False)
@@ -1983,13 +2011,13 @@ class CodexChatClient(ClientLifecycle):
             # response.output_text.delta — incremental text
             if event_type == "response.output_text.delta":
                 delta = event.get("delta", "")
-                if delta:
+                if isinstance(delta, str) and delta:
                     text_parts.append(delta)
 
             # response.output_text.done — complete text (sometimes sent instead of deltas)
             elif event_type == "response.output_text.done":
                 done_text = event.get("text", "")
-                if done_text and not text_parts:
+                if isinstance(done_text, str) and done_text and not text_parts:
                     text_parts.append(done_text)
 
             # Terminal failure events — surface to the retry engine instead of
@@ -2040,7 +2068,7 @@ class CodexChatClient(ClientLifecycle):
                 _raise_if_refused("".join(text_parts), (), refusal_seen, False)
                 break  # the response is settled; a later read error cannot overturn it
 
-        if wire.lost is not None:
+        if wire.lost is not None and not terminal_received:
             if refusal_done and not "".join(text_parts).strip():
                 try:
                     _raise_if_refused("".join(text_parts), (), True, False)

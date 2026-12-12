@@ -892,19 +892,25 @@ async def test_a_null_frame_never_settles_an_empty_reply(observed):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reader", READERS)
-@pytest.mark.parametrize("evidence", ["item", "refusal.done"])
-@pytest.mark.parametrize("error", ["payload", "timeout"])
+@pytest.mark.parametrize("evidence", ["item", "refusal.done", "part", "delta"])
+@pytest.mark.parametrize("error", ["payload", "timeout", "reset"])
 async def test_refusal_evidence_survives_a_transport_error(monkeypatch, reader, evidence, error):
     import aiohttp
 
-    ev = ({"type": "response.output_item.done", "output_index": 0, "item": REFUSAL_ITEM}
-          if evidence == "item" else
-          {"type": "response.refusal.done", "output_index": 0, "refusal": "No."})
+    ev = {
+        "item": {"type": "response.output_item.done", "output_index": 0, "item": REFUSAL_ITEM},
+        "refusal.done": {"type": "response.refusal.done", "output_index": 0, "refusal": "No."},
+        "part": {"type": "response.content_part.done", "output_index": 0, "content_index": 0,
+                 "part": REFUSAL_ITEM["content"][0]},
+        "delta": {"type": "response.refusal.delta", "output_index": 0, "content_index": 0,
+                  "delta": "sample"},
+    }[evidence]
     first = _stream()
-    first.content = _LinesThenError(
-        [_sse(ev) + "\n", "\n"],
-        aiohttp.ClientPayloadError("stream lost") if error == "payload" else TimeoutError(),
-    )
+    first.content = _LinesThenError([_sse(ev) + "\n", "\n"], {
+        "payload": aiohttp.ClientPayloadError("stream lost"),
+        "timeout": TimeoutError(),
+        "reset": ConnectionResetError("reset"),
+    }[error])
     client, counts = _client_with(monkeypatch, [first, _ok()])
     with pytest.raises(LLMRequestError) as ei:
         await _read_with(client, reader)
@@ -989,3 +995,124 @@ async def test_an_unwrapped_http_error_keeps_its_code_in_the_message(monkeypatch
     with pytest.raises(LLMRequestError) as ei:
         await _send(client)
     assert "cyber_policy" in str(ei.value) and "invalid_request" in str(ei.value)
+
+
+# ---------------------------------------------------------------------------
+# Round 6: refusal text on loss, settled terminals, event shapes, wire errors
+# ---------------------------------------------------------------------------
+REFUSAL_DELTA = {"type": "response.refusal.delta", "output_index": 0, "content_index": 0,
+                 "delta": "sample"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("ending", ["done", "eof"])
+async def test_refusal_text_without_a_terminal_is_a_refusal(monkeypatch, reader, ending):
+    lines = [_sse(REFUSAL_DELTA) + "\n", "\n"] + (["data: [DONE]\n", "\n"] if ending == "done"
+                                                  else [])
+    client, counts = _client_with(monkeypatch, [_raw(lines), _ok()])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert ei.value.code == "refusal" and counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_an_empty_refusal_part_never_overrides_an_outage(monkeypatch):
+    from src.llm.errors import LLMCapacityError
+
+    empty = {"type": "response.output_item.done", "output_index": 0, "item": {
+        "type": "message", "status": "incomplete", "content": [{"type": "refusal", "refusal": ""}]}}
+    overload = _ev({"type": "service_unavailable_error", "code": "server_is_overloaded"})
+    client, _ = _client_with(monkeypatch, [_stream(empty, overload)])
+    with pytest.raises(LLMCapacityError):
+        await _send(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("terminal", ["incomplete", "completed"])
+async def test_a_terminal_flushed_by_the_read_error_stays_settled(monkeypatch, reader, terminal):
+    import aiohttp
+
+    from src.llm.errors import LLMIncompleteResponseError
+
+    event = _cut(_msg("partial")) if terminal == "incomplete" else _end(_msg("answer"))
+    head, tail = json.dumps(event).split(",", 1)
+    first = _stream()
+    first.content = _LinesThenError(["data: " + head + ",\n", "data: " + tail + "\n"],
+                                    aiohttp.ClientPayloadError("lost"))
+    client, counts = _client_with(monkeypatch, [first, _ok()])
+    if terminal == "incomplete" and reader == "plain":
+        with pytest.raises(LLMIncompleteResponseError) as ei:
+            await _read_with(client, reader)
+        assert str(ei.value.partial_text) == "partial"
+    else:
+        result = await _read_with(client, reader)
+        assert str(getattr(result, "text", result)) == ("partial" if terminal == "incomplete"
+                                                        else "answer")
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_an_event_without_a_string_type_is_skipped(monkeypatch, reader):
+    finished = {"type": "response.refusal.done", "output_index": 0, "refusal": "No."}
+    client, counts = _client_with(
+        monkeypatch, [_stream({"type": []}, finished, {"type": 1}, _end(REFUSAL_ITEM)), _ok()])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert is_content_refusal(ei.value) and counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_malformed_content_and_deltas_are_skipped(monkeypatch, reader):
+    bad_delta = dict(_delta("x"), delta=42)
+    client, counts = _client_with(monkeypatch, [_stream(
+        bad_delta, _delta("answer"), _end({"type": "message", "content": 1}))])
+    result = await _read_with(client, reader)
+    assert str(getattr(result, "text", result)) == "answer" and counts["posts"] == 1
+    client, counts = _client_with(
+        monkeypatch, [_stream(_end(REFUSAL_ITEM, {"type": "message", "content": 1})), _ok()])
+    with pytest.raises(LLMRequestError):
+        await _read_with(client, reader)
+    assert counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [False, True])
+@pytest.mark.parametrize("frame", ["{}", '{"type": null}'])
+async def test_an_object_without_a_type_never_settles_an_empty_reply(observed, frame):
+    from tests.test_silent_loop_empty_reply import _outcome, completed, malformed_then
+
+    lines = [f"data: {frame}\n", "\n", _sse(completed([])) + "\n", "\n"]
+    as_malformed = await _outcome(malformed_then([completed([])]), allow=True, observed=observed)
+    assert await _outcome(lines, allow=True, observed=observed) == as_malformed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_a_raw_connection_reset_is_retried_like_a_payload_error(monkeypatch, reader):
+    first = _stream()
+    first.content = _LinesThenError([_sse(_delta("par")) + "\n", "\n"],
+                                    ConnectionResetError("reset"))
+    client, counts = _client_with(monkeypatch, [first, _ok()])
+    result = await _read_with(client, reader)
+    assert str(getattr(result, "text", result)) == "second"
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lines, wire_events", [([], 0), ([_sse(_delta("par")) + "\n"], 1)])
+async def test_the_end_of_stream_flush_is_not_wire_progress(monkeypatch, lines, wire_events):
+    first = _stream()
+    first.content = _LinesThenError(lines, TimeoutError())
+    client, _ = _client_with(monkeypatch, [first])
+    client.max_retries = 1
+    events = []
+    with pytest.raises(Exception):
+        await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [],
+                                     progress_observer=events.append)
+    kinds = [getattr(e, "kind", None) or getattr(e, "phase", None) or e for e in events]
+    assert sum(1 for k in kinds if k == "wire") == wire_events
+
