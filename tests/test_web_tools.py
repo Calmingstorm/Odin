@@ -80,6 +80,10 @@ class TestHtmlToText:
         html = "<head>\n<title>Hidden</title>\n<meta charset='utf-8'>First<p>Second"
         assert web._html_to_text(html) == "First\nSecond"
 
+    def test_block_in_skipped_navigation_still_separates_text(self):
+        html = "<section>left<nav><div>Hidden</div></nav>right</section>"
+        assert web._html_to_text(html) == "left\nright"
+
     def test_skips_script_keeps_block_text(self):
         out = web._html_to_text(
             "<script>var x=1;</script><style>.a{}</style><p>Hello</p><div>World</div>")
