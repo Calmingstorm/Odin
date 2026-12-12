@@ -1734,6 +1734,7 @@ async def test_malformed_items_in_any_representation_release_no_call(monkeypatch
     counts, effects, result = await _dispatch(monkeypatch, tmp_path, R10_ITEM_SHAPES[name](f, g),
                                               loop=loop)
     assert not effects and _recovered(result, loop)
+    assert counts == {"posts": 2, "breaker_failures": 1}
 
 
 @pytest.mark.asyncio
@@ -1745,3 +1746,109 @@ async def test_a_rejected_completion_keeps_its_reason_in_the_diagnostic(monkeypa
     cause = ei.value.__cause__ or ei.value
     assert getattr(cause, "error_code", None) == "rejected_completion"
     assert "disagree with the final output" in str(cause) and "echo" not in str(cause)
+
+
+# ---------------------------------------------------------------------------
+# Round 11: argument evidence that exists, usable provider ids, final states
+# ---------------------------------------------------------------------------
+def _r11():
+    f, g, h, other, finish, closed = _r10()
+    full = f["full"]
+    identity = {k: v for k, v in full.items() if k != "arguments"}
+    return f, other, finish, closed, full, identity
+
+
+R11_RUNS_ONCE = {
+    "populated opening item, final copy": lambda f, o, fin, c, full, ident: [
+        dict(f["add"], item=full), _end(full)],
+    "arguments.done copy, identity-only close": lambda f, o, fin, c, full, ident: [
+        f["add"], dict(f["done"], arguments=f["args"]), dict(f["item"], item=ident), _end(full)],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", R11_RUNS_ONCE)
+@pytest.mark.parametrize("loop", [False, True])
+async def test_matching_calls_without_every_copy_still_run_once(monkeypatch, tmp_path, name, loop):
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, R11_RUNS_ONCE[name](*_r11()),
+                                              loop=loop)
+    assert [c.args[1]["command"] for c in effects] == ["echo ok"]
+    assert counts == {"posts": 2, "breaker_failures": 0} and _recovered(result, loop)
+
+
+@pytest.mark.asyncio
+async def test_a_populated_call_beside_a_refusal_still_runs(monkeypatch, tmp_path):
+    f, other, finish, closed, full, identity = _r11()
+    counts, effects, result = await _dispatch(
+        monkeypatch, tmp_path, [dict(f["add"], item=full), _end(full, REFUSAL_ITEM)])
+    assert [c.args[1]["command"] for c in effects] == ["echo ok"]
+
+
+R11_REJECTED = {
+    "populated opening item disagrees": lambda f, o, fin, c, full, ident: [
+        dict(f["add"], item=o), fin(f), _end(full)],
+    "fragment after the arguments finished": lambda f, o, fin, c, full, ident: [
+        f["add"], dict(f["done"], arguments=o["arguments"]), f["delta"],
+        dict(f["item"], item=o), _end(o)],
+    "arguments.done names another tool": lambda f, o, fin, c, full, ident: [
+        f["add"], f["delta"], dict(f["done"], arguments=f["args"], name="parse_time"),
+        fin(f), _end(full)],
+    "final copy without arguments": lambda f, o, fin, c, full, ident: c + [_end(ident)],
+    "open call, final copy without arguments": lambda f, o, fin, c, full, ident: [
+        f["add"], f["delta"], _end(ident)],
+    "explicit null response status": lambda f, o, fin, c, full, ident: [_end(full, status=None)],
+    "streamed call moved to another position": lambda f, o, fin, c, full, ident: c + [
+        _end(_msg(""), full)],
+    "streamed call renamed in the final copy": lambda f, o, fin, c, full, ident: c + [
+        _end(dict(full, name="parse_time"))],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", R11_REJECTED)
+@pytest.mark.parametrize("loop", [False, True])
+async def test_disagreeing_or_unfinished_evidence_runs_nothing(monkeypatch, tmp_path, name, loop):
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, R11_REJECTED[name](*_r11()),
+                                              loop=loop)
+    assert not effects and _recovered(result, loop)
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_id", [[], {}])
+@pytest.mark.parametrize("reader", ["tools", "observed"])
+async def test_an_unusable_provider_item_id_never_breaks_a_refusal(monkeypatch, bad_id, reader):
+    f, other, finish, closed, full, identity = _r11()
+    for first in (_stream(_end(REFUSAL_ITEM, dict(full, id=bad_id, arguments="{"))),
+                  _stream(*closed, _end(REFUSAL_ITEM, dict(full, id=bad_id)))):
+        client, counts = _client_with(monkeypatch, [first, _ok()])
+        with pytest.raises(LLMRequestError) as ei:
+            await _read_with(client, reader)
+        assert is_content_refusal(ei.value) and counts["posts"] == 1
+    client, counts = _client_with(monkeypatch, [_stream(_end(dict(full, id=bad_id))), _ok()])
+    assert (await _read_with(client, reader)).text == "second"
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_loop_whose_answer_refuses_beside_a_bad_item_id_stops_refused(monkeypatch,
+                                                                             tmp_path):
+    f, other, finish, closed, full, identity = _r11()
+    counts, effects, result = await _dispatch(
+        monkeypatch, tmp_path, [_end(REFUSAL_ITEM, dict(full, id=[], arguments="{"))], loop=True)
+    assert not effects and result.failure_class == "refused"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_end", [{"output": None}, None])
+async def test_an_unsettled_completion_shape_keeps_its_reason(monkeypatch, bad_end):
+    f, other, finish, closed, full, identity = _r11()
+    terminal = ({"type": "response.completed", "response": bad_end} if bad_end is None
+                else _end(**bad_end))
+    client, _ = _client_with(monkeypatch, [_stream(*closed, terminal)])
+    with pytest.raises(Exception) as ei:
+        await _read_with(client, "tools")
+    cause = ei.value.__cause__ or ei.value
+    assert getattr(cause, "error_code", None) == "rejected_completion"
+    assert "unsettled output shape" in str(cause)
