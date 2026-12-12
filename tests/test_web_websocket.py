@@ -360,8 +360,6 @@ class TestBroadcastAndClose:
     async def test_queue_event_never_waits_on_a_stalled_subscriber(self, tmp_path):
         # #709: the audit write awaits its callback; a client that stopped
         # reading used to hold every audited tool call until the heartbeat.
-        import time
-
         from src.audit.logger import AuditLogger
 
         mgr = WebSocketManager(_bot())
@@ -379,10 +377,13 @@ class TestBroadcastAndClose:
             mgr._event_subscribers.add(ws)
         audit = AuditLogger(str(tmp_path / "audit.jsonl"))
         audit.set_event_callback(mgr.queue_event)
-        started = time.monotonic()
-        await audit.log_event(event_type="tool_start", action="run_command", actor="u")
-        await audit.log_event(event_type="tool_end", action="run_command", actor="u")
-        assert time.monotonic() - started < 0.5  # neither call waited on the socket
+        # Neither call may wait on the socket: it is unblocked only after both
+        # return, so a call that waited would never finish. The bound guards
+        # against that hang; it is not a speed limit (each write fsyncs).
+        for event_type in ("tool_start", "tool_end"):
+            await asyncio.wait_for(
+                audit.log_event(event_type=event_type, action="run_command", actor="u"), 10
+            )
         assert mgr._event_fanouts  # delivery is still pending, not lost
         unblock.set()
         for _ in range(100):
