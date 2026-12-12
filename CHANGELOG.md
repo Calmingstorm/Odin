@@ -40,12 +40,13 @@ fixes from the 2026-12-11 review.
 - A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
   variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
   new string or key the startup reader would load as a boolean, number or date, or could not read inside an
-  inline `{...}` or `[...]` collection. A new value holding a `${VAR}` placeholder keeps the placeholder on
-  disk and is quoted to suit the text startup substitutes for it. A save is refused, and the file left
-  unchanged, if the startup reader could not load the result, if any setting the save did not touch would load
-  differently (for example a `-08` key turning into the number -8), if a new or removed setting would not load
-  back as saved, or if it would replace a section held by a placeholder. Long values are no longer folded across
-  lines.
+  inline `{...}` or `[...]` collection. Values holding a `${VAR}` placeholder are written as before. A save is
+  refused, and the file left unchanged, if the result would not parse at the next start (placeholders
+  substituted as startup does), if any setting the save did not touch would read differently (for example a
+  `-08` key turning into the number -8), if a new string, number or switch, or a removal, would not read back
+  as saved, or if it would replace a section held by a placeholder. Long values are no longer folded across
+  lines. (How a substituted placeholder value is typed, and whole-config validation of a save, are tracked in
+  #828.)
 - Reading a running job's output pages no longer freezes Odin on long unbroken output (#801): holding back the
   unfinished last token took time growing with the square of its length (28 KB of compact JSON blocked the
   event loop for about 2 s). Same fix in the remote job coordinator.

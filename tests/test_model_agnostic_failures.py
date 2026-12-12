@@ -1115,4 +1115,3 @@ async def test_the_end_of_stream_flush_is_not_wire_progress(monkeypatch, lines, 
                                      progress_observer=events.append)
     kinds = [getattr(e, "kind", None) or getattr(e, "phase", None) or e for e in events]
     assert sum(1 for k in kinds if k == "wire") == wire_events
-
