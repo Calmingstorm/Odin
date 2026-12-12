@@ -273,3 +273,15 @@ def test_the_users_sentence_never_carries_the_exception_text():
     exc = LLMTransportError("Codex stream failed: error: This content was flagged; "
                             "invalid_request; cyber_policy")
     assert user_facing_llm_failure(exc) == LLM_UNAVAILABLE_TEXT
+
+
+def test_a_classifier_failure_still_yields_neutral_text(monkeypatch):
+    import src.error_presentation as presentation
+
+    def broken(_exc):
+        raise RuntimeError("classifier bug")
+
+    monkeypatch.setattr(presentation, "_llm_failure_kind", broken)
+    exc = LLMTransportError("Codex stream failed")
+    assert user_facing_llm_failure(exc) == INTERNAL_ERROR_TEXT
+    assert agent_llm_failure_label(exc) == "model call failed"
