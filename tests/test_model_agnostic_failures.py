@@ -1852,3 +1852,114 @@ async def test_an_unsettled_completion_shape_keeps_its_reason(monkeypatch, bad_e
     cause = ei.value.__cause__ or ei.value
     assert getattr(cause, "error_code", None) == "rejected_completion"
     assert "unsettled output shape" in str(cause)
+
+
+# ---------------------------------------------------------------------------
+# Round 12: decoder limits, no-parameter calls, open copies, isolated checks
+# ---------------------------------------------------------------------------
+def _without(d, key):
+    return {k: v for k, v in d.items() if k != key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["tools", "observed"])
+@pytest.mark.parametrize("ending", ["partial", "refused", "overflow"])
+async def test_an_opening_copy_the_decoder_refuses_never_breaks_settlement(monkeypatch, reader,
+                                                                           ending):
+    import sys
+
+    f, other, finish, closed, full, identity = _r11()
+    raw = '{"n":' + "1" * (sys.get_int_max_str_digits() + 1) + "}"
+    opening = dict(f["add"], item=dict(f["add"]["item"], arguments=raw))
+    fail = {"type": "response.failed", "response": {"status": "failed", "error": {
+        "type": "invalid_request_error", "code": "content_policy_violation"}}}
+    seq = {
+        "partial": [_delta("partial", 1), opening, f["done"], _cut(reason="max_output_tokens")],
+        "refused": [dict(REFUSAL_DELTA, output_index=1), opening, f["done"], fail],
+        "overflow": [opening, f["done"],
+                     _ev({"type": "invalid_request_error", "code": "context_length_exceeded"})],
+    }[ending]
+    client, counts = _client_with(monkeypatch, [_stream(*seq), _ok()])
+    if ending == "partial":
+        result = await _read_with(client, reader)
+        assert (result.stop_reason, result.text, result.tool_calls) == ("incomplete", "partial", [])
+    else:
+        with pytest.raises(LLMRequestError) as ei:
+            await _read_with(client, reader)
+        assert ei.value.code == ("refusal" if ending == "refused" else "context_length_exceeded")
+    assert counts["posts"] == 1
+
+
+def _no_parameter_call():
+    from src.tools.registry import TOOLS
+
+    f, other, finish, closed, full, identity = _r11()
+    tool = next(x for x in TOOLS if x["name"] == "list_schedules")
+    n = dict(full, name="list_schedules", arguments="{}")
+    op = dict(f["add"], item=dict(n, status="in_progress", arguments=""))
+    close = dict(f["item"], item=_without(n, "arguments"))
+    return tool, n, op, close, f
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["identity close", "arguments.done", "no close",
+                                   "no final list", "beside a refusal"])
+async def test_a_no_parameter_call_runs_once_from_the_only_copy(monkeypatch, shape):
+    tool, n, op, close, f = _no_parameter_call()
+    seq = {
+        "identity close": [op, close, _end(n)],
+        "arguments.done": [op, f["done"], _end(n)],
+        "no close": [op, _end(n)],
+        "no final list": [op, close, _end()],
+        "beside a refusal": [op, close, _end(n, REFUSAL_ITEM)],
+    }[shape]
+    client, counts = _client_with(monkeypatch, [_stream(*seq), _ok()])
+    result = await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [tool])
+    assert [(c.id, c.input, c.parse_error) for c in result.tool_calls] == [("once", {}, None)]
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+R12_REJECTED = {
+    "opening copy disagrees with the fragments": lambda f, o, fin, c, full, ident: [
+        dict(f["add"], item=o), f["delta"], _end(full)],
+    "opening copy disagrees with the final copy": lambda f, o, fin, c, full, ident: [
+        dict(f["add"], item=o), _end(full)],
+    "arguments.done names another call id": lambda f, o, fin, c, full, ident: [
+        f["add"], f["delta"], dict(f["done"], arguments=f["args"], call_id="different"),
+        fin(f), _end(full)],
+    "unusable provider id on the opening item": lambda f, o, fin, c, full, ident: [
+        dict(f["add"], item=dict(f["add"]["item"], id=[])), _without(f["delta"], "item_id"),
+        _without(f["done"], "item_id"), dict(f["item"], item=_without(full, "id")),
+        _end(_without(full, "id"))],
+    "unusable provider id on the done item": lambda f, o, fin, c, full, ident: [
+        dict(f["add"], item=_without(f["add"]["item"], "id")), _without(f["delta"], "item_id"),
+        _without(f["done"], "item_id"), dict(f["item"], item=dict(full, id={})),
+        _end(_without(full, "id"))],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", R12_REJECTED)
+@pytest.mark.parametrize("loop", [False, True])
+async def test_each_new_check_rejects_on_its_own(monkeypatch, tmp_path, name, loop):
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, R12_REJECTED[name](*_r11()),
+                                              loop=loop)
+    assert not effects and _recovered(result, loop)
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["an empty fragment before the complete copy",
+                                  "null provider ids throughout"])
+async def test_compatible_shapes_still_run_once(monkeypatch, tmp_path, name):
+    f, other, finish, closed, full, identity = _r11()
+    if name == "an empty fragment before the complete copy":
+        seq = [f["add"], dict(f["delta"], delta=""), dict(f["done"], arguments=f["args"]),
+               finish(f), _end(full)]
+    else:
+        seq = [dict(f["add"], item=dict(f["add"]["item"], id=None)),
+               dict(f["delta"], item_id=None), dict(f["done"], item_id=None),
+               dict(f["item"], item=dict(full, id=None)), _end(dict(full, id=None))]
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq)
+    assert [c.args[1]["command"] for c in effects] == ["echo ok"]
+    assert counts == {"posts": 2, "breaker_failures": 0}

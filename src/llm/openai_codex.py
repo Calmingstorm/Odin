@@ -387,6 +387,7 @@ def _has_refusal(part: object) -> bool:
 
 
 _SSE_DONE = object()
+_NO_COPY = object()  # a call with no argument text from any frame yet
 
 
 class _SSEDataDecoder:
@@ -706,7 +707,7 @@ def _usable_item_id(value: object) -> bool:
 def _same_item(event: dict, pending: dict) -> bool:
     """A call frame that names its provider item names the open call's item."""
     return not (
-        "item_id" in event and pending.get("item_id") is not None
+        event.get("item_id") is not None and pending.get("item_id") is not None
         and event["item_id"] != pending["item_id"]
     )
 
@@ -1877,11 +1878,12 @@ class CodexChatClient(ClientLifecycle):
         adapter = _request_tool_adapter.get()
         resolution_seen = False
 
-        def settle_arguments(call_info: dict, supplied: str | None) -> str | None:
+        def settle_arguments(call_info: dict, supplied: str | None) -> object:
             """A call's argument text from the evidence that exists: a complete
             copy on this frame, the fragments, a populated opening copy, or the
-            text it already finished with. None when they disagree; an empty
-            string when there is none at all (the legacy fallback)."""
+            text it already finished with. None when they disagree; _NO_COPY
+            when there is none yet (a later copy, or the legacy empty default
+            at the end, supplies it)."""
             evidence = [
                 copy for copy in (
                     supplied,
@@ -1892,7 +1894,7 @@ class CodexChatClient(ClientLifecycle):
             ]
             if any(copy != evidence[0] for copy in evidence):
                 return None
-            return evidence[0] if evidence else ""
+            return evidence[0] if evidence else _NO_COPY
 
         def finish_call(call_id: str, name: str, raw_args: str) -> ToolCall:
             if not isinstance(raw_args, str):
@@ -1919,7 +1921,9 @@ class CodexChatClient(ClientLifecycle):
                     )
             try:
                 arguments = json.loads(raw_args) if raw_args else {}
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
+                # Invalid JSON, or text the decoder refuses (too many digits,
+                # nesting too deep): a call that cannot run, never an escape.
                 return ToolCall(
                     id=call_id,
                     name=name,
@@ -2035,7 +2039,7 @@ class CodexChatClient(ClientLifecycle):
                 idx = _call_index(event)
                 if (
                     idx is None or not _call_identity_ok(item)
-                    or ("id" in item and not _usable_item_id(item["id"]))
+                    or (item.get("id") is not None and not _usable_item_id(item["id"]))
                     or idx in positions_used or item["call_id"] in call_indices
                 ):
                     damaged = True  # an unusable, reused or repeated call identity
@@ -2053,6 +2057,8 @@ class CodexChatClient(ClientLifecycle):
                     # A populated opening copy is evidence of its own, never
                     # joined to the fragments; the usual placeholder is empty.
                     "opening": opening if isinstance(opening, str) and opening else None,
+                    "closed": False,  # arguments.done or the done item arrived
+                    "item_done": False,
                 }
 
             # Streaming function call arguments
@@ -2063,15 +2069,15 @@ class CodexChatClient(ClientLifecycle):
                 if (
                     call_info is None or not isinstance(delta, str)
                     or not _same_item(event, call_info)
-                    or call_info["call_id"] in raw_arguments
+                    or call_info["closed"] or call_info["call_id"] in raw_arguments
                 ):
                     # A gap, a stray fragment, or one after the arguments
                     # finished: the arguments cannot be trusted.
                     damaged = True
                     continue
                 call_info["args"] += delta
-                call_info["fragments"] = True
                 if delta:
+                    call_info["fragments"] = True  # an empty fragment is not evidence
                     emit_progress(
                         progress_observer,
                         GenerationProgress(
@@ -2092,11 +2098,12 @@ class CodexChatClient(ClientLifecycle):
                     damaged = True
                     continue
                 arguments = settle_arguments(call_info, event.get("arguments"))
+                call_info["closed"] = True
                 if arguments is None:
                     damaged = True  # copies of the arguments disagree
                     continue
-                if call_info["call_id"] in raw_arguments:
-                    continue  # the same complete copy again
+                if not isinstance(arguments, str) or call_info["call_id"] in raw_arguments:
+                    continue  # no copy yet, or the same complete copy again
                 raw_arguments[call_info["call_id"]] = arguments
                 tool_calls.append(finish_call(call_info["call_id"], call_info["name"], arguments))
 
@@ -2112,22 +2119,25 @@ class CodexChatClient(ClientLifecycle):
                     continue
                 idx = _call_index(event)
                 pending = pending_calls.get(idx) if idx is not None else None
-                if idx is None or pending is None or not _call_done_ok(item, pending) or (
-                    "id" in item and (
+                if idx is None or pending is None or pending["item_done"] or not _call_done_ok(
+                    item, pending
+                ) or (
+                    item.get("id") is not None and (
                         not _usable_item_id(item["id"])
                         or (pending["item_id"] is not None and item["id"] != pending["item_id"])
                     )
                 ):
                     damaged = True  # an orphan, repeated or mismatched done item
                     continue
-                call_info = pending_calls.pop(idx)
+                call_info = pending
+                call_info["item_done"] = call_info["closed"] = True
                 # Without its own copy, the done item only confirms the call.
                 arguments = settle_arguments(call_info, item.get("arguments"))
                 if arguments is None:
                     damaged = True  # copies of the arguments disagree
                     continue
-                if call_info["call_id"] in raw_arguments:
-                    continue
+                if not isinstance(arguments, str) or call_info["call_id"] in raw_arguments:
+                    continue  # no copy yet (the final output may supply it), or confirmed
                 raw_arguments[call_info["call_id"]] = arguments
                 tool_calls.append(finish_call(call_info["call_id"], call_info["name"], arguments))
 
@@ -2208,20 +2218,29 @@ class CodexChatClient(ClientLifecycle):
                     call.id: (call_indices.get(call.id), call.name, raw_arguments.get(call.id))
                     for call in tool_calls
                 }
+                open_copies = {
+                    rec["call_id"]: settle_arguments(rec, None)
+                    for rec in pending_calls.values()
+                    if rec["call_id"] not in raw_arguments  # not yet finished
+                }
                 streamed.update({
-                    # An open call contributes the argument evidence it has; with
-                    # none yet (None), the final copy supplies it.
+                    # An unfinished call contributes the argument text it has;
+                    # with none yet (None), the final copy supplies it.
                     rec["call_id"]: (
-                        index, rec["name"], rec["args"] if rec["fragments"] else rec["opening"],
+                        index, rec["name"],
+                        open_copies[rec["call_id"]]
+                        if isinstance(open_copies[rec["call_id"]], str) else None,
                     )
                     for index, rec in pending_calls.items()
-                    if rec["call_id"] not in raw_arguments  # still open, not yet finished
+                    if rec["call_id"] in open_copies
                 })
                 rejected = (
                     "a damaged call frame" if damaged
                     else None if not calls_at_stake
                     else "no response object" if "response" not in event
                     else "a malformed frame" if malformed_frames or sse.malformed
+                    else "argument copies that disagree"
+                    if any(copy is None for copy in open_copies.values())
                     else "an unsettled output shape"
                     if not _completion_settles_calls(response_obj)
                     else "calls that disagree with the final output"
@@ -2256,6 +2275,12 @@ class CodexChatClient(ClientLifecycle):
                         if not any(tc.id == call_id for tc in tool_calls):
                             args_str = item.get("arguments", "")
                             tool_calls.append(finish_call(call_id, item.get("name", ""), args_str))
+                for rec in pending_calls.values():
+                    # A closed call no copy ever described: the legacy empty
+                    # default, applied only now that nothing else can supply it.
+                    if rec["closed"] and not any(tc.id == rec["call_id"] for tc in tool_calls):
+                        raw_arguments[rec["call_id"]] = ""
+                        tool_calls.append(finish_call(rec["call_id"], rec["name"], ""))
                 _raise_if_refused("".join(text_parts), _usable_calls(tool_calls), refusal_seen,
                                   False)
                 break  # the response is settled; a later read error cannot overturn it
