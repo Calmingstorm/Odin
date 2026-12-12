@@ -1993,6 +1993,13 @@ async def test_a_late_arguments_copy_after_a_refusal_still_refuses(monkeypatch, 
     counts, effects, result = await _dispatch(
         monkeypatch, tmp_path, [f["add"], f["done"], close, refused, late, _end()])
     assert not effects and counts == {"posts": 1, "breaker_failures": 0}
+    from src.error_presentation import LLM_REFUSED_TEXT
+
+    assert result[0] == LLM_REFUSED_TEXT and result[2] is True
+    _, loop_effects, loop_result = await _dispatch(
+        monkeypatch, tmp_path, [f["add"], f["done"], close, refused, late, _end()], loop=True)
+    assert not loop_effects
+    assert loop_result.is_error and loop_result.failure_class == "refused"
 
 
 @pytest.mark.asyncio
@@ -2005,10 +2012,17 @@ async def test_the_final_copy_still_supplies_a_closed_calls_text(monkeypatch, tm
     assert _recovered(result, False) and counts == {"posts": 2, "breaker_failures": 0}
 
 
-def _envelope_beyond_the_decoder(form):
+def _envelope_beyond_the_decoder(form, interior=None):
     import sys
 
+    if sys.get_int_max_str_digits() == 0:
+        pytest.skip("the interpreter has no integer digit limit to exceed")
     digits = "1" * (sys.get_int_max_str_digits() + 1)
+    if form == "first line":
+        middle = interior or {"type": "error",
+                              "error": {"type": "internal_error", "code": "stream_reset"}}
+        return ['data:{"type":"response.in_progress","response":{"meta":' + digits
+                + ',"detail":\n', "data:" + json.dumps(middle) + "\n", "data:}}\n", "\n"]
     if form == "split":
         return ['data: {"type":"response.in_progress",\n',
                 'data: "response":{"meta":' + digits + "}}\n", "\n"]
@@ -2098,3 +2112,53 @@ async def test_a_null_item_id_on_a_frame_is_unbound(monkeypatch, tmp_path, name)
                                               CLOSE_STATE_ACCEPTED[name](*_close_state_frames()))
     assert [e.args[1]["command"] for e in effects] == ["echo ok"]
     assert _recovered(result, False) and counts == {"posts": 2, "breaker_failures": 0}
+
+
+# ---------------------------------------------------------------------------
+# Round 14: a decoder-refused first line discards its whole event
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("case", ["policy", "overflow", "interior answer", "interior policy"])
+async def test_a_refused_first_line_never_dispatches_its_interior(monkeypatch, reader, case):
+    policy = _ev({"type": "invalid_request_error", "code": "content_policy_violation"})
+    interior = {"interior answer": _delta("inside "), "interior policy": policy}.get(case)
+    block = _envelope_beyond_the_decoder("first line", interior)
+    after = {
+        "policy": _lines_of(policy),
+        "overflow": _lines_of(_ev({"type": "invalid_request_error",
+                                   "code": "context_length_exceeded"})),
+    }.get(case, _lines_of(_delta("answer")) + _lines_of(_end()))
+    client, counts = _client_with(monkeypatch, [_raw(block + after), _ok()])
+    if case.startswith("interior"):
+        result = await _read_with(client, reader)
+        assert str(getattr(result, "text", result)) == "answer"
+    else:
+        with pytest.raises(LLMRequestError) as ei:
+            await _read_with(client, reader)
+        assert ei.value.code == ("content_policy_violation" if case == "policy"
+                                 else "context_length_exceeded")
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.parametrize("form", ["split", "single line", "first line"])
+def test_a_decoder_refused_event_counts_once(form):
+    from src.llm.openai_codex import _SSEDataDecoder
+
+    decoder = _SSEDataDecoder()
+    assert all(decoder.feed(line.encode()) is None for line in _envelope_beyond_the_decoder(form))
+    assert decoder.finish() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["split", "single line", "first line"])
+@pytest.mark.parametrize("loop", [False, True])
+async def test_a_decoder_refused_event_releases_no_buffered_call(monkeypatch, tmp_path, form,
+                                                                 loop):
+    f, other, finish, closed, full, identity = _r11()
+    wire = [line for event in closed for line in _lines_of(event)]
+    wire += _envelope_beyond_the_decoder(form) + _lines_of(_end(full))
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, [], first=_raw(wire),
+                                              loop=loop)
+    assert not effects and _recovered(result, loop)
+    assert counts == {"posts": 2, "breaker_failures": 1}

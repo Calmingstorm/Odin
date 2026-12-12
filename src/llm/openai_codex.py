@@ -451,11 +451,18 @@ class _SSEDataDecoder:
             self._collect(data)
             return None
         except (ValueError, RecursionError):
-            # Text the decoder refuses (too many digits, nesting too deep):
-            # one malformed event, and the stream reads on.
-            self.malformed += 1
+            # Text the decoder refuses (too many digits, nesting too deep): this
+            # line may start a longer event, so the whole event is discarded
+            # through its blank line and counted once; the next event is read.
+            self._discard_event()
             return None
         return self._event(value)
+
+    def _discard_event(self) -> None:
+        """Drop the rest of the current event: its lines are kept nowhere and
+        the event counts as one malformed event when it ends."""
+        self._pending = []
+        self._pending_chars = self._MAX_PENDING_CHARS + 1
 
     def _collect(self, data: str) -> None:
         if self._pending_chars > self._MAX_PENDING_CHARS:
