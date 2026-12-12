@@ -230,7 +230,7 @@ class TestOverflowRecovery:
         assert len(h.calls) == 3
         assert estimate_message_chars(h.calls[2]) <= _RUNG_AGGRESSIVE
         assert agent.state.name == "FAILED"
-        assert "context_length_exceeded" in (agent.error or "")
+        assert agent.error == "request too large for the model"  # provider-free label
         assert [r["attempt"] for r in agent.context_recoveries] == [1, 2]
 
     async def test_latch_compacts_before_send_without_an_error(self):
@@ -974,4 +974,4 @@ class TestRound2AuthoritativePlanPins:
         )
         assert result is None
         assert agent.state.name == "FAILED"
-        assert "LLM error" in agent.error
+        assert agent.error == "model call failed"  # detail stays in the journal

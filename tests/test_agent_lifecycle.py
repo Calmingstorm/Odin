@@ -928,9 +928,9 @@ class TestLLMRecovery:
         assert result is None
         assert call_count == 1
         assert agent.state == AgentState.FAILED
-        # Error text is formatter-shaped since the 2026-08-14 sanitization
-        # (type name + first line, bounded).
-        assert agent.error == "LLM error: ConnectionError: transient error"
+        # The stored error is a provider-free label since 2026-12-11 (the
+        # parent may repeat it to a user); the detail is in the journal.
+        assert agent.error == "model temporarily unavailable"
         assert agent.recovery_attempts == 0
 
 
@@ -1652,7 +1652,7 @@ class TestPerAgentTimeoutSnapshot:
         assert result is None
         assert agent.state == AgentState.FAILED
         # str(asyncio.TimeoutError()) is "" — the stored error must never be empty
-        assert agent.error == "LLM timeout after 77s"
+        assert agent.error == "model timed out after 77 s"
 
     async def test_empty_string_exception_stores_readable_error(self):
         agent = _exec_agent(iteration_timeout=77.0, max_lifetime=100000.0)
@@ -1670,7 +1670,7 @@ class TestPerAgentTimeoutSnapshot:
 
         assert result is None
         assert agent.state == AgentState.FAILED
-        assert agent.error == "LLM error: ConnectionError"
+        assert agent.error == "model temporarily unavailable"
 
 
 class TestLifetimeEnforcement:
@@ -2084,7 +2084,7 @@ class TestAgentErrorTextSanitized:
 
         assert result is None
         assert agent.state == AgentState.FAILED
-        assert agent.error.startswith("LLM error: RuntimeError")
+        assert agent.error == "model call failed"
         assert "<html" not in agent.error.lower()
         assert "@everyone" not in agent.error
         failed = [t for t in agent.state_history if t.to_state == AgentState.FAILED]
@@ -2106,12 +2106,16 @@ class TestAgentErrorTextSanitized:
         failed = [t for t in agent.state_history if t.to_state == AgentState.FAILED]
         assert failed and failed[-1].reason == "unhandled: RuntimeError"
 
-    async def test_empty_message_exception_keeps_type_name(self):
+    async def test_empty_message_exception_gets_a_label_and_logs_its_type(self, caplog):
         agent = self._agent("san3")
         iter_cb = AsyncMock(side_effect=ValueError())
 
         await _call_llm_with_recovery(agent, iter_cb, "sys", [])
-        assert agent.error == "LLM error: ValueError"
+        assert agent.error == "model call failed"
+        # The exception type stays in the journal for the operator.
+        assert any(
+            r.exc_info and r.exc_info[0] is ValueError for r in caplog.records
+        )
 
 
 def test_periodic_removal_releases_calibration_even_if_delayed_cleanup_is_cancelled():

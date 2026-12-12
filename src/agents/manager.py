@@ -19,8 +19,10 @@ from enum import Enum
 from typing import Any, Protocol
 
 from ..discord.tool_loop_helpers import _scrub_tool_input_for_storage
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import agent_llm_failure_label, format_user_facing_error
 from ..llm.cache_session import with_new_session
+from ..llm.circuit_breaker import CircuitOpenError
+from ..llm.errors import LLMError
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..llm.timing import elapsed_ms, timed_generation
 from ..llm.tool_history import (
@@ -1746,7 +1748,7 @@ async def _run_agent(
                     context_primary_chars=context_primary_chars,
                 )
                 agent.result = text
-                agent.error = "Provider marked this response incomplete; partial output retained."
+                agent.error = "The model cut this response short; partial output retained."
                 agent.transition(AgentState.FAILED, agent.error)
                 agent.ended_at = time.time()
                 return
@@ -2063,7 +2065,14 @@ async def _run_agent(
         # the agent API, the WebUI detail modal, collect results, and the
         # saved trajectory (error + state_history) — store one bounded
         # formatter summary everywhere; the traceback stays in the journal.
-        err_msg = format_user_facing_error(e)
+        # A model failure that escapes here gets the provider-free label
+        # (the parent may repeat it to a user); other crashes keep the
+        # bounded summary for the operator.
+        err_msg = (
+            agent_llm_failure_label(e)
+            if isinstance(e, (LLMError, CircuitOpenError))
+            else format_user_facing_error(e)
+        )
         if not agent._sm.is_terminal:
             agent.transition(AgentState.FAILED, f"unhandled: {err_msg}")
         agent.error = err_msg
@@ -2440,7 +2449,7 @@ async def _call_llm_with_recovery(
         else:
             attempt_budget = iteration_deadline - time.monotonic()
         if attempt_budget <= 0:
-            err_desc = f"LLM timeout after {int(call_timeout)}s"
+            err_desc = f"model timed out after {int(call_timeout)} s"
             log.error("Agent %s LLM call failed: %s", agent.id, err_desc)
             agent.transition(AgentState.FAILED, err_desc)
             agent.error = err_desc
@@ -2545,7 +2554,7 @@ async def _call_llm_with_recovery(
                 continue
             # str(asyncio.TimeoutError()) is EMPTY — always store the
             # formatted description, never the bare exception string.
-            err_desc = f"LLM timeout after {int(call_timeout)}s"
+            err_desc = f"model timed out after {int(call_timeout)} s"
             log.error("Agent %s LLM call failed: %s", agent.id, err_desc)
             agent.transition(AgentState.FAILED, err_desc)
             agent.error = err_desc
@@ -2707,7 +2716,9 @@ async def _call_llm_with_recovery(
             # formatter handles empty-str exceptions via its type-name
             # fallback, and keeps upstream text out of agent.error /
             # state_history (both API- and trajectory-visible).
-            err_desc = f"LLM error: {format_user_facing_error(exc)}"
+            # The label names the kind of failure only (the parent model may
+            # repeat it to a user); exc_info below keeps the detail.
+            err_desc = agent_llm_failure_label(exc)
             log.error("Agent %s LLM call failed (no retry): %s", agent.id, err_desc, exc_info=exc)
             agent.transition(AgentState.FAILED, err_desc)
             agent.error = err_desc

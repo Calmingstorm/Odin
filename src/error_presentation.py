@@ -115,3 +115,120 @@ def format_user_facing_error(exc: BaseException, limit: int = 200) -> str:
         return out[:limit]
     except Exception:
         return name
+
+
+# ---------------------------------------------------------------------------
+# Model-agnostic failure text
+# ---------------------------------------------------------------------------
+# What a chat user is told when a model request fails. Odin speaks in the
+# first person and never names the provider, the model or the error class:
+# for all a user can tell, the model could be running locally. The detailed
+# reason (``format_user_facing_error``) stays in the journal and the
+# operator's turn trace.
+LLM_REFUSED_TEXT = (
+    "I couldn't complete that request. Try rephrasing it or breaking it into smaller steps."
+)
+LLM_UNAVAILABLE_TEXT = (
+    "I couldn't finish that — I'm temporarily unavailable. Please try again in a few minutes."
+)
+LLM_UNAVAILABLE_LATER_TEXT = (
+    "I couldn't finish that — I'm temporarily unavailable. Please try again later."
+)
+LLM_SETUP_TEXT = "I can't respond right now — my setup needs attention from the operator."
+LLM_TOO_LARGE_TEXT = (
+    "That's more than I can take in at once. Try a smaller or more specific request."
+)
+LLM_CONFIG_TEXT = (
+    "I couldn't complete that because of a problem with my configuration. "
+    "The operator needs to check my settings."
+)
+INTERNAL_ERROR_TEXT = (
+    "Something went wrong on my side while working on that. Please try again."
+)
+TURN_TIME_LIMIT_TEXT = "That ran past my time limit, so I stopped. Try a smaller request."
+INCOMPLETE_RESPONSE_NOTE = "[This response was cut off before it finished.]"
+
+_TOO_LARGE_CODES = frozenset({"context_length_exceeded", "request_too_large"})
+
+
+def _llm_failure_kind(exc: BaseException) -> str:
+    """Classify a model-request failure without exposing provider detail."""
+    import asyncio
+
+    import aiohttp
+
+    from .llm.circuit_breaker import CircuitOpenError
+    from .llm.errors import (
+        LLMAuthError,
+        LLMClientRetiredError,
+        LLMContextLengthError,
+        LLMError,
+        LLMIncompleteResponseError,
+        LLMRateLimitError,
+        LLMRequestError,
+        is_content_refusal,
+    )
+
+    if is_content_refusal(exc):
+        return "refused"
+    if isinstance(exc, LLMContextLengthError) or getattr(exc, "code", None) in _TOO_LARGE_CODES:
+        return "too_large"
+    if isinstance(exc, LLMAuthError):
+        return "setup"
+    if isinstance(exc, LLMRateLimitError):
+        return "unavailable_later"
+    if isinstance(exc, (LLMIncompleteResponseError, LLMClientRetiredError)):
+        # A reply cut short, or a client retired by a reload: neither is a
+        # configuration problem the operator must fix.
+        return "unavailable"
+    if isinstance(exc, LLMRequestError):
+        return "config"
+    if isinstance(exc, (LLMError, CircuitOpenError, TimeoutError, asyncio.TimeoutError,
+                        ConnectionError, aiohttp.ClientError)):
+        return "unavailable"
+    return "internal"
+
+
+_USER_TEXT = {
+    "refused": LLM_REFUSED_TEXT,
+    "too_large": LLM_TOO_LARGE_TEXT,
+    "setup": LLM_SETUP_TEXT,
+    "unavailable_later": LLM_UNAVAILABLE_LATER_TEXT,
+    "config": LLM_CONFIG_TEXT,
+    "unavailable": LLM_UNAVAILABLE_TEXT,
+    "internal": INTERNAL_ERROR_TEXT,
+}
+
+_AGENT_LABEL = {
+    "refused": "refused by the model",
+    "too_large": "request too large for the model",
+    "setup": "model setup needs attention from the operator",
+    "unavailable_later": "model temporarily unavailable",
+    "config": "model rejected the request (configuration)",
+    "unavailable": "model temporarily unavailable",
+    "internal": "model call failed",
+}
+
+
+def user_facing_llm_failure(exc: BaseException) -> str:
+    """The neutral sentence a chat user sees for a failed model request.
+
+    Total and non-throwing: an unexpected failure here falls back to the
+    generic internal-error sentence, never to exception text.
+    """
+    try:
+        return _USER_TEXT[_llm_failure_kind(exc)]
+    except Exception:
+        return INTERNAL_ERROR_TEXT
+
+
+def agent_llm_failure_label(exc: BaseException) -> str:
+    """Short provider-free label for an agent's failed model request.
+
+    The parent model reads it and may repeat it to a user, so it names the
+    kind of failure only.
+    """
+    try:
+        return _AGENT_LABEL[_llm_failure_kind(exc)]
+    except Exception:
+        return _AGENT_LABEL["internal"]

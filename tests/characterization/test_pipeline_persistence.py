@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import discord
+from src.error_presentation import INTERNAL_ERROR_TEXT
 from tests.fakes import (
     FakeChannel,
     FakeLLM,
@@ -118,8 +119,10 @@ class TestPersistence:
         assert hist[-1][0] == "assistant"
         assert hist[-1][1] == "[Previous request encountered an error before tool execution.]"
         assert "provider meltdown" not in hist[-1][1]
-        # But the user SEES the real error
-        assert any("provider meltdown" in t for t in msg.reply_texts)
+        # The user sees a neutral sentence, never the exception (2026-12-11);
+        # the detail stays in the journal.
+        assert INTERNAL_ERROR_TEXT in msg.reply_texts
+        assert not any("provider meltdown" in t for t in msg.reply_texts)
 
     async def test_error_after_tools_marker_names_tools(self):
         bot, fake = build(

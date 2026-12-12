@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.error_presentation import INTERNAL_ERROR_TEXT
 from src.llm.circuit_breaker import CircuitOpenError
 from src.tools.result_validator import ToolResult
 from tests.fakes import (
@@ -207,7 +208,9 @@ class TestAsymmetryPins:
         result = await run_iteration(bot)
         # Formatter-shaped since the 2026-08-14 sanitization (type name +
         # first line, bounded).
-        assert result == "LLM call failed: RuntimeError: provider exploded"
+        # Users see a neutral sentence; the detail goes to the reflection
+        # error_text and the journal.
+        assert result == INTERNAL_ERROR_TEXT
         assert bot.turn_recorder._maybe_loop_reflect.calls[-1]["is_error"] is True
         assert bot.turn_recorder._maybe_loop_reflect.calls[-1]["failure_class"] == "provider"
 
@@ -217,7 +220,7 @@ class TestAsymmetryPins:
         also feeds the persisted trajectory)."""
         bot, fake = build([RuntimeError("<html><body>@everyone edge page</body></html>")])
         result = await run_iteration(bot)
-        assert result == "LLM call failed: RuntimeError"  # HTML detail dropped
+        assert result == INTERNAL_ERROR_TEXT  # never exception text
         assert "@everyone" not in result
         reflect = bot.turn_recorder._maybe_loop_reflect.calls[-1]
         assert reflect["is_error"] is True

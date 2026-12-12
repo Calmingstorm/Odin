@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import user_facing_llm_failure
 from ..llm.cache_session import with_new_session
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
@@ -414,7 +414,7 @@ class LoopManager:
                     # — both get the bounded formatter summary, never raw
                     # exception text (which can carry upstream HTML pages).
                     err_msg = (scrub_output_secrets(str(e)) if isinstance(e, _IterationError)
-                               else format_user_facing_error(e))
+                               else user_facing_llm_failure(e))
                     info._iteration_history.append(
                         f"Iteration {info.iteration_count}: ERROR - {err_msg}"
                     )
@@ -528,9 +528,10 @@ class LoopManager:
             info.status = "error"
             log.error("Loop %s crashed: %s", info.id, e, exc_info=True)
             try:
+                # Neutral, model-agnostic text for the channel; the full
+                # exception is in the journal (log.error above).
                 await channel.send(
-                    f"Loop `{info.id}` encountered an error and stopped: "
-                    f"{format_user_facing_error(e)}"
+                    f"Loop `{info.id}` stopped: {user_facing_llm_failure(e)}"
                 )
             except Exception:
                 pass

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from ..audit.diff_tracker import DIFF_TOOLS, DiffTracker
+from ..error_presentation import INCOMPLETE_RESPONSE_NOTE
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..search.errors import InvalidSearchQuery
@@ -931,7 +932,7 @@ async def _send_conversational_followup(
             import io
 
             partial = scrub_output_secrets(e.partial_text)
-            notice = "[Provider marked this response incomplete.]"
+            notice = INCOMPLETE_RESPONSE_NOTE
             if len(partial) + len(notice) + 2 <= 2000:
                 await task.channel.send(partial + "\n\n" + notice)
             else:

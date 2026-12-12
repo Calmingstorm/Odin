@@ -138,3 +138,18 @@ class LLMIncompleteResponseError(LLMRequestError):
 
 class LLMClientRetiredError(LLMRequestError):
     """Local generation retirement, not an upstream transport failure."""
+
+
+def is_policy_code(code: object) -> bool:
+    """True for a provider content-policy refusal code (e.g. ``cyber_policy``).
+
+    The Codex backend reports its content filter as an invalid request whose
+    ``code`` names the policy. Matching on the word keeps related policy
+    codes in the same class without listing each one.
+    """
+    return isinstance(code, str) and "policy" in code.lower()
+
+
+def is_content_refusal(exc: BaseException) -> bool:
+    """True when the provider refused the request on content-policy grounds."""
+    return isinstance(exc, LLMRequestError) and is_policy_code(getattr(exc, "code", None))

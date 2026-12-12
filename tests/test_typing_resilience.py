@@ -34,6 +34,7 @@ from src.discord.tool_loop import (
     _ChatTurn,
     _error_summary,
 )
+from src.error_presentation import INTERNAL_ERROR_TEXT, TURN_TIME_LIMIT_TEXT
 
 CF_HTML = (
     "<html>\n  <head>\n    <title>Internal Server Error</title>\n  </head>\n"
@@ -541,7 +542,7 @@ class TestRunInnerErrorPresentation:
         sessions.save.assert_called_once_with()
         assert "Session save failed: test session disk failure" in caplog.text
         assert delivery.chunked == [
-            "Tool execution timed out: TimeoutError" if tool_error else "ok-response"
+            TURN_TIME_LIMIT_TEXT if tool_error else "ok-response"
         ]
         assert sessions.added[-1][1] == "assistant"
         assert sessions.identities[0] == ("314", "DM with Tester", True)
@@ -549,9 +550,9 @@ class TestRunInnerErrorPresentation:
     async def test_tool_loop_discord_500_sends_sanitized_error(self):
         pipeline, sessions, delivery = _make_pipeline(tool_loop_exc=_http_500())
         await pipeline._run_inner(_msg(), "do the thing", "c1")
-        assert delivery.chunked == [
-            "Tool execution failed: Discord API error: HTTP 500 Internal Server Error"
-        ]
+        # A crash inside the tool loop reads as a neutral internal error; the
+        # detail (here a Discord HTTP 500) is in the journal.
+        assert delivery.chunked == [INTERNAL_ERROR_TEXT]
         assert all("<html" not in t for t in delivery.chunked)
         assert (
             "c1",
@@ -562,7 +563,7 @@ class TestRunInnerErrorPresentation:
     async def test_tool_loop_timeout_sends_sanitized_error(self):
         pipeline, _sessions, delivery = _make_pipeline(tool_loop_exc=TimeoutError())
         await pipeline._run_inner(_msg(), "do the thing", "c1")
-        assert delivery.chunked == ["Tool execution timed out: TimeoutError"]
+        assert delivery.chunked == [TURN_TIME_LIMIT_TEXT]
 
     async def test_outer_discord_error_path_sends_sanitized_error(self):
         sessions = _FakeSessions()
@@ -579,7 +580,7 @@ class TestRunInnerErrorPresentation:
         sessions.task_history_exc = RuntimeError(CF_HTML)
         pipeline, _sessions, delivery = _make_pipeline(sessions=sessions)
         await pipeline._run_inner(_msg(), "do the thing", "c1")
-        assert delivery.retried == ["Something went wrong: RuntimeError"]
+        assert delivery.retried == [INTERNAL_ERROR_TEXT]
         assert all("<html" not in t for t in delivery.retried)
 
 

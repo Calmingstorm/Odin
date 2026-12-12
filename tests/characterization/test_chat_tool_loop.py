@@ -23,6 +23,7 @@ from src.discord.response_guards import (
     _PROMISE_RETRY_MSG,
     _TOOL_UNAVAIL_RETRY_MSG,
 )
+from src.error_presentation import INTERNAL_ERROR_TEXT
 from src.llm.circuit_breaker import CircuitOpenError
 from src.tools.result_validator import ToolResult
 from tests.fakes import (
@@ -278,7 +279,8 @@ class TestToolFailurePaths:
         assert is_error is True
         # Formatter-shaped since the 2026-08-14 sanitization (type name +
         # first line, bounded).
-        assert text == "LLM API error: RuntimeError: boom"
+        # Users see a neutral sentence; the detail stays in the journal/trace.
+        assert text == INTERNAL_ERROR_TEXT
 
     async def test_llm_error_text_and_trajectory_sanitized(self):
         """2026-08-14 incident pin: a provider exception carrying a whole
@@ -298,7 +300,7 @@ class TestToolFailurePaths:
 
         text, _, is_error, _, _ = await run_loop(bot, FakeMessage("go"))
         assert is_error is True
-        assert text == "LLM API error: RuntimeError"  # HTML detail dropped
+        assert text == INTERNAL_ERROR_TEXT  # never exception text
         assert "@everyone" not in text
         assert saver.saved
         traj = saver.saved[-1]
@@ -334,7 +336,7 @@ class TestToolFailurePaths:
         )
         text, _, is_error, _, _ = await run_loop(bot, FakeMessage("go"))
         assert is_error is True
-        assert text == "LLM API error: RuntimeError: still down"
+        assert text == INTERNAL_ERROR_TEXT
 
 
 # ---------------------------------------------------------------------------

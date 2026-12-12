@@ -43,7 +43,11 @@ from ..agents.wait_deadlines import (
     wait_for_agents_wrapper_timeout,
 )
 from ..audit.tool_context import get_agent_tool_context, observe_terminal, start_observer
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import (
+    INCOMPLETE_RESPONSE_NOTE,
+    format_user_facing_error,
+    user_facing_llm_failure,
+)
 from ..llm import CircuitOpenError
 from ..llm.cache_session import bind_session, turn_session_id
 from ..llm.context_budget import (
@@ -612,7 +616,6 @@ _DEFAULT_RETENTION_HOURS = 24.0
 
 
 def _suspension_notice(
-    model: str,
     minutes: int,
     n_tools: int,
     auto_resume: bool,
@@ -630,13 +633,13 @@ def _suspension_notice(
     the two windows, and the stored retention is stated separately.
     """
     head = (
-        f"{model} is out of capacity — I retried for ~{minutes} minute(s) "
-        f"without getting through. I've preserved everything done so far "
+        f"I'm temporarily unavailable — I retried for ~{minutes} minute(s) "
+        f"without success. I've preserved everything done so far "
         f"({n_tools} tool call(s))"
     )
     if auto_resume and retention_hours == waiter_hours == _DEFAULT_RETENTION_HOURS:
         return (
-            f"{head} and will pick this up automatically when capacity returns, as long "
+            f"{head} and will pick this up automatically when I'm available again, as long "
             "as nothing else happens in this channel. You can also reply `resume` within "
             "24h to continue manually."
         )
@@ -644,7 +647,7 @@ def _suspension_notice(
     if auto_resume:
         attempt_hours = min(waiter_hours, retention_hours)
         return (
-            f"{head}. I'll try to pick this up automatically when capacity returns, for "
+            f"{head}. I'll try to pick this up automatically when I'm available again, for "
             f"up to {attempt_hours:g}h and as long as nothing else happens in this channel. "
             f"You can also reply `resume` to try to continue manually. {retention}"
         )
@@ -2332,7 +2335,9 @@ class ToolLoopRunner:
             st._trajectory, error=err_msg, trace=st.trace
         )
         self._clear_active(st)
-        return (f"LLM API error: {err_msg}", False, True, st.tools_used_in_loop, False)
+        # The user sees a neutral, model-agnostic sentence; the detail above
+        # stays in the journal and the operator's trace.
+        return (user_facing_llm_failure(api_err), False, True, st.tools_used_in_loop, False)
 
     async def _suspend_turn(self, st: _ChatTurn, cap_err: LLMCapacityError):
         """Suspend with preserved work; falls back to the plain error when
@@ -2345,14 +2350,13 @@ class ToolLoopRunner:
             return await self._llm_error_done(st, cap_err)
 
         minutes = max(1, round(self._llm_gateway.recovery_policy().deadline_seconds / 60.0))
-        model = cap_err.model or "The model"
         n_tools = len(st.tools_used_in_loop)
         settings = self._resume_settings
         auto_resume, waiter_hours = (
             settings() if settings is not None else _DEFAULT_RESUME_SETTINGS
         )
         text = _suspension_notice(
-            model, minutes, n_tools, auto_resume, self._resume_retention_hours(), waiter_hours
+            minutes, n_tools, auto_resume, self._resume_retention_hours(), waiter_hours
         )
         await self._turn_recorder._save_turn_trajectory(
             st._trajectory,
@@ -2687,7 +2691,7 @@ class ToolLoopRunner:
         if getattr(llm_resp, "stop_reason", None) == "incomplete":
             # Preserve every byte of the accepted output. No automatic retry,
             # guard budget, or successful trajectory can erase its settlement.
-            final = (llm_resp.text or "") + "\n\n[Provider marked this response incomplete.]"
+            final = (llm_resp.text or "") + "\n\n" + INCOMPLETE_RESPONSE_NOTE
             self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
             await self._turn_recorder._save_turn_trajectory(
                 st._trajectory, error=final,
@@ -4065,7 +4069,7 @@ class ToolLoopRunner:
                 "done",
                 await self._finish_loop(
                     st,
-                    f"LLM call failed: {err_msg}",
+                    user_facing_llm_failure(e),
                     is_error=True,
                     failure_class="provider",
                     error_text=err_msg,
@@ -4367,9 +4371,9 @@ class ToolLoopRunner:
         Scrub final text; posting is handled by _post_response in LoopManager."""
         if getattr(st, "provider_incomplete", False):
             return await self._finish_loop(
-                st, st.final_text + "\n\n[Provider marked this response incomplete.]",
+                st, st.final_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE,
                 is_error=True, failure_class="llm_incomplete",
-                error_text=st.final_text + "\n\n[Provider marked this response incomplete.]",
+                error_text=st.final_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE,
             )
         # Only treat final_text as a clean success when the loop ended NATURALLY
         # (a tool-free response). If we fell out by exhausting the cap, any

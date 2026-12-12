@@ -33,7 +33,12 @@ from ..async_utils import fire_and_forget
 from ..credential_redaction import SECRET_SCRUB_PATTERNS as SECRET_SCRUB_PATTERNS
 from ..credential_redaction import check_for_secrets as check_for_secrets
 from ..credential_redaction import redact_credentials
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import (
+    INCOMPLETE_RESPONSE_NOTE,
+    TURN_TIME_LIMIT_TEXT,
+    format_user_facing_error,
+    user_facing_llm_failure,
+)
 from ..llm.cache_session import (
     bind_session,
     capture_turn_sessions,
@@ -713,7 +718,7 @@ class MessagePipeline:
                                 time.monotonic_ns() - direct_started_ns
                             ) // 1_000_000
                             response = (
-                                e.partial_text + "\n\n[Provider marked this response incomplete.]"
+                                e.partial_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE
                             )
                         is_error = True
                 else:
@@ -831,7 +836,7 @@ class MessagePipeline:
                 except TimeoutError as codex_err:
                     _err = format_user_facing_error(codex_err)
                     log.warning("Codex tool loop timed out: %s", _err)
-                    response = f"Tool execution timed out: {_err}"
+                    response = TURN_TIME_LIMIT_TEXT
                     is_error = True
                 except Exception as codex_err:
                     # exc_info carries the full traceback; the message arg is
@@ -839,7 +844,7 @@ class MessagePipeline:
                     # the journal — and never reach chat.
                     _err = format_user_facing_error(codex_err)
                     log.error("Codex tool loop unexpected error: %s", _err, exc_info=True)
-                    response = f"Tool execution failed: {_err}"
+                    response = user_facing_llm_failure(codex_err)
                     is_error = True
                     handoff = False
                 # Skill requested Codex handoff — route skill result to Codex for response
@@ -902,7 +907,7 @@ class MessagePipeline:
                                 time.monotonic_ns() - direct_started_ns
                             ) // 1_000_000
                             response = (
-                                e.partial_text + "\n\n[Provider marked this response incomplete.]"
+                                e.partial_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE
                             )
                             is_error = True
                         already_sent = False
@@ -941,7 +946,7 @@ class MessagePipeline:
                     "Cleaned %d leaked pending file(s) for channel %s", len(leaked), channel_id
                 )
             await self._delivery.send_with_retry(
-                message, scrub_response_secrets(f"Something went wrong: {_err}")
+                message, scrub_response_secrets(user_facing_llm_failure(e))
             )
             self._sessions.remove_last_message(channel_id, "user")
             return

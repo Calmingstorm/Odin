@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from src.error_presentation import INTERNAL_ERROR_TEXT, LLM_UNAVAILABLE_TEXT
 from src.web.websocket import WebSocketManager, setup_websocket
 
 
@@ -175,7 +176,7 @@ class TestChat:
                     await ws.send_json({"type": "chat", "content": "slow"})
                     resp = await ws.receive_json()
                     assert resp["type"] == "chat_error"
-                    assert resp["error"] == "TimeoutError"
+                    assert resp["error"] == LLM_UNAVAILABLE_TEXT
                     assert "may still be running" not in resp["error"]
 
     async def test_chat_generic_error_formatted_and_bounded(self):
@@ -187,7 +188,7 @@ class TestChat:
                     await ws.send_json({"type": "chat", "content": "boom"})
                     resp = await ws.receive_json()
                     assert resp["type"] == "chat_error"
-                    assert resp["error"] == "RuntimeError: kaboom"
+                    assert resp["error"] == INTERNAL_ERROR_TEXT
 
     async def test_ping_is_answered_while_chat_turn_is_still_running(self):
         release = asyncio.Event()
@@ -289,7 +290,7 @@ class TestChat:
                     resp = await ws.receive_json()
                     assert resp["type"] == "chat_error"
                     assert "<html" not in resp["error"]
-                    assert resp["error"] == "RuntimeError"
+                    assert resp["error"] == INTERNAL_ERROR_TEXT
 
     async def test_secretful_exception_scrubbed(self):
         client, _ = _client()
@@ -301,7 +302,7 @@ class TestChat:
                     await ws.send_json({"type": "chat", "content": "boom"})
                     resp = await ws.receive_json()
                     assert secret not in resp["error"]
-                    assert "[REDACTED]" in resp["error"]
+                    assert resp["error"] == INTERNAL_ERROR_TEXT  # no exception text at all
 
     async def test_cancellation_is_not_swallowed_into_chat_error(self):
         client, manager = _client()

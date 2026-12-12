@@ -26,6 +26,7 @@ from .errors import (
     LLMRateLimitError,
     LLMRequestError,
     LLMTransportError,
+    is_policy_code,
 )
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
 from .secret_scrubber import scrub_output_secrets
@@ -153,6 +154,13 @@ def _parse_structured_error(error_body: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _structured_policy_code(structured: dict | None) -> str | None:
+    """The ``error.code`` of a structured error body when it names a policy."""
+    err = structured.get("error") if isinstance(structured, dict) else None
+    code = err.get("code") if isinstance(err, dict) else None
+    return code if is_policy_code(code) else None
+
+
 def _clean_error_field(value: str, limit: int = 200) -> str:
     """First line of a JSON error field: control chars stripped, mass
     mentions neutralized, secrets scrubbed, bounded — and dropped entirely
@@ -207,6 +215,10 @@ def _describe_error_body(content_type: str | None, raw: bytes, structured: dict 
         return "structured JSON error body"
     return "; ".join(fields)[:400]
 
+
+# Request-invalid error types: the REST spelling, and the one the Codex
+# stream uses for in-stream rejections such as a content-policy refusal.
+_INVALID_REQUEST_TYPES = frozenset({"invalid_request_error", "invalid_request"})
 
 # Markers the backend uses for model-tier capacity exhaustion. These arrive
 # INSIDE an HTTP 200 as SSE error events, so no status-code branch ever sees
@@ -1122,8 +1134,9 @@ class CodexChatClient(ClientLifecycle):
                                     retry_after=e.retry_after,
                                 ) from e
                             if (
-                                e.error_type == "invalid_request_error"
+                                e.error_type in _INVALID_REQUEST_TYPES
                                 or e.error_code == "context_length_exceeded"
+                                or is_policy_code(e.error_code)
                             ):
                                 # The request itself is invalid for this model
                                 # (context overflow is the dominant case):
@@ -1133,6 +1146,10 @@ class CodexChatClient(ClientLifecycle):
                                 # agent overflow recovery keys on ``code``.
                                 # The client breaker counts infrastructure
                                 # health, not payload validity: untouched.
+                                # A content-policy refusal arrives inside the
+                                # stream as type ``invalid_request`` (not the
+                                # REST spelling): resending it only collects
+                                # more refusals, so it fast-fails here too.
                                 from .account_key import opaque_account_key
 
                                 raise LLMRequestError(
@@ -1312,11 +1329,14 @@ class CodexChatClient(ClientLifecycle):
                     # branches: the API itself rejected the request (bad
                     # model, malformed input) — deterministic, so retrying
                     # the identical payload burns attempts on a guaranteed
-                    # failure. Fast-fail, never retried.
+                    # failure. Fast-fail, never retried. A content-policy
+                    # refusal keeps its code so presentation can say so
+                    # neutrally; other codes are left as they were.
                     raise LLMRequestError(
                         f"Codex API error ({resp.status}): {descriptor}",
                         provider="codex",
                         model=str(body.get("model") or self.model),
+                        code=_structured_policy_code(structured),
                     )
 
             except (TimeoutError, aiohttp.ClientError) as e:

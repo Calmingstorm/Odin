@@ -10,6 +10,7 @@ import pytest
 from src.config.schema import Config, OpenRouterRoutingConfig
 from src.discord.llm_gateway import LLMGateway
 from src.discord.tool_loop import ToolLoopRunner
+from src.error_presentation import INCOMPLETE_RESPONSE_NOTE
 from src.llm.auxiliary import AuxiliaryLLMClient
 from src.llm.circuit_breaker import CircuitBreaker, CircuitOpenError
 from src.llm.client_lifecycle import ClientLifecycle
@@ -388,7 +389,7 @@ async def test_partial_provider_output_is_failed_verbatim_not_retried(native):
     )
     kind, result = await runner._finalize_or_retry(st, response)
     assert kind == "done" and result[2] is True
-    assert result[0] == partial + "\n\n[Provider marked this response incomplete.]"
+    assert result[0] == partial + "\n\n" + INCOMPLETE_RESPONSE_NOTE
     assert runner._turn_recorder._save_turn_trajectory.call_args.kwargs["error"] == result[0]
 
 
@@ -488,7 +489,7 @@ async def test_incomplete_loop_preserves_full_output_and_failure():
     assert runner._record_loop_iteration(st, LLMResponse(text=text, stop_reason="incomplete"), 1)
     assert not st.completed_naturally
     assert (
-        await runner._finalize_loop(st) == text + "\n\n[Provider marked this response incomplete.]"
+        await runner._finalize_loop(st) == text + "\n\n" + INCOMPLETE_RESPONSE_NOTE
     )
     assert runner._finish_loop.call_args.kwargs["is_error"] is True
 
