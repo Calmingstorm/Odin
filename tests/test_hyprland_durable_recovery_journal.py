@@ -134,12 +134,25 @@ int main(int argc, char** argv) {
     else if (mode == "invalid-key") assert(!j.press('k',768) && !j.ready());
     else if (mode == "invalid-button") assert(!j.press('b',UINT32_MAX) && !j.ready());
     else if (mode == "invalid-modifier") assert(!j.press('m',4) && !j.ready());
-    else if (mode == "full-domain") {
-        for (uint32_t c = 0; c <= J::MaxInputCode; ++c) assert(j.press('k',c) && j.press('b',c));
-        for (uint32_t c = 0; c < 4; ++c) assert(j.press('m',c));
-        assert(j.preparePress('k',0) == J::PressResult::AlreadyPending);
-        assert(j.release('k',0) && j.press('k',0));
-        struct stat st{}; assert(!::stat(path.c_str(),&st) && st.st_size == off_t(J::MaxBytes));
+    else if (mode.starts_with("full-domain:")) {
+        // Eight process lifetimes of 96 key and 96 button codes each on one
+        // journal; the last adds the modifiers and checks the full journal.
+        static_assert((J::MaxInputCode + 1) % 8 == 0);
+        assert(mode.size() == 13 && mode[12] >= '0' && mode[12] <= '7');
+        const uint32_t batch = mode[12] - '0', per = (J::MaxInputCode + 1) / 8, first = batch * per;
+        const auto exact = [](const std::set<uint32_t>& held, uint32_t n) {
+            return held.size() == n && (n == 0 || *held.rbegin() == n - 1);
+        };
+        assert(j.ready() && !j.poisoned() && j.hasPending() == (batch != 0));
+        assert(exact(j.heldKeys(), first) && exact(j.heldButtons(), first));
+        assert(j.heldModifiers().empty());
+        for (uint32_t c = first; c < first + per; ++c) assert(j.press('k',c) && j.press('b',c));
+        if (batch == 7) {
+            for (uint32_t c = 0; c < 4; ++c) assert(j.press('m',c));
+            assert(j.preparePress('k',0) == J::PressResult::AlreadyPending);
+            assert(j.release('k',0) && j.press('k',0));
+            struct stat st{}; assert(!::stat(path.c_str(),&st) && st.st_size == off_t(J::MaxBytes));
+        }
     }
     else if (mode.starts_with("press:") || mode.starts_with("release:") ||
              mode.starts_with("poison:")) {
@@ -217,6 +230,18 @@ def test_contract_and_identity_fences(driver, runtime, mode):
         assert (runtime / FILENAME).stat().st_size == 260
         assert len(list(runtime.iterdir())) == 2
         run(driver, "empty", runtime)
+    elif mode == "full-domain":
+        # Every key and button code plus the four modifiers, filled to exactly
+        # MaxBytes across eight process lifetimes of 96 codes per kind. The
+        # contract is the single run's (the whole input domain is accepted, a
+        # duplicate press is refused, the journal ends full); only each
+        # process's share of the 1,542 real-fsync snapshots is bounded. Each
+        # batch keeps the normal timeout; none is retried on failure.
+        for batch in range(8):
+            run(driver, f"full-domain:{batch}", runtime)
+        # HeaderSize + MaxEntries (768 keys, 768 buttons, 4 modifiers) * 8 + trailer.
+        assert (runtime / FILENAME).stat().st_size == 256 + (2 * 768 + 4) * 8 + 4
+        assert len(list(runtime.iterdir())) == 2
     else:
         run(driver, mode, runtime)
 
