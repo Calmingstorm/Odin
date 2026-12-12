@@ -383,3 +383,27 @@ def test_a_preserved_numeric_placeholder_never_blocks_a_save(tmp_path, monkeypat
                          ((*base, "max_output_tokens"), 3500)], path=config)
     text = config.read_text()
     assert '"${R5_OPT:-20000}"' in text and "max_output_tokens: 3500" in text
+
+
+def test_guard_helpers_cover_lists_floats_and_kept_quoting(tmp_path):
+    from ruamel.yaml.scalarstring import SingleQuotedScalarString
+
+    from src.config.persistence import (
+        _first_change_outside,
+        _holds_nothing,
+        _loads_as,
+        _yaml11_safe,
+    )
+
+    assert _first_change_outside({"a": [1, 2]}, {"a": [1, 3]}, []) == ("a", 1)
+    assert _first_change_outside({"a": [1, 2]}, {"a": [1, 3]}, [("a",)]) is None
+    assert _loads_as("1.5", 1.5)  # a float's meaning comes from the setting's type
+    assert _holds_nothing([]) and not _holds_nothing(["x"]) and not _holds_nothing(5)
+    kept = SingleQuotedScalarString("x")
+    assert _yaml11_safe(kept) is kept
+    config = tmp_path / "config.yml"
+    original = "env:\n  - LANG=C\n"
+    config.write_text(original)
+    with pytest.raises(ConfigPersistError, match="not a section"):
+        _patch_config_paths([(("env", "TZ"), "UTC")], path=config)
+    assert config.read_text() == original
