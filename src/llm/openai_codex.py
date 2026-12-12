@@ -183,13 +183,15 @@ def _clean_error_field(value: str, limit: int = 200) -> str:
     return scrub_output_secrets(line)[:limit]
 
 
-def _sanitized_error_fields(container: dict) -> list[str]:
+def _sanitized_error_fields(container: dict, *, unwrapped: bool = False) -> list[str]:
     """Sanitized known error fields from a parsed error container:
     ``container["error"].{message,type,code}`` plus top-level
     ``detail``/``message`` — deduped, order-preserving. Shared by the
     HTTP-status descriptor and the SSE terminal-event message builder."""
     fields: list[str] = []
     err = container.get("error")
+    if unwrapped and not isinstance(err, dict):
+        err = container  # an HTTP body that carries its fields at the top level
     if isinstance(err, dict):
         for key in ("message", "type", "code"):
             val = err.get(key)
@@ -216,7 +218,7 @@ def _describe_error_body(content_type: str | None, raw: bytes, structured: dict 
     """
     if structured is None:
         return f"non-JSON error body ({_safe_mime(content_type)}, {len(raw)} bytes)"
-    fields = _sanitized_error_fields(structured)
+    fields = _sanitized_error_fields(structured, unwrapped=True)
     if not fields:
         return "structured JSON error body"
     return "; ".join(fields)[:400]
@@ -388,71 +390,143 @@ _SSE_DONE = object()
 
 
 class _SSEDataDecoder:
-    """Decode the JSON payloads of a Codex SSE stream.
+    """Decode the JSON events of a Codex SSE stream.
 
-    The backend sends each event as one ``data:`` line. SSE also allows one
-    event's data across several ``data:`` lines (joined with newlines) and a
-    byte-order mark at the start of the stream. A payload that does not parse
-    on its own is held and joined with the event's next data lines; one that
-    never parses (the event ends, a later line parses alone, or the bound is
-    passed) counts as malformed. A single-line stream decodes exactly as it
-    did before."""
+    The backend sends each event as one ``data:`` line, decoded at once. SSE
+    also allows one event's data across several ``data:`` lines: when a line
+    is the unfinished start of a JSON document, the event's data lines are
+    collected and parsed once, joined with newlines, when the event ends (a
+    blank line or the end of the stream). Each line is parsed at most twice.
+    A line that fails inside its own text is malformed on its own. A
+    byte-order mark at the start is ignored. Only JSON objects are events;
+    anything else counts as malformed and is skipped."""
 
     _MAX_PENDING_CHARS = 1 << 20
 
     def __init__(self) -> None:
-        self._pending: list[str] = []
+        self._pending: list[str] | None = None  # None: not collecting an event
         self._pending_chars = 0
         self._started = False
         self.malformed = 0
 
     def feed(self, raw_line: bytes) -> Any:
-        """A parsed event, ``_SSE_DONE``, or None when there is nothing yet."""
+        """An event (always a dict), ``_SSE_DONE``, or None when there is none yet."""
         line = raw_line.decode("utf-8", errors="replace")
         if not self._started:
             self._started = True
             line = line.removeprefix("\ufeff")
         line = line.strip()
         if not line:
-            self._drop()  # the event ended
-            return None
+            return self._end_event()
         if not line.startswith("data:"):
             return None
         # The space after the field colon is optional in SSE.
         data = line[5:].removeprefix(" ")
-        if data == "[DONE]":
-            self._drop()
-            return _SSE_DONE
-        if self._pending:
-            try:
-                event = json.loads("\n".join([*self._pending, data]))
-            except json.JSONDecodeError:
-                pass
-            else:
-                self._pending.clear()
-                self._pending_chars = 0
-                return event
-        try:
-            event = json.loads(data)
-        except json.JSONDecodeError:
-            self._pending.append(data)
-            self._pending_chars += len(data) + 1
-            if self._pending_chars > self._MAX_PENDING_CHARS:
-                self._drop()
+        if self._pending is not None:
+            self._collect(data)
             return None
-        self._drop()  # held lines that never completed an event
-        return event
-
-    def _drop(self) -> None:
-        if self._pending:
-            self.malformed += 1
-            self._pending.clear()
+        if data == "[DONE]":
+            return _SSE_DONE
+        try:
+            value = json.loads(data)
+        except json.JSONDecodeError as exc:
+            if exc.pos < len(data):
+                # Not the start of a longer document (the error is inside the
+                # line, not at its end): malformed, and the next line is new.
+                self.malformed += 1
+                return None
+            self._pending = []
             self._pending_chars = 0
+            self._collect(data)
+            return None
+        return self._event(value)
+
+    def _collect(self, data: str) -> None:
+        if self._pending_chars > self._MAX_PENDING_CHARS:
+            return  # past the bound: the event is malformed; keep nothing more
+        self._pending.append(data)  # type: ignore[union-attr]
+        self._pending_chars += len(data) + 1
+        if self._pending_chars > self._MAX_PENDING_CHARS:
+            self._pending.clear()  # type: ignore[union-attr]
+
+    def _end_event(self) -> dict | None:
+        if self._pending is None:
+            return None
+        pending, self._pending = self._pending, None
+        if self._pending_chars > self._MAX_PENDING_CHARS:
+            self.malformed += 1
+            return None
+        try:
+            value = json.loads("\n".join(pending))
+        except json.JSONDecodeError:
+            self.malformed += 1
+            return None
+        return self._event(value)
+
+    def _event(self, value: object) -> dict | None:
+        if isinstance(value, dict):
+            return value
+        self.malformed += 1
+        return None
 
     def finish(self) -> int:
-        """Count anything still held as malformed; the total malformed count."""
-        self._drop()
+        """Count an unfinished event as malformed; the total malformed count."""
+        if self._pending is not None:
+            self._pending = None
+            self.malformed += 1
         return self.malformed
+
+
+class _WireLines:
+    """Iterate a response's lines. The stream's end, or a transport failure
+    (kept in ``lost``), yields one final blank line so an event still being
+    collected is decided, then ends the iteration; the reader decides what a
+    lost stream means after its loop."""
+
+    def __init__(self, content: object) -> None:
+        self._lines = content.__aiter__()  # type: ignore[attr-defined]
+        self._ended = False
+        self.lost: BaseException | None = None
+
+    def __aiter__(self) -> _WireLines:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._ended:
+            raise StopAsyncIteration
+        try:
+            return await self._lines.__anext__()
+        except StopAsyncIteration:
+            pass
+        except (aiohttp.ClientError, OSError) as exc:
+            self.lost = exc
+        self._ended = True
+        return b"\n"
+
+
+_REFUSAL_EVENTS = frozenset({"response.refusal.delta", "response.refusal.done"})
+
+
+def _completed_refusal(event_type: str, event: dict) -> bool:
+    """Definitive refusal evidence: a finished refusal part or output item."""
+    if event_type == "response.refusal.done":
+        return True
+    if event_type == "response.content_part.done":
+        return _has_refusal(event.get("part"))
+    if event_type == "response.output_item.done":
+        return _has_refusal(event.get("item"))
+    return False
+
+
+def _reconcile_terminal_text(text_parts: list[str], response_obj: object) -> None:
+    """Use the terminal snapshot's answer text when it extends what streamed.
+
+    Streamed deltas stay authoritative: a snapshot that does not start with
+    the streamed text is ignored, and an identical one adds nothing."""
+    streamed = "".join(text_parts)
+    terminal = _terminal_output_text(response_obj)
+    if len(terminal) > len(streamed) and terminal.startswith(streamed):
+        text_parts[:] = [terminal]
 
 
 def _answer_text(block: object) -> str:
@@ -1255,7 +1329,11 @@ class CodexChatClient(ClientLifecycle):
                         except CodexStreamError as e:
                             # An explicit content refusal takes precedence over a
                             # generic capacity marker in the same event.
-                            if e.is_capacity and not is_refusal_code(e.error_code):
+                            if (
+                                e.is_capacity
+                                and not is_refusal_code(e.error_code)
+                                and e.error_code != "context_length_exceeded"
+                            ):
                                 # Model-tier capacity exhaustion (e.g.
                                 # server_is_overloaded) inside a 200. Every
                                 # account shares it, so: no account rotation,
@@ -1545,6 +1623,7 @@ class CodexChatClient(ClientLifecycle):
         completed_payload_ok = False
         malformed_frames = 0
         refusal_seen = False
+        refusal_done = False  # a finished refusal part or item, not just a started one
 
         # Track in-progress function calls by output_index
         pending_calls: dict[int, dict] = {}  # {index: {"call_id": ..., "name": ..., "args": ""}}
@@ -1612,7 +1691,8 @@ class CodexChatClient(ClientLifecycle):
             return ToolCall(id=call_id, name=name, input=arguments, codex_replay=replay)
 
         sse = _SSEDataDecoder()
-        async for raw_line in resp.content:
+        wire = _WireLines(resp.content)
+        async for raw_line in wire:
             emit_progress(progress_observer, GenerationProgress("wire", "codex"))
             event = sse.feed(raw_line)
             if event is None:
@@ -1623,13 +1703,15 @@ class CodexChatClient(ClientLifecycle):
             event_type = event.get("type", "")
             event_types_seen.append(event_type)
             if (
-                "refusal" in str(event_type)
+                event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
                 or _has_refusal(event.get("part"))
                 or (event_type in ("response.completed", "response.incomplete")
                     and _response_has_refusal(event))
             ):
                 refusal_seen = True
+            if _completed_refusal(event_type, event):
+                refusal_done = True
             if event_type == "response.created" and adapter is not None:
                 adapter.record_resolution(event)
                 resolution_seen = True
@@ -1729,8 +1811,12 @@ class CodexChatClient(ClientLifecycle):
             # error instead of returning partial output as a completed turn.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
-                refused = refusal_seen or _response_has_refusal(event)
-                if refused and not "".join(text_parts).strip():
+                refused = refusal_done or _response_has_refusal(event)
+                if (
+                    refused
+                    and exc.error_code != "context_length_exceeded"
+                    and not "".join(text_parts).strip()
+                ):
                     exc.error_code = "refusal"  # definitive refusal evidence wins
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
@@ -1748,10 +1834,7 @@ class CodexChatClient(ClientLifecycle):
                     "reason"
                 ) or "unknown"
                 incomplete_reason = reason
-                if not text_parts:
-                    terminal_text = _terminal_output_text(response_obj)
-                    if terminal_text:
-                        text_parts.append(terminal_text)
+                _reconcile_terminal_text(text_parts, response_obj)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
@@ -1777,14 +1860,10 @@ class CodexChatClient(ClientLifecycle):
                 cached_tokens, cache_write_tokens = _cache_tokens_from_usage(usage)
                 reasoning_tokens = _reasoning_tokens_from_usage(usage)
                 output = response_obj.get("output", [])
+                _reconcile_terminal_text(text_parts, response_obj)
                 for output_index, item in enumerate(output):
                     item_type = item.get("type", "")
-                    if item_type == "message" and not text_parts:
-                        for block in item.get("content", []):
-                            text = _answer_text(block)
-                            if text:
-                                text_parts.append(text)
-                    elif item_type == "function_call":
+                    if item_type == "function_call":
                         # Fallback: pick up function calls from completed event
                         call_id = item.get("call_id", "")
                         call_indices[call_id] = output_index
@@ -1794,6 +1873,13 @@ class CodexChatClient(ClientLifecycle):
                 _raise_if_refused("".join(text_parts), tool_calls, refusal_seen, False)
                 break  # the response is settled; a later read error cannot overturn it
 
+        if wire.lost is not None:
+            if refusal_done and not "".join(text_parts).strip():
+                try:
+                    _raise_if_refused("".join(text_parts), (), True, False)
+                except LLMRequestError as refusal:
+                    raise refusal from wire.lost
+            raise wire.lost
         malformed_frames += sse.finish()
 
         # Argument completion may arrive interleaved. Replay the provider's
@@ -1803,7 +1889,7 @@ class CodexChatClient(ClientLifecycle):
 
         if adapter is not None and not resolution_seen:
             adapter.record_resolution(None)
-        if not terminal_received and refusal_seen:
+        if not terminal_received and refusal_done:
             # Definitive refusal evidence before the stream was lost: a refusal,
             # never a retryable outage (unfinished calls do not count).
             _raise_if_refused("".join(text_parts), (), True, False)
@@ -1870,9 +1956,11 @@ class CodexChatClient(ClientLifecycle):
         refusal_seen = False
         server_input_tokens = server_output_tokens = None
         cached_tokens = cache_write_tokens = reasoning_tokens = None
+        refusal_done = False  # a finished refusal part or item, not just a started one
 
         sse = _SSEDataDecoder()
-        async for raw_line in resp.content:
+        wire = _WireLines(resp.content)
+        async for raw_line in wire:
             event = sse.feed(raw_line)
             if event is None:
                 continue
@@ -1882,13 +1970,15 @@ class CodexChatClient(ClientLifecycle):
             # Handle different SSE event types
             event_type = event.get("type", "")
             if (
-                "refusal" in str(event_type)
+                event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
                 or _has_refusal(event.get("part"))
                 or (event_type in ("response.completed", "response.incomplete")
                     and _response_has_refusal(event))
             ):
                 refusal_seen = True
+            if _completed_refusal(event_type, event):
+                refusal_done = True
 
             # response.output_text.delta — incremental text
             if event_type == "response.output_text.delta":
@@ -1906,8 +1996,12 @@ class CodexChatClient(ClientLifecycle):
             # returning partial output as a normal completion.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
-                refused = refusal_seen or _response_has_refusal(event)
-                if refused and not "".join(text_parts).strip():
+                refused = refusal_done or _response_has_refusal(event)
+                if (
+                    refused
+                    and exc.error_code != "context_length_exceeded"
+                    and not "".join(text_parts).strip()
+                ):
                     exc.error_code = "refusal"  # definitive refusal evidence wins
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
@@ -1921,10 +2015,7 @@ class CodexChatClient(ClientLifecycle):
                 details = response.get("incomplete_details")
                 reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
                 incomplete_reason = reason
-                if not text_parts:
-                    terminal_text = _terminal_output_text(response)
-                    if terminal_text:
-                        text_parts.append(terminal_text)
+                _reconcile_terminal_text(text_parts, response)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
@@ -1945,20 +2036,19 @@ class CodexChatClient(ClientLifecycle):
                 cached_tokens = _usage_token_from_field(details, "cached_tokens")
                 cache_write_tokens = _usage_token_from_field(details, "cache_write_tokens")
                 reasoning_tokens = _reasoning_tokens_from_usage(usage)
-                output = response.get("output", [])
-                for item in output:
-                    if item.get("type") == "message":
-                        for block in item.get("content", []):
-                            text = _answer_text(block)
-                            if text:
-                                # Only use completed output if we didn't get deltas
-                                if not text_parts:
-                                    text_parts.append(text)
+                _reconcile_terminal_text(text_parts, response)
                 _raise_if_refused("".join(text_parts), (), refusal_seen, False)
                 break  # the response is settled; a later read error cannot overturn it
 
+        if wire.lost is not None:
+            if refusal_done and not "".join(text_parts).strip():
+                try:
+                    _raise_if_refused("".join(text_parts), (), True, False)
+                except LLMRequestError as refusal:
+                    raise refusal from wire.lost
+            raise wire.lost
         if not terminal_received:
-            if refusal_seen:
+            if refusal_done:
                 # Definitive refusal evidence before the stream was lost: a
                 # refusal, never a retryable outage.
                 _raise_if_refused("".join(text_parts), (), True, False)
