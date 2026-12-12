@@ -249,9 +249,11 @@ class TestValidateJSON:
 # validate_tool_result — whitespace normalisation
 # -----------------------------------------------------------------------
 class TestValidateWhitespace:
-    def test_leading_whitespace_stripped(self):
-        outcome = validate_tool_result("run_command", "  hello  ")
-        assert outcome.normalized == "hello"
+    def test_first_line_indentation_kept_trailing_whitespace_stripped(self):
+        # #802: the first line's indentation is output (git porcelain status
+        # columns, indented code); only blank lines before it are removed.
+        outcome = validate_tool_result("run_command", "\n\n  hello  ")
+        assert outcome.normalized == "  hello"
 
     def test_trailing_newlines_stripped(self):
         outcome = validate_tool_result("run_command", "output\n\n\n")
@@ -281,7 +283,7 @@ class TestValidationOutcome:
     def test_original_preserved(self):
         outcome = validate_tool_result("run_command", "  text  ")
         assert outcome.original == "  text  "
-        assert outcome.normalized == "text"
+        assert outcome.normalized == "  text"
 
     def test_none_original_is_empty_string(self):
         outcome = validate_tool_result("run_command", None)

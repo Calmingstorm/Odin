@@ -22,6 +22,7 @@ from ..branch_freshness import is_test_command, is_test_failure
 from ..execution_outcome import ToolFailure
 from ..input_defaults import default_if_empty
 from ..process_manager import MAX_POLL_WAIT_SECONDS
+from ..result_validator import trim_output
 from ..tool_text import _ERROR_RESULT_PREFIXES, _truncate_lines
 from .deps import HandlerBase, HandlerDeps
 
@@ -232,7 +233,7 @@ class SystemTools(HandlerBase):
                 )
             uncertain = bool(getattr(text, "uncertain_outcome", False))
             text = _truncate_lines(text)
-            return f"### {alias}\n```\n{text.strip()}\n```", host_err, uncertain
+            return f"### {alias}\n```\n{trim_output(text)}\n```", host_err, uncertain
 
         tasks = [_run_one(h) for h in allowed_hosts]
         results = await asyncio.gather(*tasks, return_exceptions=True)

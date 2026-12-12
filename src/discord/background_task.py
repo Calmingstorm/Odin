@@ -17,11 +17,12 @@ from typing import TYPE_CHECKING
 import discord
 
 from ..audit.diff_tracker import DIFF_TOOLS, DiffTracker
+from ..error_presentation import INCOMPLETE_RESPONSE_NOTE
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..search.errors import InvalidSearchQuery
 from ..search.hybrid import match_label
-from ..tools.result_validator import ToolResult
+from ..tools.result_validator import ToolResult, trim_output
 from ..tools.risk_classifier import classify_tool
 from .tool_loop_helpers import _scrub_tool_input_for_storage, ensure_failure_visible
 
@@ -854,7 +855,7 @@ async def _send_summary(task: BackgroundTask, status_override: str | None = None
             if r.status == "skipped":
                 continue
             # Show meaningful output, not just truncated first line
-            output = r.output.strip()
+            output = trim_output(r.output)
             if len(output) > 200:
                 output = output[:200] + "..."
             lines.append(f"**{r.description}**: {output}")
@@ -889,7 +890,7 @@ async def _send_conversational_followup(
     result_lines = []
     for r in task.results:
         icon = {"ok": "OK", "error": "ERROR", "skipped": "SKIPPED"}.get(r.status, r.status)
-        output_preview = r.output.strip()[:150] if r.output else ""
+        output_preview = trim_output(r.output)[:150] if r.output else ""
         result_lines.append(f"[{icon}] {r.description}: {output_preview}")
 
     results_text = "\n".join(result_lines) if result_lines else "No step results."
@@ -924,14 +925,17 @@ async def _send_conversational_followup(
         if response:
             await task.channel.send(response)
     except Exception as e:
-        log.warning("Failed to generate conversational follow-up for task %s: %s", task.task_id, e)
+        log.warning(
+            "Failed to generate conversational follow-up for task %s: %s", task.task_id, e,
+            exc_info=e,
+        )
         from ..llm.errors import LLMIncompleteResponseError
 
         if isinstance(e, LLMIncompleteResponseError) and not task._cancel_event.is_set():
             import io
 
             partial = scrub_output_secrets(e.partial_text)
-            notice = "[Provider marked this response incomplete.]"
+            notice = INCOMPLETE_RESPONSE_NOTE
             if len(partial) + len(notice) + 2 <= 2000:
                 await task.channel.send(partial + "\n\n" + notice)
             else:

@@ -74,7 +74,12 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
 def _clean_text(text: str, cap: int) -> str:
-    return _CONTROL_CHARS_RE.sub("", str(text))[:cap]
+    """Server-provided text (errors, descriptions, instructions), cleaned.
+
+    Control characters are dropped and invalid Unicode (a lone UTF-16
+    surrogate) is escaped, so a failure message can always be delivered."""
+    cleaned = _CONTROL_CHARS_RE.sub("", str(text))
+    return cleaned.encode("utf-8", "backslashreplace").decode("utf-8")[:cap]
 
 
 async def _finish_cancellation(send: Callable[[], Any]) -> None:
@@ -1542,4 +1547,8 @@ def _render_tool_result(
             except (TypeError, ValueError):
                 texts.append("[unrenderable structured content]")
     text = "\n".join(t for t in texts if t) or "(no output)"
+    # Text that is not valid Unicode (a lone UTF-16 surrogate the JSON decoder
+    # accepted, e.g. a JavaScript server cutting a string mid-emoji) is
+    # escaped like the resource_link line, so the result can be delivered.
+    text = text.encode("utf-8", "backslashreplace").decode("utf-8")
     return text, is_error

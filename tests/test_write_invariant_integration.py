@@ -15,6 +15,7 @@ import threading
 import pytest
 
 from src.discord.tool_loop import CHAT_POLICY
+from src.error_presentation import LLM_UNAVAILABLE_TEXT
 from src.llm.errors import LLMCapacityError
 from src.llm.recovery import RecoveryPolicy
 from src.tools.result_validator import ToolResult
@@ -602,7 +603,7 @@ class TestSuspendFallback:
         ):
             text, _, is_error, *_ = await run_loop(bot, FakeMessage("go"))
         assert is_error is True
-        assert text.startswith("LLM API error:")
+        assert text == LLM_UNAVAILABLE_TEXT  # neutral, model-agnostic
         assert "preserved" not in text  # no false preservation claims
         (status,) = store._conn.execute("SELECT status FROM turns").fetchone()
         assert status == TurnStatus.TERMINAL_FAILED

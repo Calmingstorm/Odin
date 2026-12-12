@@ -138,3 +138,34 @@ class LLMIncompleteResponseError(LLMRequestError):
 
 class LLMClientRetiredError(LLMRequestError):
     """Local generation retirement, not an upstream transport failure."""
+
+
+class LLMUnavailableError(LLMError):
+    """Odin declined to dispatch: the provider is switching or its subsystem is
+    marked unavailable. A local decision, never retried by recovery."""
+
+    retryable = False
+
+
+class LLMNotConfiguredError(LLMError):
+    """No serving client is configured. Never retried by recovery."""
+
+    retryable = False
+
+
+# Positive evidence of a content refusal. ``cyber_policy`` is the code the Codex
+# backend sends; ``content_policy_violation`` the OpenAI REST spelling;
+# ``content_filter`` an output stopped by the filter; ``refusal`` a reply that
+# carried only a refusal part. An arbitrary code that merely mentions a policy
+# is not evidence (it may name an infrastructure fault).
+REFUSAL_CODES = frozenset({"cyber_policy", "content_policy_violation", "content_filter", "refusal"})
+
+
+def is_refusal_code(code: object) -> bool:
+    """True for a recognized content-refusal code."""
+    return isinstance(code, str) and code.lower() in REFUSAL_CODES
+
+
+def is_content_refusal(exc: BaseException) -> bool:
+    """True when the provider refused the request on content grounds."""
+    return isinstance(exc, LLMRequestError) and is_refusal_code(getattr(exc, "code", None))

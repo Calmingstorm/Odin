@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from aiohttp import WSCloseCode, web
 
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import format_user_facing_error, user_facing_llm_failure
 from ..odin_log import get_logger
 from .authentication import credential_equals, current_session_identity, resolve_credential
 from .chat import (
@@ -923,7 +923,8 @@ class WebSocketManager:
                 ws,
                 {
                     "type": "chat_error",
-                    "error": format_user_facing_error(e),
+                    # Neutral, model-agnostic text; the detail is logged above.
+                    "error": user_facing_llm_failure(e),
                 },
             )
 

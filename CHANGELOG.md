@@ -4,7 +4,67 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
-## [Unreleased]
+## [4.32.0] - 2026-12-12
+
+Model failures now read the same whatever model Odin runs on, a refused Codex request is never resent, and six
+fixes from the 2026-12-11 review.
+
+### Changed
+- **What a user is told in Discord and WebUI chat when a model request fails is model-agnostic.** Odin answers in the first person and
+  never names the provider, the model or an error class. A refusal reads "I couldn't complete that request.
+  Try rephrasing it or breaking it into smaller steps."; an outage, a timeout or a capacity shortage "I couldn't
+  finish that — I'm temporarily unavailable. Please try again in a few minutes." (a usage limit says "later");
+  credentials that stopped working "my setup needs attention from the operator"; a request too large even after
+  compression "That's more than I can take in at once…"; a setting the backend rejects "a problem with my
+  configuration"; any other failure "Something went wrong on my side while working on that. Please try again."
+  The same sentences are used for loops, guest chat and the WebUI chat. For troubleshooting, the full reason stays
+  in the journal, with a traceback where the failure is caught; a turn's trace (Traces page) keeps a short
+  summary.
+- The capacity-pause notice no longer names the model: "I'm temporarily unavailable — I retried for ~N
+  minute(s) without success. I've preserved everything…", and resumes "when I'm available again".
+- A response the model cut short ends with "[This response was cut off before it finished.]".
+- Agents report a short label to their parent ("refused by the model", "model temporarily unavailable",
+  "model timed out after N s", …) instead of the provider's error text.
+- Upgrade note: API callers should detect a failed turn by its status (HTTP 502 from `/api/chat`, `is_error`),
+  not by the reply text, which no longer starts with "LLM API error:".
+
+### Fixed
+- A Codex content refusal is no longer retried (#800). The Codex stream reports it as
+  `invalid_request` (not the `invalid_request_error` spelling the fast-fail path checked), so one refused
+  request was resent for up to five minutes, dozens of times, and each refusal counted toward the client
+  breaker, delaying other channels. It now ends the turn on the first refusal and never counts as an outage.
+  The same holds for a reply that carries only a refusal, for a stream that breaks (or an agent's iteration
+  time limit cuts it) after a refusal arrived, and for an empty reply the content filter stopped; the auxiliary model never hands a refused request to the main
+  model; and a loop whose goal is refused ends after the first refusal instead of resubmitting it.
+  (OpenAI-compatible endpoints are tracked separately in #825.) A Codex stream is not acted on, and is retried
+  (or ends as a refusal when the model had refused), when one of its tool calls has a missing, invalid or reused
+  call id or position; when an argument fragment is not text, names a different provider item than its call's
+  opening item, or arrives after the call's arguments finished; when complete copies of one call's arguments
+  disagree; when a non-empty final output list does not list every streamed call at its position with the same
+  id, name and argument text; or when a data line is not UTF-8. Cross-item cases are tracked in #829.
+- A value such as `off`, `no`, `on`, `yes` or `1:30` saved from the WebUI (for example an MCP environment
+  variable, a server name or a webhook name) no longer stops Odin from starting (#799). The writer now quotes any
+  new string or key the startup reader would load as a boolean, number or date, or could not read inside an
+  inline `{...}` or `[...]` collection. Values holding a `${VAR}` placeholder are written as before. A save is
+  refused, and the file left unchanged, if the result would not parse at the next start (placeholders
+  substituted as startup does), if any setting the save did not touch would read differently (for example a
+  `-08` key turning into the number -8), if a new string, number or switch, or a removal, would not read back
+  as saved, or if it would replace a section held by a placeholder. Long values are no longer folded across
+  lines. (How a substituted placeholder value is typed, and whole-config validation of a save, are tracked in
+  #828.)
+- Reading a running job's output pages no longer freezes Odin on long unbroken output (#801): holding back the
+  unfinished last token took time growing with the square of its length (28 KB of compact JSON blocked the
+  event loop for about 2 s). Same fix in the remote job coordinator.
+- Command and tool results keep the indentation of their first line (#802), so `git status --porcelain`, code
+  printed with `sed -n` and TSV with an empty first field read correctly, including in background-task
+  summaries. Blank lines before the output and whitespace after it are still removed.
+- An MCP text item or server error message carrying a lone UTF-16 surrogate (a JavaScript server cutting a string
+  mid-emoji) is delivered with the broken unit escaped, instead of failing the call (#807).
+- A loop whose final report runs past one Discord message still stops when it asks to (#816): the display cut
+  no longer removes `LOOP_STOP` or posts a fragment of it.
+- An auto-resumed turn's tool-using answer is stored whole in session history, as other answers have been since
+  v4.29.0, and is scrubbed of secrets before delivery and storage like any other reply (#821).
+- A structured HTTP 400 context overflow from the Codex backend now reaches the context rescue ladder.
 
 ## [4.31.0] - 2026-12-11
 

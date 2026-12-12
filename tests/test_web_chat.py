@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
+from src.error_presentation import LLM_SETUP_TEXT
 from src.web.chat import (
     MAX_CHAT_CONTENT_LEN,
     WebMessage,
@@ -260,7 +261,7 @@ class TestProcessWebChat:
         bot = self._make_bot(has_codex=False)
         result = await process_web_chat(bot, "hello", "ch-1")
         assert result["is_error"] is True
-        assert "No LLM backend" in result["response"]
+        assert result["response"] == LLM_SETUP_TEXT  # neutral, model-agnostic
         bot.sessions.remove_last_message.assert_called_once()
 
     @pytest.mark.asyncio

@@ -259,6 +259,7 @@
  "tests/test_process_kill_status.py": 0.0,
  "tests/test_process_manager.py": 40.2,
  "tests/test_process_output_retention.py": 3.0,
+ "tests/test_process_poll_partial_token.py": 0.2,
  "tests/test_process_preview_continuation.py": 0.0,
  "tests/test_process_read_leases.py": 0.2,
  "tests/test_process_remote_start_connect_failure.py": 0.0,

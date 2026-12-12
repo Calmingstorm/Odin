@@ -745,7 +745,8 @@ class TestRequestSizeLimit:
         assert await _call_llm_with_recovery(
             agent, cb, "sys", [], rescue_ladder=(), generation_state={}) is None
         assert sent == []
-        assert agent.state == AgentState.FAILED and "size limit" in agent.error
+        assert agent.state == AgentState.FAILED
+        assert agent.error == "request too large for the model"  # provider-free label
         assert estimate_message_images(agent.messages) == 0
 
     async def test_hidden_replay_text_counts_toward_the_limit(self, monkeypatch):
@@ -781,7 +782,8 @@ class TestInconsistentMeasurement:
         assert await _call_llm_with_recovery(
             agent, cb, "sys", [], rescue_ladder=(), generation_state={}) is None
         assert len(calls) == 1 and agent.messages == before
-        assert agent.state == AgentState.FAILED and "size limit" in agent.error
+        assert agent.state == AgentState.FAILED
+        assert agent.error == "request too large for the model"  # provider-free label
 
 
 class TestAgentRequestAssembly:

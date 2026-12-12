@@ -19,8 +19,10 @@ from enum import Enum
 from typing import Any, Protocol
 
 from ..discord.tool_loop_helpers import _scrub_tool_input_for_storage
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import agent_llm_failure_label, format_user_facing_error
 from ..llm.cache_session import with_new_session
+from ..llm.circuit_breaker import CircuitOpenError
+from ..llm.errors import LLMError
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..llm.timing import elapsed_ms, timed_generation
 from ..llm.tool_history import (
@@ -1746,7 +1748,7 @@ async def _run_agent(
                     context_primary_chars=context_primary_chars,
                 )
                 agent.result = text
-                agent.error = "Provider marked this response incomplete; partial output retained."
+                agent.error = "The model cut this response short; partial output retained."
                 agent.transition(AgentState.FAILED, agent.error)
                 agent.ended_at = time.time()
                 return
@@ -2063,7 +2065,14 @@ async def _run_agent(
         # the agent API, the WebUI detail modal, collect results, and the
         # saved trajectory (error + state_history) — store one bounded
         # formatter summary everywhere; the traceback stays in the journal.
-        err_msg = format_user_facing_error(e)
+        # A model failure that escapes here gets the provider-free label
+        # (the parent may repeat it to a user); other crashes keep the
+        # bounded summary for the operator.
+        err_msg = (
+            agent_llm_failure_label(e)
+            if isinstance(e, (LLMError, CircuitOpenError))
+            else format_user_facing_error(e)
+        )
         if not agent._sm.is_terminal:
             agent.transition(AgentState.FAILED, f"unhandled: {err_msg}")
         agent.error = err_msg
@@ -2440,7 +2449,7 @@ async def _call_llm_with_recovery(
         else:
             attempt_budget = iteration_deadline - time.monotonic()
         if attempt_budget <= 0:
-            err_desc = f"LLM timeout after {int(call_timeout)}s"
+            err_desc = f"model timed out after {int(call_timeout)} s"
             log.error("Agent %s LLM call failed: %s", agent.id, err_desc)
             agent.transition(AgentState.FAILED, err_desc)
             agent.error = err_desc
@@ -2456,6 +2465,12 @@ async def _call_llm_with_recovery(
             is_codex=_is_codex,
             workload_scope=_workload_scope,
         )
+        # The reader records finished refusal text here as it arrives, so a
+        # wall that cuts the stream after it does not send the request again.
+        from ..llm.openai_codex import attempt_refusal_evidence
+
+        refusal_evidence: list = []
+        evidence_token = attempt_refusal_evidence.set(refusal_evidence)
         try:
             response = await asyncio.wait_for(
                 iteration_callback(
@@ -2523,17 +2538,35 @@ async def _call_llm_with_recovery(
                     except Exception:
                         log.exception("agent window-evidence recording failed (non-fatal)")
             return response
-        except TimeoutError:
+        except TimeoutError as wall_timeout:
             if _remaining_lifetime(agent) <= 0:
                 # The wait was lifetime-capped and the deadline has passed:
                 # this is lifetime exhaustion, not a stuck LLM call.
                 _lifetime_timeout(agent)
                 return None
+            if refusal_evidence:
+                # The model had already refused in this attempt when the wall
+                # cut its stream: a refusal, never a retry of the same request.
+                from ..llm.errors import LLMRequestError
+
+                refused = LLMRequestError(
+                    "Codex returned only a refusal", provider="codex", code="refusal"
+                )
+                err_desc = agent_llm_failure_label(refused)
+                log.error(
+                    "Agent %s LLM call failed (no retry): %s (the iteration wall ended a "
+                    "stream after the model's refusal arrived)",
+                    agent.id, err_desc, exc_info=wall_timeout,
+                )
+                agent.transition(AgentState.FAILED, err_desc)
+                agent.error = err_desc
+                agent.ended_at = time.time()
+                return None
             if _is_codex and edge_retries < MAX_AGENT_EDGE_RETRIES:
                 edge_retries += 1
                 agent.recovery_attempts += 1
-                agent.transition(AgentState.RECOVERING, "Codex generation hit iteration wall")
-                agent.transition(AgentState.EXECUTING, "retrying Codex generation")
+                agent.transition(AgentState.RECOVERING, "model generation hit the iteration wall")
+                agent.transition(AgentState.EXECUTING, "retrying the model generation")
                 call_timeout = min(agent.iteration_timeout, _remaining_lifetime(agent))
                 iteration_deadline = time.monotonic() + call_timeout
                 first_attempt = True
@@ -2545,7 +2578,7 @@ async def _call_llm_with_recovery(
                 continue
             # str(asyncio.TimeoutError()) is EMPTY — always store the
             # formatted description, never the bare exception string.
-            err_desc = f"LLM timeout after {int(call_timeout)}s"
+            err_desc = f"model timed out after {int(call_timeout)} s"
             log.error("Agent %s LLM call failed: %s", agent.id, err_desc)
             agent.transition(AgentState.FAILED, err_desc)
             agent.error = err_desc
@@ -2585,8 +2618,13 @@ async def _call_llm_with_recovery(
                 images_omitted += omitted
                 if request_fits and agent.messages is not before:
                     continue
-                err_desc = "Request exceeds the provider's size limit even without images"
-                log.error("Agent %s: %s", agent.id, err_desc)
+                # Provider-free label for the parent and the API; the detail
+                # (even without images) stays in the journal.
+                err_desc = agent_llm_failure_label(exc)
+                log.error(
+                    "Agent %s: request exceeds the provider's size limit even without images",
+                    agent.id,
+                )
                 agent.transition(AgentState.FAILED, err_desc)
                 agent.error = err_desc
                 agent.ended_at = time.time()
@@ -2707,12 +2745,16 @@ async def _call_llm_with_recovery(
             # formatter handles empty-str exceptions via its type-name
             # fallback, and keeps upstream text out of agent.error /
             # state_history (both API- and trajectory-visible).
-            err_desc = f"LLM error: {format_user_facing_error(exc)}"
+            # The label names the kind of failure only (the parent model may
+            # repeat it to a user); exc_info below keeps the detail.
+            err_desc = agent_llm_failure_label(exc)
             log.error("Agent %s LLM call failed (no retry): %s", agent.id, err_desc, exc_info=exc)
             agent.transition(AgentState.FAILED, err_desc)
             agent.error = err_desc
             agent.ended_at = time.time()
             return None
+        finally:
+            attempt_refusal_evidence.reset(evidence_token)
 
 
 def _get_last_progress(agent: AgentInfo) -> str:

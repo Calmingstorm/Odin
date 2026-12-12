@@ -945,6 +945,12 @@ class TestResumeIdentityReconstruction:
         assert kind == "done"
         assert gw.calls == []
         assert "codex" in str(runner.errors_seen[0])
+        # A provider that is no longer configured reads as setup, not config.
+        from src.error_presentation import LLM_SETUP_TEXT, user_facing_llm_failure
+        from src.llm.errors import LLMNotConfiguredError
+
+        assert isinstance(runner.errors_seen[0], LLMNotConfiguredError)
+        assert user_facing_llm_failure(runner.errors_seen[0]) == LLM_SETUP_TEXT
 
     async def test_fresh_generation_reads_only_the_threaded_config(self):
         """Blocker 2 (freeze completeness): with the loop-head config

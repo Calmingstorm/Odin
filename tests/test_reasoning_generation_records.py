@@ -201,7 +201,7 @@ async def test_incomplete_agent_generation_persists_usage_without_executing_tool
     persisted = json.loads(lines[0])
     assert persisted["final_state"] == "failed"
     assert persisted["result"] == "Partial answer"
-    assert "incomplete" in persisted["error"]
+    assert "cut this response short" in persisted["error"]
     assert persisted["iteration_count"] == 1
     assert persisted["tools_used"] == []
     assert len(persisted["iterations"]) == 1

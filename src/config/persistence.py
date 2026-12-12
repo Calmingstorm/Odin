@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -338,14 +339,20 @@ def _dump_atomic(
     *,
     raw_text: str | None = None,
     sequence_indent: int | None = None,
+    guard: tuple[str, list[tuple], list[tuple[tuple, Any]]] | None = None,
 ) -> None:
-    """Serialize *document* over *config_path* atomically, preserving mode."""
+    """Serialize *document* over *config_path* atomically, preserving mode.
+
+    *guard* is ``(old_text, edited_paths, expected)`` for ``_assert_lossless``:
+    the write is refused unless the file loads at startup as the save
+    intends."""
     import io
 
     from ruamel.yaml import YAML
 
     ry = YAML()
     ry.preserve_quotes = True
+    ry.width = 1000000  # never fold a long scalar (folding can change it)
     if sequence_indent is not None:
         ry.indent(mapping=2, sequence=sequence_indent, offset=2)
     buf = io.StringIO()
@@ -353,6 +360,9 @@ def _dump_atomic(
         ry.dump(document, buf)
     else:
         buf.write(raw_text)
+    _assert_startup_reader_loads(buf.getvalue())
+    if guard is not None:
+        _assert_lossless(guard[0], buf.getvalue(), guard[1], guard[2])
 
     parent = str(config_path.parent or ".")
     fd, tmp = tempfile.mkstemp(dir=parent, suffix=".yml.tmp")
@@ -395,6 +405,289 @@ def _dump_atomic(
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
+
+
+def _yaml11_misreads(text: str) -> bool:
+    """True when the startup reader would not load *text* back as this string.
+
+    The writer is ruamel (YAML 1.2), which leaves ``off``, ``no``, ``on``,
+    ``yes`` and ``1:30`` unquoted because YAML 1.2 reads them as strings. The
+    startup reader is PyYAML (YAML 1.1), which reads them as booleans or a
+    number, so a string field saved that way fails validation on the next
+    start.
+    """
+    import yaml
+
+    tag = yaml.resolver.Resolver().resolve(yaml.nodes.ScalarNode, text, (True, False))
+    return tag != "tag:yaml.org,2002:str"
+
+
+# Characters that can make a plain scalar unreadable to PyYAML inside a flow
+# collection (``{...}``/``[...]``) or change how it splits there.
+_FLOW_SENSITIVE = frozenset(":?,[]{}#&*!|>'\"%@`")
+# Characters YAML treats as line breaks inside a scalar: a value holding one is
+# written escaped in double quotes so it loads back exactly.
+_LINE_BREAKS = ("\n", "\r", "\x85", "\u2028", "\u2029")
+
+
+def _needs_quotes(text: str) -> bool:
+    """True when a new string must be written quoted for the startup reader."""
+    return (
+        _yaml11_misreads(text)
+        or any(ch in _FLOW_SENSITIVE for ch in text)
+        or text != text.strip()
+    )
+
+
+_NEUTRAL = "odin-placeholder-0b8f"
+
+
+def _has_placeholder(text: str) -> bool:
+    """True when startup would substitute part of *text* (its own grammar)."""
+    from .schema import _ENV_PLACEHOLDER
+
+    return _ENV_PLACEHOLDER.search(text) is not None
+
+
+def _expand_like_startup(text: str) -> str:
+    """*text* with ``${VAR}`` placeholders substituted as startup does.
+
+    Same grammar and rules as startup's substitution: a set variable's value,
+    else the ``:-`` default. An unset required variable, which may be provided
+    before the next start, becomes a neutral word. Only paths, never values,
+    leave this module in messages."""
+    from .schema import _ENV_PLACEHOLDER
+
+    def substitute(match: re.Match) -> str:
+        value = os.environ.get(match.group(1))
+        if value is not None:
+            return value
+        return match.group(2) if match.group(2) is not None else _NEUTRAL
+
+    return _ENV_PLACEHOLDER.sub(substitute, text)
+
+
+def _startup_view(text: str) -> Any:
+    """What the startup reader (PyYAML) makes of *text* after substitution."""
+    import yaml
+
+    return yaml.safe_load(_expand_like_startup(text))
+
+
+def _assert_startup_reader_loads(text: str) -> None:
+    """Refuse to write a config the startup reader (PyYAML) cannot parse.
+
+    The writer (ruamel) accepts some plain scalars in flow collections that
+    PyYAML rejects, and placeholders are substituted as text before parsing;
+    writing such a file would stop Odin at the next start. The save fails
+    instead, and the file on disk is left as it was."""
+    import yaml
+
+    try:
+        _startup_view(text)
+    except yaml.YAMLError as exc:
+        raise ConfigPersistError(
+            "refusing to save: the result would not load at the next start "
+            f"({type(exc).__name__})"
+        ) from None
+
+
+def _flatten(data: Any, prefix: tuple = ()) -> Any:
+    if isinstance(data, dict):
+        for key, value in data.items():
+            yield from _flatten(value, (*prefix, key))
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            yield from _flatten(value, (*prefix, index))
+    else:
+        yield prefix, data
+
+
+_MISSING = object()
+
+
+def _lookup(view: Any, path: tuple) -> Any:
+    for segment in path:
+        if isinstance(view, dict) and segment in view:
+            view = view[segment]
+        elif isinstance(view, list) and isinstance(segment, int) and 0 <= segment < len(view):
+            view = view[segment]
+        else:
+            return _MISSING
+    return view
+
+
+def _first_change_outside(old: Any, new: Any, edited: list[tuple], path: tuple = ()) -> Any:
+    """The first path outside *edited* where *new* loads differently from *old*:
+    a value or its type, a key (added, removed or retyped), a container's kind
+    or length, or an empty entry. None when there is none."""
+    if any(path[: len(e)] == e for e in edited):
+        return None  # inside an edit
+    above_edit = any(e[: len(path)] == path for e in edited)
+    if above_edit and isinstance(new, dict) and (old is None or old == ""):
+        old = {}  # the edit turned an empty value into the section it writes
+    if isinstance(old, dict) and isinstance(new, dict):
+        for key in [*old, *(k for k in new if k not in old)]:
+            sub = (*path, key)
+            if key in old and key in new:
+                found = _first_change_outside(old[key], new[key], edited, sub)
+                if found is not None:
+                    return found
+                continue
+            inside = any(sub[: len(e)] == e for e in edited)
+            created = key in new and any(e[: len(sub)] == sub for e in edited)
+            if not (inside or created):
+                return sub
+        return None
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        for index, (a, b) in enumerate(zip(old, new)):
+            found = _first_change_outside(a, b, edited, (*path, index))
+            if found is not None:
+                return found
+        return None
+    return None if type(old) is type(new) and old == new else path
+
+
+def _loads_as(now: Any, value: Any) -> bool:
+    """True when the startup reader's *now* is the saved *value*.
+
+    Compared for the types whose YAML reading is the setting itself: a string
+    without a placeholder, an integer, a float (by number), a boolean and
+    null. A value holding a placeholder gets its meaning from the setting's
+    type at startup, so it is not compared here."""
+    if isinstance(value, str):
+        if _has_placeholder(value):
+            return True
+        return isinstance(now, str) and str(now) == str(value)
+    if isinstance(value, bool):
+        return isinstance(now, bool) and now == value
+    if isinstance(value, int):
+        return isinstance(now, int) and not isinstance(now, bool) and now == value
+    if isinstance(value, float):
+        # The number must match; a numeric string (``1e-07``) is read as one.
+        if isinstance(now, bool) or now is None:
+            return False
+        try:
+            return float(now) == value
+        except (TypeError, ValueError):
+            return False
+    if value is None:
+        return now is None
+    return True
+
+
+def _same_literal(old: Any, new: Any) -> bool:
+    """Equal and of the same kind, so leaving *old* in place writes *new*.
+
+    Python calls ``0 == False`` and ``3000.0 == 3000`` equal; the startup
+    reader does not, so a different kind is written rather than skipped."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return old.keys() == new.keys() and all(_same_literal(old[k], new[k]) for k in old)
+    if isinstance(old, list) and isinstance(new, list):
+        return len(old) == len(new) and all(map(_same_literal, old, new))
+    if isinstance(old, bool) or isinstance(new, bool):
+        return isinstance(old, bool) and isinstance(new, bool) and old == new
+    if isinstance(old, (int, float)) and isinstance(new, (int, float)):
+        return isinstance(old, float) == isinstance(new, float) and old == new
+    if old != new:
+        return False
+    return type(old) is type(new) or (isinstance(old, str) and isinstance(new, str))
+
+
+def _int_as_float(old: Any, new: Any) -> bool:
+    """An integer that a float setting restates as the same number."""
+    return (
+        isinstance(old, int) and not isinstance(old, bool)
+        and isinstance(new, float) and float(old) == new
+    )
+
+
+def _holds_nothing(value: Any) -> bool:
+    """True for a missing or empty value a new section may replace."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, list):
+        return not value
+    return False
+
+
+def _dotted(path: tuple) -> str:
+    return ".".join(str(p) for p in path)
+
+
+def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
+                     expected: list[tuple[tuple, Any]]) -> None:
+    """Refuse a write that does not load at startup as the save intends.
+
+    Outside the edited paths (every spelling), the new file must load exactly
+    like the old one: values and types, keys, container kinds and empty
+    entries (a re-emitted ``-08`` must not become the number -8). Each
+    *expected* ``(spellings, value)`` must hold: a written value loads back as
+    saved (a placeholder as startup substitutes it) under each spelling the
+    file carries, and a removed one is gone under all of them."""
+    import yaml
+
+    new = _startup_view(new_text)
+    try:
+        old = _startup_view(old_text)
+    except yaml.YAMLError:
+        old = _MISSING  # the file on disk does not load today; nothing to compare
+    if old is not _MISSING:
+        changed = _first_change_outside(old, new, edited)
+        if changed is not None:
+            raise ConfigPersistError(
+                "refusing to save: a setting the save did not change would load "
+                f"differently at the next start ({_dotted(changed)})"
+            )
+    for spellings, value in expected:
+        found = [(path, _lookup(new, path)) for path in spellings]
+        if value is DELETE_CONFIG_PATH:
+            kept = [path for path, now in found if now is not _MISSING]
+            if kept:
+                raise ConfigPersistError(
+                    f"refusing to save: {_dotted(kept[0])} could not be removed as written"
+                )
+            continue
+        present = [(path, now) for path, now in found if now is not _MISSING]
+        wrong = [path for path, now in present if not _loads_as(now, value)]
+        if not present or wrong:
+            raise ConfigPersistError(
+                "refusing to save: a new value would not load back as saved "
+                f"({_dotted((wrong or list(spellings))[0])})"
+            )
+
+
+def _yaml11_safe(value: Any) -> Any:
+    """Copy of a value being saved, with startup-misread strings quoted.
+
+    Applied only to values a save writes. Scalars already in the file are
+    never touched, so an operator's hand-written ``enabled: off`` keeps its
+    YAML 1.1 meaning.
+    """
+    from ruamel.yaml.scalarstring import (
+        DoubleQuotedScalarString,
+        ScalarString,
+        SingleQuotedScalarString,
+    )
+
+    if isinstance(value, ScalarString):
+        return value
+    if isinstance(value, str):
+        if not value or _has_placeholder(value):
+            # A placeholder is substituted as text at startup, so how its value
+            # loads depends on that value and the setting; it is written as
+            # before (ruamel chooses), and only the parse check applies.
+            return value
+        if any(ch in value for ch in _LINE_BREAKS):
+            return DoubleQuotedScalarString(value)  # escaped, never normalized
+        return SingleQuotedScalarString(value) if _needs_quotes(value) else value
+    if isinstance(value, Mapping):
+        return {_yaml11_safe(k): _yaml11_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_yaml11_safe(v) for v in value]
+    return value
 
 
 def _resolve_path(path: Path | str | None) -> Path:
@@ -504,7 +797,8 @@ def patch_webhook_targets(
     with _config_file_lock(config_path):
         document, orig_mode = _load_document(config_path)
         with config_path.open(newline="") as stream:
-            source = WebhookTextPatch(stream.read())
+            original_text = stream.read()
+            source = WebhookTextPatch(original_text)
         # Validate source spans before any mutation, and reject shared YAML
         # anchors rather than editing another row through its alias.
         source._nodes()
@@ -586,8 +880,8 @@ def patch_webhook_targets(
                     raise ConfigPersistError("webhook target identity conflicts with config")
                 from ruamel.yaml.comments import CommentedMap
 
-                source.append(row)
-                new_row = CommentedMap(row)
+                source.append(_yaml11_safe(row))
+                new_row = CommentedMap(_yaml11_safe(row))
                 sequence.append(new_row)
                 existing_ids.append(ident)
                 consumed.add(len(sequence) - 1)
@@ -609,8 +903,8 @@ def patch_webhook_targets(
                 ):
                     continue
                 if old_value != new_value:
-                    current[field] = new_value
-                    edits[field] = new_value
+                    current[field] = _yaml11_safe(new_value)
+                    edits[field] = _yaml11_safe(new_value)
                     changed = True
             # A legacy target's URL-derived ID would otherwise change after a
             # rename. Persist its runtime ID only when the URL actually changes.
@@ -622,7 +916,10 @@ def patch_webhook_targets(
 
         if changed:
             source.validate(document)
-            _dump_atomic(document, config_path, orig_mode, raw_text=source.text)
+            _dump_atomic(
+                document, config_path, orig_mode, raw_text=source.text,
+                guard=(original_text, [("outbound_webhooks", "targets")], []),
+            )
 
 
 async def persist_webhook_targets_locked(
@@ -689,6 +986,29 @@ def _patch_config_paths(
     if not config_path.exists():
         raise ConfigPersistError("config file does not exist")
     document, orig_mode = _load_document(config_path)
+    old_text = config_path.read_text()
+    old_view: list = []
+
+    def startup_reads(path: tuple, value: Any) -> bool:
+        """Whether the startup reader already reads *value* at *path*."""
+        import yaml
+
+        if not old_view:
+            try:
+                old_view.append(_startup_view(old_text))
+            except yaml.YAMLError:
+                old_view.append(_MISSING)
+        return old_view[0] is not _MISSING and _loads_as(_lookup(old_view[0], path), value)
+
+    edited: list[tuple] = []
+    for change in changes:
+        if change[0]:
+            seg = tuple(change[0])
+            edited.extend([seg, *((*seg[:-1], a) for a in (change[2] if len(change) > 2 else ()))])
+    # What the startup reader must see afterwards: every requested removal, and
+    # each value this save actually writes (an unchanged value, or an image
+    # model that only restates its default, is deliberately left as it is).
+    expected: list[tuple[tuple, Any]] = []
     changed = False
 
     for change in changes:
@@ -707,6 +1027,9 @@ def _patch_config_paths(
             tuple(segments[:-1]) == IMAGE_MODEL_PREFIX and segments[-1] in IMAGE_MODEL_DEFAULTS
         )
         explicit_pin = is_image_model and intents.get(segments[-1]) == "pin"
+        spellings = tuple((*segments[:-1], name) for name in (segments[-1], *aliases))
+        if value is DELETE_CONFIG_PATH:
+            expected.append((spellings, DELETE_CONFIG_PATH))
         if value is DELETE_CONFIG_PATH and not present_leaf:
             continue
         if (
@@ -715,7 +1038,16 @@ def _patch_config_paths(
             and (
                 (
                     present_leaf
-                    and (previous == value or _placeholder_still_accurate(previous, value))
+                    and (
+                        _same_literal(previous, value)
+                        or _placeholder_still_accurate(previous, value)
+                        or (
+                            # An integer restated as the same float: nothing to
+                            # write when startup already reads that number.
+                            _int_as_float(previous, value)
+                            and startup_reads(tuple(segments), value)
+                        )
+                    )
                 )
                 or (
                     is_image_model
@@ -724,16 +1056,34 @@ def _patch_config_paths(
                 )
             )
         ):
+            if (
+                present_leaf
+                and (_same_literal(previous, value) or _int_as_float(previous, value))
+                and not _placeholder_still_accurate(previous, value)
+            ):
+                # Reported as already set: startup must read it that way too
+                # (the writer's reader and the startup reader can disagree,
+                # for example on 010).
+                for sub, leaf_value in _flatten(value):
+                    expected.append((tuple((*s, *sub) for s in spellings), leaf_value))
             continue
         node = document
         _assert_not_shared(node, ())
         for depth, segment in enumerate(segments[:-1]):
             child = node.get(segment) if hasattr(node, "get") else None
             if not isinstance(child, dict):
+                if not _holds_nothing(child):
+                    # A value (a placeholder for a whole section, a list) would
+                    # be replaced and its contents lost.
+                    raise ConfigPersistError(
+                        "refusing to save: "
+                        f"{_dotted(tuple(segments[: depth + 1]))} is not a section in the file"
+                    )
                 # ruamel maps are dict subclasses; a plain dict inserted here
-                # round-trips fine as a new block.
+                # round-trips fine as a new block. A new key the startup reader
+                # would misread (``off``, ``on``) is quoted.
                 child = {}
-                node[segment] = child
+                node[_yaml11_safe(segment) if segment not in node else segment] = child
             node = child
             _assert_not_shared(node, tuple(segments[: depth + 1]))
         leaf = segments[-1]
@@ -750,7 +1100,7 @@ def _patch_config_paths(
                 del node[target]
                 changed = True
             continue
-        for target in present or [leaf]:
+        for target in present or [_yaml11_safe(leaf)]:
             if not explicit_pin and _placeholder_still_accurate(
                 node.get(target) if hasattr(node, "get") else None, value
             ):
@@ -801,16 +1151,25 @@ def _patch_config_paths(
                         ):
                             continue
                         if previous.get(field_name) != field_value:
-                            previous[field_name] = field_value
+                            previous[field_name] = _yaml11_safe(field_value)
                     ordered.append(previous)
                 existing[:] = ordered
                 changed = True
             else:
-                node[target] = value
+                node[target] = _yaml11_safe(value)
+                written = (*segments[:-1], str(target))
+                for sub, leaf_value in _flatten(value):
+                    expected.append((((*written, *sub),), leaf_value))
             changed = True
 
     if changed:
-        _dump_atomic(document, config_path, orig_mode)
+        _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, expected))
+    elif expected:
+        # Nothing was written, so nothing claimed may be false: a removal the
+        # writer could not find (a key the two YAML readers read differently,
+        # or one behind a placeholder) or a value it called unchanged must
+        # read that way at startup.
+        _assert_lossless(old_text, old_text, edited, expected)
 
 
 async def _run_settled(write: Callable[[], None]) -> PersistOutcome:

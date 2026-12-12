@@ -8,6 +8,7 @@ import string
 import time
 import unicodedata
 from contextvars import ContextVar
+from typing import Any
 
 import aiohttp
 
@@ -26,6 +27,7 @@ from .errors import (
     LLMRateLimitError,
     LLMRequestError,
     LLMTransportError,
+    is_refusal_code,
 )
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
 from .secret_scrubber import scrub_output_secrets
@@ -153,6 +155,18 @@ def _parse_structured_error(error_body: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _structured_error_code(structured: dict | None) -> str | None:
+    """The ``error.code`` of a structured error body, when it is a recognized
+    content refusal or a context overflow."""
+    err = structured.get("error") if isinstance(structured, dict) else None
+    if not isinstance(err, dict):
+        err = structured if isinstance(structured, dict) else None  # an unwrapped body
+    code = err.get("code") if isinstance(err, dict) else None
+    if is_refusal_code(code) or code == "context_length_exceeded":
+        return code
+    return None
+
+
 def _clean_error_field(value: str, limit: int = 200) -> str:
     """First line of a JSON error field: control chars stripped, mass
     mentions neutralized, secrets scrubbed, bounded — and dropped entirely
@@ -169,13 +183,15 @@ def _clean_error_field(value: str, limit: int = 200) -> str:
     return scrub_output_secrets(line)[:limit]
 
 
-def _sanitized_error_fields(container: dict) -> list[str]:
+def _sanitized_error_fields(container: dict, *, unwrapped: bool = False) -> list[str]:
     """Sanitized known error fields from a parsed error container:
     ``container["error"].{message,type,code}`` plus top-level
     ``detail``/``message`` — deduped, order-preserving. Shared by the
     HTTP-status descriptor and the SSE terminal-event message builder."""
     fields: list[str] = []
     err = container.get("error")
+    if unwrapped and not isinstance(err, dict):
+        err = container  # an HTTP body that carries its fields at the top level
     if isinstance(err, dict):
         for key in ("message", "type", "code"):
             val = err.get(key)
@@ -202,11 +218,15 @@ def _describe_error_body(content_type: str | None, raw: bytes, structured: dict 
     """
     if structured is None:
         return f"non-JSON error body ({_safe_mime(content_type)}, {len(raw)} bytes)"
-    fields = _sanitized_error_fields(structured)
+    fields = _sanitized_error_fields(structured, unwrapped=True)
     if not fields:
         return "structured JSON error body"
     return "; ".join(fields)[:400]
 
+
+# Request-invalid error types: the REST spelling, and the one the Codex
+# stream uses for in-stream rejections such as a content-policy refusal.
+_INVALID_REQUEST_TYPES = frozenset({"invalid_request_error", "invalid_request"})
 
 # Markers the backend uses for model-tier capacity exhaustion. These arrive
 # INSIDE an HTTP 200 as SSE error events, so no status-code branch ever sees
@@ -315,7 +335,9 @@ def _stream_error_from_event(event_type: str, event: dict) -> CodexStreamError:
         resp_obj = event.get("response")
         err = resp_obj.get("error") if isinstance(resp_obj, dict) else None
     if not isinstance(err, dict):
-        err = {}
+        # A flat error event carries its code and message at the top level;
+        # its own ``type`` is the event name, never an error type.
+        err = {k: event[k] for k in ("code", "message", "param") if isinstance(event.get(k), str)}
     error_type = err.get("type")
     error_code = err.get("code")
     retry_after = err.get("retry_after")
@@ -362,6 +384,450 @@ def _has_refusal(part: object) -> bool:
     return isinstance(content, list) and any(
         isinstance(block, dict) and block.get("type") == "refusal" for block in content
     )
+
+
+_SSE_DONE = object()
+_NO_COPY = object()  # a call with no argument text from any frame yet
+
+
+class _SSEDataDecoder:
+    """Decode the JSON events of a Codex SSE stream.
+
+    The backend sends each event as one ``data:`` line, decoded at once. SSE
+    also allows one event's data across several ``data:`` lines: when a line
+    is the unfinished start of a JSON document, the event's data lines are
+    collected and parsed once, joined with newlines, when the event ends (a
+    blank line or the end of the stream). Each line is parsed at most twice.
+    A line that fails inside its own text is malformed on its own. A
+    byte-order mark at the start is ignored. Only JSON objects with a string
+    ``type`` are events; anything else counts as malformed and is skipped."""
+
+    _MAX_PENDING_CHARS = 1 << 20
+
+    def __init__(self) -> None:
+        self._pending: list[str] | None = None  # None: not collecting an event
+        self._pending_chars = 0
+        self._started = False
+        self.malformed = 0
+
+    def feed(self, raw_line: bytes) -> Any:
+        """An event (always a dict), ``_SSE_DONE``, or None when there is none yet."""
+        try:
+            line = raw_line.decode("utf-8")
+            lossy = False
+        except UnicodeDecodeError:
+            # Bytes that are not UTF-8: decoded with replacement characters,
+            # so the text reads as before, but the line is no longer what was
+            # sent and counts as malformed (it can never carry a call).
+            line = raw_line.decode("utf-8", errors="replace")
+            lossy = True
+        if not self._started:
+            self._started = True
+            line = line.removeprefix("\ufeff")
+        line = line.strip()
+        if not line:
+            return self._end_event()
+        if not line.startswith("data:"):
+            return None
+        if lossy:
+            self.malformed += 1
+        # The space after the field colon is optional in SSE.
+        data = line[5:].removeprefix(" ")
+        if self._pending is not None:
+            self._collect(data)
+            return None
+        if data == "[DONE]":
+            return _SSE_DONE
+        try:
+            value = json.loads(data)
+        except json.JSONDecodeError as exc:
+            if exc.pos < len(data):
+                # Not the start of a longer document (the error is inside the
+                # line, not at its end): malformed, and the next line is new.
+                self.malformed += 1
+                return None
+            self._pending = []
+            self._pending_chars = 0
+            self._collect(data)
+            return None
+        except (ValueError, RecursionError):
+            # Text the decoder refuses (too many digits, nesting too deep): this
+            # line may start a longer event, so the whole event is discarded
+            # through its blank line and counted once; the next event is read.
+            self._discard_event()
+            return None
+        return self._event(value)
+
+    def _discard_event(self) -> None:
+        """Drop the rest of the current event: its lines are kept nowhere and
+        the event counts as one malformed event when it ends."""
+        self._pending = []
+        self._pending_chars = self._MAX_PENDING_CHARS + 1
+
+    def _collect(self, data: str) -> None:
+        if self._pending_chars > self._MAX_PENDING_CHARS:
+            return  # past the bound: the event is malformed; keep nothing more
+        self._pending.append(data)  # type: ignore[union-attr]
+        self._pending_chars += len(data) + 1
+        if self._pending_chars > self._MAX_PENDING_CHARS:
+            self._pending.clear()  # type: ignore[union-attr]
+
+    def _end_event(self) -> dict | None:
+        if self._pending is None:
+            return None
+        pending, self._pending = self._pending, None
+        if self._pending_chars > self._MAX_PENDING_CHARS:
+            self.malformed += 1
+            return None
+        try:
+            value = json.loads("\n".join(pending))
+        except (ValueError, RecursionError):  # invalid, or beyond the decoder's limits
+            self.malformed += 1
+            return None
+        return self._event(value)
+
+    def _event(self, value: object) -> dict | None:
+        # An event is an object with a string type; unknown names stay
+        # forward-compatible, anything else is malformed.
+        if isinstance(value, dict) and isinstance(value.get("type"), str):
+            return value
+        self.malformed += 1
+        return None
+
+    def finish(self) -> int:
+        """Count an unfinished event as malformed; the total malformed count."""
+        if self._pending is not None:
+            self._pending = None
+            self.malformed += 1
+        return self.malformed
+
+
+class _WireLines:
+    """Iterate a response's lines. The stream's end, or a transport failure
+    (kept in ``lost``), yields one final blank line so an event still being
+    collected is decided, then ends the iteration; the reader decides what a
+    lost stream means after its loop. That final line is not network
+    progress (``flushing`` is set while it is handed out). A raw connection
+    error is kept as the aiohttp payload error the retry paths handle."""
+
+    def __init__(self, content: object) -> None:
+        self._lines = content.__aiter__()  # type: ignore[attr-defined]
+        self._ended = False
+        self.flushing = False
+        self.lost: BaseException | None = None
+
+    def __aiter__(self) -> _WireLines:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._ended:
+            raise StopAsyncIteration
+        try:
+            return await self._lines.__anext__()
+        except StopAsyncIteration:
+            pass
+        except ValueError as exc:
+            # The line reader's own limit on older aiohttp ("Chunk too big");
+            # only the iterator call is covered here.
+            lost = aiohttp.ClientPayloadError(f"stream read failed: {type(exc).__name__}")
+            lost.__cause__ = exc
+            self.lost = lost
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            self.lost = exc
+        except (ConnectionError, aiohttp.http_exceptions.HttpProcessingError) as exc:
+            # A raw socket error, or a line the reader refuses (LineTooLong).
+            lost = aiohttp.ClientPayloadError(f"stream read failed: {type(exc).__name__}")
+            lost.__cause__ = exc
+            self.lost = lost
+        self._ended = True
+        self.flushing = True
+        return b"\n"
+
+
+_REFUSAL_EVENTS = frozenset({"response.refusal.delta", "response.refusal.done"})
+
+
+def _refusal_text(part: object) -> bool:
+    """True for a refusal part that carries refusal text."""
+    if not isinstance(part, dict) or part.get("type") != "refusal":
+        return False
+    text = part.get("refusal")
+    return isinstance(text, str) and bool(text.strip())
+
+
+def _response_has_refusal_text(event: dict) -> bool:
+    """True when a failed or settled response's own output holds refusal text."""
+    response = event.get("response")
+    output = response.get("output") if isinstance(response, dict) else None
+    for item in output if isinstance(output, list) else ():
+        content = item.get("content") if isinstance(item, dict) else None
+        if _refusal_text(item) or (
+            isinstance(content, list) and any(_refusal_text(block) for block in content)
+        ):
+            return True
+    return False
+
+
+def _usable_calls(calls: object) -> list:
+    """Calls the dispatcher can run: an id and a name, with arguments that
+    parsed. A call it would only send back for reissue is not an answer to a
+    refusal."""
+    return [
+        call for call in (calls if isinstance(calls, list) else [])
+        if getattr(call, "name", "") and getattr(call, "id", "")
+        and not getattr(call, "parse_error", None)
+    ]
+
+
+def _output_index(event: dict) -> int | None:
+    """An event's output index: an integer (0 when absent), else None."""
+    index = event.get("output_index", 0)
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
+
+
+def _call_index(event: dict) -> int | None:
+    """A call frame's output index: present and a non-negative integer, else
+    None. A missing index is never taken as 0, so a fragment cannot be routed
+    to another call."""
+    index = event.get("output_index")
+    if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+        return index
+    return None
+
+
+def _completed_refusal(event_type: str, event: dict) -> bool:
+    """Definitive refusal evidence: refusal text the model sent, as a delta, a
+    finished refusal, or a done part or output item that holds it. A started
+    but empty refusal part is not."""
+    if event_type in ("response.refusal.delta", "response.refusal.done"):
+        text = event.get("delta" if event_type.endswith(".delta") else "refusal")
+        return isinstance(text, str) and bool(text.strip())
+    if event_type == "response.content_part.done":
+        return _refusal_text(event.get("part"))
+    if event_type == "response.output_item.done":
+        item = event.get("item")
+        content = item.get("content") if isinstance(item, dict) else None
+        return _refusal_text(item) or (
+            isinstance(content, list) and any(_refusal_text(block) for block in content)
+        )
+    return False
+
+
+def _reconcile_terminal_text(text_parts: list[str], response_obj: object) -> None:
+    """Use the terminal snapshot's answer text when it extends what streamed.
+
+    Streamed deltas stay authoritative: a snapshot that does not start with
+    the streamed text is ignored, and an identical one adds nothing."""
+    streamed = "".join(text_parts)
+    terminal = _terminal_output_text(response_obj)
+    if len(terminal) > len(streamed) and terminal.startswith(streamed):
+        text_parts[:] = [terminal]
+
+
+def _answer_text(block: object) -> str:
+    """Text of an answer-bearing content block: ``output_text`` or an untyped
+    legacy block. A refusal or other typed block's ``text`` is not an answer."""
+    if not isinstance(block, dict) or block.get("type") not in (None, "output_text", "text"):
+        return ""
+    text = block.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _terminal_output_text(response_obj: object) -> str:
+    """The message text carried by a terminal response payload."""
+    output = response_obj.get("output") if isinstance(response_obj, dict) else None
+    parts: list[str] = []
+    for item in output if isinstance(output, list) else ():
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content = item.get("content")
+        for block in content if isinstance(content, list) else ():
+            text = _answer_text(block)
+            if text:
+                parts.append(text)
+    return "".join(parts)
+
+
+def _response_has_refusal(event: dict) -> bool:
+    """True when a terminal response payload's output holds a refusal."""
+    response = event.get("response")
+    output = response.get("output") if isinstance(response, dict) else None
+    return isinstance(output, list) and any(_has_refusal(item) for item in output)
+
+
+# Set by the owner of a wall that can cancel a generation (the agent iteration
+# wall) to a list for one physical attempt. A reader appends to it when finished
+# refusal text arrives, so a cancelled attempt that was already refused is not
+# sent again.
+attempt_refusal_evidence: ContextVar[list | None] = ContextVar(
+    "codex_attempt_refusal_evidence", default=None
+)
+
+
+def _note_attempt_refusal() -> None:
+    holder = attempt_refusal_evidence.get()
+    if holder is not None and not holder:
+        holder.append(True)
+
+
+def _refused_attempt(lost: BaseException | None = None) -> LLMRequestError:
+    """The refusal for an attempt whose output is not accepted (a failure, a
+    lost or damaged stream): its text is thrown away, so it cannot outweigh
+    finished refusal evidence."""
+    error = LLMRequestError(
+        "Codex returned only a refusal", provider="codex", model=None, code="refusal"
+    )
+    if lost is not None:
+        error.__cause__ = lost
+    return error
+
+
+def _call_identity_ok(item: dict) -> bool:
+    """A function call the dispatcher can key and run: a non-empty string id
+    and name, and string arguments when present."""
+    call_id, name = item.get("call_id"), item.get("name")
+    return (
+        isinstance(call_id, str) and bool(call_id.strip())
+        and isinstance(name, str) and bool(name.strip())
+        and ("arguments" not in item or isinstance(item["arguments"], str))
+        and item.get("status") in (None, "completed", "in_progress")
+    )
+
+
+def _call_done_ok(item: dict, pending: dict | None) -> bool:
+    """A call's done item. It may carry only its arguments when the call it
+    finishes is open (its identity came with ``output_item.added``); any id or
+    name it does carry must be that call's, its arguments must be text and its
+    status final. With no open call it needs a full identity of its own."""
+    if not _final_status(item):
+        return False
+    if "arguments" in item and not isinstance(item["arguments"], str):
+        return False
+    if pending is None:
+        return _call_identity_ok(item)
+    return all(
+        key not in item or item[key] == pending[field]
+        for key, field in (("call_id", "call_id"), ("name", "name"))
+    )
+
+
+def _usable_item_id(value: object) -> bool:
+    """A provider item id that can identify an item: non-blank text."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _same_item(event: dict, pending: dict) -> bool:
+    """A call frame that names its provider item names the open call's item."""
+    return not (
+        event.get("item_id") is not None and pending.get("item_id") is not None
+        and event["item_id"] != pending["item_id"]
+    )
+
+
+def _item_frame_ok(event: dict, item: dict) -> bool:
+    """A non-call item frame: a supplied index is a non-negative integer, and a
+    message's supplied content is a list of readable blocks."""
+    if "output_index" in event and _call_index(event) is None:
+        return False
+    if item.get("type") == "message" and "content" in item:
+        content = item["content"]
+        return isinstance(content, list) and all(_text_block_ok(b) for b in content)
+    return True
+
+
+def _streamed_calls_match(response: dict, streamed: dict) -> bool:
+    """When the completion lists its output, it must account for every call
+    that streamed: each at its position with the same id, name and arguments
+    (byte for byte, as they are replayed). The list itself has one position,
+    one call id and one provider item per call. Calls that appear only in the
+    snapshot are allowed; with no list (the legacy ``response: {}``) the
+    streamed calls stand."""
+    output = response.get("output", [])
+    snapshot: dict = {}
+    positions: set = set()
+    items: set = set()
+    for index, item in enumerate(output):
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            continue
+        call_id, item_id = item.get("call_id"), item.get("id")
+        if item_id is not None and not _usable_item_id(item_id):
+            return False  # checked before it is used as a key
+        if not isinstance(item.get("arguments"), str):
+            return False  # a listed call states its arguments
+        if call_id in snapshot or index in positions or (item_id is not None and item_id in items):
+            return False
+        snapshot[call_id] = (index, item.get("name"), item.get("arguments"))
+        positions.add(index)
+        if item_id is not None:
+            items.add(item_id)
+    if not output:
+        return True
+    for call_id, (index, name, arguments) in streamed.items():
+        if call_id not in snapshot:
+            return False  # omitted or replaced by the final output
+        s_index, s_name, s_arguments = snapshot[call_id]
+        if s_index != index or s_name != name:
+            return False
+        if arguments is not None and s_arguments != arguments:
+            return False  # compared wherever streamed evidence exists
+    return True
+
+
+def _completion_settles_calls(response: dict) -> bool:
+    """A completion well-formed enough to release calls for execution: no
+    contradicting status, object output items, list content of objects, and
+    calls with a usable identity. Text is read from it either way."""
+    if not _final_status(response):
+        return False
+    for item in response.get("output", []):
+        if not isinstance(item, dict):
+            return False
+        if item.get("type") == "message" and "content" in item and not (
+            isinstance(item["content"], list)
+            and all(_text_block_ok(b) for b in item["content"])
+        ):
+            return False
+        if item.get("type") == "function_call" and not (
+            _call_identity_ok(item) and _final_status(item)
+        ):
+            return False
+    return True
+
+
+def _text_block_ok(block: object) -> bool:
+    """A content block of a message: an object, whose answer text (when it is
+    an answer block that carries ``text``) is a string."""
+    if not isinstance(block, dict):
+        return False
+    if block.get("type") in (None, "output_text", "text") and "text" in block:
+        return isinstance(block["text"], str)
+    return True
+
+
+def _final_status(item: dict) -> bool:
+    """No status, or ``completed``; a supplied null is not an omitted status."""
+    return "status" not in item or item["status"] == "completed"
+
+
+def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bool,
+                      model: str | None = None) -> None:
+    """Fast-fail a reply that carried only a refusal, or that the content
+    filter stopped before any output. Resending the same input only collects
+    more refusals, so neither is treated as an empty reply worth retrying.
+    Substantive output that did arrive (text beyond whitespace, or a call
+    that survives settlement) is returned as before. The request's model is
+    stamped by the retry engine."""
+    if (text or "").strip() or calls:
+        return
+    if refusal_seen:
+        raise LLMRequestError(
+            "Codex returned only a refusal", provider="codex", model=model, code="refusal"
+        )
+    if filtered:
+        raise LLMRequestError(
+            "Codex output was stopped by the content filter",
+            provider="codex", model=model, code="content_filter",
+        )
 
 
 def _completed_payload_allows_empty_final(response_obj: object) -> bool:
@@ -1105,8 +1571,20 @@ class CodexChatClient(ClientLifecycle):
 
                                 e.partial_text.account_key = opaque_account_key(account_id)
                             raise
+                        except LLMRequestError as e:
+                            # A refusal the reader settled: name the request's
+                            # own model (the reader cannot see the body).
+                            if e.model is None:
+                                e.model = str(body.get("model") or self.model)
+                            raise
                         except CodexStreamError as e:
-                            if e.is_capacity:
+                            # An explicit content refusal takes precedence over a
+                            # generic capacity marker in the same event.
+                            if (
+                                e.is_capacity
+                                and not is_refusal_code(e.error_code)
+                                and e.error_code != "context_length_exceeded"
+                            ):
                                 # Model-tier capacity exhaustion (e.g.
                                 # server_is_overloaded) inside a 200. Every
                                 # account shares it, so: no account rotation,
@@ -1122,8 +1600,10 @@ class CodexChatClient(ClientLifecycle):
                                     retry_after=e.retry_after,
                                 ) from e
                             if (
-                                e.error_type == "invalid_request_error"
+                                e.error_type in _INVALID_REQUEST_TYPES
+                                or e.error_code in _INVALID_REQUEST_TYPES
                                 or e.error_code == "context_length_exceeded"
+                                or is_refusal_code(e.error_code)
                             ):
                                 # The request itself is invalid for this model
                                 # (context overflow is the dominant case):
@@ -1133,6 +1613,10 @@ class CodexChatClient(ClientLifecycle):
                                 # agent overflow recovery keys on ``code``.
                                 # The client breaker counts infrastructure
                                 # health, not payload validity: untouched.
+                                # A content-policy refusal arrives inside the
+                                # stream as type ``invalid_request`` (not the
+                                # REST spelling): resending it only collects
+                                # more refusals, so it fast-fails here too.
                                 from .account_key import opaque_account_key
 
                                 raise LLMRequestError(
@@ -1312,11 +1796,20 @@ class CodexChatClient(ClientLifecycle):
                     # branches: the API itself rejected the request (bad
                     # model, malformed input) — deterministic, so retrying
                     # the identical payload burns attempts on a guaranteed
-                    # failure. Fast-fail, never retried.
+                    # failure. Fast-fail, never retried. A content refusal or a
+                    # context overflow keeps its code (presentation, and the
+                    # overflow rescue ladder, key on it); other codes are left
+                    # as they were.
+                    from .account_key import opaque_account_key
+
                     raise LLMRequestError(
                         f"Codex API error ({resp.status}): {descriptor}",
                         provider="codex",
                         model=str(body.get("model") or self.model),
+                        code=_structured_error_code(structured),
+                        # The rejecting attempt's account, as the stream path
+                        # records it: the window observer learns from it.
+                        account_key=opaque_account_key(account_id),
                     )
 
             except (TimeoutError, aiohttp.ClientError) as e:
@@ -1374,12 +1867,21 @@ class CodexChatClient(ClientLifecycle):
         cache_write_tokens: int | None = None
         reasoning_tokens: int | None = None
         incomplete = False
+        incomplete_reason = None
         terminal_received = False
         # Evidence for a deliberately empty final reply, kept before
         # normalization erases it (see _EmptyFinalEvidence).
         completed_payload_ok = False
         malformed_frames = 0
+        # A recognized call frame with an unusable payload: nothing from this
+        # attempt is accepted (refusal evidence still decides), so a damaged
+        # call can never run.
+        damaged = False
+        rejected: str | None = None  # why the last completion settled nothing
+        raw_arguments: dict[str, str] = {}  # call id -> the argument text it ran with
+        positions_used: set[int] = set()
         refusal_seen = False
+        refusal_done = False  # a finished refusal part or item, not just a started one
 
         # Track in-progress function calls by output_index
         pending_calls: dict[int, dict] = {}  # {index: {"call_id": ..., "name": ..., "args": ""}}
@@ -1388,7 +1890,32 @@ class CodexChatClient(ClientLifecycle):
         adapter = _request_tool_adapter.get()
         resolution_seen = False
 
+        def settle_arguments(call_info: dict, supplied: str | None) -> object:
+            """A call's argument text from the evidence that exists: a complete
+            copy on this frame, the fragments, a populated opening copy, or the
+            text it already finished with. None when they disagree; _NO_COPY
+            when there is none yet (a later copy, or the legacy empty default
+            at the end, supplies it)."""
+            evidence = [
+                copy for copy in (
+                    supplied,
+                    call_info["args"] if call_info["fragments"] else None,
+                    call_info["opening"],
+                    raw_arguments.get(call_info["call_id"]),
+                ) if copy is not None
+            ]
+            if any(copy != evidence[0] for copy in evidence):
+                return None
+            return evidence[0] if evidence else _NO_COPY
+
         def finish_call(call_id: str, name: str, raw_args: str) -> ToolCall:
+            if not isinstance(raw_args, str):
+                return ToolCall(
+                    id=call_id,
+                    name=name,
+                    input={},
+                    parse_error="malformed tool arguments (not a string)",
+                )
             try:
                 byte_count = len(raw_args.encode("utf-8"))
             except UnicodeEncodeError:
@@ -1406,7 +1933,9 @@ class CodexChatClient(ClientLifecycle):
                     )
             try:
                 arguments = json.loads(raw_args) if raw_args else {}
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
+                # Invalid JSON, or text the decoder refuses (too many digits,
+                # nesting too deep): a call that cannot run, never an escape.
                 return ToolCall(
                     id=call_id,
                     name=name,
@@ -1446,33 +1975,34 @@ class CodexChatClient(ClientLifecycle):
                     )
             return ToolCall(id=call_id, name=name, input=arguments, codex_replay=replay)
 
-        async for raw_line in resp.content:
-            emit_progress(progress_observer, GenerationProgress("wire", "codex"))
-            line = raw_line.decode("utf-8", errors="replace").strip()
-
-            if not line.startswith("data: "):
+        sse = _SSEDataDecoder()
+        wire = _WireLines(resp.content)
+        async for raw_line in wire:
+            if not wire.flushing:
+                emit_progress(progress_observer, GenerationProgress("wire", "codex"))
+            event = sse.feed(raw_line)
+            if event is None:
                 continue
-
-            data_str = line[6:]
-            if data_str == "[DONE]":
+            if event is _SSE_DONE:
                 break
-
-            try:
-                event = json.loads(data_str)
-            except json.JSONDecodeError:
-                malformed_frames += 1
-                continue
 
             event_type = event.get("type", "")
             event_types_seen.append(event_type)
             if (
-                "refusal" in str(event_type)
+                event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
                 or _has_refusal(event.get("part"))
+                or (event_type in ("response.completed", "response.incomplete")
+                    and _response_has_refusal(event))
             ):
                 refusal_seen = True
+            if _completed_refusal(event_type, event):
+                refusal_done = True
+                _note_attempt_refusal()
             if event_type == "response.created" and adapter is not None:
-                adapter.record_resolution(event)
+                created = event.get("response")
+                usable = isinstance(created, dict) and isinstance(created.get("tools", []), list)
+                adapter.record_resolution(event if usable else None)  # unusable = unknown
                 resolution_seen = True
             if (
                 event_type
@@ -1495,7 +2025,7 @@ class CodexChatClient(ClientLifecycle):
             # Incremental text
             if event_type == "response.output_text.delta":
                 delta = event.get("delta", "")
-                if delta:
+                if isinstance(delta, str) and delta:
                     text_parts.append(delta)
                     emit_progress(
                         progress_observer,
@@ -1505,95 +2035,243 @@ class CodexChatClient(ClientLifecycle):
             # Complete text (sometimes sent instead of deltas)
             elif event_type == "response.output_text.done":
                 done_text = event.get("text", "")
-                if done_text and not text_parts:
+                if isinstance(done_text, str) and done_text and not text_parts:
                     text_parts.append(done_text)
 
             # New output item — detect function_call type
             elif event_type == "response.output_item.added":
-                item = event.get("item", {})
-                if item.get("type") == "function_call":
-                    emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
-                    idx = event.get("output_index", 0)
-                    call_indices[item.get("call_id", "")] = idx
-                    pending_calls[idx] = {
-                        "call_id": item.get("call_id", ""),
-                        "name": item.get("name", ""),
-                        "args": "",
-                    }
+                item = event.get("item")
+                if not isinstance(item, dict):
+                    damaged = True
+                    continue
+                if item.get("type") != "function_call":
+                    if not _item_frame_ok(event, item):
+                        malformed_frames += 1  # never proof of silence, never of effects
+                    continue
+                idx = _call_index(event)
+                if (
+                    idx is None or not _call_identity_ok(item)
+                    or (item.get("id") is not None and not _usable_item_id(item["id"]))
+                    or idx in positions_used or item["call_id"] in call_indices
+                ):
+                    damaged = True  # an unusable, reused or repeated call identity
+                    continue
+                emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
+                call_indices[item["call_id"]] = idx
+                positions_used.add(idx)
+                opening = item.get("arguments")
+                pending_calls[idx] = {
+                    "call_id": item["call_id"],
+                    "name": item["name"],
+                    "item_id": item.get("id"),
+                    "args": "",  # the fragments, joined
+                    "fragments": False,  # whether any fragment arrived
+                    # A populated opening copy is evidence of its own, never
+                    # joined to the fragments; the usual placeholder is empty.
+                    "opening": opening if isinstance(opening, str) and opening else None,
+                    "closed": False,  # arguments.done or the done item arrived
+                    "item_done": False,
+                }
 
             # Streaming function call arguments
             elif event_type == "response.function_call_arguments.delta":
-                idx = event.get("output_index", 0)
-                if idx in pending_calls:
-                    pending_calls[idx]["args"] += event.get("delta", "")
-                    if event.get("delta"):
-                        emit_progress(
-                            progress_observer,
-                            GenerationProgress(
-                                "substantive",
-                                "codex",
-                                tool_argument_chars=len(event["delta"]),
-                            ),
-                        )
+                idx = _call_index(event)
+                delta = event.get("delta")
+                call_info = pending_calls.get(idx) if idx is not None else None
+                if (
+                    call_info is None or not isinstance(delta, str)
+                    or not _same_item(event, call_info)
+                    or call_info["closed"] or call_info["call_id"] in raw_arguments
+                ):
+                    # A gap, a stray fragment, or one after the arguments
+                    # finished: the arguments cannot be trusted.
+                    damaged = True
+                    continue
+                call_info["args"] += delta
+                if delta:
+                    call_info["fragments"] = True  # an empty fragment is not evidence
+                    emit_progress(
+                        progress_observer,
+                        GenerationProgress(
+                            "substantive", "codex", tool_argument_chars=len(delta),
+                        ),
+                    )
 
             # Function call arguments complete
             elif event_type == "response.function_call_arguments.done":
-                idx = event.get("output_index", 0)
-                if idx in pending_calls:
-                    call_info = pending_calls[idx]
-                    if not any(tc.id == call_info["call_id"] for tc in tool_calls):
-                        tool_calls.append(
-                            finish_call(
-                                call_info["call_id"],
-                                call_info["name"],
-                                event.get("arguments", call_info["args"]),
-                            )
-                        )
+                idx = _call_index(event)
+                call_info = pending_calls.get(idx) if idx is not None else None
+                if call_info is None or (
+                    "arguments" in event and not isinstance(event["arguments"], str)
+                ) or not _same_item(event, call_info) or any(
+                    key in event and event[key] != call_info[field]
+                    for key, field in (("call_id", "call_id"), ("name", "name"))
+                ):
+                    damaged = True
+                    continue
+                if call_info["item_done"]:
+                    # The item already closed: a late copy cannot make the call
+                    # executable (the final output may still supply its text).
+                    damaged = True
+                    continue
+                arguments = settle_arguments(call_info, event.get("arguments"))
+                call_info["closed"] = True
+                if arguments is None:
+                    damaged = True  # copies of the arguments disagree
+                    continue
+                if not isinstance(arguments, str) or call_info["call_id"] in raw_arguments:
+                    continue  # no copy yet, or the same complete copy again
+                raw_arguments[call_info["call_id"]] = arguments
+                tool_calls.append(finish_call(call_info["call_id"], call_info["name"], arguments))
 
             # Output item done — finalize any remaining pending call at this index
             elif event_type == "response.output_item.done":
-                item = event.get("item", {})
-                idx = event.get("output_index", 0)
-                if item.get("type") == "function_call" and idx in pending_calls:
-                    # If arguments.done wasn't received, try to parse from the done item
-                    # Standard pop-with-None-sentinel idiom; guarded by
-                    # the truthiness check on the next line.
-                    call_info = pending_calls.pop(idx, None)  # type: ignore[arg-type]
-                    if call_info and not any(tc.id == call_info["call_id"] for tc in tool_calls):
-                        args_str = item.get("arguments", call_info.get("args", ""))
-                        tool_calls.append(
-                            finish_call(call_info["call_id"], call_info["name"], args_str)
-                        )
+                item = event.get("item")
+                if not isinstance(item, dict):
+                    damaged = True
+                    continue
+                if item.get("type") != "function_call":
+                    if not _item_frame_ok(event, item):
+                        malformed_frames += 1  # never proof of silence, never of effects
+                    continue
+                idx = _call_index(event)
+                pending = pending_calls.get(idx) if idx is not None else None
+                if idx is None or pending is None or pending["item_done"] or not _call_done_ok(
+                    item, pending
+                ) or (
+                    item.get("id") is not None and (
+                        not _usable_item_id(item["id"])
+                        or (pending["item_id"] is not None and item["id"] != pending["item_id"])
+                    )
+                ):
+                    damaged = True  # an orphan, repeated or mismatched done item
+                    continue
+                call_info = pending
+                call_info["item_done"] = call_info["closed"] = True
+                # Without its own copy, the done item only confirms the call.
+                arguments = settle_arguments(call_info, item.get("arguments"))
+                if arguments is None:
+                    damaged = True  # copies of the arguments disagree
+                    continue
+                if not isinstance(arguments, str) or call_info["call_id"] in raw_arguments:
+                    continue  # no copy yet (the final output may supply it), or confirmed
+                raw_arguments[call_info["call_id"]] = arguments
+                tool_calls.append(finish_call(call_info["call_id"], call_info["name"], arguments))
 
             # Terminal failure events: the HTTP 200 turned out to be a failed
             # generation — surface it so the retry engine treats it as an
             # error instead of returning partial output as a completed turn.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
+                refused = refusal_done or _response_has_refusal_text(event)
+                if refused and exc.error_code != "context_length_exceeded":
+                    # Definitive refusal evidence wins: this attempt's text is
+                    # thrown away, so it cannot be the answer.
+                    exc.error_code = "refusal"
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
             # Incomplete (length-capped / filtered): keep the partial output
             # but mark it so callers can tell it isn't a normal completion.
             elif event_type == "response.incomplete":
+                if _response_has_refusal_text(event):
+                    refusal_done = True
+                    _note_attempt_refusal()
+                if damaged:
+                    cut_obj = event.get("response")
+                    cut_details = cut_obj.get("incomplete_details") if isinstance(
+                        cut_obj, dict) else None
+                    filtered = isinstance(cut_details, dict) and cut_details.get(
+                        "reason") == "content_filter"
+                    said = "".join(text_parts) + _terminal_output_text(cut_obj)
+                    if filtered and not said.strip() and not refusal_done:
+                        # An empty filter stop is final whatever else broke.
+                        _raise_if_refused("", (), False, True)
+                    malformed_frames += 1
+                    rejected = "a damaged call frame"
+                    continue  # a damaged attempt settles nothing, partial or not
                 terminal_received = True
                 incomplete = True
                 response_obj = event.get("response")
                 reasoning_tokens = _reasoning_tokens_from_usage(
                     response_obj.get("usage") if isinstance(response_obj, dict) else None
                 )
-                reason = ((event.get("response") or {}).get("incomplete_details") or {}).get(
-                    "reason"
-                ) or "unknown"
+                details = (response_obj if isinstance(response_obj, dict) else {}).get(
+                    "incomplete_details"
+                )
+                reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
+                incomplete_reason = reason
+                _reconcile_terminal_text(text_parts, response_obj)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
                 )
+                # Settled at the terminal, so a later read error cannot turn a
+                # refusal into a retryable transport failure. An incomplete
+                # response's calls are discarded, so only text counts here.
+                _raise_if_refused("".join(text_parts), (), refusal_seen,
+                                  reason == "content_filter")
+                break  # the response is settled; a later read error cannot overturn it
 
             # Final response object — fallback
             elif event_type == "response.completed":
-                terminal_received = True
                 response_obj = event.get("response", {})
+                if _response_has_refusal_text(event):
+                    refusal_done = True
+                    _note_attempt_refusal()
+                if not isinstance(response_obj, dict) or not isinstance(
+                    response_obj.get("output", []), list
+                ):
+                    # Not proof of completion: never settle on it, and never
+                    # release the calls collected so far for execution.
+                    malformed_frames += 1
+                    rejected = "an unsettled output shape"
+                    continue
+                calls_at_stake = bool(tool_calls or pending_calls) or any(
+                    isinstance(item, dict) and item.get("type") == "function_call"
+                    for item in response_obj.get("output", [])
+                )
+                streamed = {
+                    call.id: (call_indices.get(call.id), call.name, raw_arguments.get(call.id))
+                    for call in tool_calls
+                }
+                open_copies = {
+                    rec["call_id"]: settle_arguments(rec, None)
+                    for rec in pending_calls.values()
+                    if rec["call_id"] not in raw_arguments  # not yet finished
+                }
+                streamed.update({
+                    # An unfinished call contributes the argument text it has;
+                    # with none yet (None), the final copy supplies it.
+                    rec["call_id"]: (
+                        index, rec["name"],
+                        open_copies[rec["call_id"]]
+                        if isinstance(open_copies[rec["call_id"]], str) else None,
+                    )
+                    for index, rec in pending_calls.items()
+                    if rec["call_id"] in open_copies
+                })
+                rejected = (
+                    "a damaged call frame" if damaged
+                    else None if not calls_at_stake
+                    else "no response object" if "response" not in event
+                    else "a malformed frame" if malformed_frames or sse.malformed
+                    else "argument copies that disagree"
+                    if any(copy is None for copy in open_copies.values())
+                    else "an unsettled output shape"
+                    if not _completion_settles_calls(response_obj)
+                    else "calls that disagree with the final output"
+                    if not _streamed_calls_match(response_obj, streamed)
+                    else None
+                )
+                if rejected is not None:
+                    # Calls are released only by a well-formed completion of an
+                    # undamaged stream with nothing malformed in it, whose final
+                    # output accounts for every streamed call; this one settles
+                    # nothing.
+                    malformed_frames += 1
+                    continue
+                terminal_received = True
                 completed_payload_ok = _completed_payload_allows_empty_final(response_obj)
                 # Server-authoritative accepted input from the usage echo —
                 # strictly parsed; the client estimate is a separate field
@@ -1604,20 +2282,31 @@ class CodexChatClient(ClientLifecycle):
                 cached_tokens, cache_write_tokens = _cache_tokens_from_usage(usage)
                 reasoning_tokens = _reasoning_tokens_from_usage(usage)
                 output = response_obj.get("output", [])
+                _reconcile_terminal_text(text_parts, response_obj)
                 for output_index, item in enumerate(output):
-                    item_type = item.get("type", "")
-                    if item_type == "message" and not text_parts:
-                        for block in item.get("content", []):
-                            text = block.get("text", "")
-                            if text:
-                                text_parts.append(text)
-                    elif item_type == "function_call":
+                    item_type = item.get("type", "") if isinstance(item, dict) else ""
+                    if item_type == "function_call":
                         # Fallback: pick up function calls from completed event
                         call_id = item.get("call_id", "")
                         call_indices[call_id] = output_index
                         if not any(tc.id == call_id for tc in tool_calls):
                             args_str = item.get("arguments", "")
                             tool_calls.append(finish_call(call_id, item.get("name", ""), args_str))
+                for rec in pending_calls.values():
+                    # A closed call no copy ever described: the legacy empty
+                    # default, applied only now that nothing else can supply it.
+                    if rec["closed"] and not any(tc.id == rec["call_id"] for tc in tool_calls):
+                        raw_arguments[rec["call_id"]] = ""
+                        tool_calls.append(finish_call(rec["call_id"], rec["name"], ""))
+                _raise_if_refused("".join(text_parts), _usable_calls(tool_calls), refusal_seen,
+                                  False)
+                break  # the response is settled; a later read error cannot overturn it
+
+        if wire.lost is not None and not terminal_received:
+            if refusal_done:
+                raise _refused_attempt(wire.lost)
+            raise wire.lost
+        malformed_frames += sse.finish()
 
         # Argument completion may arrive interleaved. Replay the provider's
         # output order, not the order in which parallel calls happened to finish.
@@ -1626,6 +2315,20 @@ class CodexChatClient(ClientLifecycle):
 
         if adapter is not None and not resolution_seen:
             adapter.record_resolution(None)
+        if not terminal_received and refusal_done:
+            # Definitive refusal evidence before the stream ended: a refusal,
+            # never a retryable outage (unaccepted text and calls do not count).
+            raise _refused_attempt()
+        if not terminal_received and damaged:
+            raise CodexStreamError(
+                "Codex stream carried malformed call frames; nothing was accepted",
+                error_code="malformed_stream",
+            )
+        if not terminal_received and rejected is not None:
+            raise CodexStreamError(
+                f"Codex completion settled nothing ({rejected}; calls={len(tool_calls)})",
+                error_code="rejected_completion",
+            )
         if not terminal_received:
             # Argument/item completion and [DONE] are not response acceptance.
             # Nothing has escaped this reader or executed; the existing transport
@@ -1636,6 +2339,10 @@ class CodexChatClient(ClientLifecycle):
                 error_code="unexpected_eof",
             )
         text = "".join(text_parts)
+        _raise_if_refused(
+            text, [] if incomplete else _usable_calls(tool_calls), refusal_seen,
+            incomplete and incomplete_reason == "content_filter",
+        )
         settled_empty_final = (
             not text
             and not tool_calls
@@ -1681,43 +2388,56 @@ class CodexChatClient(ClientLifecycle):
         text_parts = []
         terminal_received = False
         incomplete = False
+        incomplete_reason = None
+        refusal_seen = False
         server_input_tokens = server_output_tokens = None
         cached_tokens = cache_write_tokens = reasoning_tokens = None
+        refusal_done = False  # a finished refusal part or item, not just a started one
 
-        async for raw_line in resp.content:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-
-            if not line.startswith("data: "):
+        sse = _SSEDataDecoder()
+        wire = _WireLines(resp.content)
+        async for raw_line in wire:
+            event = sse.feed(raw_line)
+            if event is None:
                 continue
-
-            data_str = line[6:]  # strip "data: " prefix
-            if data_str == "[DONE]":
+            if event is _SSE_DONE:
                 break
-
-            try:
-                event = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
 
             # Handle different SSE event types
             event_type = event.get("type", "")
+            if (
+                event_type in _REFUSAL_EVENTS
+                or _has_refusal(event.get("item"))
+                or _has_refusal(event.get("part"))
+                or (event_type in ("response.completed", "response.incomplete")
+                    and _response_has_refusal(event))
+            ):
+                refusal_seen = True
+            if _completed_refusal(event_type, event):
+                refusal_done = True
+                _note_attempt_refusal()
 
             # response.output_text.delta — incremental text
             if event_type == "response.output_text.delta":
                 delta = event.get("delta", "")
-                if delta:
+                if isinstance(delta, str) and delta:
                     text_parts.append(delta)
 
             # response.output_text.done — complete text (sometimes sent instead of deltas)
             elif event_type == "response.output_text.done":
                 done_text = event.get("text", "")
-                if done_text and not text_parts:
+                if isinstance(done_text, str) and done_text and not text_parts:
                     text_parts.append(done_text)
 
             # Terminal failure events — surface to the retry engine instead of
             # returning partial output as a normal completion.
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
+                refused = refusal_done or _response_has_refusal_text(event)
+                if refused and exc.error_code != "context_length_exceeded":
+                    # Definitive refusal evidence wins: this attempt's text is
+                    # thrown away, so it cannot be the answer.
+                    exc.error_code = "refusal"
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
@@ -1729,16 +2449,27 @@ class CodexChatClient(ClientLifecycle):
                 reasoning_tokens = _reasoning_tokens_from_usage(response.get("usage"))
                 details = response.get("incomplete_details")
                 reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
+                incomplete_reason = reason
+                _reconcile_terminal_text(text_parts, response)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
                 )
+                _raise_if_refused("".join(text_parts), (), refusal_seen,
+                                  reason == "content_filter")
+                break  # the response is settled; a later read error cannot overturn it
 
             # response.completed — final response object
             elif event_type == "response.completed":
+                response = event.get("response", {})
+                if _response_has_refusal_text(event):
+                    refusal_done = True
+                    _note_attempt_refusal()
+                if not isinstance(response, dict) or not isinstance(
+                    response.get("output", []), list
+                ):
+                    continue  # not proof of completion (as in the tool reader)
                 terminal_received = True
-                response = event.get("response")
-                response = response if isinstance(response, dict) else {}
                 usage = response.get("usage")
                 server_input_tokens = _usage_token_from_field(usage, "input_tokens")
                 server_output_tokens = _usage_token_from_field(usage, "output_tokens")
@@ -1746,22 +2477,28 @@ class CodexChatClient(ClientLifecycle):
                 cached_tokens = _usage_token_from_field(details, "cached_tokens")
                 cache_write_tokens = _usage_token_from_field(details, "cache_write_tokens")
                 reasoning_tokens = _reasoning_tokens_from_usage(usage)
-                output = response.get("output", [])
-                for item in output:
-                    if item.get("type") == "message":
-                        for block in item.get("content", []):
-                            text = block.get("text", "")
-                            if text:
-                                # Only use completed output if we didn't get deltas
-                                if not text_parts:
-                                    text_parts.append(text)
+                _reconcile_terminal_text(text_parts, response)
+                _raise_if_refused("".join(text_parts), (), refusal_seen, False)
+                break  # the response is settled; a later read error cannot overturn it
 
+        if wire.lost is not None and not terminal_received:
+            if refusal_done:
+                raise _refused_attempt(wire.lost)
+            raise wire.lost
         if not terminal_received:
+            if refusal_done:
+                # Definitive refusal evidence before the stream ended: a
+                # refusal, never a retryable outage.
+                raise _refused_attempt()
             raise CodexStreamError(
                 "Unexpected stream EOF without response terminal "
                 f"(partial_chars={sum(map(len, text_parts))})",
                 error_code="unexpected_eof",
             )
+        _raise_if_refused(
+            "".join(text_parts), (), refusal_seen,
+            incomplete and incomplete_reason == "content_filter",
+        )
         result = ChatText(
             "".join(text_parts), model="", input_tokens=0, output_tokens=0,
             server_input_tokens=server_input_tokens,

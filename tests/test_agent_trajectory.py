@@ -666,7 +666,8 @@ class TestRunAgentTrajectory:
         entry = await saver.find_by_agent_id("t4")
         assert entry is not None
         assert entry["final_state"] == "failed"
-        assert "LLM down" in entry["error"]
+        # Provider-free label; the exception detail stays in the journal.
+        assert entry["error"] == "model call failed"
 
     async def test_trajectory_saved_on_kill(self, tmp_path):
         saver = AgentTrajectorySaver(directory=str(tmp_path))

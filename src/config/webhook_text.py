@@ -25,11 +25,18 @@ def _yaml() -> YAML:
     return parser
 
 
+# Characters YAML reads as line breaks: single quotes would fold them.
+_LINE_BREAKS = ("\n", "\r", "\x85", "\u2028", "\u2029")
+
+
 def _render(value: Any, *, flow: bool = False, style: str | None = None) -> str:
     if isinstance(value, str):
-        if style == "'":
+        # Keep the old value's quotes unless they cannot carry the new value
+        # exactly: single quotes fold a line break, double quotes escape it.
+        breaks = any(ch in value for ch in _LINE_BREAKS)
+        if style == "'" and not breaks:
             value = SingleQuotedScalarString(value)
-        elif style == '"' or "\n" in value:
+        elif style == '"' or breaks:
             value = DoubleQuotedScalarString(value)
     parser = _yaml()
     parser.default_flow_style = flow

@@ -33,7 +33,13 @@ from ..async_utils import fire_and_forget
 from ..credential_redaction import SECRET_SCRUB_PATTERNS as SECRET_SCRUB_PATTERNS
 from ..credential_redaction import check_for_secrets as check_for_secrets
 from ..credential_redaction import redact_credentials
-from ..error_presentation import format_user_facing_error
+from ..error_presentation import (
+    INCOMPLETE_RESPONSE_NOTE,
+    LLM_SETUP_TEXT,
+    TURN_TIME_LIMIT_TEXT,
+    format_user_facing_error,
+    user_facing_llm_failure,
+)
 from ..llm.cache_session import (
     bind_session,
     capture_turn_sessions,
@@ -701,8 +707,8 @@ class MessagePipeline:
                             response = _EMPTY_RESPONSE_FALLBACK
                         log.info("LLM response: %r", response[:200])
                     except Exception as e:
-                        log.warning("LLM chat failed: %s", e)
-                        response = "Chat is temporarily unavailable. Please try again in a moment."
+                        log.warning("LLM chat failed: %s", e, exc_info=e)
+                        response = user_facing_llm_failure(e)
                         from ..llm.errors import LLMIncompleteResponseError
 
                         if isinstance(e, LLMIncompleteResponseError):
@@ -713,20 +719,17 @@ class MessagePipeline:
                                 time.monotonic_ns() - direct_started_ns
                             ) // 1_000_000
                             response = (
-                                e.partial_text + "\n\n[Provider marked this response incomplete.]"
+                                e.partial_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE
                             )
                         is_error = True
                 else:
                     log.info("No chat backend configured for guest user")
-                    response = "Chat backend is not configured."
+                    response = LLM_SETUP_TEXT
                     is_error = True
             else:
                 # Everyone else: Codex with ALL tools
                 if not self._llm_gateway.active_client:
-                    await self._delivery.send_with_retry(
-                        message,
-                        "No LLM provider available. Please try again later.",
-                    )
+                    await self._delivery.send_with_retry(message, LLM_SETUP_TEXT)
                     self._sessions.remove_last_message(channel_id, "user")
                     return
                 # A bare `resume`/`continue` with preserved work in this
@@ -830,8 +833,8 @@ class MessagePipeline:
                         )
                 except TimeoutError as codex_err:
                     _err = format_user_facing_error(codex_err)
-                    log.warning("Codex tool loop timed out: %s", _err)
-                    response = f"Tool execution timed out: {_err}"
+                    log.warning("Codex tool loop timed out: %s", _err, exc_info=codex_err)
+                    response = TURN_TIME_LIMIT_TEXT
                     is_error = True
                 except Exception as codex_err:
                     # exc_info carries the full traceback; the message arg is
@@ -839,7 +842,7 @@ class MessagePipeline:
                     # the journal — and never reach chat.
                     _err = format_user_facing_error(codex_err)
                     log.error("Codex tool loop unexpected error: %s", _err, exc_info=True)
-                    response = f"Tool execution failed: {_err}"
+                    response = user_facing_llm_failure(codex_err)
                     is_error = True
                     handoff = False
                 # Skill requested Codex handoff — route skill result to Codex for response
@@ -889,7 +892,9 @@ class MessagePipeline:
                             response = _skill_response
                         already_sent = False
                     except Exception as e:
-                        log.warning("Codex handoff failed, using skill result directly: %s", e)
+                        log.warning(
+                            "Codex handoff failed, using skill result directly: %s", e, exc_info=e
+                        )
                         response = _skill_response
                         from ..llm.errors import LLMIncompleteResponseError
 
@@ -902,7 +907,7 @@ class MessagePipeline:
                                 time.monotonic_ns() - direct_started_ns
                             ) // 1_000_000
                             response = (
-                                e.partial_text + "\n\n[Provider marked this response incomplete.]"
+                                e.partial_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE
                             )
                             is_error = True
                         already_sent = False
@@ -917,9 +922,14 @@ class MessagePipeline:
                 log.warning(
                     "Cleaned %d leaked pending file(s) for channel %s", len(leaked), channel_id
                 )
-            await self._delivery.send_with_retry(
-                message, scrub_response_secrets(f"Something went wrong: {_err}")
+            # A timeout here is Odin's own (history, setup), not a Discord
+            # delivery error: it gets the neutral sentence. Discord's errors
+            # keep their text.
+            reply = (
+                user_facing_llm_failure(e) if isinstance(e, TimeoutError)
+                else f"Something went wrong: {_err}"
             )
+            await self._delivery.send_with_retry(message, scrub_response_secrets(reply))
             self._sessions.remove_last_message(channel_id, "user")
             return
         except asyncio.CancelledError:
@@ -941,7 +951,7 @@ class MessagePipeline:
                     "Cleaned %d leaked pending file(s) for channel %s", len(leaked), channel_id
                 )
             await self._delivery.send_with_retry(
-                message, scrub_response_secrets(f"Something went wrong: {_err}")
+                message, scrub_response_secrets(user_facing_llm_failure(e))
             )
             self._sessions.remove_last_message(channel_id, "user")
             return

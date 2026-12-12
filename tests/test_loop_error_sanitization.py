@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 
+from src.error_presentation import INTERNAL_ERROR_TEXT
+
 # ---------------------------------------------------------------------------
 # Loop-manager boundary (B2): channel posts + iteration history
 # ---------------------------------------------------------------------------
@@ -58,7 +60,9 @@ class TestLoopManagerErrorTextSanitized:
         joined = "\n".join(history) + "\n" + "\n".join(channel.sent)
         assert "<html" not in joined.lower()
         assert "@everyone" not in joined  # neutralized by the formatter
-        assert any("RuntimeError" in h for h in history)
+        # Neutral text in the history and the channel; detail in the journal.
+        assert any(INTERNAL_ERROR_TEXT in h for h in history)
+        assert not any("RuntimeError" in h for h in history)
         assert any("stopped after" in s for s in channel.sent)
 
 

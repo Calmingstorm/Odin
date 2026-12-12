@@ -1,8 +1,10 @@
 """#786: a preserved turn's notice and history marker follow the resume settings.
 
-With the default settings (auto-resume on, 24h) both texts stay exactly as they
-were. With automatic resume off nothing promises an automatic pickup, and a
-non-default window is stated as enforced: from the turn's last progress.
+With the default settings (auto-resume on, 24h) the history marker stays exactly
+as it was. With automatic resume off nothing promises an automatic pickup, and a
+non-default window is stated as enforced: from the turn's last progress. The
+notice a user reads names no model or provider (2026-12-11): it says Odin is
+temporarily unavailable.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ FAST_POLICY = RecoveryPolicy(
     deadline_seconds=0.15, backoff_base=0.01, backoff_cap=0.02, retry_after_cap=0.05
 )
 
-# The notice and marker as they read before #786; the defaults must keep them.
+# The model-agnostic notice for the default settings, and the marker as it read
+# before #786 (the defaults must keep it).
 DEFAULT_NOTICE = (
-    "fake-model is out of capacity — I retried for ~3 minute(s) without getting through. "
+    "I'm temporarily unavailable — I retried for ~3 minute(s) without success. "
     "I've preserved everything done so far (2 tool call(s)) and will pick this up "
-    "automatically when capacity returns, as long as nothing else happens in this channel. "
+    "automatically when I'm available again, as long as nothing else happens in this channel. "
     "You can also reply `resume` within 24h to continue manually."
 )
 DEFAULT_MARKER = (
@@ -43,16 +46,16 @@ def _isolated_cwd(tmp_path, monkeypatch):
 
 
 def test_default_settings_keep_the_notice_exactly():
-    assert _suspension_notice("fake-model", 3, 2, True, 24.0, 24.0) == DEFAULT_NOTICE
+    assert _suspension_notice(3, 2, True, 24.0, 24.0) == DEFAULT_NOTICE
 
 
 _HEAD = (
-    "fake-model is out of capacity — I retried for ~3 minute(s) without getting through. "
+    "I'm temporarily unavailable — I retried for ~3 minute(s) without success. "
     "I've preserved everything done so far (2 tool call(s))"
 )
 def _auto(hours):
     return (
-        ". I'll try to pick this up automatically when capacity returns, for up to "
+        ". I'll try to pick this up automatically when I'm available again, for up to "
         f"{hours}h and as long as nothing else happens in this channel. You can also reply "
         "`resume` to try to continue manually. "
     )
@@ -74,8 +77,9 @@ _OFF = (
     (False, 1.5, 24.0, _OFF + "The configured retention is 1.5h from the last progress."),
 ])
 def test_other_settings_describe_what_will_happen(auto_resume, retention, waiter, expected_tail):
-    notice = _suspension_notice("fake-model", 3, 2, auto_resume, retention, waiter)
+    notice = _suspension_notice(3, 2, auto_resume, retention, waiter)
     assert notice == _HEAD + expected_tail
+    assert "model" not in notice and "capacity" not in notice
     assert "will pick this up automatically" not in notice
     assert ("try to pick this up automatically" in notice) is auto_resume
     assert "within 24h" not in notice
@@ -154,7 +158,7 @@ async def _suspend_with(tmp_path, *, live_ttl_hours=None, **settings):
 async def test_runtime_notice_with_default_settings_is_unchanged(tmp_path):
     text, waiters = await _suspend_with(tmp_path)
 
-    assert text == _suspension_notice("fake-model", 1, 1, True, 24.0, 24.0)
+    assert text == _suspension_notice(1, 1, True, 24.0, 24.0)
     assert text.endswith("You can also reply `resume` within 24h to continue manually.")
     assert waiters == 1
 
@@ -164,7 +168,7 @@ async def test_runtime_notice_follows_the_managers_auto_resume_setting(tmp_path)
         tmp_path, auto_resume_enabled=False, resume_ttl_hours=2.0, live_ttl_hours=2.0
     )
 
-    assert text == _suspension_notice("fake-model", 1, 1, False, 2.0, 2.0)
+    assert text == _suspension_notice(1, 1, False, 2.0, 2.0)
     assert "Automatic resume is off here" in text
     assert "The configured retention is 2h from the last progress." in text
     assert waiters == 0
@@ -177,7 +181,7 @@ async def test_runtime_notice_states_the_retention_the_sweep_enforces(tmp_path):
         tmp_path, resume_ttl_hours=12.0, live_ttl_hours=2.0
     )
 
-    assert "try to pick this up automatically when capacity returns, for up to 2h" in text
+    assert "try to pick this up automatically when I'm available again, for up to 2h" in text
     assert "The configured retention is 2h from the last progress." in text
     assert "12h" not in text
     assert waiters == 1
@@ -191,6 +195,6 @@ async def test_runtime_notice_bounds_the_attempt_by_the_running_waiter(tmp_path)
     )
 
     assert "will pick this up automatically" not in text
-    assert "try to pick this up automatically when capacity returns, for up to 12h" in text
+    assert "try to pick this up automatically when I'm available again, for up to 12h" in text
     assert "The configured retention is 24h from the last progress." in text
     assert waiters == 1
