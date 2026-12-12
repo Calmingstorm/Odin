@@ -979,6 +979,19 @@ def _patch_config_paths(
         raise ConfigPersistError("config file does not exist")
     document, orig_mode = _load_document(config_path)
     old_text = config_path.read_text()
+    old_view: list = []
+
+    def startup_reads(path: tuple, value: Any) -> bool:
+        """Whether the startup reader already reads *value* at *path*."""
+        import yaml
+
+        if not old_view:
+            try:
+                old_view.append(_startup_view(old_text))
+            except yaml.YAMLError:
+                old_view.append(_MISSING)
+        return old_view[0] is not _MISSING and _loads_as(_lookup(old_view[0], path), value)
+
     edited: list[tuple] = []
     for change in changes:
         if change[0]:
@@ -1020,6 +1033,13 @@ def _patch_config_paths(
                     and (
                         _same_literal(previous, value)
                         or _placeholder_still_accurate(previous, value)
+                        or (
+                            # An integer restated as the same float: nothing to
+                            # write when startup already reads that number.
+                            isinstance(previous, int) and not isinstance(previous, bool)
+                            and isinstance(value, float) and float(previous) == value
+                            and startup_reads(tuple(segments), value)
+                        )
                     )
                 )
                 or (

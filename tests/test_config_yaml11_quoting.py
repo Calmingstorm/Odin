@@ -429,7 +429,9 @@ def test_an_integral_float_restated_as_an_integer_is_written(tmp_path):
     config = tmp_path / "config.yml"
     config.write_text("web:\n  port: 3000.0\nlogging:\n  level: INFO\n")
     _patch_config_paths([(("web", "port"), 3000), (("logging", "level"), "DEBUG")], path=config)
-    assert yaml.safe_load(config.read_text())["web"]["port"] == 3000
+    data = yaml.safe_load(config.read_text())
+    assert type(data["web"]["port"]) is int and data["web"]["port"] == 3000
+    assert data["logging"]["level"] == "DEBUG"
 
 
 @pytest.mark.parametrize("hand_written, submitted", [("0100", 100.0), ("010", 10.0)])
@@ -453,3 +455,16 @@ def test_float_comparison_is_by_number():
     assert not _same_literal(0, False) and not _same_literal(3000.0, 3000)
     assert not _same_literal({"a": 1}, {"a": 1, "b": 2}) and not _same_literal([1], [1, 2])
     assert not _same_literal("1", 1)
+
+
+def test_an_integer_restated_as_its_float_needs_no_write(tmp_path):
+    config = tmp_path / "config.yml"
+    config.write_text("discord: {token: ''}\ndefaults: &d {generation_deadline_seconds: 100}\n"
+                      "llm_recovery: {<<: *d}\nlogging:\n  level: INFO\n")
+    _patch_config_paths([(("llm_recovery", "generation_deadline_seconds"), 100.0),
+                         (("logging", "level"), "DEBUG")], path=config)
+    text = config.read_text()
+    data = yaml.safe_load(text)
+    assert data["logging"]["level"] == "DEBUG"
+    assert data["llm_recovery"]["generation_deadline_seconds"] == 100
+    assert "&d" in text and "<<: *d" in text  # the shared mapping is untouched
