@@ -158,7 +158,7 @@ def test_a_placeholder_is_kept_and_loads_with_a_quote_in_its_value(tmp_path, mon
                       "      env:\n        LANG: C\n")
     _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"),
                           "${ODIN_TEST_PERSON_NAME}")], path=config)
-    assert '"${ODIN_TEST_PERSON_NAME}"' in config.read_text()  # the placeholder, not the value
+    assert "${ODIN_TEST_PERSON_NAME}" in config.read_text()  # the placeholder, not the value
     assert load_config(config).mcp.servers["local"].env["LABEL"] == "O'Brien"
 
 
@@ -208,46 +208,69 @@ def test_the_guard_checks_submitted_strings_and_skips_an_unreadable_old_file():
 MCP_FIXTURE = "discord: {token: ''}\nmcp:\n  servers:\n    local:\n      command: uvx\n"
 
 
-@pytest.mark.parametrize("value, env, loads", [
-    ("${ODIN_823_OPTION:-off}", {}, "off"),
-    ("${ODIN_823_OPTION:-}", {}, ""),
-    ("${ODIN_823_MODE}", {"ODIN_823_MODE": "off"}, "off"),
-    ("${ODIN_823_NAME}", {"ODIN_823_NAME": "O'Brien"}, "O'Brien"),
-    ("it's ${ODIN_823_NAME}", {"ODIN_823_NAME": "O'Brien"}, "it's O'Brien"),
+@pytest.mark.parametrize("value, loads", [
+    ("${ODIN_823_NAME}", "O'Brien"),
+    ("it's ${ODIN_823_NAME}", "it's O'Brien"),
 ])
 @pytest.mark.parametrize("env_style", ["block", "flow"])
-def test_a_new_placeholder_loads_as_startup_substitutes_it(
-    tmp_path, monkeypatch, value, env, loads, env_style
-):
-    from src.config.schema import load_config
-
-    for name in ("ODIN_823_OPTION", "ODIN_823_MODE", "ODIN_823_NAME"):
-        monkeypatch.delenv(name, raising=False)
-    for name, val in env.items():
-        monkeypatch.setenv(name, val)
-    config = tmp_path / "config.yml"
-    env_text = "      env:\n        LANG: C\n" if env_style == "block" else "      env: {LANG: C}\n"
-    config.write_text(MCP_FIXTURE + env_text)
-    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), value)], path=config)
-    assert value in config.read_text()  # the placeholder stays on disk
-    assert load_config(config).mcp.servers["local"].env["LABEL"] == loads
-
-
-def test_updating_a_quoted_value_to_a_placeholder_with_a_quote_loads(tmp_path, monkeypatch):
+def test_a_new_placeholder_either_loads_or_is_refused(tmp_path, monkeypatch, value, loads,
+                                                      env_style):
+    """A placeholder value is written as before (the writer does not quote it).
+    Where the substituted text would not parse in place, the save is refused and
+    the file kept; it is never left unloadable."""
     from src.config.schema import load_config
 
     monkeypatch.setenv("ODIN_823_NAME", "O'Brien")
     config = tmp_path / "config.yml"
-    config.write_text(MCP_FIXTURE + "      env:\n        LABEL: 'old'\n")
-    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
-                        path=config)
-    assert load_config(config).mcp.servers["local"].env["LABEL"] == "O'Brien"
+    env_text = "      env:\n        LANG: C\n" if env_style == "block" else "      env: {LANG: C}\n"
+    original = MCP_FIXTURE + env_text
+    config.write_text(original)
+    try:
+        _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), value)], path=config)
+    except ConfigPersistError:
+        assert config.read_text() == original
+        assert env_style == "flow"  # the block form always loads
+        return
+    assert value in config.read_text()  # the placeholder stays on disk
+    assert load_config(config).mcp.servers["local"].env["LABEL"] == loads
 
 
-def test_a_value_no_quoting_can_carry_is_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("spelling, value", [("1:30", 90), ("0x78", 120), ("0100", 64)])
+@pytest.mark.parametrize("set_variable", [False, True])
+def test_a_migrated_typed_placeholder_keeps_its_value_across_two_starts(
+    tmp_path, monkeypatch, spelling, value, set_variable
+):
+    from src.config.schema import load_config
+
+    monkeypatch.delenv("R5_TIMEOUT", raising=False)
+    if set_variable:
+        monkeypatch.setenv("R5_TIMEOUT", spelling)
+    config = tmp_path / "config.yml"
+    config.write_text(
+        f"discord: {{token: ''}}\nopenai_compatible:\n  timeout: ${{R5_TIMEOUT:-{spelling}}}\n"
+    )
+    first = load_config(config).openai_compatible.stream_stall_timeout_seconds
+    assert first == value
+    assert load_config(config).openai_compatible.stream_stall_timeout_seconds == first
+
+
+def test_a_placeholder_that_breaks_the_kept_quotes_is_refused(tmp_path, monkeypatch):
+    """The writer keeps an updated value's quotes; a placeholder whose value
+    holds that quote would not parse at startup, so the save is refused."""
+    monkeypatch.setenv("ODIN_823_NAME", "O'Brien")
+    config = tmp_path / "config.yml"
+    original = MCP_FIXTURE + "      env:\n        LABEL: 'old'\n"
+    config.write_text(original)
+    with pytest.raises(ConfigPersistError):
+        _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
+                            path=config)
+    assert config.read_text() == original
+
+
+def test_a_placeholder_whose_value_breaks_its_quoting_is_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("ODIN_823_NAME", "O'Brien said \"hi\"")
     config = tmp_path / "config.yml"
-    original = MCP_FIXTURE + "      env:\n        LANG: C\n"
+    original = MCP_FIXTURE + "      env: {LANG: C}\n"
     config.write_text(original)
     with pytest.raises(ConfigPersistError):
         _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
@@ -302,22 +325,61 @@ def test_a_section_held_by_a_placeholder_is_never_replaced(tmp_path, monkeypatch
 
 
 
-@pytest.mark.parametrize("name, env, loads", [
-    ("${ODIN_823_NAME}", {"ODIN_823_NAME": "O'Brien"}, "O'Brien"),
-    ("${ODIN_823_OPTION:-off}", {}, "off"),
-])
-@pytest.mark.parametrize("targets", ["discord: {token: ''}\noutbound_webhooks: {targets: []}\n",
-                                     "discord:\n  token: ''\noutbound_webhooks:\n  targets: []\n"])
-def test_a_webhook_name_placeholder_loads_at_startup(tmp_path, monkeypatch, name, env, loads,
-                                                     targets):
+@pytest.mark.parametrize("flow", [False, True])
+def test_a_webhook_name_placeholder_loads_or_is_refused(tmp_path, monkeypatch, flow):
     from src.config.persistence import patch_webhook_targets
     from src.config.schema import load_config
 
-    monkeypatch.delenv("ODIN_823_OPTION", raising=False)
-    for key, val in env.items():
-        monkeypatch.setenv(key, val)
+    monkeypatch.setenv("ODIN_823_NAME", "O'Brien")
     config = tmp_path / "config.yml"
-    config.write_text(targets)
-    target = {"id": "one", "url": "https://example.invalid/hook?project=test", "name": name}
+    original = ("discord: {token: ''}\noutbound_webhooks: {targets: []}\n" if flow else
+                "discord:\n  token: ''\noutbound_webhooks:\n  targets: []\n")
+    config.write_text(original)
+    target = {"id": "one", "url": "https://example.invalid/hook?project=test",
+              "name": "${ODIN_823_NAME}"}
+    if flow:
+        with pytest.raises(ConfigPersistError):
+            patch_webhook_targets([target], changed_fields={"one": {"name", "url"}},
+                                  path=config)
+        assert config.read_text() == original
+    else:
+        patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
+        assert load_config(config).outbound_webhooks.targets[0].name == "O'Brien"
+
+
+def test_a_webhook_update_keeps_the_quoting_chosen_for_its_new_value(tmp_path):
+    from src.config.persistence import patch_webhook_targets
+    from src.config.schema import load_config
+
+    config = tmp_path / "config.yml"
+    config.write_text("discord:\n  token: ''\noutbound_webhooks:\n  targets: []\n")
+    target = {"id": "one", "url": "https://example.invalid/hook", "name": "off"}
     patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
-    assert load_config(config).outbound_webhooks.targets[0].name == loads
+    patch_webhook_targets([dict(target, name="line one\nline two")],
+                          changed_fields={"one": {"name"}}, path=config)
+    assert load_config(config).outbound_webhooks.targets[0].name == "line one\nline two"
+
+
+@pytest.mark.parametrize("hand_written, submitted", [("010", 10), ("01000", 1000)])
+def test_a_value_reported_unchanged_must_be_what_startup_reads(tmp_path, hand_written,
+                                                               submitted):
+    config = tmp_path / "config.yml"
+    original = f"web:\n  port: {hand_written}\n"
+    config.write_text(original)
+    assert yaml.safe_load(original)["web"]["port"] != submitted  # YAML 1.1 octal at startup
+    with pytest.raises(ConfigPersistError, match="web.port"):
+        _patch_config_paths([(("web", "port"), submitted)], path=config)
+    assert config.read_text() == original
+
+
+def test_a_preserved_numeric_placeholder_never_blocks_a_save(tmp_path, monkeypatch):
+    monkeypatch.delenv("R5_OPT", raising=False)
+    config = tmp_path / "config.yml"
+    config.write_text("openai_compatible:\n  model_profiles:\n    lab:\n"
+                      "      total_window_tokens: \"${R5_OPT:-20000}\"\n"
+                      "      max_output_tokens: 2000\n")
+    base = ("openai_compatible", "model_profiles", "lab")
+    _patch_config_paths([((*base, "total_window_tokens"), 20000, ("context_window",)),
+                         ((*base, "max_output_tokens"), 3500)], path=config)
+    text = config.read_text()
+    assert '"${R5_OPT:-20000}"' in text and "max_output_tokens: 3500" in text

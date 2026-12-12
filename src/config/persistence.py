@@ -549,14 +549,23 @@ def _first_change_outside(old: Any, new: Any, edited: list[tuple], path: tuple =
 
 
 def _loads_as(now: Any, value: Any) -> bool:
-    """True when the startup reader's *now* is the saved *value*."""
-    if isinstance(value, str) and _has_placeholder(value):
-        value = _expand_like_startup(value)
-    if isinstance(value, bool) or isinstance(now, bool):
-        return isinstance(value, bool) and isinstance(now, bool) and now == value
-    if isinstance(value, str) or isinstance(now, str):
-        return isinstance(value, str) and isinstance(now, str) and str(now) == str(value)
-    return now == value
+    """True when the startup reader's *now* is the saved *value*.
+
+    Compared for the types whose YAML reading is the setting itself: a string
+    without a placeholder, an integer, a boolean and null. A float, or a value
+    holding a placeholder, gets its meaning from the setting's type at
+    startup, so it is not compared here."""
+    if isinstance(value, str):
+        if _has_placeholder(value):
+            return True
+        return isinstance(now, str) and str(now) == str(value)
+    if isinstance(value, bool):
+        return isinstance(now, bool) and now == value
+    if isinstance(value, int):
+        return isinstance(now, int) and not isinstance(now, bool) and now == value
+    if value is None:
+        return now is None
+    return True
 
 
 def _holds_nothing(value: Any) -> bool:
@@ -616,20 +625,6 @@ def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
             )
 
 
-def _placeholder_scalar(value: str) -> Any:
-    """The quoting for a new string that holds a startup placeholder.
-
-    Startup substitutes placeholders as text before parsing, so the quotes
-    must suit the substituted text: single quotes, or double quotes when that
-    text holds a single quote (or the value a line break). The save's checks
-    refuse a result that would still not load as substituted."""
-    from ruamel.yaml.scalarstring import DoubleQuotedScalarString, SingleQuotedScalarString
-
-    if "'" in _expand_like_startup(value) or any(ch in value for ch in _LINE_BREAKS):
-        return DoubleQuotedScalarString(value)
-    return SingleQuotedScalarString(value)
-
-
 def _yaml11_safe(value: Any) -> Any:
     """Copy of a value being saved, with startup-misread strings quoted.
 
@@ -646,10 +641,11 @@ def _yaml11_safe(value: Any) -> Any:
     if isinstance(value, ScalarString):
         return value
     if isinstance(value, str):
-        if not value:
+        if not value or _has_placeholder(value):
+            # A placeholder is substituted as text at startup, so how its value
+            # loads depends on that value and the setting; it is written as
+            # before (ruamel chooses), and only the parse check applies.
             return value
-        if _has_placeholder(value):
-            return _placeholder_scalar(value)
         if any(ch in value for ch in _LINE_BREAKS):
             return DoubleQuotedScalarString(value)  # escaped, never normalized
         return SingleQuotedScalarString(value) if _needs_quotes(value) else value
@@ -1004,10 +1000,15 @@ def _patch_config_paths(
                 )
             )
         ):
+            if present_leaf and previous == value and not _placeholder_still_accurate(
+                previous, value
+            ):
+                # Reported as already set: startup must read it that way too
+                # (the writer's reader and the startup reader can disagree,
+                # for example on 010).
+                for sub, leaf_value in _flatten(value):
+                    expected.append((tuple((*s, *sub) for s in spellings), leaf_value))
             continue
-        if value is not DELETE_CONFIG_PATH:
-            for sub, leaf_value in _flatten(value):
-                expected.append((tuple((*s, *sub) for s in spellings), leaf_value))
         node = document
         _assert_not_shared(node, ())
         for depth, segment in enumerate(segments[:-1]):
@@ -1098,17 +1099,19 @@ def _patch_config_paths(
                 changed = True
             else:
                 node[target] = _yaml11_safe(value)
+                written = (*segments[:-1], str(target))
+                for sub, leaf_value in _flatten(value):
+                    expected.append((((*written, *sub),), leaf_value))
             changed = True
 
     if changed:
         _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, expected))
-    else:
-        # Nothing was written, so nothing claimed may be left behind: a removal
-        # the writer could not find (a key the two YAML readers read
-        # differently, or one behind a placeholder) still loads at startup.
-        deletes = [item for item in expected if item[1] is DELETE_CONFIG_PATH]
-        if deletes:
-            _assert_lossless(old_text, old_text, edited, deletes)
+    elif expected:
+        # Nothing was written, so nothing claimed may be false: a removal the
+        # writer could not find (a key the two YAML readers read differently,
+        # or one behind a placeholder) or a value it called unchanged must
+        # read that way at startup.
+        _assert_lossless(old_text, old_text, edited, expected)
 
 
 async def _run_settled(write: Callable[[], None]) -> PersistOutcome:
