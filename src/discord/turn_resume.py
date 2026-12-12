@@ -67,8 +67,9 @@ def resume_candidate(raw: str, bot_user: Any) -> str:
 
 
 _AUTO_POLL_SECONDS = 15.0
-# Response text cap for the session append on the auto path (mirrors the
-# intake pipeline's CHAT_RESPONSE_MAX_CHARS discipline without importing it).
+# Response text cap for the session append on the auto path, for replies
+# from turns that used no tools (mirrors the intake pipeline's
+# CHAT_RESPONSE_MAX_CHARS discipline without importing it).
 _SESSION_RESPONSE_CAP = 4000
 
 
@@ -286,7 +287,9 @@ class TurnResumeManager:
         auto path runs outside the intake pipeline; reflection and
         housekeeping deliberately do not run here)."""
         try:
-            body = (text or "")[:_SESSION_RESPONSE_CAP]
+            # Same rule as the intake path (#768): a reply from a tool-using
+            # turn is stored whole; only a no-tool reply keeps the cap.
+            body = (text or "") if tools_used else (text or "")[:_SESSION_RESPONSE_CAP]
             if is_error:
                 body = (
                     "[Resumed request ended with an error"
