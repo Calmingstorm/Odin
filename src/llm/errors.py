@@ -140,6 +140,19 @@ class LLMClientRetiredError(LLMRequestError):
     """Local generation retirement, not an upstream transport failure."""
 
 
+class LLMUnavailableError(LLMError):
+    """Odin declined to dispatch: the provider is switching or its subsystem is
+    marked unavailable. A local decision, never retried by recovery."""
+
+    retryable = False
+
+
+class LLMNotConfiguredError(LLMError):
+    """No serving client is configured. Never retried by recovery."""
+
+    retryable = False
+
+
 # Positive evidence of a content refusal. ``cyber_policy`` is the code the Codex
 # backend sends; ``content_policy_violation`` the OpenAI REST spelling;
 # ``content_filter`` an output stopped by the filter; ``refusal`` a reply that

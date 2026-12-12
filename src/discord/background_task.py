@@ -925,7 +925,10 @@ async def _send_conversational_followup(
         if response:
             await task.channel.send(response)
     except Exception as e:
-        log.warning("Failed to generate conversational follow-up for task %s: %s", task.task_id, e)
+        log.warning(
+            "Failed to generate conversational follow-up for task %s: %s", task.task_id, e,
+            exc_info=e,
+        )
         from ..llm.errors import LLMIncompleteResponseError
 
         if isinstance(e, LLMIncompleteResponseError) and not task._cancel_event.is_set():

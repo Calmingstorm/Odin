@@ -413,6 +413,7 @@ class LoopManager:
                         info.iteration_count,
                         consecutive_errors,
                         e,
+                        exc_info=e,
                     )
                     # Store error in history but don't crash the loop. The
                     # history deque is next-iteration model context AND the

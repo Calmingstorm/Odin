@@ -145,7 +145,8 @@ class AuxiliaryLLMClient:
             # (#800); other rejected requests keep today's fallback.
             if is_content_refusal(exc):
                 log.warning(
-                    "Auxiliary LLM refused the request for %s (%s); not falling back", task, exc
+                    "Auxiliary LLM refused the request for %s (%s); not falling back", task, exc,
+                    exc_info=exc,
                 )
                 raise
             log.warning("Auxiliary LLM error for %s: %s, falling back", task, exc)

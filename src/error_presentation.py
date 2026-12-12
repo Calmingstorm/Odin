@@ -168,8 +168,10 @@ def _llm_failure_kind(exc: BaseException) -> str:
         LLMContextLengthError,
         LLMError,
         LLMIncompleteResponseError,
+        LLMNotConfiguredError,
         LLMRateLimitError,
         LLMRequestError,
+        LLMUnavailableError,
         is_content_refusal,
     )
 
@@ -178,8 +180,10 @@ def _llm_failure_kind(exc: BaseException) -> str:
     code = getattr(exc, "code", None)
     if isinstance(exc, LLMContextLengthError) or code in _TOO_LARGE_CODES:
         return "too_large"
-    if isinstance(exc, LLMAuthError) or code in _SETUP_CODES:
+    if isinstance(exc, (LLMAuthError, LLMNotConfiguredError)) or code in _SETUP_CODES:
         return "setup"
+    if isinstance(exc, LLMUnavailableError):
+        return "unavailable"
     if isinstance(exc, LLMRateLimitError) or code in _LATER_CODES:
         return "unavailable_later"
     if code in _UNAVAILABLE_CODES:

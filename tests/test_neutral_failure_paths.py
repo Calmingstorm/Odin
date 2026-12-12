@@ -141,4 +141,49 @@ async def test_chat_shows_the_neutral_sentence_while_the_log_keeps_the_detail(ca
         await bot.pipeline.run(msg, "hi")
     assert LLM_REFUSED_TEXT in msg.reply_texts
     assert not any("cyber_policy" in t for t in msg.reply_texts)
-    assert "cyber_policy" in caplog.text  # troubleshooting detail stays in the log
+    # The failure's own record keeps the detail and the traceback.
+    failed = [r for r in caplog.records if r.getMessage().startswith("LLM API call failed")]
+    assert failed and "cyber_policy" in failed[-1].getMessage()
+    assert failed[-1].exc_info and failed[-1].exc_info[0] is LLMRequestError
+
+
+@pytest.mark.asyncio
+async def test_guest_chat_failure_record_keeps_the_traceback(caplog):
+    bot, _ = _bot(chat=[LLMRequestError("refused", code="cyber_policy")])
+    bot.permissions.is_guest = lambda uid: True
+    with caplog.at_level("WARNING"):
+        await bot.pipeline.run(FakeMessage("hi"), "hi")
+    failed = [r for r in caplog.records if r.getMessage().startswith("LLM chat failed")]
+    assert failed and failed[-1].exc_info and failed[-1].exc_info[0] is LLMRequestError
+
+
+@pytest.mark.asyncio
+async def test_a_subsystem_marked_unavailable_reads_as_unavailable():
+    from src.health.subsystem_guard import SubsystemGuard, SubsystemState
+
+    bot, fake = _bot()
+    guard = SubsystemGuard()
+    guard.register("llm_codex", initial_state=SubsystemState.UNAVAILABLE)
+    bot.llm_gateway.subsystem_guard = guard
+    msg = FakeMessage("hi")
+    await bot.pipeline.run(msg, "hi")
+    assert LLM_UNAVAILABLE_TEXT in msg.reply_texts
+    assert len(fake.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_refused_generation_ends_a_real_loop_after_one_attempt():
+    from tests.characterization.test_autonomous_loop import build as build_loop_bot
+
+    bot, fake = build_loop_bot([LLMRequestError("sample", code="cyber_policy")] * 5)
+    loops = bot.loop_manager
+    loops._interruptible_wait = AsyncMock(return_value=False)
+    started = bot.agent_task_tools._handle_start_loop(
+        FakeMessage("hi"), {"goal": "demo", "max_iterations": 5})
+    assert "Error" not in started
+    info = next(iter(loops._loops.values()))
+    await info._task
+    assert len(fake.calls) == 1
+    assert loops._interruptible_wait.await_count == 0
+    assert info.status == "error"
+

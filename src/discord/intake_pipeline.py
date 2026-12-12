@@ -707,7 +707,7 @@ class MessagePipeline:
                             response = _EMPTY_RESPONSE_FALLBACK
                         log.info("LLM response: %r", response[:200])
                     except Exception as e:
-                        log.warning("LLM chat failed: %s", e)
+                        log.warning("LLM chat failed: %s", e, exc_info=e)
                         response = user_facing_llm_failure(e)
                         from ..llm.errors import LLMIncompleteResponseError
 
