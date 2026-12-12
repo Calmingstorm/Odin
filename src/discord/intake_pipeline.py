@@ -833,7 +833,7 @@ class MessagePipeline:
                         )
                 except TimeoutError as codex_err:
                     _err = format_user_facing_error(codex_err)
-                    log.warning("Codex tool loop timed out: %s", _err)
+                    log.warning("Codex tool loop timed out: %s", _err, exc_info=codex_err)
                     response = TURN_TIME_LIMIT_TEXT
                     is_error = True
                 except Exception as codex_err:
@@ -892,7 +892,9 @@ class MessagePipeline:
                             response = _skill_response
                         already_sent = False
                     except Exception as e:
-                        log.warning("Codex handoff failed, using skill result directly: %s", e)
+                        log.warning(
+                            "Codex handoff failed, using skill result directly: %s", e, exc_info=e
+                        )
                         response = _skill_response
                         from ..llm.errors import LLMIncompleteResponseError
 

@@ -1155,6 +1155,11 @@ class AgentTaskTools:
                 request_kwargs["thinking_mode"] = thinking_mode
             if provider == "compat":
                 request_kwargs["apply_reasoning"] = reasoning_capable
+            if client is None:
+                # Removed after the spawn: a setup failure, never a crash.
+                from ...llm.errors import LLMNotConfiguredError
+
+                raise LLMNotConfiguredError("No LLM provider configured")
             return await client.chat_with_tools(**request_kwargs)
 
         resp = await generate_with_recovery(

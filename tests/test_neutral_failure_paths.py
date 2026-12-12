@@ -145,6 +145,7 @@ async def test_chat_shows_the_neutral_sentence_while_the_log_keeps_the_detail(ca
     failed = [r for r in caplog.records if r.getMessage().startswith("LLM API call failed")]
     assert failed and "cyber_policy" in failed[-1].getMessage()
     assert failed[-1].exc_info and failed[-1].exc_info[0] is LLMRequestError
+    assert failed[-1].exc_info[2] is not None  # a real traceback, not just the class
 
 
 @pytest.mark.asyncio
@@ -155,6 +156,7 @@ async def test_guest_chat_failure_record_keeps_the_traceback(caplog):
         await bot.pipeline.run(FakeMessage("hi"), "hi")
     failed = [r for r in caplog.records if r.getMessage().startswith("LLM chat failed")]
     assert failed and failed[-1].exc_info and failed[-1].exc_info[0] is LLMRequestError
+    assert failed[-1].exc_info[2] is not None
 
 
 @pytest.mark.asyncio
@@ -187,3 +189,55 @@ async def test_a_refused_generation_ends_a_real_loop_after_one_attempt():
     assert loops._interruptible_wait.await_count == 0
     assert info.status == "error"
 
+
+@pytest.mark.asyncio
+async def test_a_client_removed_between_loop_generations_reads_as_setup():
+    from src.error_presentation import INTERNAL_ERROR_TEXT, LLM_SETUP_TEXT
+    from tests.fakes import FakeChannel, tool_call_response
+
+    bot, fake = _bot([tool_call_response(("parse_time", {"expression": "now"}))])
+    original = bot.tool_loop._execute_loop_tools
+
+    async def run_then_remove(st, response):
+        results = await original(st, response)
+        bot.llm_gateway.codex_client = None  # removed between generations
+        return results
+
+    bot.tool_loop._execute_loop_tools = run_then_remove
+    text = await bot.tool_loop.run_autonomous("loop work", FakeChannel(id=777), None, "4242")
+    shown = text if isinstance(text, str) else str(text)
+    assert LLM_SETUP_TEXT in shown and INTERNAL_ERROR_TEXT not in shown
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_handoff_and_loop_timeout_records_keep_their_tracebacks(caplog):
+    bot, _ = _bot(chat=[LLMRequestError("refused", code="cyber_policy")])
+    bot.tool_loop.run = AsyncMock(return_value=("raw skill output", False, False, ["s"], True))
+    with caplog.at_level("WARNING"):
+        await bot.pipeline.run(FakeMessage("use the skill"), "use the skill")
+    handoff = [r for r in caplog.records if r.getMessage().startswith("Codex handoff failed")]
+    assert handoff and handoff[-1].exc_info and handoff[-1].exc_info[2] is not None
+
+    bot2, _ = _bot()
+    bot2.tool_loop.run = AsyncMock(side_effect=TimeoutError("sample"))
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        await bot2.pipeline.run(FakeMessage("hi"), "hi")
+    timed = [r for r in caplog.records if r.getMessage().startswith("Codex tool loop timed out")]
+    assert timed and timed[-1].exc_info and timed[-1].exc_info[2] is not None
+
+
+@pytest.mark.asyncio
+async def test_an_agent_whose_client_disappeared_fails_as_setup_without_a_request():
+    from src.error_presentation import agent_llm_failure_label
+    from src.llm.errors import LLMNotConfiguredError
+    from tests.test_native_agents_tasks import _tools
+
+    tools = _tools()
+    with pytest.raises(LLMNotConfiguredError) as ei:
+        await tools._agent_generate(
+            None, messages=[{"role": "user", "content": "hi"}], sys_prompt="s",
+            tool_defs=[], agent_effort="medium", resolved_model="gpt-5.6-terra",
+        )
+    assert agent_llm_failure_label(ei.value) == "model setup needs attention from the operator"

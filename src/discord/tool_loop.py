@@ -57,7 +57,12 @@ from ..llm.context_budget import (
     snapshot_for_codex_config,
 )
 from ..llm.context_compressor import SurfaceBoundary
-from ..llm.errors import LLMCapacityError, LLMRequestError, is_content_refusal
+from ..llm.errors import (
+    LLMCapacityError,
+    LLMNotConfiguredError,
+    LLMRequestError,
+    is_content_refusal,
+)
 from ..llm.recovery import generate_with_recovery, preflight_incompatible_effort
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..llm.timing import timed_generation, timed_tool_batch
@@ -2018,7 +2023,7 @@ class ToolLoopRunner:
                     "done",
                     await self._llm_error_done(
                         st,
-                        LLMRequestError(
+                        LLMNotConfiguredError(
                             "resumed generation's provider "
                             f"'{_fact_provider or 'unknown'}' is no longer configured"
                         ),
@@ -3928,6 +3933,9 @@ class ToolLoopRunner:
                 st.system_prompt,
                 getattr(st, "user_id", None),
             )
+            if serving_identity.client is None:
+                # Removed between generations: a setup failure, never a crash.
+                raise LLMNotConfiguredError("No LLM provider configured")
             return await serving_identity.client.chat_with_tools(
                 messages=st.messages,
                 system=st.system_prompt,
