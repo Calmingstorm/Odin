@@ -45,6 +45,7 @@ from ..agents.wait_deadlines import (
 from ..audit.tool_context import get_agent_tool_context, observe_terminal, start_observer
 from ..error_presentation import (
     INCOMPLETE_RESPONSE_NOTE,
+    LLM_SETUP_TEXT,
     format_user_facing_error,
     user_facing_llm_failure,
 )
@@ -56,7 +57,7 @@ from ..llm.context_budget import (
     snapshot_for_codex_config,
 )
 from ..llm.context_compressor import SurfaceBoundary
-from ..llm.errors import LLMCapacityError, LLMRequestError
+from ..llm.errors import LLMCapacityError, LLMRequestError, is_content_refusal
 from ..llm.recovery import generate_with_recovery, preflight_incompatible_effort
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..llm.timing import timed_generation, timed_tool_batch
@@ -3617,7 +3618,7 @@ class ToolLoopRunner:
         if not self._llm_gateway.active_client:
             from ..tools.autonomous_loop import LoopIterationResult
 
-            return LoopIterationResult("LLM provider not available.", is_error=True,
+            return LoopIterationResult(LLM_SETUP_TEXT, is_error=True,
                                        failure_class="provider")
 
         st = self._prepare_loop_turn(prompt, channel, prev_context, user_id, policy)
@@ -4072,7 +4073,9 @@ class ToolLoopRunner:
                     st,
                     user_facing_llm_failure(e),
                     is_error=True,
-                    failure_class="provider",
+                    # A refusal is terminal for the loop: resubmitting the same
+                    # goal only collects more refusals (#800).
+                    failure_class="refused" if is_content_refusal(e) else "provider",
                     error_text=err_msg,
                 ),
             )
@@ -4386,10 +4389,14 @@ class ToolLoopRunner:
             final_text = scrub_output_secrets(st.final_text)
             if len(final_text) > DISCORD_MAX_LEN:
                 # The loop manager decides to stop from LOOP_STOP in this
-                # text, so the display cut must not remove the request.
+                # text, so the display cut must neither remove the request nor
+                # post a fragment of it: take the marker out, cut the display
+                # text, then append one intact marker.
                 stop_requested = LOOP_STOP_SENTINEL in final_text
+                if stop_requested:
+                    final_text = final_text.replace(LOOP_STOP_SENTINEL, "")
                 final_text = final_text[: DISCORD_MAX_LEN - 50] + "\n... (truncated)"
-                if stop_requested and LOOP_STOP_SENTINEL not in final_text:
+                if stop_requested:
                     final_text += "\n" + LOOP_STOP_SENTINEL
             _had_tool_errors = any(d.get("error") for d in st._loop_details)
             _first_err = next((d for d in st._loop_details if d.get("error")), None)

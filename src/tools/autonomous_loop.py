@@ -18,6 +18,7 @@ from typing import Any
 
 from ..error_presentation import user_facing_llm_failure
 from ..llm.cache_session import with_new_session
+from ..llm.errors import is_content_refusal
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 
@@ -42,6 +43,10 @@ class LoopIterationResult(str):
 
 class _IterationError(Exception):
     """Internal carrier for an already formatted tool-loop failure."""
+
+    def __init__(self, text: str, failure_class: str = "") -> None:
+        super().__init__(text)
+        self.failure_class = failure_class
 
 
 # Type for the LLM iteration callback:
@@ -388,13 +393,14 @@ class LoopManager:
                     if info._cancel_event.is_set():
                         break
                     if isinstance(response, LoopIterationResult) and response.is_error:
-                        raise _IterationError(str(response))
+                        raise _IterationError(str(response), response.failure_class)
                     response = scrub_output_secrets(response.strip()) if response else ""
                     consecutive_errors = 0  # Reset on success
                 except Exception as e:
                     consecutive_errors += 1
-                    if hasattr(e, "retry_after"):
-                        circuit_wait = min(e.retry_after, MAX_BACKOFF_SECONDS)
+                    retry_after = getattr(e, "retry_after", None)
+                    if isinstance(retry_after, (int, float)) and retry_after > 0:
+                        circuit_wait = min(retry_after, MAX_BACKOFF_SECONDS)
                         info.interval_seconds = max(info.interval_seconds, int(circuit_wait))
                         log.info(
                             "Loop %s: circuit breaker open, wait %.0fs",
@@ -418,6 +424,16 @@ class LoopManager:
                     info._iteration_history.append(
                         f"Iteration {info.iteration_count}: ERROR - {err_msg}"
                     )
+                    # A refused goal ends the loop at once: resubmitting it would
+                    # only collect more refusals (#800).
+                    if (getattr(e, "failure_class", "") == "refused"
+                            or is_content_refusal(e)):
+                        info.status = "error"
+                        try:
+                            await channel.send(f"Loop `{info.id}` stopped: {err_msg}")
+                        except Exception:
+                            pass
+                        break
                     # Stop loop after too many consecutive errors
                     if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                         info.status = "error"

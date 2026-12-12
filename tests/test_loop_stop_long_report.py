@@ -51,3 +51,29 @@ async def test_a_long_report_is_still_cut_for_display_and_the_marker_is_not_post
     assert "... (truncated)" in text
     assert text.count("b") < 2_000
     assert text.rstrip().endswith(LOOP_STOP_SENTINEL)
+
+
+@pytest.mark.asyncio
+async def test_a_cut_at_the_marker_never_posts_a_fragment_of_it():
+    from src.discord.tool_loop import DISCORD_MAX_LEN
+
+    runner = object.__new__(ToolLoopRunner)
+    runner._turn_recorder = N(_maybe_loop_reflect=lambda **kw: None)
+    manager = LoopManager()
+    channel = N(id=1, send=AsyncMock())
+    manager._interruptible_wait = AsyncMock(return_value=False)
+    text = "a" * (DISCORD_MAX_LEN - 55) + "\n" + LOOP_STOP_SENTINEL + "\n" + "b" * 100
+
+    async def iteration(*args):
+        return await runner._finalize_loop(N(
+            final_text=text, completed_naturally=True, _trajectory=None, _loop_details=[],
+            _loop_id="test", prompt="check", user_id="1",
+        ))
+
+    loop_id = manager.start_loop("check", channel, "1", "test", iteration,
+                                 stop_condition="done", max_iterations=3)
+    info = manager._loops[loop_id]
+    await info._task
+    posts = [c.args[0] for c in channel.send.await_args_list]
+    assert info.iteration_count == 1
+    assert posts and not any("LOOP" in p for p in posts)
