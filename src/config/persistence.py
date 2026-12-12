@@ -397,6 +397,41 @@ def _dump_atomic(
             os.close(dir_fd)
 
 
+def _yaml11_misreads(text: str) -> bool:
+    """True when the startup reader would not load *text* back as this string.
+
+    The writer is ruamel (YAML 1.2), which leaves ``off``, ``no``, ``on``,
+    ``yes`` and ``1:30`` unquoted because YAML 1.2 reads them as strings. The
+    startup reader is PyYAML (YAML 1.1), which reads them as booleans or a
+    number, so a string field saved that way fails validation on the next
+    start.
+    """
+    import yaml
+
+    tag = yaml.resolver.Resolver().resolve(yaml.nodes.ScalarNode, text, (True, False))
+    return tag != "tag:yaml.org,2002:str"
+
+
+def _yaml11_safe(value: Any) -> Any:
+    """Copy of a value being saved, with startup-misread strings quoted.
+
+    Applied only to values a save writes. Scalars already in the file are
+    never touched, so an operator's hand-written ``enabled: off`` keeps its
+    YAML 1.1 meaning.
+    """
+    from ruamel.yaml.scalarstring import ScalarString, SingleQuotedScalarString
+
+    if isinstance(value, ScalarString):
+        return value
+    if isinstance(value, str):
+        return SingleQuotedScalarString(value) if _yaml11_misreads(value) else value
+    if isinstance(value, Mapping):
+        return {_yaml11_safe(k): _yaml11_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_yaml11_safe(v) for v in value]
+    return value
+
+
 def _resolve_path(path: Path | str | None) -> Path:
     if path is not None:
         return Path(path)
@@ -587,7 +622,7 @@ def patch_webhook_targets(
                 from ruamel.yaml.comments import CommentedMap
 
                 source.append(row)
-                new_row = CommentedMap(row)
+                new_row = CommentedMap(_yaml11_safe(row))
                 sequence.append(new_row)
                 existing_ids.append(ident)
                 consumed.add(len(sequence) - 1)
@@ -609,7 +644,7 @@ def patch_webhook_targets(
                 ):
                     continue
                 if old_value != new_value:
-                    current[field] = new_value
+                    current[field] = _yaml11_safe(new_value)
                     edits[field] = new_value
                     changed = True
             # A legacy target's URL-derived ID would otherwise change after a
@@ -801,12 +836,12 @@ def _patch_config_paths(
                         ):
                             continue
                         if previous.get(field_name) != field_value:
-                            previous[field_name] = field_value
+                            previous[field_name] = _yaml11_safe(field_value)
                     ordered.append(previous)
                 existing[:] = ordered
                 changed = True
             else:
-                node[target] = value
+                node[target] = _yaml11_safe(value)
             changed = True
 
     if changed:
