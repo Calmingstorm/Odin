@@ -539,11 +539,13 @@ def _response_has_refusal_text(event: dict) -> bool:
 
 
 def _usable_calls(calls: object) -> list:
-    """Calls the dispatcher can run: named, with arguments that parsed. A call
-    it would only send back for reissue is not an answer to a refusal."""
+    """Calls the dispatcher can run: an id and a name, with arguments that
+    parsed. A call it would only send back for reissue is not an answer to a
+    refusal."""
     return [
         call for call in (calls if isinstance(calls, list) else [])
-        if getattr(call, "name", "") and not getattr(call, "parse_error", None)
+        if getattr(call, "name", "") and getattr(call, "id", "")
+        and not getattr(call, "parse_error", None)
     ]
 
 
@@ -609,6 +611,73 @@ def _response_has_refusal(event: dict) -> bool:
     response = event.get("response")
     output = response.get("output") if isinstance(response, dict) else None
     return isinstance(output, list) and any(_has_refusal(item) for item in output)
+
+
+# Set by the owner of a wall that can cancel a generation (the agent iteration
+# wall) to a list for one physical attempt. A reader appends to it when finished
+# refusal text arrives, so a cancelled attempt that was already refused is not
+# sent again.
+attempt_refusal_evidence: ContextVar[list | None] = ContextVar(
+    "codex_attempt_refusal_evidence", default=None
+)
+
+
+def _note_attempt_refusal() -> None:
+    holder = attempt_refusal_evidence.get()
+    if holder is not None and not holder:
+        holder.append(True)
+
+
+def _refused_attempt(lost: BaseException | None = None) -> LLMRequestError:
+    """The refusal for an attempt whose output is not accepted (a failure, a
+    lost or damaged stream): its text is thrown away, so it cannot outweigh
+    finished refusal evidence."""
+    error = LLMRequestError(
+        "Codex returned only a refusal", provider="codex", model=None, code="refusal"
+    )
+    if lost is not None:
+        error.__cause__ = lost
+    return error
+
+
+def _call_identity_ok(item: dict) -> bool:
+    """A function call the dispatcher can key and run: a non-empty string id
+    and name, and string arguments when present."""
+    call_id, name = item.get("call_id"), item.get("name")
+    return (
+        isinstance(call_id, str) and bool(call_id)
+        and isinstance(name, str) and bool(name)
+        and ("arguments" not in item or isinstance(item["arguments"], str))
+    )
+
+
+def _call_fields_ok(item: dict) -> bool:
+    """For a call's done item, which may carry only its arguments (the identity
+    came with ``output_item.added``): every field present has a usable value."""
+    for key in ("call_id", "name"):
+        if key in item and not (isinstance(item[key], str) and item[key]):
+            return False
+    return "arguments" not in item or isinstance(item["arguments"], str)
+
+
+def _completion_settles_calls(response: dict) -> bool:
+    """A completion well-formed enough to release calls for execution: no
+    contradicting status, object output items, list content of objects, and
+    calls with a usable identity. Text is read from it either way."""
+    status = response.get("status")
+    if status is not None and status != "completed":
+        return False
+    for item in response.get("output", []):
+        if not isinstance(item, dict):
+            return False
+        content = item.get("content")
+        if item.get("type") == "message" and content is not None and not (
+            isinstance(content, list) and all(isinstance(b, dict) for b in content)
+        ):
+            return False
+        if item.get("type") == "function_call" and not _call_identity_ok(item):
+            return False
+    return True
 
 
 def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bool,
@@ -1675,6 +1744,10 @@ class CodexChatClient(ClientLifecycle):
         # normalization erases it (see _EmptyFinalEvidence).
         completed_payload_ok = False
         malformed_frames = 0
+        # A recognized call frame with an unusable payload: nothing from this
+        # attempt is accepted (refusal evidence still decides), so a damaged
+        # call can never run.
+        damaged = False
         refusal_seen = False
         refusal_done = False  # a finished refusal part or item, not just a started one
 
@@ -1686,8 +1759,6 @@ class CodexChatClient(ClientLifecycle):
         resolution_seen = False
 
         def finish_call(call_id: str, name: str, raw_args: str) -> ToolCall:
-            call_id = call_id if isinstance(call_id, str) else ""
-            name = name if isinstance(name, str) else ""
             if not isinstance(raw_args, str):
                 return ToolCall(
                     id=call_id,
@@ -1775,8 +1846,11 @@ class CodexChatClient(ClientLifecycle):
                 refusal_seen = True
             if _completed_refusal(event_type, event):
                 refusal_done = True
+                _note_attempt_refusal()
             if event_type == "response.created" and adapter is not None:
-                adapter.record_resolution(event)
+                created = event.get("response")
+                usable = isinstance(created, dict) and isinstance(created.get("tools", []), list)
+                adapter.record_resolution(event if usable else None)  # unusable = unknown
                 resolution_seen = True
             if (
                 event_type
@@ -1814,26 +1888,29 @@ class CodexChatClient(ClientLifecycle):
 
             # New output item — detect function_call type
             elif event_type == "response.output_item.added":
-                item = event.get("item", {})
-                idx = _output_index(event)
-                if not isinstance(item, dict) or idx is None:
-                    malformed_frames += 1
+                item = event.get("item")
+                if not isinstance(item, dict):
+                    damaged = True
                     continue
                 if item.get("type") == "function_call":
+                    idx = _output_index(event)
+                    if idx is None or not _call_identity_ok(item):
+                        damaged = True
+                        continue
                     emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
-                    call_indices[item.get("call_id", "")] = idx
+                    call_indices[item["call_id"]] = idx
                     pending_calls[idx] = {
-                        "call_id": item.get("call_id", ""),
-                        "name": item.get("name", ""),
+                        "call_id": item["call_id"],
+                        "name": item["name"],
                         "args": "",
                     }
 
             # Streaming function call arguments
             elif event_type == "response.function_call_arguments.delta":
                 idx = _output_index(event)
-                delta = event.get("delta", "")
+                delta = event.get("delta")
                 if idx is None or not isinstance(delta, str):
-                    malformed_frames += 1
+                    damaged = True  # a gap in the arguments: they cannot be trusted
                     continue
                 if idx in pending_calls:
                     pending_calls[idx]["args"] += delta
@@ -1850,8 +1927,10 @@ class CodexChatClient(ClientLifecycle):
             # Function call arguments complete
             elif event_type == "response.function_call_arguments.done":
                 idx = _output_index(event)
-                if idx is None:
-                    malformed_frames += 1
+                if idx is None or (
+                    "arguments" in event and not isinstance(event["arguments"], str)
+                ):
+                    damaged = True
                     continue
                 if idx in pending_calls:
                     call_info = pending_calls[idx]
@@ -1866,10 +1945,15 @@ class CodexChatClient(ClientLifecycle):
 
             # Output item done — finalize any remaining pending call at this index
             elif event_type == "response.output_item.done":
-                item = event.get("item", {})
+                item = event.get("item")
+                if not isinstance(item, dict):
+                    damaged = True
+                    continue
                 idx = _output_index(event)
-                if not isinstance(item, dict) or idx is None:
-                    malformed_frames += 1
+                if item.get("type") == "function_call" and (
+                    idx is None or not _call_fields_ok(item)
+                ):
+                    damaged = True
                     continue
                 if item.get("type") == "function_call" and idx in pending_calls:
                     # If arguments.done wasn't received, try to parse from the done item
@@ -1888,12 +1972,10 @@ class CodexChatClient(ClientLifecycle):
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
                 refused = refusal_done or _response_has_refusal_text(event)
-                if (
-                    refused
-                    and exc.error_code != "context_length_exceeded"
-                    and not "".join(text_parts).strip()
-                ):
-                    exc.error_code = "refusal"  # definitive refusal evidence wins
+                if refused and exc.error_code != "context_length_exceeded":
+                    # Definitive refusal evidence wins: this attempt's text is
+                    # thrown away, so it cannot be the answer.
+                    exc.error_code = "refusal"
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
@@ -1926,11 +2008,23 @@ class CodexChatClient(ClientLifecycle):
             # Final response object — fallback
             elif event_type == "response.completed":
                 response_obj = event.get("response", {})
+                if _response_has_refusal_text(event):
+                    refusal_done = True
+                    _note_attempt_refusal()
                 if not isinstance(response_obj, dict) or not isinstance(
                     response_obj.get("output", []), list
                 ):
                     # Not proof of completion: never settle on it, and never
                     # release the calls collected so far for execution.
+                    malformed_frames += 1
+                    continue
+                calls_at_stake = bool(tool_calls or pending_calls) or any(
+                    isinstance(item, dict) and item.get("type") == "function_call"
+                    for item in response_obj.get("output", [])
+                )
+                if damaged or (calls_at_stake and not _completion_settles_calls(response_obj)):
+                    # Calls are released only by a well-formed completion of an
+                    # undamaged stream; this one settles nothing.
                     malformed_frames += 1
                     continue
                 terminal_received = True
@@ -1959,11 +2053,8 @@ class CodexChatClient(ClientLifecycle):
                 break  # the response is settled; a later read error cannot overturn it
 
         if wire.lost is not None and not terminal_received:
-            if refusal_done and not "".join(text_parts).strip():
-                try:
-                    _raise_if_refused("".join(text_parts), (), True, False)
-                except LLMRequestError as refusal:
-                    raise refusal from wire.lost
+            if refusal_done:
+                raise _refused_attempt(wire.lost)
             raise wire.lost
         malformed_frames += sse.finish()
 
@@ -1975,9 +2066,14 @@ class CodexChatClient(ClientLifecycle):
         if adapter is not None and not resolution_seen:
             adapter.record_resolution(None)
         if not terminal_received and refusal_done:
-            # Definitive refusal evidence before the stream was lost: a refusal,
-            # never a retryable outage (unfinished calls do not count).
-            _raise_if_refused("".join(text_parts), (), True, False)
+            # Definitive refusal evidence before the stream ended: a refusal,
+            # never a retryable outage (unaccepted text and calls do not count).
+            raise _refused_attempt()
+        if not terminal_received and damaged:
+            raise CodexStreamError(
+                "Codex stream carried malformed call frames; nothing was accepted",
+                error_code="malformed_stream",
+            )
         if not terminal_received:
             # Argument/item completion and [DONE] are not response acceptance.
             # Nothing has escaped this reader or executed; the existing transport
@@ -2064,6 +2160,7 @@ class CodexChatClient(ClientLifecycle):
                 refusal_seen = True
             if _completed_refusal(event_type, event):
                 refusal_done = True
+                _note_attempt_refusal()
 
             # response.output_text.delta — incremental text
             if event_type == "response.output_text.delta":
@@ -2082,12 +2179,10 @@ class CodexChatClient(ClientLifecycle):
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(event_type, event)
                 refused = refusal_done or _response_has_refusal_text(event)
-                if (
-                    refused
-                    and exc.error_code != "context_length_exceeded"
-                    and not "".join(text_parts).strip()
-                ):
-                    exc.error_code = "refusal"  # definitive refusal evidence wins
+                if refused and exc.error_code != "context_length_exceeded":
+                    # Definitive refusal evidence wins: this attempt's text is
+                    # thrown away, so it cannot be the answer.
+                    exc.error_code = "refusal"
                 log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
@@ -2112,6 +2207,9 @@ class CodexChatClient(ClientLifecycle):
             # response.completed — final response object
             elif event_type == "response.completed":
                 response = event.get("response", {})
+                if _response_has_refusal_text(event):
+                    refusal_done = True
+                    _note_attempt_refusal()
                 if not isinstance(response, dict) or not isinstance(
                     response.get("output", []), list
                 ):
@@ -2129,17 +2227,14 @@ class CodexChatClient(ClientLifecycle):
                 break  # the response is settled; a later read error cannot overturn it
 
         if wire.lost is not None and not terminal_received:
-            if refusal_done and not "".join(text_parts).strip():
-                try:
-                    _raise_if_refused("".join(text_parts), (), True, False)
-                except LLMRequestError as refusal:
-                    raise refusal from wire.lost
+            if refusal_done:
+                raise _refused_attempt(wire.lost)
             raise wire.lost
         if not terminal_received:
             if refusal_done:
-                # Definitive refusal evidence before the stream was lost: a
+                # Definitive refusal evidence before the stream ended: a
                 # refusal, never a retryable outage.
-                _raise_if_refused("".join(text_parts), (), True, False)
+                raise _refused_attempt()
             raise CodexStreamError(
                 "Unexpected stream EOF without response terminal "
                 f"(partial_chars={sum(map(len, text_parts))})",

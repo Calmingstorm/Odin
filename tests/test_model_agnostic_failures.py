@@ -1134,13 +1134,15 @@ async def test_a_malformed_completion_never_releases_calls_for_execution(monkeyp
 
     monkeypatch.chdir(tmp_path)
     first = _stream(*events("arguments")[1:], bad)
-    client, _ = _client_with(monkeypatch, [first, _ok()])
+    client, counts = _client_with(monkeypatch, [first, _ok()])
     bot, _ = build([])
     bot.llm_gateway.codex_client = client
     client.chat = AsyncMock(return_value="COMPLETE")
     effect = bot.tool_executor.execute = AsyncMock(return_value=ToolResult(output="ok"))
-    await run_loop(bot, FakeMessage("go"))
+    result = await run_loop(bot, FakeMessage("go"))
     effect.assert_not_awaited()
+    assert result[0] == "second" and result[2] is False and result[3] == []
+    assert counts == {"posts": 2, "breaker_failures": 1}
 
 
 @pytest.mark.asyncio
@@ -1193,3 +1195,173 @@ async def test_malformed_item_and_argument_frames_are_skipped(monkeypatch, bad, 
     with pytest.raises(LLMRequestError) as ei:
         await _read_with(client, reader)
     assert is_content_refusal(ei.value) and counts == {"posts": 1, "breaker_failures": 0}
+
+
+# ---------------------------------------------------------------------------
+# Round 8: calls run only from undamaged, well-formed generations
+# ---------------------------------------------------------------------------
+async def _dispatch(monkeypatch, tmp_path, seq, *, loop=False):
+    from unittest.mock import AsyncMock
+
+    from src.tools.result_validator import ToolResult
+    from tests.characterization.test_autonomous_loop import build as build_loop
+    from tests.characterization.test_autonomous_loop import run_iteration
+    from tests.characterization.test_chat_tool_loop import build, run_loop
+    from tests.fakes import FakeMessage
+
+    monkeypatch.chdir(tmp_path)
+    client, counts = _client_with(monkeypatch, [_stream(*seq), _ok()])
+    bot, _ = (build_loop if loop else build)([])
+    bot.llm_gateway.codex_client = client
+    client.chat = AsyncMock(return_value="COMPLETE")
+    effect = bot.tool_executor.execute = AsyncMock(return_value=ToolResult(output="ok"))
+    result = await (run_iteration(bot) if loop else run_loop(bot, FakeMessage("go")))
+    return counts, effect.await_args_list, result
+
+
+def _call_frames():
+    from tests.test_provider_stream_acceptance import events
+
+    add, delta, done, item = events("item")[1:]
+    return add, delta, done, item, delta["delta"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cid, executions", [("once", 1), (42, 0), (None, 0)])
+@pytest.mark.parametrize("loop", [False, True])
+async def test_one_call_runs_at_most_once_and_never_with_a_bad_id(monkeypatch, tmp_path, cid,
+                                                                   executions, loop):
+    add, delta, done, item, args = _call_frames()
+    call = dict(add["item"], arguments=args, status="completed", call_id=cid)
+    seq = [dict(add, item=dict(add["item"], call_id=cid)), delta, dict(done, arguments=args),
+           dict(item, item=call), _end(call)]
+    counts, effects, _ = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
+    assert len(effects) == executions
+    if not executions:
+        assert counts == {"posts": 2, "breaker_failures": 1}  # retried, never executed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("middle, runs", [({"delta": "42"}, "echo 42ok"),
+                                          ({"delta": 42}, None),
+                                          ({"delta": "42", "output_index": []}, None)])
+@pytest.mark.parametrize("loop", [False, True])
+async def test_arguments_with_a_gap_never_run(monkeypatch, tmp_path, middle, runs, loop):
+    add, delta, done, item, args = _call_frames()
+    correct = dict(add["item"], arguments=args.replace("ok", "42ok"), status="completed")
+    seq = [add, dict(delta, delta=args[:-4]), dict(delta, **middle), dict(delta, delta=args[-4:]),
+           done, dict(item, item=correct), _end(correct)]
+    _, effects, _ = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
+    assert [c.args[1]["command"] for c in effects] == ([runs] if runs else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", [[None], [{"type": "message", "content": [None]}],
+                                    [{"type": "function_call"}]])
+@pytest.mark.parametrize("loop", [False, True])
+async def test_a_completion_with_a_malformed_item_releases_no_call(monkeypatch, tmp_path, output,
+                                                                   loop):
+    add, delta, done, _item, _args = _call_frames()
+    seq = [add, delta, done, {"type": "response.completed", "response": {"output": output}}]
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
+    assert not effects and counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cid", ["", None, 42, "absent"])
+@pytest.mark.parametrize("reader", ["tools", "observed"])
+async def test_a_call_without_a_usable_id_never_answers_a_refusal(monkeypatch, cid, reader):
+    add, _delta_, _done, _item, args = _call_frames()
+    call = dict(add["item"], arguments=args, status="completed")
+    if cid == "absent":
+        call.pop("call_id")
+    else:
+        call["call_id"] = cid
+    from src.tools.registry import TOOLS
+
+    run_command = next(t for t in TOOLS if t["name"] == "run_command")  # the real catalog
+    client, counts = _client_with(monkeypatch, [_stream(_end(REFUSAL_ITEM, call)), _ok()])
+    observer = {"progress_observer": lambda e: None} if reader == "observed" else {}
+    with pytest.raises(LLMRequestError) as ei:
+        await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [run_command],
+                                     **observer)
+    assert is_content_refusal(ei.value) and counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_usable_call_beside_a_refusal_is_accepted(monkeypatch):
+    from src.tools.registry import TOOLS
+
+    run_command = next(t for t in TOOLS if t["name"] == "run_command")
+    add, _delta_, _done, _item, args = _call_frames()
+    call = dict(add["item"], arguments=args, status="completed")
+    client, counts = _client_with(monkeypatch, [_stream(_end(REFUSAL_ITEM, call))])
+    result = await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys",
+                                          [run_command])
+    assert [(c.id, c.name, c.parse_error) for c in result.tool_calls] == [
+        ("once", "run_command", None)]
+    assert result.stop_reason == "tool_use" and counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", ["tools", "observed"])
+async def test_unusable_ids_and_schema_metadata_never_abort_a_refusal(monkeypatch, reader):
+    add, _delta_, _done, _item, _args = _call_frames()
+    for first in (
+        _stream(REFUSAL_DELTA, dict(add, item=dict(add["item"], call_id=[])), REFUSAL_EVENT),
+        _stream(_end(REFUSAL_ITEM, dict(add["item"], call_id={}, arguments="{}"))),
+        _stream({"type": "response.created", "response": None}, REFUSAL_EVENT),
+    ):
+        client, counts = _client_with(monkeypatch, [first, _ok()])
+        with pytest.raises(LLMRequestError) as ei:
+            await _read_with(client, reader)
+        assert is_content_refusal(ei.value) and counts["posts"] == 1
+    client, _ = _client_with(monkeypatch, [_stream(
+        {"type": "response.created", "response": {"tools": None}}, _delta("answer"), _end())])
+    assert (await _read_with(client, reader)).text == "answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+async def test_text_a_failed_response_throws_away_never_outweighs_its_refusal(monkeypatch, reader):
+    msg = dict(_msg("I will check."), phase="commentary")
+    busy = {"type": "service_unavailable_error", "code": "server_is_overloaded"}
+    failed = {"type": "response.failed", "response": {
+        "status": "failed", "error": busy,
+        "output": [msg, dict(REFUSAL_ITEM, phase="final_answer")]}}
+    prefix = [_delta("I will check."),
+              {"type": "response.output_item.done", "output_index": 0, "item": msg}]
+    client, counts = _client_with(monkeypatch, [_stream(*prefix, failed), _ok()])
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, reader)
+    assert is_content_refusal(ei.value) and counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [
+    {"type": "response.function_call_arguments.delta", "output_index": 0},
+    {"type": "response.output_item.added", "output_index": 0},
+    {"type": "response.output_item.done", "output_index": 0},
+])
+async def test_a_frame_missing_its_payload_never_settles_silence(monkeypatch, bad):
+    client, counts = _client_with(monkeypatch, [_stream(bad, _end()), _ok()])
+    result = await client.chat_with_tools([], "sys", [], allow_empty_reply=True)
+    assert result.text == "second" and counts["posts"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("ev, noted", [(REFUSAL_DELTA, True),
+                                       (dict(REFUSAL_DELTA, delta=" "), False)])
+async def test_finished_refusal_text_is_noted_for_the_wall_owner(monkeypatch, reader, ev, noted):
+    from src.llm.openai_codex import attempt_refusal_evidence
+
+    holder: list = []
+    token = attempt_refusal_evidence.set(holder)
+    try:
+        client, _ = _client_with(monkeypatch, [_stream(ev, REFUSAL_EVENT)])
+        with pytest.raises(LLMRequestError):
+            await _read_with(client, reader)
+    finally:
+        attempt_refusal_evidence.reset(token)
+    assert bool(holder) is noted
