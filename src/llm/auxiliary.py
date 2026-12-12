@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from ..odin_log import get_logger
 from .circuit_breaker import CircuitOpenError
 from .cost_tracker import CostTracker
-from .errors import LLMIncompleteResponseError
+from .errors import LLMIncompleteResponseError, LLMRequestError, is_content_refusal
 
 if TYPE_CHECKING:
     pass
@@ -140,6 +140,15 @@ class AuxiliaryLLMClient:
         except LLMIncompleteResponseError:
             # An accepted partial generation must not be retried away via fallback.
             raise
+        except LLMRequestError as exc:
+            # A content refusal must never be resent, not even to the primary
+            # (#800); other rejected requests keep today's fallback.
+            if is_content_refusal(exc):
+                log.warning(
+                    "Auxiliary LLM refused the request for %s (%s); not falling back", task, exc
+                )
+                raise
+            log.warning("Auxiliary LLM error for %s: %s, falling back", task, exc)
         except CircuitOpenError:
             log.warning("Auxiliary LLM circuit open for %s, falling back", task)
         except Exception as exc:

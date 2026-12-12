@@ -257,13 +257,32 @@ async def test_codex_the_reader_decides_per_attempt():
     """A rejected attempt cannot lend its evidence to the next one."""
     client = _client(max_retries=3)
     session = FakeSession([
-        FakeResp(200, sse_lines=_sse([completed([REFUSAL_MESSAGE])])),
+        FakeResp(200, sse_lines=_sse(NOT_SETTLED["payload absent"])),
         FakeResp(200, sse_lines=_sse(REAL_SHAPE)),
     ])
     client._get_session = AsyncMock(return_value=session)
     result = await client.chat_with_tools(MESSAGES, "system", [], allow_empty_reply=True)
     assert session.calls == 2
     assert result.text == ""
+    assert client.breaker._failure_count == 0
+
+
+@pytest.mark.parametrize("allow", [True, False])
+async def test_codex_a_refusal_only_reply_is_never_resent(allow):
+    """#800: a reply carrying only a refusal fast-fails instead of being
+    retried as an empty reply; nothing counts against the breaker."""
+    from src.llm.errors import LLMRequestError
+
+    client = _client(max_retries=3)
+    session = FakeSession([
+        FakeResp(200, sse_lines=_sse([completed([REFUSAL_MESSAGE])])),
+        FakeResp(200, sse_lines=_sse(REAL_SHAPE)),
+    ])
+    client._get_session = AsyncMock(return_value=session)
+    with pytest.raises(LLMRequestError) as ei:
+        await client.chat_with_tools(MESSAGES, "system", [], allow_empty_reply=allow)
+    assert ei.value.code == "refusal"
+    assert session.calls == 1
     assert client.breaker._failure_count == 0
 
 

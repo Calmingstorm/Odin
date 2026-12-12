@@ -26,7 +26,7 @@ from .errors import (
     LLMRateLimitError,
     LLMRequestError,
     LLMTransportError,
-    is_policy_code,
+    is_refusal_code,
 )
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
 from .secret_scrubber import scrub_output_secrets
@@ -154,11 +154,14 @@ def _parse_structured_error(error_body: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _structured_policy_code(structured: dict | None) -> str | None:
-    """The ``error.code`` of a structured error body when it names a policy."""
+def _structured_error_code(structured: dict | None) -> str | None:
+    """The ``error.code`` of a structured error body, when it is a recognized
+    content refusal or a context overflow."""
     err = structured.get("error") if isinstance(structured, dict) else None
     code = err.get("code") if isinstance(err, dict) else None
-    return code if is_policy_code(code) else None
+    if is_refusal_code(code) or code == "context_length_exceeded":
+        return code
+    return None
 
 
 def _clean_error_field(value: str, limit: int = 200) -> str:
@@ -327,7 +330,9 @@ def _stream_error_from_event(event_type: str, event: dict) -> CodexStreamError:
         resp_obj = event.get("response")
         err = resp_obj.get("error") if isinstance(resp_obj, dict) else None
     if not isinstance(err, dict):
-        err = {}
+        # A flat error event carries its code and message at the top level;
+        # its own ``type`` is the event name, never an error type.
+        err = {k: event[k] for k in ("code", "message", "param") if isinstance(event.get(k), str)}
     error_type = err.get("type")
     error_code = err.get("code")
     retry_after = err.get("retry_after")
@@ -374,6 +379,32 @@ def _has_refusal(part: object) -> bool:
     return isinstance(content, list) and any(
         isinstance(block, dict) and block.get("type") == "refusal" for block in content
     )
+
+
+def _response_has_refusal(event: dict) -> bool:
+    """True when a terminal response payload's output holds a refusal."""
+    response = event.get("response")
+    output = response.get("output") if isinstance(response, dict) else None
+    return isinstance(output, list) and any(_has_refusal(item) for item in output)
+
+
+def _raise_if_refused(produced: object, refusal_seen: bool, filtered: bool,
+                      model: str | None) -> None:
+    """Fast-fail a reply that carried only a refusal, or that the content
+    filter stopped before any output. Resending the same input only collects
+    more refusals, so neither is treated as an empty reply worth retrying.
+    Output that did arrive is returned as before."""
+    if produced:
+        return
+    if refusal_seen:
+        raise LLMRequestError(
+            "Codex returned only a refusal", provider="codex", model=model, code="refusal"
+        )
+    if filtered:
+        raise LLMRequestError(
+            "Codex output was stopped by the content filter",
+            provider="codex", model=model, code="content_filter",
+        )
 
 
 def _completed_payload_allows_empty_final(response_obj: object) -> bool:
@@ -1136,7 +1167,7 @@ class CodexChatClient(ClientLifecycle):
                             if (
                                 e.error_type in _INVALID_REQUEST_TYPES
                                 or e.error_code == "context_length_exceeded"
-                                or is_policy_code(e.error_code)
+                                or is_refusal_code(e.error_code)
                             ):
                                 # The request itself is invalid for this model
                                 # (context overflow is the dominant case):
@@ -1329,14 +1360,15 @@ class CodexChatClient(ClientLifecycle):
                     # branches: the API itself rejected the request (bad
                     # model, malformed input) — deterministic, so retrying
                     # the identical payload burns attempts on a guaranteed
-                    # failure. Fast-fail, never retried. A content-policy
-                    # refusal keeps its code so presentation can say so
-                    # neutrally; other codes are left as they were.
+                    # failure. Fast-fail, never retried. A content refusal or a
+                    # context overflow keeps its code (presentation, and the
+                    # overflow rescue ladder, key on it); other codes are left
+                    # as they were.
                     raise LLMRequestError(
                         f"Codex API error ({resp.status}): {descriptor}",
                         provider="codex",
                         model=str(body.get("model") or self.model),
-                        code=_structured_policy_code(structured),
+                        code=_structured_error_code(structured),
                     )
 
             except (TimeoutError, aiohttp.ClientError) as e:
@@ -1394,6 +1426,7 @@ class CodexChatClient(ClientLifecycle):
         cache_write_tokens: int | None = None
         reasoning_tokens: int | None = None
         incomplete = False
+        incomplete_reason = None
         terminal_received = False
         # Evidence for a deliberately empty final reply, kept before
         # normalization erases it (see _EmptyFinalEvidence).
@@ -1489,6 +1522,7 @@ class CodexChatClient(ClientLifecycle):
                 "refusal" in str(event_type)
                 or _has_refusal(event.get("item"))
                 or _has_refusal(event.get("part"))
+                or (event_type == "response.completed" and _response_has_refusal(event))
             ):
                 refusal_seen = True
             if event_type == "response.created" and adapter is not None:
@@ -1605,6 +1639,7 @@ class CodexChatClient(ClientLifecycle):
                 reason = ((event.get("response") or {}).get("incomplete_details") or {}).get(
                     "reason"
                 ) or "unknown"
+                incomplete_reason = reason
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
@@ -1656,6 +1691,10 @@ class CodexChatClient(ClientLifecycle):
                 error_code="unexpected_eof",
             )
         text = "".join(text_parts)
+        _raise_if_refused(
+            text or tool_calls, refusal_seen, incomplete and incomplete_reason == "content_filter",
+            getattr(self, "model", None),
+        )
         settled_empty_final = (
             not text
             and not tool_calls
@@ -1701,6 +1740,8 @@ class CodexChatClient(ClientLifecycle):
         text_parts = []
         terminal_received = False
         incomplete = False
+        incomplete_reason = None
+        refusal_seen = False
         server_input_tokens = server_output_tokens = None
         cached_tokens = cache_write_tokens = reasoning_tokens = None
 
@@ -1721,6 +1762,13 @@ class CodexChatClient(ClientLifecycle):
 
             # Handle different SSE event types
             event_type = event.get("type", "")
+            if (
+                "refusal" in str(event_type)
+                or _has_refusal(event.get("item"))
+                or _has_refusal(event.get("part"))
+                or (event_type == "response.completed" and _response_has_refusal(event))
+            ):
+                refusal_seen = True
 
             # response.output_text.delta — incremental text
             if event_type == "response.output_text.delta":
@@ -1749,6 +1797,7 @@ class CodexChatClient(ClientLifecycle):
                 reasoning_tokens = _reasoning_tokens_from_usage(response.get("usage"))
                 details = response.get("incomplete_details")
                 reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
+                incomplete_reason = reason
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
                     reason,
@@ -1782,6 +1831,10 @@ class CodexChatClient(ClientLifecycle):
                 f"(partial_chars={sum(map(len, text_parts))})",
                 error_code="unexpected_eof",
             )
+        _raise_if_refused(
+            "".join(text_parts), refusal_seen,
+            incomplete and incomplete_reason == "content_filter", getattr(self, "model", None),
+        )
         result = ChatText(
             "".join(text_parts), model="", input_tokens=0, output_tokens=0,
             server_input_tokens=server_input_tokens,

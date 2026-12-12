@@ -149,6 +149,10 @@ TURN_TIME_LIMIT_TEXT = "That ran past my time limit, so I stopped. Try a smaller
 INCOMPLETE_RESPONSE_NOTE = "[This response was cut off before it finished.]"
 
 _TOO_LARGE_CODES = frozenset({"context_length_exceeded", "request_too_large"})
+# Request-error codes the adapters emit that are not operator settings.
+_SETUP_CODES = frozenset({"invalid_api_key"})
+_LATER_CODES = frozenset({"insufficient_quota"})
+_UNAVAILABLE_CODES = frozenset({"output_truncated", "empty_response"})
 
 
 def _llm_failure_kind(exc: BaseException) -> str:
@@ -171,12 +175,15 @@ def _llm_failure_kind(exc: BaseException) -> str:
 
     if is_content_refusal(exc):
         return "refused"
-    if isinstance(exc, LLMContextLengthError) or getattr(exc, "code", None) in _TOO_LARGE_CODES:
+    code = getattr(exc, "code", None)
+    if isinstance(exc, LLMContextLengthError) or code in _TOO_LARGE_CODES:
         return "too_large"
-    if isinstance(exc, LLMAuthError):
+    if isinstance(exc, LLMAuthError) or code in _SETUP_CODES:
         return "setup"
-    if isinstance(exc, LLMRateLimitError):
+    if isinstance(exc, LLMRateLimitError) or code in _LATER_CODES:
         return "unavailable_later"
+    if code in _UNAVAILABLE_CODES:
+        return "unavailable"
     if isinstance(exc, (LLMIncompleteResponseError, LLMClientRetiredError)):
         # A reply cut short, or a client retired by a reload: neither is a
         # configuration problem the operator must fix.

@@ -253,6 +253,18 @@ CASES = [
     (CircuitOpenError("codex_api", 30.0), LLM_UNAVAILABLE_TEXT, "model temporarily unavailable"),
     (TimeoutError(), LLM_UNAVAILABLE_TEXT, "model temporarily unavailable"),
     (KeyError("x"), INTERNAL_ERROR_TEXT, "model call failed"),
+    # Adapter-produced request-error codes that are not operator settings.
+    (LLMRequestError("key", code="invalid_api_key"), LLM_SETUP_TEXT,
+     "model setup needs attention from the operator"),
+    (LLMRequestError("quota", code="insufficient_quota"), LLM_UNAVAILABLE_LATER_TEXT,
+     "model temporarily unavailable"),
+    (LLMRequestError("cut", code="output_truncated"), LLM_UNAVAILABLE_TEXT,
+     "model temporarily unavailable"),
+    (LLMRequestError("blank", code="empty_response"), LLM_UNAVAILABLE_TEXT,
+     "model temporarily unavailable"),
+    # An infrastructure code that merely mentions a policy is not a refusal.
+    (LLMRequestError("x", code="policy_service_unavailable"), LLM_CONFIG_TEXT,
+     "model rejected the request (configuration)"),
 ]
 
 
@@ -285,3 +297,147 @@ def test_a_classifier_failure_still_yields_neutral_text(monkeypatch):
     exc = LLMTransportError("Codex stream failed")
     assert user_facing_llm_failure(exc) == INTERNAL_ERROR_TEXT
     assert agent_llm_failure_label(exc) == "model call failed"
+
+
+
+# ---------------------------------------------------------------------------
+# Round 2: each fast-fail signal on its own, negative controls, other shapes
+# ---------------------------------------------------------------------------
+def _ev(error: dict) -> dict:
+    return {"type": "error", "error": error}
+
+
+@pytest.mark.asyncio
+async def test_invalid_request_type_alone_fast_fails_without_a_refusal_label(monkeypatch):
+    client, counts = _client_with(monkeypatch, [_stream(_ev({"type": "invalid_request"}))])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert counts == {"posts": 1, "breaker_failures": 0}
+    assert not is_content_refusal(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_refusal_code_alone_fast_fails_as_a_refusal(monkeypatch):
+    client, counts = _client_with(monkeypatch, [_stream(_ev({"code": "cyber_policy"}))])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert counts == {"posts": 1, "breaker_failures": 0}
+    assert is_content_refusal(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_a_policy_named_infrastructure_fault_is_retried_not_refused(monkeypatch):
+    fault = _ev({"type": "internal_error", "code": "policy_service_unavailable"})
+    client, counts = _client_with(monkeypatch, [_stream(fault)])
+    with pytest.raises(LLMTransportError):
+        await _send(client)
+    assert counts["posts"] == client.max_retries
+    assert counts["breaker_failures"] == client.max_retries
+
+
+@pytest.mark.asyncio
+async def test_capacity_stays_its_own_path(monkeypatch):
+    busy = _ev({"type": "service_unavailable_error", "code": "server_is_overloaded"})
+    client, counts = _client_with(monkeypatch, [_stream(busy)])
+    with pytest.raises(LLMCapacityError):
+        await _send(client)
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_flat_error_event_keeps_its_refusal_code(monkeypatch):
+    flat = {"type": "error", "code": "content_policy_violation", "message": "no"}
+    client, counts = _client_with(monkeypatch, [_stream(flat)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "content_policy_violation"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+REFUSAL_ITEM = {"type": "message", "status": "completed",
+                "content": [{"type": "refusal", "refusal": "No."}]}
+
+
+@pytest.mark.asyncio
+async def test_plain_reader_refusal_only_reply_is_sent_once(monkeypatch):
+    done = {"type": "response.completed", "response": {"output": [REFUSAL_ITEM]}}
+    client, counts = _client_with(monkeypatch, [_stream(done)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "refusal"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_plain_reader_filtered_empty_reply_is_sent_once(monkeypatch):
+    stopped = {"type": "response.incomplete",
+               "response": {"incomplete_details": {"reason": "content_filter"}}}
+    client, counts = _client_with(monkeypatch, [_stream(stopped)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "content_filter"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_partial_output_before_a_filter_stop_is_kept(monkeypatch):
+    from src.llm.errors import LLMIncompleteResponseError
+
+    events = [{"type": "response.output_text.delta", "delta": "partial"},
+              {"type": "response.incomplete",
+               "response": {"incomplete_details": {"reason": "content_filter"}}}]
+    client, counts = _client_with(monkeypatch, [_stream(*events)])
+    with pytest.raises(LLMIncompleteResponseError) as ei:
+        await _send(client)
+    assert str(ei.value.partial_text) == "partial"
+    assert counts["posts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_tool_reader_filtered_empty_reply_is_sent_once(monkeypatch):
+    stopped = {"type": "response.incomplete",
+               "response": {"incomplete_details": {"reason": "content_filter"}}}
+    client, counts = _client_with(monkeypatch, [_stream(stopped)])
+    with pytest.raises(LLMRequestError) as ei:
+        await client.chat_with_tools([{"role": "user", "content": "hi"}], "sys", [])
+    assert ei.value.code == "content_filter"
+    assert counts == {"posts": 1, "breaker_failures": 0}
+
+
+@pytest.mark.asyncio
+async def test_http_400_context_overflow_keeps_its_code_for_the_rescue_ladder(monkeypatch):
+    body = {"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}}
+    client, counts = _client_with(monkeypatch, [_http_error(400, body)])
+    with pytest.raises(LLMRequestError) as ei:
+        await _send(client)
+    assert ei.value.code == "context_length_exceeded"
+    assert counts["posts"] == 1
+    assert user_facing_llm_failure(ei.value) == LLM_TOO_LARGE_TEXT
+
+
+@pytest.mark.asyncio
+async def test_the_auxiliary_fallback_never_resends_a_refusal():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.llm.auxiliary import AuxiliaryLLMClient
+
+    aux = SimpleNamespace(chat=AsyncMock(side_effect=LLMRequestError("no", code="cyber_policy")))
+    primary = SimpleNamespace(chat=AsyncMock(return_value="ok"))
+    with pytest.raises(LLMRequestError):
+        await AuxiliaryLLMClient(aux, primary).chat([], "sys", task="background_followup")
+    primary.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_auxiliary_fallback_still_covers_an_outage():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.llm.auxiliary import AuxiliaryLLMClient
+
+    aux = SimpleNamespace(chat=AsyncMock(side_effect=LLMTransportError("reset")))
+    primary = SimpleNamespace(chat=AsyncMock(return_value="ok"))
+    client = AuxiliaryLLMClient(aux, primary)
+    assert await client.chat([], "sys", task="background_followup") == "ok"
+    primary.chat.assert_awaited_once()
