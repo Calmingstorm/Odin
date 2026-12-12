@@ -1200,7 +1200,7 @@ async def test_malformed_item_and_argument_frames_are_skipped(monkeypatch, bad, 
 # ---------------------------------------------------------------------------
 # Round 8: calls run only from undamaged, well-formed generations
 # ---------------------------------------------------------------------------
-async def _dispatch(monkeypatch, tmp_path, seq, *, loop=False):
+async def _dispatch(monkeypatch, tmp_path, seq, *, loop=False, first=None):
     from unittest.mock import AsyncMock
 
     from src.tools.result_validator import ToolResult
@@ -1210,7 +1210,7 @@ async def _dispatch(monkeypatch, tmp_path, seq, *, loop=False):
     from tests.fakes import FakeMessage
 
     monkeypatch.chdir(tmp_path)
-    client, counts = _client_with(monkeypatch, [_stream(*seq), _ok()])
+    client, counts = _client_with(monkeypatch, [first or _stream(*seq), _ok()])
     bot, _ = (build_loop if loop else build)([])
     bot.llm_gateway.codex_client = client
     client.chat = AsyncMock(return_value="COMPLETE")
@@ -1235,8 +1235,9 @@ async def test_one_call_runs_at_most_once_and_never_with_a_bad_id(monkeypatch, t
     call = dict(add["item"], arguments=args, status="completed", call_id=cid)
     seq = [dict(add, item=dict(add["item"], call_id=cid)), delta, dict(done, arguments=args),
            dict(item, item=call), _end(call)]
-    counts, effects, _ = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
     assert len(effects) == executions
+    assert _recovered(result, loop)
     if not executions:
         assert counts == {"posts": 2, "breaker_failures": 1}  # retried, never executed
 
@@ -1251,8 +1252,9 @@ async def test_arguments_with_a_gap_never_run(monkeypatch, tmp_path, middle, run
     correct = dict(add["item"], arguments=args.replace("ok", "42ok"), status="completed")
     seq = [add, dict(delta, delta=args[:-4]), dict(delta, **middle), dict(delta, delta=args[-4:]),
            done, dict(item, item=correct), _end(correct)]
-    counts, effects, _ = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
     assert [c.args[1]["command"] for c in effects] == ([runs] if runs else [])
+    assert _recovered(result, loop)
     assert counts == ({"posts": 2, "breaker_failures": 0} if runs
                       else {"posts": 2, "breaker_failures": 1})
 
@@ -1267,6 +1269,7 @@ async def test_a_completion_with_a_malformed_item_releases_no_call(monkeypatch, 
     seq = [add, delta, done, {"type": "response.completed", "response": {"output": output}}]
     counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
     assert not effects and counts == {"posts": 2, "breaker_failures": 1}
+    assert _recovered(result, loop)
 
 
 @pytest.mark.asyncio
@@ -1409,6 +1412,7 @@ async def test_a_dropped_or_unroutable_fragment_releases_no_call(monkeypatch, tm
                                                                  loop):
     counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq(), loop=loop)
     assert not effects and counts == {"posts": 2, "breaker_failures": 1}
+    assert _recovered(result, loop)
 
 
 @pytest.mark.asyncio
@@ -1416,7 +1420,7 @@ async def test_a_string_fragment_still_assembles_the_whole_command(monkeypatch, 
     counts, effects, result = await _dispatch(
         monkeypatch, tmp_path, _gapped(dict(_named_frames()["delta"], delta="42")))
     assert [c.args[1]["command"] for c in effects] == ["echo 42ok"]
-    assert counts == {"posts": 2, "breaker_failures": 0}
+    assert counts == {"posts": 2, "breaker_failures": 0} and _recovered(result, False)
 
 
 def _complete_call():
@@ -1446,6 +1450,7 @@ async def test_only_a_final_well_formed_completion_releases_calls(monkeypatch, t
     }[name]
     counts, effects, result = await _dispatch(monkeypatch, tmp_path, frames + tail, loop=loop)
     assert not effects and counts == {"posts": 2, "breaker_failures": 1}
+    assert _recovered(result, loop)
 
 
 @pytest.mark.asyncio
@@ -1458,6 +1463,7 @@ async def test_one_output_item_has_one_identity(monkeypatch, tmp_path, final_cha
            _end(final)]
     counts, effects, result = await _dispatch(monkeypatch, tmp_path, seq, loop=loop)
     assert not effects and counts == {"posts": 2, "breaker_failures": 1}
+    assert _recovered(result, loop)
 
 
 @pytest.mark.asyncio
@@ -1536,18 +1542,25 @@ async def test_orphan_call_frames_never_settle_silence(observed, bad):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [True, False])
-async def test_a_damaged_attempt_never_settles_as_a_partial(monkeypatch, refused):
+@pytest.mark.parametrize("snapshot, reason, outcome", [
+    ([], "content_filter", "content_filter"),
+    ([{"type": "message", "content": [{"type": "output_text", "text": "  "}]}], "content_filter",
+     "content_filter"),
+    ([_msg("partial")], "content_filter", "retry"),
+    ([_msg("partial")], "max_output_tokens", "retry"),
+    ([_msg("partial"), REFUSAL_ITEM], "content_filter", "refusal"),
+])
+async def test_a_damaged_attempt_never_settles_as_a_partial(monkeypatch, snapshot, reason, outcome):
     bad = dict(_named_frames()["delta"], delta=42)
-    snapshot = [_msg("partial"), REFUSAL_ITEM] if refused else [_msg("partial")]
-    client, counts = _client_with(monkeypatch, [_stream(bad, _cut(*snapshot)), _ok()])
-    if refused:
-        with pytest.raises(LLMRequestError) as ei:
-            await _read_with(client, "tools")
-        assert is_content_refusal(ei.value) and counts["posts"] == 1
-    else:
+    first = _stream(bad, _cut(*snapshot, reason=reason))
+    client, counts = _client_with(monkeypatch, [first, _ok()])
+    if outcome == "retry":
         assert (await _read_with(client, "tools")).text == "second"
         assert counts == {"posts": 2, "breaker_failures": 1}
+        return
+    with pytest.raises(LLMRequestError) as ei:
+        await _read_with(client, "tools")
+    assert ei.value.code == outcome and counts == {"posts": 1, "breaker_failures": 0}
 
 
 @pytest.mark.asyncio
@@ -1563,3 +1576,172 @@ async def test_refusal_text_in_an_incomplete_snapshot_is_noted_for_the_wall(monk
     finally:
         attempt_refusal_evidence.reset(token)
     assert holder == [True]
+
+
+# ---------------------------------------------------------------------------
+# Round 10: the final output accounts for every streamed call
+# ---------------------------------------------------------------------------
+def _recovered(result, loop):
+    """A rejected generation was retried and answered with the queued second."""
+    if loop:
+        return str(result) == "second" and not result.is_error
+    return result[0] == "second" and result[2] is False
+
+
+def _r10():
+    f, g, h = _named_frames(), _named_frames(1, "right", "fc_B"), _named_frames(0, "twice", "fc_A")
+    other = dict(f["full"], arguments=f["args"].replace("ok", "new"))
+
+    def finish(q):
+        return dict(q["item"], item=q["full"])
+
+    closed = [f["add"], f["delta"], f["done"], finish(f)]
+    return f, g, h, other, finish, closed
+
+
+def _misrouted():
+    f, g, _h, _other, _finish, _closed = _r10()
+    args = f["args"]
+    left = dict(f["full"], arguments=args.replace("ok", "L"))
+    right = dict(g["full"], arguments=args.replace("ok", "42R"))
+    return [f["add"], g["add"], dict(f["delta"], delta=args[:-4]),
+            dict(g["delta"], delta=args[:-4]), dict(g["delta"], output_index=0, delta="42"),
+            dict(f["delta"], delta='L"}'), dict(g["delta"], delta='R"}'), f["done"], g["done"],
+            dict(f["item"], item=left), dict(g["item"], item=right), _end(left, right)]
+
+
+R10_REJECTED = {
+    "position reused after its call closed": lambda: (lambda f, g, h, o, fin, c: c + [
+        h["add"], _end(h["full"])])(*_r10()),
+    "snapshot reuses a call id": lambda: (lambda f, g, h, o, fin, c: [
+        _end(f["full"], dict(g["full"], call_id="once", arguments=o["arguments"]))])(*_r10()),
+    "snapshot reuses a provider item": lambda: (lambda f, g, h, o, fin, c: [
+        _end(f["full"], dict(f["full"], call_id="twice"))])(*_r10()),
+    "final output omits a streamed call": lambda: (lambda f, g, h, o, fin, c: c + [
+        g["add"], g["delta"], g["done"], fin(g), _end(f["full"])])(*_r10()),
+    "arguments.done disagrees": lambda: (lambda f, g, h, o, fin, c: [
+        f["add"], f["delta"], dict(f["done"], arguments=o["arguments"]), fin(f),
+        _end(f["full"])])(*_r10()),
+    "final arguments disagree": lambda: (lambda f, g, h, o, fin, c: c + [_end(o)])(*_r10()),
+    "a fragment routed to another item": _misrouted,
+    "done-only call disagrees with the snapshot": lambda: (lambda f, g, h, o, fin, c: [
+        fin(f), _end(dict(h["full"], arguments=o["arguments"]))])(*_r10()),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", R10_REJECTED)
+@pytest.mark.parametrize("loop", [False, True])
+async def test_streamed_calls_must_match_the_final_output(monkeypatch, tmp_path, name, loop):
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, R10_REJECTED[name](),
+                                              loop=loop)
+    assert not effects and _recovered(result, loop)
+    assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loop", [False, True])
+async def test_a_final_output_that_replaces_a_call_with_a_refusal_refuses(monkeypatch, tmp_path,
+                                                                          loop):
+    f, g, h, other, finish, closed = _r10()
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, closed + [_end(REFUSAL_ITEM)],
+                                              loop=loop)
+    assert not effects and counts == {"posts": 1, "breaker_failures": 0}
+    if loop:
+        assert result.failure_class == "refused"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_beside_its_matching_call_still_runs_the_call(monkeypatch, tmp_path):
+    f, g, h, other, finish, closed = _r10()
+    counts, effects, result = await _dispatch(
+        monkeypatch, tmp_path, closed + [_end(f["full"], REFUSAL_ITEM)])
+    assert [c.args[1]["command"] for c in effects] == ["echo ok"]
+
+
+class _RawLines:
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    def __aiter__(self):
+        async def gen():
+            for line in self._lines:
+                yield line
+        return gen()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload, runs", [(b"echo \xff", None),
+                                           ("echo \ufffd".encode(), "echo \ufffd")])
+@pytest.mark.parametrize("loop", [False, True])
+async def test_lossy_decoding_never_reaches_a_call(monkeypatch, tmp_path, payload, runs, loop):
+    full = _named_frames()["full"]
+    line = _sse(_end(full)).encode().replace(b"echo ok", payload)
+    first = _stream()
+    first.content = _RawLines([line + b"\n", b"\n"])
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, [], loop=loop, first=first)
+    assert [c.args[1]["command"] for c in effects] == ([runs] if runs else [])
+    if runs is None:
+        assert _recovered(result, loop) and counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("refused", [True, False])
+async def test_an_older_line_limit_error_is_a_transport_loss(monkeypatch, reader, refused):
+    first = _stream()
+    lines = [_sse(REFUSAL_DELTA) + "\n", "\n"] if refused else [_sse(_delta("par")) + "\n"]
+    first.content = _LinesThenError(lines, ValueError("Chunk too big"))
+    client, counts = _client_with(monkeypatch, [first, _ok()])
+    if refused:
+        with pytest.raises(LLMRequestError) as ei:
+            await _read_with(client, reader)
+        assert ei.value.code == "refusal" and counts == {"posts": 1, "breaker_failures": 0}
+    else:
+        result = await _read_with(client, reader)
+        assert str(getattr(result, "text", result)) == "second"
+        assert counts == {"posts": 2, "breaker_failures": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [False, True])
+async def test_a_done_only_call_is_never_quiet_success(monkeypatch, observed):
+    f, g, h, other, finish, closed = _r10()
+    client, counts = _client_with(monkeypatch, [_stream(finish(f), _end()), _ok()])
+    extra = {"progress_observer": lambda e: None} if observed else {}
+    result = await client.chat_with_tools([], "sys", [], allow_empty_reply=True, **extra)
+    assert result.text == "second" and counts["posts"] == 2
+
+
+R10_ITEM_SHAPES = {
+    "message done with null content": lambda f, g: [
+        dict(g["item"], item={"type": "message", "content": None}), _end(f["full"], _msg(""))],
+    "reasoning at a negative index": lambda f, g: [
+        {"type": "response.output_item.done", "output_index": -1,
+         "item": {"type": "reasoning", "summary": []}}, _end(f["full"])],
+    "final message with null text": lambda f, g: [
+        _end(f["full"], {"type": "message", "content": [{"type": "output_text", "text": None}]})],
+    "final call with a null status": lambda f, g: [_end(dict(f["full"], status=None))],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", R10_ITEM_SHAPES)
+@pytest.mark.parametrize("loop", [False, True])
+async def test_malformed_items_in_any_representation_release_no_call(monkeypatch, tmp_path, name,
+                                                                      loop):
+    f, g = _named_frames(), _named_frames(1, "right", "fc_B")
+    counts, effects, result = await _dispatch(monkeypatch, tmp_path, R10_ITEM_SHAPES[name](f, g),
+                                              loop=loop)
+    assert not effects and _recovered(result, loop)
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_completion_keeps_its_reason_in_the_diagnostic(monkeypatch):
+    f, g, h, other, finish, closed = _r10()
+    client, _ = _client_with(monkeypatch, [_stream(*closed, _end(other))])
+    with pytest.raises(Exception) as ei:
+        await _read_with(client, "tools")
+    cause = ei.value.__cause__ or ei.value
+    assert getattr(cause, "error_code", None) == "rejected_completion"
+    assert "disagree with the final output" in str(cause) and "echo" not in str(cause)

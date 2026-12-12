@@ -411,7 +411,15 @@ class _SSEDataDecoder:
 
     def feed(self, raw_line: bytes) -> Any:
         """An event (always a dict), ``_SSE_DONE``, or None when there is none yet."""
-        line = raw_line.decode("utf-8", errors="replace")
+        try:
+            line = raw_line.decode("utf-8")
+            lossy = False
+        except UnicodeDecodeError:
+            # Bytes that are not UTF-8: decoded with replacement characters,
+            # so the text reads as before, but the line is no longer what was
+            # sent and counts as malformed (it can never carry a call).
+            line = raw_line.decode("utf-8", errors="replace")
+            lossy = True
         if not self._started:
             self._started = True
             line = line.removeprefix("\ufeff")
@@ -420,6 +428,8 @@ class _SSEDataDecoder:
             return self._end_event()
         if not line.startswith("data:"):
             return None
+        if lossy:
+            self.malformed += 1
         # The space after the field colon is optional in SSE.
         data = line[5:].removeprefix(" ")
         if self._pending is not None:
@@ -503,6 +513,12 @@ class _WireLines:
             return await self._lines.__anext__()
         except StopAsyncIteration:
             pass
+        except ValueError as exc:
+            # The line reader's own limit on older aiohttp ("Chunk too big");
+            # only the iterator call is covered here.
+            lost = aiohttp.ClientPayloadError(f"stream read failed: {type(exc).__name__}")
+            lost.__cause__ = exc
+            self.lost = lost
         except (aiohttp.ClientError, TimeoutError) as exc:
             self.lost = exc
         except (ConnectionError, aiohttp.http_exceptions.HttpProcessingError) as exc:
@@ -670,7 +686,7 @@ def _call_done_ok(item: dict, pending: dict | None) -> bool:
     finishes is open (its identity came with ``output_item.added``); any id or
     name it does carry must be that call's, its arguments must be text and its
     status final. With no open call it needs a full identity of its own."""
-    if item.get("status") not in (None, "completed"):
+    if not _final_status(item):
         return False
     if "arguments" in item and not isinstance(item["arguments"], str):
         return False
@@ -682,18 +698,55 @@ def _call_done_ok(item: dict, pending: dict | None) -> bool:
     )
 
 
-def _calls_agree(response: dict, calls: list, pending: dict, call_indices: dict) -> bool:
-    """The snapshot's calls agree with the streamed ones: one output position
-    has one call id and name, and one call id has one position."""
-    streamed = {call_indices.get(call.id): (call.id, call.name) for call in calls}
-    streamed.update({index: (rec["call_id"], rec["name"]) for index, rec in pending.items()})
-    for index, item in enumerate(response.get("output", [])):
+def _same_item(event: dict, pending: dict) -> bool:
+    """A call frame that names its provider item names the open call's item."""
+    return not (
+        "item_id" in event and pending.get("item_id") is not None
+        and event["item_id"] != pending["item_id"]
+    )
+
+
+def _item_frame_ok(event: dict, item: dict) -> bool:
+    """A non-call item frame: a supplied index is a non-negative integer, and a
+    message's supplied content is a list of readable blocks."""
+    if "output_index" in event and _call_index(event) is None:
+        return False
+    if item.get("type") == "message" and "content" in item:
+        content = item["content"]
+        return isinstance(content, list) and all(_text_block_ok(b) for b in content)
+    return True
+
+
+def _streamed_calls_match(response: dict, streamed: dict) -> bool:
+    """When the completion lists its output, it must account for every call
+    that streamed: each at its position with the same id, name and arguments
+    (byte for byte, as they are replayed). The list itself has one position,
+    one call id and one provider item per call. Calls that appear only in the
+    snapshot are allowed; with no list (the legacy ``response: {}``) the
+    streamed calls stand."""
+    output = response.get("output", [])
+    snapshot: dict = {}
+    positions: set = set()
+    items: set = set()
+    for index, item in enumerate(output):
         if not isinstance(item, dict) or item.get("type") != "function_call":
             continue
-        identity = (item.get("call_id"), item.get("name"))
-        if index in streamed and streamed[index] != identity:
+        call_id, item_id = item.get("call_id"), item.get("id")
+        if call_id in snapshot or index in positions or (item_id is not None and item_id in items):
             return False
-        if identity[0] in call_indices and call_indices[identity[0]] != index:
+        snapshot[call_id] = (index, item.get("name"), item.get("arguments"))
+        positions.add(index)
+        if item_id is not None:
+            items.add(item_id)
+    if not output:
+        return True
+    for call_id, (index, name, arguments) in streamed.items():
+        if call_id not in snapshot:
+            return False  # omitted or replaced by the final output
+        s_index, s_name, s_arguments = snapshot[call_id]
+        if s_index != index or s_name != name:
+            return False
+        if s_arguments is not None and s_arguments != arguments:
             return False
     return True
 
@@ -710,14 +763,29 @@ def _completion_settles_calls(response: dict) -> bool:
             return False
         if item.get("type") == "message" and "content" in item and not (
             isinstance(item["content"], list)
-            and all(isinstance(b, dict) for b in item["content"])
+            and all(_text_block_ok(b) for b in item["content"])
         ):
             return False
         if item.get("type") == "function_call" and not (
-            _call_identity_ok(item) and item.get("status") in (None, "completed")
+            _call_identity_ok(item) and _final_status(item)
         ):
             return False
     return True
+
+
+def _text_block_ok(block: object) -> bool:
+    """A content block of a message: an object, whose answer text (when it is
+    an answer block that carries ``text``) is a string."""
+    if not isinstance(block, dict):
+        return False
+    if block.get("type") in (None, "output_text", "text") and "text" in block:
+        return isinstance(block["text"], str)
+    return True
+
+
+def _final_status(item: dict) -> bool:
+    """No status, or ``completed``; a supplied null is not an omitted status."""
+    return "status" not in item or item["status"] == "completed"
 
 
 def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bool,
@@ -1788,6 +1856,9 @@ class CodexChatClient(ClientLifecycle):
         # attempt is accepted (refusal evidence still decides), so a damaged
         # call can never run.
         damaged = False
+        rejected: str | None = None  # why the last completion settled nothing
+        raw_arguments: dict[str, str] = {}  # call id -> the argument text it ran with
+        positions_used: set[int] = set()
         refusal_seen = False
         refusal_done = False  # a finished refusal part or item, not just a started one
 
@@ -1933,18 +2004,23 @@ class CodexChatClient(ClientLifecycle):
                     damaged = True
                     continue
                 if item.get("type") != "function_call":
-                    if _output_index(event) is None:
-                        malformed_frames += 1  # never proof of a settled silence
+                    if not _item_frame_ok(event, item):
+                        malformed_frames += 1  # never proof of silence, never of effects
                     continue
                 idx = _call_index(event)
-                if idx is None or idx in pending_calls or not _call_identity_ok(item):
-                    damaged = True
+                if (
+                    idx is None or not _call_identity_ok(item)
+                    or idx in positions_used or item["call_id"] in call_indices
+                ):
+                    damaged = True  # an unusable, reused or repeated call identity
                     continue
                 emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
                 call_indices[item["call_id"]] = idx
+                positions_used.add(idx)
                 pending_calls[idx] = {
                     "call_id": item["call_id"],
                     "name": item["name"],
+                    "item_id": item.get("id"),
                     "args": "",
                 }
 
@@ -1952,7 +2028,10 @@ class CodexChatClient(ClientLifecycle):
             elif event_type == "response.function_call_arguments.delta":
                 idx = _call_index(event)
                 delta = event.get("delta")
-                if idx is None or idx not in pending_calls or not isinstance(delta, str):
+                if (
+                    idx is None or idx not in pending_calls or not isinstance(delta, str)
+                    or not _same_item(event, pending_calls[idx])
+                ):
                     damaged = True  # a gap or a stray fragment: arguments cannot be trusted
                     continue
                 if idx in pending_calls:
@@ -1972,19 +2051,20 @@ class CodexChatClient(ClientLifecycle):
                 idx = _call_index(event)
                 if idx is None or idx not in pending_calls or (
                     "arguments" in event and not isinstance(event["arguments"], str)
-                ):
+                ) or not _same_item(event, pending_calls[idx]):
                     damaged = True
                     continue
-                if idx in pending_calls:
-                    call_info = pending_calls[idx]
-                    if not any(tc.id == call_info["call_id"] for tc in tool_calls):
-                        tool_calls.append(
-                            finish_call(
-                                call_info["call_id"],
-                                call_info["name"],
-                                event.get("arguments", call_info["args"]),
-                            )
-                        )
+                call_info = pending_calls[idx]
+                arguments = event.get("arguments", call_info["args"])
+                if call_info["args"] and arguments != call_info["args"]:
+                    damaged = True  # the complete copy disagrees with the fragments
+                    continue
+                if call_info["call_id"] in raw_arguments:
+                    if arguments != raw_arguments[call_info["call_id"]]:
+                        damaged = True  # a second, different complete copy
+                    continue
+                raw_arguments[call_info["call_id"]] = arguments
+                tool_calls.append(finish_call(call_info["call_id"], call_info["name"], arguments))
 
             # Output item done — finalize any remaining pending call at this index
             elif event_type == "response.output_item.done":
@@ -1993,23 +2073,28 @@ class CodexChatClient(ClientLifecycle):
                     damaged = True
                     continue
                 if item.get("type") != "function_call":
-                    if _output_index(event) is None:
-                        malformed_frames += 1  # never proof of a settled silence
+                    if not _item_frame_ok(event, item):
+                        malformed_frames += 1  # never proof of silence, never of effects
                     continue
                 idx = _call_index(event)
-                if idx is None or not _call_done_ok(item, pending_calls.get(idx)):
-                    damaged = True
+                pending = pending_calls.get(idx) if idx is not None else None
+                if pending is None or not _call_done_ok(item, pending) or (
+                    "id" in item and pending["item_id"] is not None
+                    and item["id"] != pending["item_id"]
+                ):
+                    damaged = True  # an orphan, repeated or mismatched done item
                     continue
-                if item.get("type") == "function_call" and idx in pending_calls:
-                    # If arguments.done wasn't received, try to parse from the done item
-                    # Standard pop-with-None-sentinel idiom; guarded by
-                    # the truthiness check on the next line.
-                    call_info = pending_calls.pop(idx, None)  # type: ignore[arg-type]
-                    if call_info and not any(tc.id == call_info["call_id"] for tc in tool_calls):
-                        args_str = item.get("arguments", call_info.get("args", ""))
-                        tool_calls.append(
-                            finish_call(call_info["call_id"], call_info["name"], args_str)
-                        )
+                call_info = pending_calls.pop(idx)
+                arguments = item.get("arguments", call_info["args"])
+                if call_info["call_id"] in raw_arguments:
+                    if arguments != raw_arguments[call_info["call_id"]]:
+                        damaged = True  # the done copy disagrees with the finished call
+                    continue
+                if call_info["args"] and arguments != call_info["args"]:
+                    damaged = True  # the done copy disagrees with the fragments
+                    continue
+                raw_arguments[call_info["call_id"]] = arguments
+                tool_calls.append(finish_call(call_info["call_id"], call_info["name"], arguments))
 
             # Terminal failure events: the HTTP 200 turned out to be a failed
             # generation — surface it so the retry engine treats it as an
@@ -2031,7 +2116,17 @@ class CodexChatClient(ClientLifecycle):
                     refusal_done = True
                     _note_attempt_refusal()
                 if damaged:
+                    cut_obj = event.get("response")
+                    cut_details = cut_obj.get("incomplete_details") if isinstance(
+                        cut_obj, dict) else None
+                    filtered = isinstance(cut_details, dict) and cut_details.get(
+                        "reason") == "content_filter"
+                    said = "".join(text_parts) + _terminal_output_text(cut_obj)
+                    if filtered and not said.strip() and not refusal_done:
+                        # An empty filter stop is final whatever else broke.
+                        _raise_if_refused("", (), False, True)
                     malformed_frames += 1
+                    rejected = "a damaged call frame"
                     continue  # a damaged attempt settles nothing, partial or not
                 terminal_received = True
                 incomplete = True
@@ -2073,16 +2168,31 @@ class CodexChatClient(ClientLifecycle):
                     isinstance(item, dict) and item.get("type") == "function_call"
                     for item in response_obj.get("output", [])
                 )
-                if damaged or (calls_at_stake and not (
-                    "response" in event
-                    and not malformed_frames
-                    and not sse.malformed
-                    and _completion_settles_calls(response_obj)
-                    and _calls_agree(response_obj, tool_calls, pending_calls, call_indices)
-                )):
+                streamed = {
+                    call.id: (call_indices.get(call.id), call.name, raw_arguments.get(call.id))
+                    for call in tool_calls
+                }
+                streamed.update({
+                    rec["call_id"]: (index, rec["name"], rec["args"])
+                    for index, rec in pending_calls.items()
+                    if rec["call_id"] not in raw_arguments  # still open, not yet finished
+                })
+                rejected = (
+                    "a damaged call frame" if damaged
+                    else None if not calls_at_stake
+                    else "no response object" if "response" not in event
+                    else "a malformed frame" if malformed_frames or sse.malformed
+                    else "an unsettled output shape"
+                    if not _completion_settles_calls(response_obj)
+                    else "calls that disagree with the final output"
+                    if not _streamed_calls_match(response_obj, streamed)
+                    else None
+                )
+                if rejected is not None:
                     # Calls are released only by a well-formed completion of an
-                    # undamaged stream with nothing malformed in it; this one
-                    # settles nothing.
+                    # undamaged stream with nothing malformed in it, whose final
+                    # output accounts for every streamed call; this one settles
+                    # nothing.
                     malformed_frames += 1
                     continue
                 terminal_received = True
@@ -2131,6 +2241,11 @@ class CodexChatClient(ClientLifecycle):
             raise CodexStreamError(
                 "Codex stream carried malformed call frames; nothing was accepted",
                 error_code="malformed_stream",
+            )
+        if not terminal_received and rejected is not None:
+            raise CodexStreamError(
+                f"Codex completion settled nothing ({rejected}; calls={len(tool_calls)})",
+                error_code="rejected_completion",
             )
         if not terminal_received:
             # Argument/item completion and [DONE] are not response acceptance.
