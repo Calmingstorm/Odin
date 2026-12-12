@@ -594,6 +594,14 @@ def _same_literal(old: Any, new: Any) -> bool:
     return type(old) is type(new) or (isinstance(old, str) and isinstance(new, str))
 
 
+def _int_as_float(old: Any, new: Any) -> bool:
+    """An integer that a float setting restates as the same number."""
+    return (
+        isinstance(old, int) and not isinstance(old, bool)
+        and isinstance(new, float) and float(old) == new
+    )
+
+
 def _holds_nothing(value: Any) -> bool:
     """True for a missing or empty value a new section may replace."""
     if value is None:
@@ -1036,8 +1044,7 @@ def _patch_config_paths(
                         or (
                             # An integer restated as the same float: nothing to
                             # write when startup already reads that number.
-                            isinstance(previous, int) and not isinstance(previous, bool)
-                            and isinstance(value, float) and float(previous) == value
+                            _int_as_float(previous, value)
                             and startup_reads(tuple(segments), value)
                         )
                     )
@@ -1049,8 +1056,10 @@ def _patch_config_paths(
                 )
             )
         ):
-            if present_leaf and _same_literal(previous, value) and not _placeholder_still_accurate(
-                previous, value
+            if (
+                present_leaf
+                and (_same_literal(previous, value) or _int_as_float(previous, value))
+                and not _placeholder_still_accurate(previous, value)
             ):
                 # Reported as already set: startup must read it that way too
                 # (the writer's reader and the startup reader can disagree,

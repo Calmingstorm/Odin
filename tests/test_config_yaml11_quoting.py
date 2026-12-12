@@ -468,3 +468,18 @@ def test_an_integer_restated_as_its_float_needs_no_write(tmp_path):
     assert data["logging"]["level"] == "DEBUG"
     assert data["llm_recovery"]["generation_deadline_seconds"] == 100
     assert "&d" in text and "<<: *d" in text  # the shared mapping is untouched
+
+
+@pytest.mark.parametrize("header, value", [("%YAML 1.1\n---\n", "0144"), ("", "!!int 0o144")])
+def test_a_float_restatement_a_rewrite_would_break_is_refused(tmp_path, header, value):
+    from src.config.schema import load_config
+
+    config = tmp_path / "config.yml"
+    original = (f"{header}discord: {{token: ''}}\nllm_recovery:\n"
+                f"  generation_deadline_seconds: {value}\nlogging:\n  level: INFO\n")
+    config.write_text(original)
+    assert load_config(config).llm_recovery.generation_deadline_seconds == 100.0
+    with pytest.raises(ConfigPersistError, match="generation_deadline_seconds"):
+        _patch_config_paths([(("llm_recovery", "generation_deadline_seconds"), 100.0),
+                             (("logging", "level"), "DEBUG")], path=config)
+    assert config.read_text() == original
