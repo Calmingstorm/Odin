@@ -908,16 +908,21 @@ class TestStdioProbeCasualtyRespawn:
         tmp_path,
     ):
         spawns = self._count_spawns(monkeypatch)
-        # This server always closes right after its initialize reply. The
-        # client's 50 ms publication fence is best effort: on a loaded CI
-        # machine the close could land after it and connect() then failed on
-        # a later step, so the fence's own lines (and the coverage gate)
-        # flipped run to run. A patient fence makes this case take the path
-        # it is named for; it still returns as soon as the close fires.
+        # The replacement closes only after notifications/initialized AND this
+        # fence's marker, so the closure always lands inside the publication
+        # fence. The client's 50 ms fence is best effort; racing it let a late
+        # close fail connect() on a later step instead, which flipped the
+        # fence's lines (and the coverage gate) run to run. The patient fence
+        # still returns as soon as the close fires.
         real_wait_closed = client_mod.StdioTransport.wait_closed
+        marker = tmp_path / "spawn-count.fence-entered"
+        fence: list[bool] = []
 
         async def patient_wait_closed(transport, timeout):
-            return await real_wait_closed(transport, timeout=max(timeout, 10))
+            marker.touch()
+            closed = await real_wait_closed(transport, timeout=max(timeout, 10))
+            fence.append(closed)
+            return closed
 
         monkeypatch.setattr(client_mod.StdioTransport, "wait_closed", patient_wait_closed)
         conn = _stdio("legacy-die-after-initialize")
@@ -925,6 +930,7 @@ class TestStdioProbeCasualtyRespawn:
         with pytest.raises(MCPConnectError) as excinfo:
             await conn.connect()
         message = str(excinfo.value)
+        assert fence == [True]  # the fence ran and observed the closure
         assert len(spawns) == 2
         assert conn.connected is False
         assert "first process exit status 3" in message

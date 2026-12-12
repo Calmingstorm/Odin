@@ -24,7 +24,9 @@ Modes:
                     die-on-unknown-method class; compatibility respawn pin).
   legacy-die-always closes stdout and exits on ANY request (both-phase pin).
   legacy-die-after-initialize dies on the probe in phase one; the replacement
-                    replies to initialize, then closes stdout and exits 8.
+                    replies to initialize and, after notifications/initialized
+                    and the client's fence marker (<count file>.fence-entered),
+                    closes stdout and exits 8.
   legacy-malformed-die-on-discover  emits malformed JSON before probe EOF;
                     the protocol-fault latch must forbid compatibility respawn.
   legacy-pushy-die-on-discover  sends a server request before probe EOF;
@@ -370,15 +372,21 @@ def handle(msg: dict) -> None:
                 },
             }
         )
-        if MODE == "legacy-die-after-initialize":
-            # The initialize result is valid, but stdout closes before the
-            # client may publish the replacement as connected. Delay process
-            # exit so the diagnostic must reap to learn status 8.
-            sys.stdout.close()
-            os._exit(8)
         return
 
     if method == "notifications/initialized":
+        if MODE == "legacy-die-after-initialize":
+            # The initialize result was valid, but stdout closes before the
+            # client may publish the replacement as connected. Close only once
+            # the client is inside its publication fence (the test creates the
+            # marker on entry), so the fence observes the closure every run
+            # instead of racing it. The diagnostic must reap to learn status 8.
+            marker = sys.argv[2] + ".fence-entered"
+            deadline = time.monotonic() + 10
+            while not os.path.exists(marker) and time.monotonic() < deadline:
+                time.sleep(0.005)
+            sys.stdout.close()
+            os._exit(8)
         STATE["initialized"] = True
         if MODE in {"legacy-pushy", "legacy-pushy-flood"}:
             count = 64 if MODE == "legacy-pushy-flood" else 1
