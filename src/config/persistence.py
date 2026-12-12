@@ -353,6 +353,7 @@ def _dump_atomic(
         ry.dump(document, buf)
     else:
         buf.write(raw_text)
+    _assert_startup_reader_loads(buf.getvalue())
 
     parent = str(config_path.parent or ".")
     fd, tmp = tempfile.mkstemp(dir=parent, suffix=".yml.tmp")
@@ -412,6 +413,37 @@ def _yaml11_misreads(text: str) -> bool:
     return tag != "tag:yaml.org,2002:str"
 
 
+# Characters that can make a plain scalar unreadable to PyYAML inside a flow
+# collection (``{...}``/``[...]``) or change how it splits there.
+_FLOW_SENSITIVE = frozenset(":?,[]{}#&*!|>'\"%@`")
+
+
+def _needs_quotes(text: str) -> bool:
+    """True when a new string must be written quoted for the startup reader."""
+    return (
+        _yaml11_misreads(text)
+        or any(ch in _FLOW_SENSITIVE for ch in text)
+        or text != text.strip()
+    )
+
+
+def _assert_startup_reader_loads(text: str) -> None:
+    """Refuse to write a config the startup reader (PyYAML) cannot parse.
+
+    The writer (ruamel) accepts some plain scalars in flow collections that
+    PyYAML rejects; writing them would stop Odin at the next start. The save
+    fails instead, and the file on disk is left as it was."""
+    import yaml
+
+    try:
+        yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigPersistError(
+            "refusing to save: the result would not load at the next start "
+            f"({type(exc).__name__})"
+        ) from None
+
+
 def _yaml11_safe(value: Any) -> Any:
     """Copy of a value being saved, with startup-misread strings quoted.
 
@@ -424,7 +456,7 @@ def _yaml11_safe(value: Any) -> Any:
     if isinstance(value, ScalarString):
         return value
     if isinstance(value, str):
-        return SingleQuotedScalarString(value) if _yaml11_misreads(value) else value
+        return SingleQuotedScalarString(value) if value and _needs_quotes(value) else value
     if isinstance(value, Mapping):
         return {_yaml11_safe(k): _yaml11_safe(v) for k, v in value.items()}
     if isinstance(value, list):

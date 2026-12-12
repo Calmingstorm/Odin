@@ -97,3 +97,45 @@ def test_existing_keys_are_not_reformatted(tmp_path):
     config.write_text("values:\n  plain: 1\n")
     _patch_config_paths([(("values", "plain"), 2)], path=config)
     assert config.read_text() == "values:\n  plain: 2\n"
+
+
+def test_a_new_value_in_an_existing_flow_mapping_loads_at_startup(tmp_path):
+    from src.config.schema import load_config
+
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "discord: {token: ''}\nmcp:\n  servers:\n    local:\n      command: uvx\n"
+        "      env: {LANG: C}\n"
+    )
+    # The value matters, not the key (":0" is what a display variable holds).
+    _patch_config_paths([(("mcp", "servers", "local", "env", "SCREEN"), ":0")], path=config)
+    assert yaml.safe_load(config.read_text())["mcp"]["servers"]["local"]["env"] == {
+        "LANG": "C", "SCREEN": ":0"}
+    load_config(config)
+
+
+def test_a_webhook_url_in_a_flow_list_loads_at_startup(tmp_path):
+    from src.config.persistence import patch_webhook_targets
+    from src.config.schema import load_config
+
+    config = tmp_path / "config.yml"
+    config.write_text("discord: {token: ''}\noutbound_webhooks: {targets: []}\n")
+    target = {"id": "one", "url": "https://example.invalid/hook?project=test", "name": "off"}
+    patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
+    row = yaml.safe_load(config.read_text())["outbound_webhooks"]["targets"][0]
+    assert (row["url"], row["name"]) == (target["url"], "off")
+    patch_webhook_targets([dict(target, name=":0")], changed_fields={"one": {"name"}}, path=config)
+    assert yaml.safe_load(config.read_text())["outbound_webhooks"]["targets"][0]["name"] == ":0"
+    load_config(config)
+
+
+def test_a_save_the_startup_reader_cannot_load_is_refused_and_the_file_kept(tmp_path):
+    import pytest
+
+    from src.config.persistence import ConfigPersistError, _dump_atomic
+
+    config = tmp_path / "config.yml"
+    config.write_text("kept: true\n")
+    with pytest.raises(ConfigPersistError):
+        _dump_atomic(None, config, 0o600, raw_text="env: {LANG: C, SCREEN: :0}\n")
+    assert config.read_text() == "kept: true\n"
