@@ -32,7 +32,9 @@ def fixture(tmp_path, monkeypatch):
 @pytest.mark.parametrize("voice", [False, True])
 async def test_one_reply_and_explicit_relisten_only(model, voice, fixture):
     client = CodexChatClient(auth=SimpleNamespace(get_account_id=lambda: "fake"), model=model)
-    bot = make_bot(fake_llm=client, config_overrides={"llm_provider": {"model": model}})
+    bot = make_bot(fake_llm=client, config_overrides={
+        "llm_provider": {"model": model}, "attachments": {"temp_directory": "workspaces"},
+    })
     bot._connection.user = FakeClientUser()
     bot.llm_gateway.wire_callbacks()
     wires = []
@@ -63,6 +65,7 @@ async def test_one_reply_and_explicit_relisten_only(model, voice, fixture):
     assert len(wires) == 1 and wires[0]["model"] == model
     assert fixture.await_count == 1
     first = json.dumps(wires[0]["input"])
+    assert first.count("[Attachment saved:") == 1 and "-recording.ogg`" in first
     assert ("addressed voice note" in first) == voice
     assert ("data:audio/ogg" in first) == (model == ASTRA)
     assert ("seven, not eleven" in first) == (model == SOL)

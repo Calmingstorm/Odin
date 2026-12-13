@@ -16,8 +16,12 @@ audio. Other Codex models get labelled text from a separate, tool-free Astra
 request on the same pool, with just the recordings, time ranges and question.
 This does not change the selected model. Listener usage is additional to the
 main request. Other providers do not receive recordings. Without Codex or a
-working local audio worker, `analyze_audio` is hidden. A mixed message can
-still be answered using its other parts.
+working local audio worker, `analyze_audio` is hidden. Discord and WebUI still
+save the original file in the normal attachment workspace, so you can ask
+Odin to move, convert or trim it without listening. With audio enabled, the
+clip receipt appears alongside the saved path. If listening fails, the path
+remains available. Only a failed voice note with no other request gets a
+direct error reply instead of a normal turn.
 See [installation requirements](install.md#optional-audio-input).
 
 ## Listening again or selecting a passage
@@ -44,8 +48,8 @@ source duration and actual range. Ask for another window at the reported next
 offset with the same source and `sha256` to detect changes. For speech, a
 short overlap can help when a word straddles a cut; count it only once.
 
-Chat and HTTPS source files are limited to 50 MiB, managed files to 256 MiB.
-Earlier upload or [MCP limits](mcp-result-media.md) may be smaller. A prepared
+For listening, chat and HTTPS sources are limited to 50 MiB, managed files
+to 256 MiB. Earlier upload or [MCP limits](mcp-result-media.md) may be smaller. A prepared
 recording can be at most 20 minutes; preparation targets at most 36 MiB so
 the full inline data URL fits within 50 MiB. A request can carry at most
 64 MiB of audio files after base64 decoding. Context also limits what fits.
@@ -57,9 +61,11 @@ judgments such as exact harmony can be uncertain.
 
 Only send recordings you are authorized to share with the provider. An
 ordinary follow-up, reply or restored session does not resend heard audio.
-Original chat uploads can be reopened by the same requester in the same chat
-and credential scope for up to 24 hours, shortened by `attachments.retention_hours`
-(zero disables retention) or oldest-first eviction at 512 MiB or 1,024 clips.
+The ordinary attachment workspace follows `attachments.retention_hours`
+independently of the clip store. Clip references can be reopened by the same
+requester in the same chat and credential scope for up to 24 hours, shortened
+by `attachments.retention_hours` (zero disables clip retention) or oldest-first
+eviction at 512 MiB or 1,024 clips.
 Reads do not extend that time. Exclude `data/audio-uploads/` from backups.
 When storage is unavailable, the current turn can still use an audio file,
 but video extraction needs a retained clip or another accessible source.

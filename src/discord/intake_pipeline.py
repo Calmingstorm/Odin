@@ -109,14 +109,10 @@ def with_current_media(
     return [*prior, {"role": "user", "content": [*blocks, {"type": "text", "text": text}]}]
 
 
-def audio_only_failure(typed: str, number_of_files: int, reasons: list[str]) -> str | None:
-    """One deterministic reply for a question with no usable text or media."""
+def _voice_only_failure(typed: str, number_of_files: int, reasons: list[str]) -> str | None:
+    """Only failed voice notes can leave a spoken request with nothing to act on."""
     if typed.strip() or not reasons or len(reasons) != number_of_files:
         return None
-    from .attachments import AUDIO_UNAVAILABLE
-
-    if all(reason == AUDIO_UNAVAILABLE for reason in reasons):
-        return AUDIO_UNAVAILABLE
     return "Could not process the audio. " + " ".join(dict.fromkeys(reasons))
 
 
@@ -240,6 +236,7 @@ class MessageIntake:
         )
 
     async def handle(self, message: discord.Message) -> None:
+        from .attachments import is_voice_note, pin_workspaces
         from .tool_loop_helpers import _ALLOWED_WEBHOOK_IDS
 
         # Passive channel log — every guild message, including our own, before any filtering
@@ -428,10 +425,8 @@ class MessageIntake:
                 if self._get_user():
                     combined = combined.replace(f"<@{self._get_user().id}>", "").strip()
                     combined = combined.replace(f"<@!{self._get_user().id}>", "").strip()
-                from .attachments import pin_workspaces
-
                 media_blocks: list[dict] = []
-                reasons: list[str] = []
+                voice_errors: list[str] = []
                 number_of_files = sum(len(part.attachments) for part in parts)
                 caption = combined
                 # The saved attachments stay until the turn that reads them ends.
@@ -445,8 +440,9 @@ class MessageIntake:
                                 combined, scrub_output_secrets(result.inline_text),
                             )))
                         media_blocks.extend(result.media_blocks)
-                        reasons.extend(result.audio_failures.values())
-                    audio_error = audio_only_failure(caption, number_of_files, reasons)
+                        if is_voice_note(part):
+                            voice_errors.extend(result.audio_failures.values())
+                    audio_error = _voice_only_failure(caption, number_of_files, voice_errors)
                     if audio_error:
                         await orig_msg.channel.send(audio_error)
                     elif combined or media_blocks:
@@ -468,7 +464,6 @@ class MessageIntake:
             content = content.replace(f"<@{self._get_user().id}>", "").strip()
             content = content.replace(f"<@!{self._get_user().id}>", "").strip()
 
-        from .attachments import pin_workspaces
         from .reply_context import reply_reference
 
         # A person's reply to an earlier message gets that message as quoted
@@ -483,7 +478,7 @@ class MessageIntake:
             # Handle file attachments — append file contents to the message
             result = await self._process_attachments(message, content)
             media_blocks = result.media_blocks
-            if reference is None and (audio_error := audio_only_failure(
+            if reference is None and is_voice_note(message) and (audio_error := _voice_only_failure(
                 content, len(message.attachments), list(result.audio_failures.values()),
             )):
                 await message.channel.send(audio_error)

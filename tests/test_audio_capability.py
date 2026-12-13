@@ -224,7 +224,9 @@ async def test_same_gate_drives_startup_catalogue_and_discord_voice(
     monkeypatch.chdir(tmp_path)
     fake = FakeLLM([])
     fake.provider_name = "codex"
-    bot = make_bot(fake_llm=fake)
+    bot = make_bot(fake_llm=fake, config_overrides={
+        "attachments": {"temp_directory": str(tmp_path / "workspaces")},
+    })
     bot._connection.user = FakeClientUser()
     bot._run_startup_diagnostics = Mock(return_value=SimpleNamespace(results=[]))
     bot.usage_rollup = SimpleNamespace(start=AsyncMock())
@@ -249,14 +251,14 @@ async def test_same_gate_drives_startup_catalogue_and_discord_voice(
     msg = FakeMessage("", attachments=[att])
     msg.flags = SimpleNamespace(voice=True)
     await bot.on_message(msg)
+    att.read.assert_awaited_once_with()
+    bot.tool_loop.run.assert_awaited_once()
+    messages = bot.tool_loop.run.await_args.args[1]
     if supported:
-        att.read.assert_awaited_once_with()
         decoder.assert_awaited_once()
-        messages = bot.tool_loop.run.await_args.args[1]
         assert [block["type"] for block in messages[-1]["content"]] == ["audio", "text"]
     else:
-        assert msg.all_delivered_texts() == ["Audio input is unavailable here."]
-        att.read.assert_not_awaited()
         decoder.assert_not_awaited()
-        bot.tool_loop.run.assert_not_awaited()
+        assert "[Attachment saved:" in messages[-1]["content"]
+        assert "[Audio" not in messages[-1]["content"]
     probe.assert_called_once_with()

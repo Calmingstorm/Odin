@@ -3,8 +3,9 @@
 import hashlib
 import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -13,12 +14,12 @@ import discord
 from src.audio import AudioEvidence
 from src.audio import store as clips
 from src.audio.prepare import Prepared, prepare
-from src.config.schema import ToolsConfig
+from src.config.schema import AttachmentsConfig, ToolsConfig
 from src.discord.attachments import (
-    AUDIO_UNAVAILABLE,
     MAX_CHAT_AUDIO_BYTES,
     AttachmentProcessor,
     ChatAudioIntake,
+    SavedAttachment,
 )
 from src.discord.intake_pipeline import process_message_attachments, with_current_media
 from src.sessions.manager import SessionManager
@@ -51,6 +52,18 @@ def attachment(name, mime=None, data=SYNTHETIC, **details):
                            read=AsyncMock(return_value=data), **details)
 
 
+def assert_saved(result, att, data):
+    """Pin the ordinary binary receipt, metadata and original bytes, independent of listening."""
+    (saved,) = result.saved_files
+    digest = hashlib.sha256(data).hexdigest()
+    assert Path(saved.path).read_bytes() == data
+    assert saved == SavedAttachment(att.filename, saved.path, att.size, digest, att.content_type)
+    line = (f"[Attachment saved: `{saved.path}` ({att.content_type or 'binary'}, "
+            f"{att.size:,} bytes, SHA256: `{digest[:16]}...`)]")
+    assert result.inline_text.split("\n\n")[0] == line
+    return line
+
+
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -71,15 +84,40 @@ def upload(monkeypatch):
     return mock
 
 
+@pytest.mark.parametrize(("name", "mime", "voice"), [
+    ("song.mp3", "audio/mpeg", False), ("clip.mp4", "video/mp4", False),
+    ("unknown.bin", None, False), ("voice.ogg", "audio/ogg; codecs=opus", True),
+])
+async def test_disabled_keeps_only_the_original_binary_receipt(
+    name, mime, voice, tmp_path, monkeypatch, upload,
+):
+    sniff = Mock(side_effect=AssertionError("audio is disabled"))
+    monkeypatch.setattr("src.discord.attachments._sniff_audio", sniff)
+    att = attachment(name, mime)
+    msg = FakeMessage("", attachments=[att])
+    msg.flags = SimpleNamespace(voice=voice)
+    config = SimpleNamespace(attachments=AttachmentsConfig(temp_directory=str(tmp_path)))
+    result = await process_message_attachments(
+        msg, config=config, sessions=SimpleNamespace(get=lambda _: None),
+        audio_provider=SimpleNamespace(provider_name="compat"),
+    )
+    att.read.assert_awaited_once_with()
+    assert result.inline_text == assert_saved(result, att, SYNTHETIC)
+    assert Path(result.saved_files[0].path).parent == tmp_path / str(msg.channel.id) / str(msg.id)
+    assert not result.media_blocks and not result.audio_receipts and not result.video_failures
+    sniff.assert_not_called()
+    upload.assert_not_awaited()
+
+
 @pytest.mark.parametrize(("data", "mime"), [
     (SYNTHETIC, "audio/wav"), (b"OggS" + b"0" * 20 + b"OpusHead", "audio/ogg"),
     (b"fLaC1234", "audio/flac"), (b"ID3" + b"0" * 10, "audio/mpeg"),
     (b"FORM1234AIFF", "audio/aiff"), (b"1234ftypM4A ", "audio/mp4"),
 ])
-async def test_generic_file_is_sniffed_once_and_kept_out_of_workspaces(data, mime, upload):
+async def test_generic_file_is_saved_and_sniffed_from_one_read(data, mime, tmp_path, upload):
     att = attachment("../odd name.bin", "application/octet-stream", data)
     msg = FakeMessage("", attachments=[att])
-    config = SimpleNamespace(attachments=None)
+    config = SimpleNamespace(attachments=AttachmentsConfig(temp_directory=str(tmp_path)))
     result = await process_message_attachments(
         msg, config=config, sessions=SimpleNamespace(get=lambda _: None), audio_provider=PROVIDER,
     )
@@ -88,9 +126,36 @@ async def test_generic_file_is_sniffed_once_and_kept_out_of_workspaces(data, mim
     assert upload.await_args.kwargs["filename"] == "odd_name.bin"
     assert upload.await_args.kwargs["media_type"] == mime
     assert [block["type"] for block in result.media_blocks] == ["audio"]
-    assert not result.saved_files and not result.retained_content
-    assert result.inline_text == result.media_blocks[0]["text"]
+    line = assert_saved(result, att, data)
+    assert not result.retained_content
+    assert result.inline_text == line + "\n\n" + result.media_blocks[0]["text"]
     assert str(data) not in result.inline_text
+
+
+async def test_enabled_listener_leaves_non_audio_binary_handling_unchanged(tmp_path, upload):
+    data = b"not a recording"
+    att = attachment("unknown.bin", None, data)
+    result = await AttachmentProcessor(temp_dir=str(tmp_path)).process(
+        [att], "room", "workspace", audio=ChatAudioIntake(True, "caller", "", "message"),
+    )
+    att.read.assert_awaited_once_with()
+    assert result.inline_text == assert_saved(result, att, data)
+    assert not result.media_blocks and not result.audio_receipts
+    upload.assert_not_awaited()
+
+
+async def test_workspace_failure_does_not_discard_the_listening_result(tmp_path, upload):
+    processor = AttachmentProcessor(temp_dir=str(tmp_path))
+    processor._save = Mock(side_effect=OSError("disk full"))
+    att = attachment("song.mp3", "audio/mpeg")
+    result = await processor.process(
+        [att], "room", "workspace", audio=ChatAudioIntake(True, "caller", "", "message"),
+    )
+    att.read.assert_awaited_once_with()
+    upload.assert_awaited_once()
+    assert not result.saved_files
+    assert "[Attachment: song.mp3 (failed: disk full)]" in result.inline_text
+    assert "clip=test-0" in result.inline_text and len(result.media_blocks) == 1
 
 
 async def test_disguised_binary_stream_exceeds_limit_before_sniffing(upload):
@@ -105,24 +170,53 @@ async def test_disguised_binary_stream_exceeds_limit_before_sniffing(upload):
     upload.assert_not_awaited()
 
 
-async def test_web_audio_only_disabled_releases_staging_and_retries_id(tmp_path, upload):
+@pytest.mark.parametrize(("name", "mime"), [
+    ("voice.ogg", "audio/ogg"), ("clip.mp4", "video/mp4"),
+    ("unknown.bin", "application/octet-stream"),
+])
+async def test_web_disabled_saves_consumes_and_runs_the_turn(name, mime, tmp_path, upload):
     from src.web.chat import process_web_chat
 
     staged = _store(tmp_path)
-    clip = await staged.receive(OWNER, FakePart(SYNTHETIC, "voice.ogg", "audio/ogg"))
-    bot = _chat_bot(tmp_path, AsyncMock())
+    clip = await staged.receive(OWNER, FakePart(SYNTHETIC, name, mime))
+    staged.release = Mock(wraps=staged.release)
+    bot = _chat_bot(tmp_path, AsyncMock(return_value=("Answer", False, False, [], False)))
     bot.llm_gateway.active_client = SimpleNamespace(provider_name="compat")
     bot.sessions.has_message_id.side_effect = [True, False]
     result = await process_web_chat(
         bot, "", OWNER, user_id=OWNER, username=OWNER,
         attachments=[clip.upload_id], upload_store=staged,
     )
-    assert result["response"] == AUDIO_UNAVAILABLE
-    assert result["audio_receipts"][0]["status"] == "unavailable"
-    assert clip.state == "staged" and clip.path.exists()
+    assert result["response"] == "Answer" and "audio_receipts" not in result
+    stored = bot.sessions.add_unique_message.call_args_list[0].args[2]
+    (saved,) = (tmp_path / "workspaces").rglob(f"*-{name}")
+    assert saved.read_bytes() == SYNTHETIC
+    assert f"[Attachment saved: `{saved}`" in stored and "[Audio" not in stored
+    assert not clip.path.exists()
+    staged.release.assert_not_called()
     assert bot.sessions.has_message_id.call_count == 2
-    bot.tool_loop.run.assert_not_awaited()
+    bot.tool_loop.run.assert_awaited_once()
     upload.assert_not_awaited()
+
+
+async def test_web_failed_audio_still_has_a_normal_file_turn(tmp_path, upload):
+    from src.web.chat import process_web_chat
+
+    store = _store(tmp_path)
+    clip = await store.receive(OWNER, FakePart(b"broken", "bad.ogg", "audio/ogg"))
+    bot = _chat_bot(tmp_path, AsyncMock(return_value=("Answer", False, False, [], False)))
+    bot.llm_gateway.active_client = PROVIDER
+    result = await process_web_chat(
+        bot, "", OWNER, user_id=OWNER, username=OWNER,
+        attachments=[clip.upload_id], upload_store=store,
+    )
+    bot.tool_loop.run.assert_awaited_once()
+    assert result["response"] == "Answer" and result["audio_receipts"][0]["status"] == "unavailable"
+    stored = bot.sessions.add_unique_message.call_args_list[0].args[2]
+    (saved,) = (tmp_path / "workspaces").rglob("*-bad.ogg")
+    assert saved.read_bytes() == b"broken"
+    assert f"[Attachment saved: `{saved}`" in stored and "[Audio omitted: bad.ogg." in stored
+    upload.assert_awaited_once()
 
 
 @pytest.fixture
@@ -138,7 +232,9 @@ async def test_video_receipt_allows_later_scoped_extraction(
     transport, caption, tmp_path, monkeypatch, real_worker, clip_store,
 ):
     if transport == "discord":
-        bot = make_bot(fake_llm=FakeLLM([]))
+        bot = make_bot(fake_llm=FakeLLM([]), config_overrides={
+            "attachments": {"temp_directory": str(tmp_path / "workspaces")},
+        })
         bot.llm_gateway.active_client.provider_name = "codex"
         bot._connection.user = FakeClientUser(BOT_USER_ID)
         # make_bot configures the store from the application data root.
@@ -170,6 +266,9 @@ async def test_video_receipt_allows_later_scoped_extraction(
         assert isinstance(text, str)
         if caption:
             assert caption in text
+        (saved,) = (tmp_path / "workspaces").rglob("*-sample.mkv")
+        assert saved.read_bytes() == video
+        assert f"[Attachment saved: `{saved}`" in text
         match = re.search(
             r"\[Video: sample\.mkv; sound not extracted; "
             r"analyze_audio clip=(clip_[a-f0-9]{64}) extract_audio=true\]", text,
@@ -244,7 +343,7 @@ async def test_video_receipt_allows_later_scoped_extraction(
 
 
 @pytest.mark.parametrize("failure", ["declared", "actual", "download", "read", "store"])
-async def test_video_retention_failure_has_no_clip_or_disk_fallback(
+async def test_video_retention_failure_preserves_every_downloaded_file(
     failure, tmp_path, monkeypatch, upload,
 ):
     data = b"synthetic video payload"
@@ -268,34 +367,33 @@ async def test_video_retention_failure_has_no_clip_or_disk_fallback(
     result = await proc.process(
         [att], "room", "workspace", audio=ChatAudioIntake(True, "caller", "", "message"),
     )
-    assert att.read.await_count == (0 if failure == "declared" else 1)
+    att.read.assert_awaited_once_with()
     assert result.video_failures == {0}
-    assert result.inline_text.startswith("[Video: another_sample.mp4; sound not extracted;")
+    assert "[Video: another_sample.mp4; sound not extracted;" in result.inline_text
     oversized = failure in {"declared", "actual", "download"}
     assert ("exceeds 50 MiB" in result.inline_text) == oversized
     assert ("Could not read the attachment." in result.inline_text) == (failure == "read")
     assert "clip=" not in result.inline_text and "private" not in result.inline_text
-    assert not result.media_blocks and not result.saved_files and not result.retained_content
-    assert not (tmp_path / "workspaces").exists()
+    assert not result.media_blocks and not result.retained_content
+    if failure in {"download", "read"}:
+        assert not result.saved_files and not (tmp_path / "workspaces").exists()
+    else:
+        assert_saved(result, att, data)
     upload.assert_not_awaited()
 
 
-async def test_disabled_video_and_audio_webm_keep_existing_handling(tmp_path, upload):
+@pytest.mark.parametrize(("name", "mime"), [("audio.webm", "audio/webm"), ("song.mp3", None)])
+async def test_enabled_audio_adds_clip_to_ordinary_saved_file(name, mime, tmp_path, upload):
     proc = AttachmentProcessor(temp_dir=str(tmp_path))
-    video = attachment("clip.mp4", "video/mp4", b"video")
-    result = await proc.process(
-        [video], "room", "workspace", audio=ChatAudioIntake(False, "caller", "", "message"),
-    )
-    assert "Attachment saved:" in result.inline_text
-    assert not result.video_failures and not result.media_blocks
-    upload.assert_not_awaited()
-
-    recording = attachment("audio.webm", "audio/webm")
+    recording = attachment(name, mime)
     result = await proc.process(
         [recording], "room", "workspace", audio=ChatAudioIntake(True, "caller", "", "message"),
     )
     assert [block["type"] for block in result.media_blocks] == ["audio"]
-    assert not result.video_failures and not result.saved_files
+    line = assert_saved(result, recording, SYNTHETIC)
+    assert result.inline_text == line + "\n\n" + result.media_blocks[0]["text"]
+    assert "clip=test-0" in result.inline_text and not result.video_failures
+    recording.read.assert_awaited_once_with()
     upload.assert_awaited_once()
 
 
@@ -313,6 +411,7 @@ async def test_web_video_remains_staged_on_retention_failure(tmp_path, monkeypat
     )
     assert video.path.exists() and video.state == "staged"
     stored = bot.sessions.add_unique_message.call_args_list[0].args[2]
+    assert "[Attachment saved:" in stored
     assert "Could not retain the video for later audio analysis." in stored
     assert "clip=" not in stored and "audio_receipts" not in response
     upload.assert_not_awaited()
@@ -320,7 +419,9 @@ async def test_web_video_remains_staged_on_retention_failure(tmp_path, monkeypat
 
 @pytest.mark.parametrize("guest", [False, True])
 async def test_addressed_voice_attaches_only_to_current_request_and_stores_receipt(guest, upload):
-    bot = make_bot(fake_llm=FakeLLM([]))
+    bot = make_bot(fake_llm=FakeLLM([]), config_overrides={
+        "attachments": {"temp_directory": "workspaces"},
+    })
     bot.llm_gateway.active_client.provider_name = "codex"
     bot._connection.user = FakeClientUser(BOT_USER_ID)
     bot.permissions.is_guest = lambda _: guest
@@ -348,7 +449,7 @@ async def test_addressed_voice_attaches_only_to_current_request_and_stores_recei
     assert [block["type"] for block in sent[-1]["content"]] == ["audio", "text"]
     assert "message_id" not in sent[-1]
     rows = bot.sessions.get_history(cid)
-    assert "clip=test-0" in rows[-2]["content"]
+    assert "[Attachment saved:" in rows[-2]["content"] and "clip=test-0" in rows[-2]["content"]
     assert all(isinstance(row["content"], str) for row in rows)
 
 
@@ -368,28 +469,69 @@ def test_projected_history_matches_exact_message_id_not_matching_text_or_last_us
     }
 
 
-async def test_disabled_only_bypasses_turn_mixed_continues_without_audio_and_no_read(upload):
-    bot = make_bot(fake_llm=FakeLLM([]))
+async def test_disabled_textless_voice_and_mixed_file_both_run_normal_turns(upload):
+    bot = make_bot(fake_llm=FakeLLM([]), config_overrides={
+        "attachments": {"temp_directory": "workspaces"},
+    })
     bot.llm_gateway.active_client.provider_name = "compat"
     bot._connection.user = FakeClientUser(BOT_USER_ID)
     bot.tool_loop.run = AsyncMock(return_value=("Text answer", False, False, [], False))
     audio = attachment("a.ogg")
     only = FakeMessage("", attachments=[audio])
+    only.flags = SimpleNamespace(voice=True)
     await bot.on_message(only)
-    assert only.channel.sent_texts == [AUDIO_UNAVAILABLE]
-    bot.tool_loop.run.assert_not_called()
+    assert only.all_delivered_texts() == ["Text answer"]
+    bot.tool_loop.run.assert_awaited_once()
+    text = bot.tool_loop.run.await_args.args[1][-1]["content"]
+    assert "[Attachment saved:" in text and "-a.ogg`" in text and "[Audio" not in text
+    audio.read.assert_awaited_once_with()
     txt = attachment("notes.txt", "text/plain", b"important sibling")
     mixed = FakeMessage("look at both", attachments=[audio, txt])
     await bot.on_message(mixed)
-    audio.read.assert_not_called()
+    assert audio.read.await_count == bot.tool_loop.run.await_count == 2
     upload.assert_not_called()
     history = bot.tool_loop.run.await_args.args[1]
     assert "important sibling" in history[-1]["content"]
-    assert AUDIO_UNAVAILABLE in history[-1]["content"]
+    assert "[Attachment saved:" in history[-1]["content"] and "[Audio" not in history[-1]["content"]
+
+
+@pytest.mark.parametrize("buffered", [True, False])
+@pytest.mark.parametrize(("voice", "caption"), [(True, ""), (False, ""), (True, "trim it")])
+async def test_only_failed_unaccompanied_voice_bypasses_turn(buffered, voice, caption, upload):
+    bot = make_bot(fake_llm=FakeLLM([]), config_overrides={
+        "discord": {"respond_to_bots": True}, "attachments": {"temp_directory": "workspaces"},
+    })
+    bot.llm_gateway.active_client.provider_name = "codex"
+    bot._connection.user = FakeClientUser(BOT_USER_ID)
+    bot.channel_state.bot_msg_buffer_delay = 0.01
+    bot.pipeline.run = AsyncMock()
+    att = attachment("bad.ogg", "audio/ogg", b"broken")
+    msg = FakeMessage(caption, author=FakeAuthor(id=2211, bot=buffered), attachments=[att])
+    msg.flags = SimpleNamespace(voice=voice)
+    await bot.on_message(msg)
+    if buffered:
+        await _wait_for_buffer(lambda: bool(bot.pipeline.run.await_count or msg.channel.sent_texts))
+    att.read.assert_awaited_once_with()
+    upload.assert_awaited_once()
+    (saved,) = Path("workspaces").rglob("*-bad.ogg")
+    assert saved.read_bytes() == b"broken"
+    if voice and not caption:
+        assert msg.channel.sent_texts == [
+            "Could not process the audio. That recording is not playable.",
+        ]
+        bot.pipeline.run.assert_not_awaited()
+    else:
+        bot.pipeline.run.assert_awaited_once()
+        text = bot.pipeline.run.await_args.args[1]
+        assert f"[Attachment saved: `{saved}`" in text and caption in text
+        assert "[Audio omitted: bad.ogg. That recording is not playable.]" in text
+        assert not msg.channel.sent_texts
 
 
 async def test_buffered_parts_keep_original_ids_order_scope_and_surviving_siblings(upload):
-    bot = make_bot(fake_llm=FakeLLM([]), config_overrides={"discord": {"respond_to_bots": True}})
+    bot = make_bot(fake_llm=FakeLLM([]), config_overrides={
+        "discord": {"respond_to_bots": True}, "attachments": {"temp_directory": "workspaces"},
+    })
     bot.llm_gateway.active_client.provider_name = "codex"
     bot._connection.user = FakeClientUser(BOT_USER_ID)
     bot.channel_state.bot_msg_buffer_delay = 0.01
@@ -442,14 +584,22 @@ async def test_discord_audio_cdn_reads_are_bounded_and_errors_safe(kind, upload,
     if kind == "actual":
         att.size = 1
     result = await process_message_attachments(
-        FakeMessage("question", attachments=[att]), config=SimpleNamespace(attachments=None),
+        FakeMessage("question", attachments=[att]),
+        config=SimpleNamespace(attachments=AttachmentsConfig(temp_directory="workspaces")),
         sessions=SimpleNamespace(get=lambda _: None), audio_provider=PROVIDER,
     )
-    if kind in {"unsafe", "declared"}:
+    if kind == "unsafe":
         fetch.assert_not_called()
     else:
+        fetch.assert_awaited_once()
         assert fetch.await_args.kwargs["follow_redirects"] is False
-        assert fetch.await_args.kwargs["max_bytes"] <= MAX_CHAT_AUDIO_BYTES
+        assert fetch.await_args.kwargs["max_bytes"] <= max(att.size, MAX_CHAT_AUDIO_BYTES)
+    if kind in {"ok", "declared", "actual"}:
+        assert_saved(result, att, SYNTHETIC)
+    else:
+        assert not result.saved_files
+    if kind in {"declared", "actual", "cdn-cap"}:
+        assert "exceeds 50 MiB" in result.inline_text
     assert bool(result.media_blocks) == (kind == "ok")
     assert upload.await_count == int(kind == "ok")
     assert "private" not in result.inline_text
@@ -470,6 +620,8 @@ async def test_web_audio_end_to_end_scope_one_time_consume_and_public_receipts(
     async def run(message, history, **kwargs):
         assert str(message.author.id) == OWNER
         assert request_scope_id.get() == scope
+        text = history[-1]["content"][-1]["text"]
+        assert text.count("[Attachment saved:") == 4 and "clip=test-1" in text
         assert failed.path.exists() and failed.state == "staged"
         assert not any(file.path.exists() for file in (sent, deferred, unavailable))
         items = [block["audio"] for block in history[-1]["content"] if block["type"] == "audio"]

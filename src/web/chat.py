@@ -507,7 +507,7 @@ async def _with_attachments(
             computer_binding, authority, ephemeral, message_id,
         )
     from ..discord.attachments import pin_workspaces
-    from ..discord.intake_pipeline import audio_only_failure, process_message_attachments
+    from ..discord.intake_pipeline import process_message_attachments
 
     # Pin audio provenance to the durable question ID, not the workspace or
     # the virtual Discord message ID used for cancellation and trajectories.
@@ -528,9 +528,6 @@ async def _with_attachments(
                 tool_executor=getattr(bot, "tool_executor", None),
                 audio_provider=active_client, workspace_id=workspace_id,
             )
-            audio_error = audio_only_failure(
-                content, len(claimed), list(result.audio_failures.values()),
-            )
             if result.inline_text:
                 attachment_text = _scrub(result.inline_text)
                 content = f"{content}\n\n{attachment_text}" if content else attachment_text
@@ -539,7 +536,8 @@ async def _with_attachments(
             raise
         # Let the caller reattach rejected audio or videos we could not retain.
         rejected = result.audio_failures.keys() | result.video_failures
-        upload_store.release([file for i, file in enumerate(claimed) if i in rejected])
+        if rejected:
+            upload_store.release([file for i, file in enumerate(claimed) if i in rejected])
         upload_store.consume([
             file for i, file in enumerate(claimed) if i not in rejected
         ])
@@ -548,8 +546,7 @@ async def _with_attachments(
         return await _do_process_web_chat(
             bot, content, channel_id, user_id, username, allowed_tools,
             computer_binding, authority, ephemeral, message_id,
-            media_blocks=result.media_blocks, audio_error=audio_error,
-            audio_receipts=result.audio_receipts,
+            media_blocks=result.media_blocks, audio_receipts=result.audio_receipts,
         )
 
 
@@ -565,7 +562,6 @@ async def _do_process_web_chat(
     ephemeral: bool = False,
     message_id: str | None = None,
     media_blocks: list[dict] | None = None,
-    audio_error: str | None = None,
     audio_receipts: list[AudioAttachmentReceipt] | None = None,
 ) -> dict:
     def public_audio_receipts() -> dict:
@@ -591,7 +587,7 @@ async def _do_process_web_chat(
 
     # The serving client, as Discord intake checks it: a compatible or Ollama
     # main model serves web chat with the Codex provider disabled.
-    if not audio_error and not bot.llm_gateway.active_client:
+    if not bot.llm_gateway.active_client:
         bot.sessions.remove_last_message(channel_id, "user")
         return {
             "response": LLM_SETUP_TEXT,
@@ -607,31 +603,27 @@ async def _do_process_web_chat(
         turn = WebTurn(channel_id, question_id, str(msg.id), user_id, authority or ())
         _WEB_TURNS[channel_id] = turn
     try:
-        tools_used: list[str]
-        if audio_error:
-            response, already_sent, is_error, tools_used = audio_error, False, False, []
-        else:
-            trace = bot.turn_recorder._new_context_trace()
-            sp = bot.prompt_builder.build_full_prompt(
-                channel=None, user_id=user_id, query=content, trace=trace,
-            )
-            text_history = await bot.sessions.get_task_history(
-                channel_id, max_messages=160, current_query=content, trace=trace,
-                **({"current_message_id": question_id} if media_blocks else {}),
-            )
-            history = with_current_media(text_history, question_id, tagged, media_blocks or [])
+        trace = bot.turn_recorder._new_context_trace()
+        sp = bot.prompt_builder.build_full_prompt(
+            channel=None, user_id=user_id, query=content, trace=trace,
+        )
+        text_history = await bot.sessions.get_task_history(
+            channel_id, max_messages=160, current_query=content, trace=trace,
+            **({"current_message_id": question_id} if media_blocks else {}),
+        )
+        history = with_current_media(text_history, question_id, tagged, media_blocks or [])
 
-            try:
-                response, already_sent, is_error, tools_used, handoff = (
-                    await bot.tool_loop.run(
-                        # WebMessage is the documented duck-typed stand-in
-                        # for discord.Message (see class docstring).
-                        msg,  # type: ignore[arg-type]
-                        history, system_prompt_override=sp, trace=trace,
-                    )
+        try:
+            response, already_sent, is_error, tools_used, handoff = (
+                await bot.tool_loop.run(
+                    # WebMessage is the documented duck-typed stand-in
+                    # for discord.Message (see class docstring).
+                    msg,  # type: ignore[arg-type]
+                    history, system_prompt_override=sp, trace=trace,
                 )
-            finally:
-                await bot.delivery.set_status(None, task_end=True)
+            )
+        finally:
+            await bot.delivery.set_status(None, task_end=True)
 
         response = _scrub(response)
         # A streamed/progress path has already delivered its own messages via
