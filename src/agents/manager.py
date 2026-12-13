@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
 
+from ..audio import audio_budget, audio_turn
 from ..audio.delivery import audio_tokens
 from ..discord.tool_loop_helpers import _scrub_tool_input_for_storage
 from ..error_presentation import agent_llm_failure_label, format_user_facing_error
@@ -1460,6 +1461,7 @@ class AgentManager:
 
 
 @with_new_session
+@audio_turn()
 async def _run_agent(
     agent: AgentInfo,
     system_prompt: str,
@@ -2475,15 +2477,16 @@ async def _call_llm_with_recovery(
         refusal_evidence: list = []
         evidence_token = attempt_refusal_evidence.set(refusal_evidence)
         try:
-            response = await asyncio.wait_for(
-                iteration_callback(
-                    agent.messages,
-                    system_prompt,
-                    tools,
-                    generation_state=generation_state,
-                ),
-                timeout=attempt_budget,
-            )
+            with audio_budget(_plan_snapshot):
+                response = await asyncio.wait_for(
+                    iteration_callback(
+                        agent.messages,
+                        system_prompt,
+                        tools,
+                        generation_state=generation_state,
+                    ),
+                    timeout=attempt_budget,
+                )
             try:
                 from ..usage.provenance import accepted_usage_fields
 

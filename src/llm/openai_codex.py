@@ -1651,6 +1651,9 @@ class CodexChatClient(ClientLifecycle):
         is frequently a different, healthy one.
         """
         audio = listener.active(body)
+        # Retained clips are ordinary request content. Only an ambiguous
+        # *first* delivery must escape without an automatic inner resend.
+        first_send = any(not part.item.delivered for part in audio)
         private = bool(audio) or isinstance(body, listener.AudioRequest)
         check_route = bool(audio) or (
             isinstance(body, listener.AudioRequest) and body.require_route
@@ -1794,7 +1797,7 @@ class CodexChatClient(ClientLifecycle):
                             # out to be a failure mid-stream — retryable.
                             self.breaker.record_failure()
                             last_error = str(e)
-                            if not audio and attempt < self.max_retries - 1:
+                            if not first_send and attempt < self.max_retries - 1:
                                 wait = compute_backoff(
                                     attempt,
                                     self.retry_base_delay,
@@ -1831,7 +1834,7 @@ class CodexChatClient(ClientLifecycle):
                             attempt + 1,
                             self.max_retries,
                         )
-                        if not audio and attempt < self.max_retries - 1:
+                        if not first_send and attempt < self.max_retries - 1:
                             wait = compute_backoff(
                                 attempt,
                                 self.retry_base_delay,
@@ -1900,7 +1903,7 @@ class CodexChatClient(ClientLifecycle):
                         self.breaker.record_failure()
                         last_error = f"HTTP 429: {descriptor}"
                         if attempt < self.max_retries - 1 and (
-                            not audio or isinstance(self.auth, CodexAuthPool)
+                            not first_send or isinstance(self.auth, CodexAuthPool)
                         ):
                             wait = compute_backoff(
                                 attempt,
@@ -1946,7 +1949,7 @@ class CodexChatClient(ClientLifecycle):
                             await listener.flight(audio, False)
                         self.breaker.record_failure()
                         last_error = f"HTTP {resp.status}: {descriptor}"
-                        if not audio and attempt < self.max_retries - 1:
+                        if not first_send and attempt < self.max_retries - 1:
                             wait = compute_backoff(
                                 attempt,
                                 self.retry_base_delay,
@@ -1993,7 +1996,7 @@ class CodexChatClient(ClientLifecycle):
                 # previously escaped both the retry loop and breaker bookkeeping.
                 self.breaker.record_failure()
                 last_error = type(e).__name__ if private else str(e) or type(e).__name__
-                if not audio and attempt < self.max_retries - 1:
+                if not first_send and attempt < self.max_retries - 1:
                     wait = compute_backoff(attempt, self.retry_base_delay, self.retry_max_delay)
                     log.warning(
                         "Codex connection error (attempt %d/%d): %s. Retrying in %.1fs...",

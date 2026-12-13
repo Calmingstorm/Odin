@@ -12,10 +12,11 @@ import pytest
 from src import audio
 from src.agents.image_retention import request_bytes_bound
 from src.agents.manager import AgentInfo, _run_agent
-from src.audio import delivery, store
+from src.audio import delivery, listener, store
 from src.audio.prepare import Prepared
 from src.discord.housekeeping import Housekeeping
 from src.discord.mcp_dispatch import dispatch_mcp_tool
+from src.llm.openai_codex import CodexChatClient
 from src.tools.mcp.outcomes import MCPToolOutcome
 from src.tools.media_result import BinaryAttachment
 from src.tools.result_validator import ToolResult
@@ -225,6 +226,67 @@ async def test_agent_evidence_stays_out_of_trajectory(decoder):
     assert agent.messages[2]["content"][0]["audio_blocks"] == (item,)
     record = json.dumps(saver.save.call_args.args[0].to_dict())
     assert "audio_blocks" not in record and DATA.decode() not in record
+
+
+@pytest.mark.parametrize("surface", ["agent", "loop"])
+async def test_native_result_survives_tool_cycle_only_within_its_run(surface, decoder):
+    item = await audio.evidence(DATA)
+    client = CodexChatClient(auth=SimpleNamespace(get_account_id=lambda: "fake"),
+                             model=listener.ASTRA)
+    requests = []
+
+    async def stream(body, **kwargs):
+        requests.append(json.loads(json.dumps(body["input"])))
+        if len(requests) == 1:
+            return tool_call_response(("analyze_audio", {}))
+        if len(requests) == 2:
+            return tool_call_response(("list_tasks", {}), id_prefix="next")
+        return text_response("done")
+
+    client._stream_tool_request = stream
+    tool = AsyncMock(side_effect=[ToolResult(item.receipt, audio_blocks=(item,)), "ok"])
+    if surface == "agent":
+        agent = AgentInfo(id="a", label="a", goal="inspect", channel_id="room",
+                          requester_id="user", requester_name="User",
+                          messages=[{"role": "user", "content": "inspect"}])
+
+        async def iteration(messages, system, tools, **kwargs):
+            result = await client.chat_with_tools(messages, system, tools)
+            return {"text": result.text, "tool_calls": result.tool_calls}
+
+        await _run_agent(agent, "", [], iteration, tool, max_iterations=3)
+        assert agent.result == "done" and not delivery.audio_tokens(agent.messages)
+    else:
+        bot = make_bot(fake_llm=client, config_overrides={
+            "llm_provider": {"model": listener.ASTRA},
+        })
+        bot.turn_recorder._maybe_loop_reflect = lambda **kwargs: None
+        bot.tool_loop.dispatch_loop_tool = tool
+        answer = await bot.tool_loop.run_autonomous("inspect", SimpleNamespace(id="room"),
+                                                   None, "user")
+        assert answer == "done"
+    assert tool.await_count == 2 and len(requests) == 3
+    assert requests[2][:len(requests[1])] == requests[1]
+    assert [json.dumps(r).count("audio_url") for r in requests] == [0, 1, 1]
+    assert item.delivered and not item.media and not item.prepared.data
+
+
+async def test_cancelled_turn_releases_media_even_in_inherited_task_context(decoder):
+    item = await audio.evidence(DATA)
+    gate = asyncio.Event()
+
+    async def after_turn():
+        await gate.wait()
+        return item.media
+
+    with pytest.raises(asyncio.CancelledError):
+        async with audio.audio_turn():
+            item.deliver(native=True)
+            assert item.media == DATA
+            task = asyncio.create_task(after_turn())
+            raise asyncio.CancelledError
+    gate.set()
+    assert not await task and not item.media
 
 
 async def test_optional_store_failure_does_not_stop_housekeeping(monkeypatch):

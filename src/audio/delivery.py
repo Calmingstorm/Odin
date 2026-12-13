@@ -33,7 +33,7 @@ def audio_tokens(messages: list[dict]) -> int:
                 if isinstance(item, AudioEvidence):
                     if item.observation:
                         total += math.ceil(len(item.observation) / 2) + 64
-                    elif not item.delivered:
+                    elif item.media:
                         part = item.prepared
                         total += math.ceil(30 * (part.end_s - part.start_s)) + 128
     return total

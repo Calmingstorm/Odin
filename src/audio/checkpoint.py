@@ -17,7 +17,9 @@ _CLIP = re.compile(r"clip_[a-f0-9]{64}")
 _MEDIA_TEXT = re.compile(r"(?:data:audio/|https?://)[^\s<>\])]+", re.IGNORECASE)
 _UNAVAILABLE = "[Audio gap: preserved audio is unavailable. Ask for reattachment if needed.]"
 _UNKNOWN = "[Audio gap: prior audio delivery is unknown. Do not replay it automatically.]"
-_DELIVERED = "[Audio gap: previously delivered audio is not replayed; no listening notes survived.]"
+_DELIVERED = (
+    "[Audio gap: heard earlier; audio no longer attached; call analyze_audio to listen again.]"
+)
 _OBSERVATION_LIMIT = 48000
 _QUESTION_LIMIT = 4096
 _META = {"key", "receipt", "fingerprint", "delivered", "start_s", "end_s", "sha256",

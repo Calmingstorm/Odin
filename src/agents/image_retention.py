@@ -126,8 +126,8 @@ def _bound(value: object) -> int:
             # Count every occurrence, including nested paired tool results.
             if value.observation:
                 total += _bound(value.observation)
-            elif not value.delivered:
-                total += 4 * ((len(value.prepared.data) + 2) // 3) + _NODE_BYTES
+            elif value.media:
+                total += 4 * ((len(value.media) + 2) // 3) + _NODE_BYTES
         # A tool call may carry its raw wire arguments out of sight (Codex
         # replay); the converter sends those instead of the canonical input.
         arguments = codex_arguments(value)

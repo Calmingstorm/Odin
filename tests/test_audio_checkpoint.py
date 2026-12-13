@@ -181,6 +181,8 @@ async def test_no_bytes_read_on_missing_or_unusable_evidence(backends, case):
     messages = snapshot(source)
     await restore(messages, credential=credential, start=start, allowed=lambda _tool: permit)
     assert "Audio gap" in json.dumps(messages)
+    if case == "native":
+        assert "heard earlier; audio no longer attached" in json.dumps(messages)
     assert NOTE not in json.dumps(messages)
     assert checkpoint.FIELD not in json.dumps(messages)
     read.assert_not_called()

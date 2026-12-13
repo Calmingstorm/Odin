@@ -42,7 +42,7 @@ from ..agents.wait_deadlines import (
     WAIT_FOR_AGENTS_NATIVE_GRACE_SECONDS,
     wait_for_agents_wrapper_timeout,
 )
-from ..audio import checkpoint_hook
+from ..audio import audio_budget, audio_turn, checkpoint_hook
 from ..audio.delivery import audio_tokens, for_model
 from ..audit.tool_context import get_agent_tool_context, observe_terminal, start_observer
 from ..error_presentation import (
@@ -994,6 +994,7 @@ class ToolLoopRunner:
             raise
         return await self._run_with_guards(st, cache_session_id=cache_session_id)
 
+    @audio_turn()
     async def _run_with_guards(
         self, st: _ChatTurn, cache_session_id: str | None = None
     ) -> tuple[str, bool, bool, list[str], bool]:
@@ -2111,20 +2112,21 @@ class ToolLoopRunner:
             # A listener may settle *before* a main request needs recovery.
             binding = checkpoint_hook.set(lambda: st.durability.on_context_recovery(st))
             try:
-                return await self._llm_gateway.call_with_tools(
-                    messages=st.messages,
-                    system=st.system_prompt,
-                    system_provider=lambda: self._refresh_learned_prompt(
-                        st.system_prompt,
-                        st.user_id,
-                    ),
-                    tools=st.tools or [],
-                    **pin_kwargs,
-                    user_id=st.user_id,
-                    channel_id=_channel_id,
-                    tools_used=st.tools_used_in_loop,
-                    serving_identity=serving_identity,
-                )
+                with audio_budget(_snapshot):
+                    return await self._llm_gateway.call_with_tools(
+                        messages=st.messages,
+                        system=st.system_prompt,
+                        system_provider=lambda: self._refresh_learned_prompt(
+                            st.system_prompt,
+                            st.user_id,
+                        ),
+                        tools=st.tools or [],
+                        **pin_kwargs,
+                        user_id=st.user_id,
+                        channel_id=_channel_id,
+                        tools_used=st.tools_used_in_loop,
+                        serving_identity=serving_identity,
+                    )
             finally:
                 checkpoint_hook.reset(binding)
 
@@ -3626,6 +3628,7 @@ class ToolLoopRunner:
     # Autonomous pipeline (old _run_loop_iteration) — orchestrator + phases
     # ------------------------------------------------------------------
 
+    @audio_turn()
     async def run_autonomous(
         self,
         prompt: str,
@@ -3958,12 +3961,13 @@ class ToolLoopRunner:
                 st.system_prompt,
                 getattr(st, "user_id", None),
             )
-            return await serving_identity.client.chat_with_tools(
-                messages=st.messages,
-                system=st.system_prompt,
-                tools=st.tools or [],
-                **pin_kwargs,
-            )
+            with audio_budget(_snapshot):
+                return await serving_identity.client.chat_with_tools(
+                    messages=st.messages,
+                    system=st.system_prompt,
+                    tools=st.tools or [],
+                    **pin_kwargs,
+                )
 
         _snapshot = (
             budget_snapshot

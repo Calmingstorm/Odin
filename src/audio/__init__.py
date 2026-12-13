@@ -6,11 +6,14 @@ import asyncio
 import hashlib
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ..llm.context_budget import ContextBudgetSnapshot
     from .prepare import Prepared
 
 consumer_provider: ContextVar[str | None] = ContextVar("audio_consumer", default=None)
@@ -18,6 +21,34 @@ loop_heard: ContextVar[set[str] | None] = ContextVar("loop_heard", default=None)
 checkpoint_hook: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
     "audio_checkpoint", default=None
 )
+_retained: ContextVar[dict[object, bytes] | None] = ContextVar("turn_audio", default=None)
+request_budget: ContextVar[ContextBudgetSnapshot | None] = ContextVar("audio_budget", default=None)
+
+
+@asynccontextmanager
+async def audio_turn() -> AsyncIterator[None]:
+    """One chat, agent run or loop iteration, never a channel/cache session.
+
+    The private handle survives in-turn copies but cannot be serialized or
+    resolved by a different turn. Standalone (e.g. guest) calls are one-shot.
+    """
+    media: dict[object, bytes] = {}
+    token = _retained.set(media)
+    try:
+        yield
+    finally:
+        media.clear()  # Also release any references inherited by child tasks.
+        _retained.reset(token)
+
+
+@contextmanager
+def audio_budget(snapshot: ContextBudgetSnapshot | None) -> Iterator[None]:
+    """Carry the generation's frozen limit through provider wrappers and retries."""
+    token = request_budget.set(snapshot)
+    try:
+        yield
+    finally:
+        request_budget.reset(token)
 
 
 async def checkpoint_if_active() -> None:
@@ -59,7 +90,7 @@ class AudioEvidence(dict):
     The private checkpoint codec handles observations separately.
     """
 
-    __slots__ = ("prepared", "question", "owner", "observation", "in_flight")
+    __slots__ = ("prepared", "question", "owner", "observation", "in_flight", "_handle")
 
     def __init__(
         self, prepared: Prepared, receipt: str, question: str = "", voice: bool = False,
@@ -72,6 +103,7 @@ class AudioEvidence(dict):
             end_s=prepared.end_s, sha256=sha256, clip=clip, extract_audio=extract_audio,
         )
         self.prepared = prepared
+        self._handle = object()
         self.question = question
         self.owner = owner
         self.observation = observation
@@ -80,6 +112,30 @@ class AudioEvidence(dict):
     def __deepcopy__(self, memo: dict) -> AudioEvidence:
         # Compaction/recovery must not fork the delivery state or copy buffers.
         return self
+
+    @property
+    def media(self) -> bytes:
+        """Bytes currently eligible for projection, never part of the receipt."""
+        if self.observation or self.in_flight:
+            return b""
+        if not self.delivered:
+            return self.prepared.data
+        turn = _retained.get()
+        return turn.get(self._handle, b"") if turn is not None else b""
+
+    def deliver(self, *, native: bool) -> None:
+        turn = _retained.get()
+        if native and turn is not None:
+            turn[self._handle] = self.prepared.data
+        self.in_flight = False
+        self.delivered = True
+        self.prepared = replace(self.prepared, data=b"")
+
+    def discard_media(self) -> None:
+        turn = _retained.get()
+        if turn is not None:
+            turn.pop(self._handle, None)
+        self.prepared = replace(self.prepared, data=b"")
 
     @property
     def delivered(self) -> bool:

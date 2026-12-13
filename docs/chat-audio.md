@@ -54,16 +54,22 @@ to 256 MiB. Earlier upload or [MCP limits](mcp-result-media.md) may be smaller.
 The worker checks both decoded audio and file duration, including encoder padding,
 against a 1,199-second ceiling, one second below the service's 20-minute limit.
 Preparation targets at most 36 MiB so the full inline data URL fits within
-50 MiB. A request can carry at most
-64 MiB of audio files after base64 decoding. Context also limits what fits.
+50 MiB. Multiple windows can travel together: the duration limit applies to
+each recording, not their sum. A request can carry at most 64 MiB of audio
+files after base64 decoding. Context also limits what fits.
 One call can therefore cover less than the selected range. A receipt isn't a
 transcript. Check reported gaps, particularly for long recordings; musical
 judgments such as exact harmony can be uncertain.
 
 ## Privacy and retention
 
-Only send recordings you are authorized to share with the provider. An
-ordinary follow-up, reply or restored session does not resend heard audio.
+Only send recordings you are authorized to share with the provider. Native
+audio stays attached across tool calls and retries within one chat turn,
+agent run or autonomous loop iteration. If the request no longer fits, Odin
+drops the oldest audio first and labels the gap. An uncertain first delivery
+is not automatically retried. Separate listener requests supply text instead
+of repeating the recording. An ordinary follow-up, reply or restored session
+does not resend heard audio.
 The ordinary attachment workspace follows `attachments.retention_hours`
 independently of the clip store. Clip references can be reopened by the same
 requester in the same chat and credential scope for up to 24 hours, shortened

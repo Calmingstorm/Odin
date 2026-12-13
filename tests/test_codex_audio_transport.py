@@ -9,11 +9,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.audio import AudioEvidence, checkpoint_hook, listener
+from src.agents.image_retention import request_bytes_bound
+from src.audio import AudioEvidence, audio_budget, audio_turn, checkpoint_hook, listener
+from src.audio.delivery import audio_tokens
 from src.audio.prepare import Prepared
 from src.llm.codex_auth import CodexAuthPool
+from src.llm.context_budget import estimate_request_tokens, resolve_context_budget
+from src.llm.context_compressor import compress_tool_context, emergency_compress_for_window
 from src.llm.errors import LLMCapacityError, LLMRequestError, LLMTransportError
 from src.llm.recovery import RecoveryPolicy, generate_with_recovery
+from src.llm.tool_history import settled_call_ids
 from tests.test_codex_reliability import FakeResp, FakeSession, _client, _sse
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("audio_worker_available")]
@@ -123,7 +128,7 @@ async def test_native_order_pairing_checkpoint_and_send_once(tools):
     assert "receipt B" in output["output"][1]["text"]
     assert output["output"][2]["audio_url"] == "data:audio/ogg;base64,eHk="
     assert "input_audio" not in json.dumps(second)
-    assert "not replayed" in second["input"][-1]["output"]
+    assert listener.HEARD in second["input"][-1]["output"]
     assert client.listener_usage.get_totals()["requests"] == 0
 
 
@@ -355,8 +360,9 @@ async def test_size_rejection_reduces_once_preserving_paired_receipt(stream):
     await client.chat_with_tools([_user(a), *_tool(b)], "", [], model=listener.ASTRA)
     assert [json.dumps(w).count("audio_url") for w in wire] == [2, 1]
     assert wire[1]["input"][-1]["call_id"] == "call-9"
-    assert a.delivered and not b.delivered and not b.in_flight
-    assert "deferred: B 1.5–3.5s" in b.observation
+    assert b.delivered and not a.delivered and not a.in_flight
+    assert listener.DROPPED in a.observation
+    assert "audio_url" in wire[1]["input"][-1]["output"][-1]
 
 
 async def test_second_size_failure_not_retried_and_context_overflow_is_distinct():
@@ -385,15 +391,16 @@ async def test_listener_size_rejection_can_only_resend_a_smaller_selection():
 async def test_request_limits_include_nested_occurrences_padding_and_exact_boundaries(monkeypatch):
     monkeypatch.setattr(listener, "INLINE_BYTES", len("data:audio/ogg;base64,YQ=="))
     monkeypatch.setattr(listener, "REQUEST_BYTES", 4)
-    a, b = _clip(end=1201.5), _clip("B", data=b"x")
-    c, d = _clip("C", data=b"abcd"), _clip("D", end=1201.50001)
+    a, b = _clip(end=1200.5), _clip("B", data=b"x")
+    c, d = _clip("C", data=b"abcd"), _clip("D", end=1200.50001)
     client, wire = _client_and_wire(_ok())
     messages = [_user(a), *_tool(c, d, a, b)]
     await client.chat(messages, "", model=listener.ASTRA)
     assert json.dumps(wire[0]).count("audio_url") == 2
     assert a.delivered and b.delivered and not c.delivered and not d.delivered
     assert "byte limit" in c.observation and "invalid duration" in d.observation
-    assert "deferred: A" in str(wire[0]["input"][-1]["output"])
+    assert listener.DROPPED in str(wire[0]["input"][0])
+    assert not a.observation
     assert 36_000 < client._last_input_tokens < 37_000
 
 
@@ -501,3 +508,160 @@ async def test_simultaneous_claim_rejected_and_no_reduction_without_audio():
     with pytest.raises(LLMRequestError, match="pending"):
         await listener.flight([part], True)
     assert not listener.reduce_once({"input": []})
+
+
+@pytest.mark.parametrize("tools", [True, False])
+@pytest.mark.parametrize("failure", ["timeout", "empty", "http", "stream"])
+async def test_retained_audio_survives_inner_retries_and_expires_at_turn_end(tools, failure):
+    error = {
+        "timeout": TimeoutError(), "empty": _ok(""), "http": _error("server_error", 503),
+        "stream": FakeResp(200, sse_lines=_sse([{"type": "error", "code": "other"}])),
+    }[failure]
+    client, wire = _client_and_wire(_ok(), error, _ok(), _ok())
+    item = _clip(voice=True)
+    messages = [_user(item)]
+    before = request_bytes_bound(messages)
+    async with audio_turn():
+        await _chat(client, messages, tools, listener.ASTRA)
+        assert item.delivered and not item.in_flight and not item.prepared.data
+        assert item.media == b"abc" and audio_tokens(messages) == 128 + 60
+        # The receipt's JSON boolean changed from false to true.
+        assert request_bytes_bound(messages) == before - 1
+        async with audio_turn():
+            assert not item.media and audio_tokens(messages) == 0
+        assert await _chat(client, messages, tools, listener.ASTRA) == "answer"
+        assert wire[0] == wire[1] == wire[2]
+        assert "data:audio/ogg;base64,YWJj" in json.dumps(wire[2])
+    assert not item.media and not audio_tokens(messages)
+    async with audio_turn():
+        await _chat(client, messages, tools, listener.ASTRA)
+    assert listener.HEARD in json.dumps(wire[3]) and "audio_url" not in json.dumps(wire[3])
+
+
+async def test_mixed_ambiguous_first_delivery_only_blocks_the_new_part():
+    old, new = _clip(), _clip("B", data=b"xyz")
+    messages = [_user(old)]
+    client, wire = _client_and_wire(_ok(), TimeoutError(), _ok())
+    async with audio_turn():
+        await client.chat(messages, "", model=listener.ASTRA)
+        messages.extend(_tool(new))
+        with pytest.raises(LLMTransportError):
+            await client.chat(messages, "", model=listener.ASTRA)
+        assert new.in_flight and not old.in_flight
+        await client.chat(messages, "", model=listener.ASTRA)
+        assert wire[0]["input"][0] == wire[1]["input"][0] == wire[2]["input"][0]
+        assert [json.dumps(w).count("audio_url") for w in wire] == [1, 2, 1]
+        assert "Audio omitted" in wire[2]["input"][-1]["output"]
+
+
+@pytest.mark.parametrize("limit", ["bytes", "context", "server"])
+async def test_oldest_first_eviction_keeps_newest_tool_output(monkeypatch, limit):
+    old = _clip("old", data=b"a", end=100.0)
+    middle = _clip("middle", data=b"bb", end=100.0)
+    new = _clip("new", data=b"ccc", end=100.0)
+    messages = [_user(old, middle)]
+    responses = [_ok(), _ok(), _ok()]
+    if limit == "server":
+        responses.insert(1, _error("audio_too_large"))
+    client, wire = _client_and_wire(*responses)
+    async with audio_turn():
+        await _chat(client, messages, True, listener.ASTRA)
+        assert old.media and middle.media
+        messages.extend(_tool(new))
+        snapshot = None
+        if limit == "bytes":
+            monkeypatch.setattr(listener, "REQUEST_BYTES", 5)
+        elif limit == "context":
+            snapshot = resolve_context_budget(
+                listener.ASTRA, observed_clamp=estimate_request_tokens(0) + 7000,
+                density_milli=1500,
+            )
+        with audio_budget(snapshot):
+            await _chat(client, messages, True, listener.ASTRA)
+        assert not old.media and old.delivered and not old.observation
+        assert middle.media and new.media and new.delivered
+        assert audio_tokens(messages) == 2 * (128 + 2955)
+        assert listener.DROPPED in json.dumps(wire[-1]["input"][0])
+        assert "base64,YQ==" not in json.dumps(wire[-1])
+        assert "base64,YmI=" in json.dumps(wire[-1])
+        assert "base64,Y2Nj" in json.dumps(wire[-1]["input"][-1])
+        await _chat(client, messages, True, listener.ASTRA)
+        assert listener.HEARD in json.dumps(wire[-1])
+        assert wire[-2]["input"][-1] == wire[-1]["input"][-1]
+
+
+async def test_multiple_windows_can_exceed_twenty_minutes_together_but_not_individually():
+    a, b = _clip(end=1200.41), _clip("B", end=35.1)
+    client, wire = _client_and_wire(_ok(), _ok())
+    async with audio_turn():
+        await _chat(client, _tool(a), True, listener.ASTRA)
+        await _chat(client, [*_tool(a), _user(b)], True, listener.ASTRA)
+        assert wire[0]["input"] == wire[1]["input"][:2]
+        assert json.dumps(wire[1]).count("audio_url") == 2
+
+
+async def test_revalidate_context_at_send_and_listener_uses_its_own_budget():
+    a = _clip()
+    part = listener.AudioPart(a)
+    body = {"model": listener.ASTRA, "instructions": "", "input": [{"content": [part]}]}
+    listener.fit(body)
+    client, wire = _client_and_wire(_ok('{"A":"quiet"}'), _ok(), _ok())
+    async with audio_turn():
+        with audio_budget(resolve_context_budget(SOL, observed_clamp=1)):
+            with pytest.raises(LLMRequestError, match="context limit"):
+                listener.validate_send(body)
+            for _ in range(2):
+                await _chat(client, [_user(a)], True, SOL)
+            assert not a.media and a.observation == "quiet"
+            assert wire[1] == wire[2] and "audio_url" not in json.dumps(wire[1])
+            assert "quiet" in json.dumps(wire[1])
+
+
+async def test_delegated_batch_still_admits_first_clip_under_byte_pressure(monkeypatch):
+    monkeypatch.setattr(listener, "REQUEST_BYTES", 3)
+    a, b = _clip(), _clip("B", data=b"xy")
+    client, wire = _client_and_wire(_ok('{"A":"quiet"}'), _ok())
+    async with audio_turn():
+        await _chat(client, [_user(a, b)], True, SOL)
+        assert a.delivered and not a.media and not b.delivered
+        assert "byte limit" in b.observation and "base64,YWJj" in json.dumps(wire[0])
+        assert "audio_url" not in json.dumps(wire[1]) and "quiet" in json.dumps(wire[1])
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+async def test_compacting_old_tool_cycle_keeps_only_paired_receipt_and_private_handle(emergency):
+    item = _clip()
+    pair = _tool(item)
+    pair[0]["content"].append({"type": "tool_use", "name": "other", "input": {}, "id": "x"})
+    pair[1]["content"].append({"type": "tool_result", "tool_use_id": "x", "content": "x" * 5000})
+    pair[1]["content"].append({"type": "text", "text": "unrelated output"})
+    messages = [{"role": "user", "content": "question"}, *pair]
+    client, wire = _client_and_wire(_ok(), _ok(), _ok())
+    async with audio_turn():
+        await _chat(client, messages, True, listener.ASTRA)
+        for i in range(3):
+            messages.extend([
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "name": "other", "input": {}, "id": str(i)},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": str(i), "content": "y" * 1500},
+                ]},
+            ])
+        if emergency:
+            compacted, report = emergency_compress_for_window(messages, target_chars=1600)
+            assert report["fits"] and report["iterations_summarized"]
+        else:
+            compacted, count = compress_tool_context(
+                messages, max_context_chars=1600, keep_recent=1,
+            )
+            assert count == 3
+        settled_call_ids(compacted)
+        text = json.dumps(compacted)
+        assert item.receipt in text and "truncated manifest" not in text and "audio_url" not in text
+        assert "YWJj" not in text and not item.prepared.data and audio_tokens(compacted)
+        await _chat(client, compacted, True, listener.ASTRA)
+        output = next(row for row in wire[1]["input"] if row.get("type") == "function_call_output")
+        assert output["call_id"] == "call-9" and "base64,YWJj" in json.dumps(output)
+    await _chat(client, compacted, True, listener.ASTRA)
+    assert "audio_url" not in json.dumps(wire[2])
