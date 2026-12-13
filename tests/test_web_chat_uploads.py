@@ -199,7 +199,7 @@ def _identity(user_id=OWNER, tier="user"):
                            allowed_hosts=None, default_host="")
 
 
-def _app(store, identity=None):
+def _app(store, identity=None, *, chat_bot=None):
     @web.middleware
     async def authenticate(request, handler):
         request._api_identity = identity or _identity()
@@ -208,7 +208,7 @@ def _app(store, identity=None):
     bot = SimpleNamespace(config=Config(discord={"token": "x"}, web={"api_token": "set"}),
                           api_token_manager=None, channel_state=MagicMock())
     routes = web.RouteTableDef()
-    register_chat(routes, bot)
+    register_chat(routes, chat_bot or bot)
     # The production fence and request size limit, as the server builds them.
     app = web.Application(middlewares=[authenticate, _make_redaction_mask_middleware()],
                           client_max_size=10 * 1024 * 1024)
@@ -473,7 +473,7 @@ class TestWebTurn:
         assert "disk is 85% full" in stored and "[User shared image: screen.png]" in stored
         last = seen["history"][-1]
         assert last["content"][0]["type"] == "image"
-        assert last["content"][-1] == {"type": "text", "text": "[page-owner]: stored question"}
+        assert last["content"][-1] == {"type": "text", "text": stored}
         assert not note.path.exists() and not photo.path.exists()
 
     async def test_a_question_that_cannot_run_claims_nothing(self, tmp_path):

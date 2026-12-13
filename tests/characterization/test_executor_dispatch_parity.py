@@ -44,7 +44,7 @@ SKILL_TOOLS = frozenset({
     "list_skills", "invoke_skill",
 })
 
-# 23 tools that reach ToolExecutor.execute() — the set whose handlers the
+# 24 tools that reach ToolExecutor.execute() — the set whose handlers the
 # P4–P6 waves move to domain modules:
 EXECUTOR_ROUTED = frozenset({
     "get_tool_output",
@@ -52,7 +52,7 @@ EXECUTOR_ROUTED = frozenset({
     "memory_manage", "manage_list", "manage_process",
     "browser_read_page", "browser_read_table", "browser_click", "browser_fill",
     "browser_evaluate", "web_search", "fetch_url", "http_probe",
-    "analyze_pdf",
+    "analyze_pdf", "analyze_audio",
     "validate_action",
     "email_send", "email_search", "email_read", "email_list_recent",
 })
@@ -82,7 +82,7 @@ class TestDispatchPartition:
         assert not (NATIVE_REGISTERED & SKILL_TOOLS)
         assert not (NATIVE_REGISTERED & EXECUTOR_ROUTED)
         assert not (SKILL_TOOLS & EXECUTOR_ROUTED)
-        assert (len(NATIVE_REGISTERED), len(SKILL_TOOLS), len(EXECUTOR_ROUTED)) == (34, 10, 23)
+        assert (len(NATIVE_REGISTERED), len(SKILL_TOOLS), len(EXECUTOR_ROUTED)) == (34, 10, 24)
 
     def test_every_executor_tool_resolves_a_handler(self):
         ex = _executor()

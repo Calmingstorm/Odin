@@ -52,6 +52,9 @@ depends:
 
 recommends:
   - python3-pip
+  # Recording validation uses the seekable fd: protocol inside bubblewrap.
+  - ffmpeg (>= 7:6.1)
+  - util-linux
   # Optional computer runtime. APT installs these by default; headless operators
   # can use --no-install-recommends without breaking the base service.
   - bubblewrap (>= 0.8.0)

@@ -1,0 +1,418 @@
+"""Synthetic fixtures for the isolated preparation layer (never real recordings)."""
+
+import asyncio
+import importlib
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import wave
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+from threading import Event, Lock
+from time import monotonic, sleep
+from typing import BinaryIO
+
+import pytest
+
+from src.audio import _worker
+from src.audio.prepare import Prepared, prepare
+
+media = importlib.import_module("src.audio.prepare")
+
+
+def _wav(frames: int = 800, rate: int = 8000, channels: int = 1, width: int = 2) -> bytes:
+    buf = io.BytesIO()
+    # Unique positive integer values expose skipped/duplicated samples at joins.
+    samples = b"".join((i % 127).to_bytes(width, "little") for i in range(frames * channels))
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((channels, width, rate, 0, "NONE", "not-compressed"))
+        wav.writeframes(samples)
+    return buf.getvalue()
+
+
+def _readwav(data: bytes) -> tuple[int, int, bytes]:
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        return wav.getframerate(), wav.getnchannels(), wav.readframes(wav.getnframes())
+
+
+@pytest.fixture(scope="module")
+def real_worker() -> None:
+    try:
+        asyncio.run(prepare(_wav()))
+    except ValueError as exc:
+        # Do not mask codec/implementation errors when sandbox startup works.
+        if "isolated audio worker" not in str(exc) or os.environ.get("ODIN_REQUIRE_AUDIO_WORKER"):
+            pytest.fail(str(exc))
+        pytest.skip("Linux bubblewrap/FFmpeg audio worker unavailable on this test host")
+
+
+def _encode(tmp: Path, suffix: str, *args: str, source: bytes | None = None) -> bytes:
+    input_path = tmp / "input.wav"
+    input_path.write_bytes(source if source is not None else _wav(8000))
+    dest = tmp / f"output.{suffix}"
+    subprocess.run(["/usr/bin/ffmpeg", "-hide_banner", "-v", "error", "-y", "-i",
+                    str(input_path), *args, str(dest)], check=True, capture_output=True)
+    return dest.read_bytes()
+
+
+def _run(**kwargs: object) -> Prepared:
+    data = kwargs.pop("data", _wav())
+    return asyncio.run(prepare(data, **kwargs))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("kwargs", "message"), [
+    ({"data": b""}, "nonempty"), ({"data": bytearray(5)}, "nonempty"),
+    ({"max_bytes": 0}, "byte limit"), ({"max_bytes": True}, "byte limit"),
+    ({"track": -1}, "zero-based"), ({"track": True}, "zero-based"),
+    ({"start_s": -1}, "finite"), ({"start_s": float("nan")}, "finite"),
+    ({"start_s": True}, "finite"), ({"start_s": 10 ** 1000}, "finite"),
+    ({"end_s": 0}, "finite"), ({"end_s": float("inf")}, "finite"),
+    ({"end_s": "0.2"}, "finite"), ({"start_s": 0.2, "end_s": 0.1}, "finite"),
+    ({"data": b"aa", "filename": "raw.pcm"}, "explicit sample_rate_hz"),
+    ({"data": b"aa", "media_type": "audio/pcm", "sample_rate_hz": 47999.0}, "explicit"),
+    ({"data": b"aa", "media_type": "audio/pcm", "sample_rate_hz": 7999}, "explicit"),
+    ({"data": b"aa", "media_type": "audio/pcm", "sample_rate_hz": 48001}, "explicit"),
+    ({"data": b"a", "sample_rate_hz": 16000}, "incomplete"),
+    ({"data": b"aa", "media_type": "audio/pcm;channels=2", "sample_rate_hz": 16000}, "mono"),
+    ({"data": b"aa", "media_type": "audio/pcm;format=s16be", "sample_rate_hz": 16000}, "mono"),
+    ({"data": b"aa", "media_type": "audio/pcm;rate=8000", "sample_rate_hz": 16000}, "mono"),
+])
+def test_argument_validation(kwargs: dict[str, object], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _run(**kwargs)
+
+
+def test_source_cap_is_checked_before_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert media._MAX_SOURCE == 256 * 1024 * 1024
+    monkeypatch.setattr(media, "_MAX_SOURCE", 256)
+    with pytest.raises(ValueError, match="256 MiB"):
+        _run(data=b"x" * 257)
+
+
+def test_wav_passes_byte_for_byte_despite_hints(real_worker: None) -> None:
+    data = _wav()
+    part = _run(data=data, media_type="audio/pcm", filename="../test.m4a",
+                sample_rate_hz=16000, max_bytes=len(data))
+    assert part == Prepared(data, "audio/wav", 0, 0.1, 0.1, "unchanged")
+    assert "data=" not in repr(part)
+    with pytest.raises(FrozenInstanceError):
+        setattr(part, "end_s", 3)
+
+
+@pytest.mark.parametrize(("extension", "codec", "mime"), [
+    ("mp3", "libmp3lame", "audio/mpeg"), ("ogg", "libopus", "audio/ogg"),
+    ("webm", "libopus", "audio/webm"), ("m4a", "aac", "audio/mp4"),
+    ("m4a", "alac", "audio/mp4"),
+])
+def test_supported_codecs_and_generic_filenames(
+    tmp_path: Path, real_worker: None, extension: str, codec: str, mime: str,
+) -> None:
+    data = _encode(tmp_path, extension, "-c:a", codec)
+    part = _run(data=data, filename="recording", media_type="audio/ogg; codecs=opus")
+    assert part.data == data and part.media_type == mime and part.conversion == "unchanged"
+    assert 1 <= part.total_s < 1.2
+
+
+@pytest.mark.parametrize(("extension", "codec"), [("flac", "flac"), ("aiff", "pcm_s16be")])
+def test_lossless_music_wav(tmp_path: Path, real_worker: None, extension: str, codec: str) -> None:
+    original = _wav(819, 44100, 2)
+    encoded = _encode(tmp_path, extension, "-c:a", codec, source=original)
+    part = _run(data=encoded)
+    assert part.media_type == "audio/wav" and "lossy" not in part.conversion
+    assert _readwav(part.data) == _readwav(original)
+
+
+def test_lossless_raw_pcm_wrapped_and_trimmed(real_worker: None) -> None:
+    raw = struct.pack("<800h", *range(-400, 400))
+    part = _run(data=raw, media_type='audio/pcm; format=s16le; channels=1; rate="8000"',
+                sample_rate_hz=8000, start_s=0.01, end_s=0.03)
+    assert part.media_type == "audio/wav" and part.end_s == 0.03 and part.total_s == 0.1
+    assert _readwav(part.data) == (8000, 1, raw[160:480])
+
+
+def test_byte_windows_continue_without_sample_gaps(real_worker: None) -> None:
+    original = _wav(89, 44100, 2)
+    first = _run(data=original, start_s=0.00002, max_bytes=87)
+    assert len(first.data) == 84  # 44 + 10 stereo samples
+    assert (first.start_s, first.end_s, first.total_s) == (1 / 44100, 11 / 44100, 89 / 44100)
+    last = _run(data=original, start_s=first.end_s, end_s=41 / 44100)
+    assert _readwav(first.data)[2] + _readwav(last.data)[2] == _readwav(original)[2][4:41 * 4]
+    with pytest.raises(ValueError, match="too small"):
+        _run(data=original, max_bytes=47)
+
+
+def test_time_window_exact_cap_and_over(tmp_path: Path, real_worker: None) -> None:
+    # Highly compressible synthetic silence: 1200 seconds plus one decoded sample.
+    rate = 8000
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, rate, 0, "NONE", ""))
+        wav.writeframes(bytes((1200 * rate + 1) * 2))
+    encoded = _encode(tmp_path, "flac", "-c:a", "flac", source=buf.getvalue())
+    assert len(encoded) < 300_000
+    part = _run(data=encoded)
+    assert part.end_s == 1200 and part.total_s == 1200 + 1 / rate
+    assert len(part.data) == 1200 * rate * 2 + 44
+    last = _run(data=encoded, start_s=part.end_s)
+    assert last.end_s == last.total_s == part.total_s
+    assert len(last.data) == 46
+
+
+def test_voice_conversion_is_disclosed(real_worker: None) -> None:
+    part = _run(data=_wav(4410, 44100, 2), voice=True, start_s=0.01, end_s=0.09)
+    assert (part.start_s, part.end_s) == (0.01, 0.09)
+    assert _readwav(part.data)[:2] == (16000, 1)
+    assert len(_readwav(part.data)[2]) == 1280 * 2
+    assert "lossy" in part.conversion and "mono 16 kHz" in part.conversion
+
+
+def test_very_short_speech_window_still_has_a_sample(real_worker: None) -> None:
+    part = _run(data=bytes(2), sample_rate_hz=48000, voice=True, max_bytes=46)
+    assert part.start_s == 0 and part.end_s == part.total_s == 1 / 48000
+    assert _readwav(part.data) == (16000, 1, bytes(2))
+
+
+@pytest.mark.parametrize(("extension", "codec", "message"), [
+    ("ogg", "libopus", "incomplete pages"), ("m4a", "aac", "incomplete boxes"),
+    ("mp3", "libmp3lame", "advertised byte count"),
+])
+def test_container_truncation_beyond_decoder_diagnostics(
+    tmp_path: Path, real_worker: None, extension: str, codec: str, message: str,
+) -> None:
+    encoded = _encode(tmp_path, extension, "-c:a", codec)
+    with pytest.raises(ValueError, match=message):
+        _run(data=encoded[:-1])
+
+
+def test_encrypted_audio_rejected(tmp_path: Path, real_worker: None) -> None:
+    encoded = _encode(tmp_path, "m4a", "-c:a", "aac", "-encryption_scheme", "cenc-aes-ctr",
+                      "-encryption_key", "00" * 16, "-encryption_kid", "01" * 16)
+    with pytest.raises(ValueError):
+        _run(data=encoded)
+
+
+@pytest.mark.parametrize(("start", "end", "message"), [
+    (0.1, None, "outside"), (0.0, 0.10001, "outside"), (0.000001, 0.000002, "no playable"),
+])
+def test_ranges_outside_recording_or_between_samples(
+    real_worker: None, start: float, end: float | None, message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _run(start_s=start, end_s=end)
+
+
+@pytest.mark.parametrize("source", [
+    b"not a sound", b"RIFF\x00\x00\x00\x00WAVE", _wav()[:-1], _wav(0),
+    b"#EXTM3U\n#EXTINF:100,\nhttp://127.0.0.1/test.wav\n",
+    b"ffconcat version 1.0\nfile '/etc/passwd'\n",
+])
+def test_corrupt_and_indirect_media_rejected(real_worker: None, source: bytes) -> None:
+    with pytest.raises(ValueError) as exc:
+        _run(data=source, filename="secret-host-path/test.wav", media_type="audio/wav")
+    assert "secret-host-path" not in str(exc.value)
+    assert "127.0.0.1" not in str(exc.value) and "/etc/passwd" not in str(exc.value)
+
+
+def test_video_and_zero_based_audio_tracks(tmp_path: Path, real_worker: None) -> None:
+    video_args = ("-f", "lavfi", "-i", "color=c=black:s=32x32:r=10:d=1")
+    video = _encode(tmp_path, "mkv", *video_args, "-map", "1:v", "-map", "0:a", "-map", "0:a",
+                    "-c:v", "mpeg4", "-c:a", "flac", "-sample_fmt", "s16",
+                    "-filter:a:1", "volume=0")
+    with pytest.raises(ValueError, match="explicit extraction"):
+        _run(data=video, track=1)
+    with pytest.raises(ValueError, match="Multiple audio tracks"):
+        _run(data=video, extract_audio=True)
+    with pytest.raises(ValueError, match="does not exist"):
+        _run(data=video, extract_audio=True, track=2)
+    part = _run(data=video, extract_audio=True, track=1)
+    assert part.media_type == "audio/wav" and "track 1" in part.conversion
+    assert _readwav(part.data) == (8000, 1, bytes(16000))
+    silent_video = _encode(tmp_path, "mkv", *video_args, "-map", "1:v", "-c:v", "mpeg4")
+    with pytest.raises(ValueError, match="no audio track"):
+        _run(data=silent_video, extract_audio=True)
+
+
+def test_attached_cover_is_dropped_without_video_flag(tmp_path: Path, real_worker: None) -> None:
+    encoded = _encode(tmp_path, "mp3", "-f", "lavfi", "-i", "color=red:s=32x32:d=0.04",
+                      "-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "mjpeg",
+                      "-disposition:v:0", "attached_pic")
+    part = _run(data=encoded)
+    assert part.media_type == "audio/wav" and part.data.startswith(b"RIFF")
+    assert "track" not in part.conversion
+
+
+@pytest.fixture
+def fake_worker(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bytes, list[str]]]:
+    """A deterministic parser boundary fixture, independent of system packages."""
+    calls: list[tuple[str, bytes, list[str]]] = []
+
+    def execute(program: str, args: list[str], *, source: BinaryIO, output: BinaryIO,
+                diagnostics: BinaryIO, output_limit: int, stop: Event) -> None:
+        assert not stop.is_set()
+        source.seek(0)
+        content = source.read()
+        calls.append((program, content, args))
+        output.seek(0)
+        output.truncate()
+        diagnostics.seek(0)
+        diagnostics.truncate()
+        if content.startswith(b"RIFF"):
+            rate, channels, payload = _readwav(content)
+            kind = "wav"
+        else:
+            rate, channels, payload = int(args[args.index("-sample_rate") + 1]), 1, content
+            kind = "s16le"
+        if program == "ffprobe":
+            result = {"streams": [{"index": 0, "codec_type": "audio", "channels": channels,
+                      "sample_rate": rate, "codec_name": "pcm_s16le", "sample_fmt": "s16"}],
+                      "format": {"format_name": kind}}
+            output.write(json.dumps(result).encode())
+        elif "framecrc" in args:
+            frames = len(payload) // (2 * channels)
+            output.write(f"#sample_rate 0: {rate}\n0, 0, 0, {frames}, {len(payload)}, 0\n".encode())
+        else:
+            filters = args[args.index("-af") + 1]
+            window = filters.split(",")[0].removeprefix("atrim=").split(":")
+            first, last = (int(value.split("=")[1]) for value in window)
+            excerpt = payload[first * channels * 2:last * channels * 2]
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as out:
+                out.setparams((channels, 2, rate, 0, "NONE", ""))
+                out.writeframes(excerpt)
+            output.write(buf.getvalue())
+        assert output.tell() <= output_limit
+        output.seek(0)
+
+    monkeypatch.setattr(media, "_run", execute)
+    return calls
+
+
+def test_probe_and_sample_count_before_and_after_conversion(
+    fake_worker: list[tuple[str, bytes, list[str]]],
+) -> None:
+    payload = _wav(512)
+    part = _run(data=payload, start_s=0.002, end_s=0.009, filename="%unsafe?private")
+    assert (part.start_s, part.end_s, part.total_s) == (0.002, 0.009, 0.064)
+    assert len(fake_worker) == 5
+    assert [program for program, _, _ in fake_worker] == [
+        "ffprobe", "ffmpeg", "ffmpeg", "ffprobe", "ffmpeg",
+    ]
+    assert [data for _, data, _ in fake_worker] == [payload] * 3 + [part.data] * 2
+    for _, _, args in fake_worker:
+        assert args[args.index("-protocol_whitelist") + 1] == "fd"
+        assert "%unsafe?private" not in str(args)
+
+
+def test_duration_and_byte_limits_without_native_dependencies(
+    monkeypatch: pytest.MonkeyPatch, fake_worker: list[tuple[str, bytes, list[str]]],
+) -> None:
+    assert media._MAX_PART == 36 * 1024 * 1024 and media._MAX_SECONDS == 1200
+    monkeypatch.setattr(media, "_MAX_SECONDS", 1)
+    monkeypatch.setattr(media, "_MAX_PART", 16044)
+    exact = _wav(8000)
+    assert _run(data=exact).data == exact
+    long = _wav(8001)
+    first = _run(data=long, max_bytes=100_000_000)
+    assert (first.end_s, first.total_s, len(first.data)) == (1.0, 1.000125, 16044)
+    last = _run(data=long, start_s=first.end_s)
+    assert len(last.data) == 46 and last.end_s == last.total_s
+    assert fake_worker
+
+
+def test_files_closed_and_slots_held_until_cancel_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    files: list[BinaryIO] = []
+    entered, lock = Event(), Lock()
+    count = 0
+
+    def hang(*args: object, **kwargs: object) -> None:
+        nonlocal count
+        with lock:
+            count += 1
+            assert count <= 2
+            for name in ("source", "output", "diagnostics"):
+                files.append(kwargs[name])  # type: ignore[arg-type]
+            if count == 2:
+                entered.set()
+        stop = kwargs["stop"]
+        assert isinstance(stop, Event)
+        assert stop.wait(3)
+        sleep(0.05)  # Hold the slot through cleanup.
+        with lock:
+            count -= 1
+        raise _worker._StoppedError
+
+    monkeypatch.setattr(media, "_run", hang)
+
+    async def scenario() -> None:
+        jobs = [asyncio.create_task(prepare(_wav())) for _ in range(3)]
+        assert await asyncio.to_thread(entered.wait, 2)
+        jobs[2].cancel()  # queued, no worker or temporary files
+        jobs[0].cancel()
+        jobs[1].cancel()
+        assert all(isinstance(r, asyncio.CancelledError)
+                   for r in await asyncio.gather(*jobs, return_exceptions=True))
+
+    asyncio.run(scenario())
+    assert count == 0 and len(files) == 6 and all(file.closed for file in files)
+
+
+def test_sandbox_dependencies_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_worker, "_BIN", "/missing-native-programs/")
+    with pytest.raises(ValueError, match="isolated audio worker.*unavailable"):
+        _run()
+
+
+@pytest.mark.parametrize(("exit_code", "log", "out", "limit", "message"), [
+    (1, b"bwrap: denied", b"", 128, "could not start"),
+    (1, b"Unrecognized option 'fd'.", b"", 128, "could not start"),
+    (1, b"error: private detail", b"", 128, "unsupported"),
+    (0, b"z" * (256 * 1024 + 1), b"", 128, "diagnostic limit"),
+    (0, b"", b"123", 2, "output limit"),
+])
+def test_worker_uses_safe_bounded_errors(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int, log: bytes, out: bytes, limit: int,
+    message: str, tmp_path: Path,
+) -> None:
+    class Process:
+        def wait(self, timeout: float) -> int:
+            return exit_code
+
+        def poll(self) -> int:
+            return exit_code
+
+    def spawn(argv: list[str], *, stdin: BinaryIO, stdout: BinaryIO, stderr: BinaryIO,
+              **options: object) -> Process:
+        assert stdin.read() == b"private audio"
+        assert not stdin.writable()
+        assert options == {"env": {}, "cwd": "/", "close_fds": True}
+        assert "--clearenv" in argv and "--unshare-all" in argv
+        assert "--die-with-parent" in argv and "--disable-userns" in argv
+        assert "--remount-ro" in argv and "--core=0" in argv
+        stderr.write(log)
+        stderr.flush()
+        stdout.write(out)
+        stdout.flush()
+        return Process()
+
+    monkeypatch.setattr(_worker.subprocess, "Popen", spawn)
+    with ((tmp_path / "source").open("w+b") as source,
+          (tmp_path / "scratch").open("w+b") as scratch,
+          (tmp_path / "diagnostics").open("w+b") as diagnostics):
+        source.write(b"private audio")
+        with pytest.raises(ValueError, match=message) as exc:
+            _worker._run("ffprobe", [], source=source, output=scratch, diagnostics=diagnostics,
+                         output_limit=limit, stop=Event())
+    assert "private detail" not in str(exc.value)
+
+
+@pytest.mark.skipif(not shutil.which("sleep"), reason="requires a process to supervise")
+def test_worker_kills_child_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_worker, "_argv", lambda *a: ["sleep", "20"])
+    monkeypatch.setattr(_worker, "_WALL_SECONDS", 0.1)
+    start = monotonic()
+    with pytest.raises(ValueError, match="worker time limit"):
+        _run()
+    assert monotonic() - start < 2

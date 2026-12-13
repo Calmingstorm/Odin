@@ -7,11 +7,13 @@ import re
 import string
 import time
 import unicodedata
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
 import aiohttp
 
+from ..audio import listener
 from ..config.schema import effort_incompatibility_error
 from ..odin_log import get_logger
 from .backoff import DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, compute_backoff
@@ -19,7 +21,7 @@ from .cache_session import current_session_id
 from .circuit_breaker import CircuitBreaker, breaker_call
 from .client_lifecycle import ClientLifecycle, leased_call
 from .codex_auth import CodexAuth, CodexAuthPool
-from .cost_tracker import estimate_tokens
+from .cost_tracker import CostTracker, estimate_tokens
 from .errors import (
     LLMAuthError,
     LLMCapacityError,
@@ -36,6 +38,7 @@ from .tool_replay import CODEX_ARGUMENT_LIMIT, CodexReplay, codex_arguments
 from .types import ChatText, LLMResponse, ToolCall
 
 log = get_logger("codex")
+_private_audio: ContextVar[bool] = ContextVar("codex_private_audio", default=False)
 _request_tool_adapter: ContextVar[RequestToolAdapter | None] = ContextVar(
     "codex_request_tool_adapter", default=None
 )
@@ -162,7 +165,7 @@ def _structured_error_code(structured: dict | None) -> str | None:
     if not isinstance(err, dict):
         err = structured if isinstance(structured, dict) else None  # an unwrapped body
     code = err.get("code") if isinstance(err, dict) else None
-    if is_refusal_code(code) or code == "context_length_exceeded":
+    if is_refusal_code(code) or code in ("context_length_exceeded", "audio_too_large"):
         return code
     return None
 
@@ -345,7 +348,7 @@ def _stream_error_from_event(event_type: str, event: dict) -> CodexStreamError:
     # server provides one; strictly parsed, never estimated.
     resp_obj = event.get("response")
     usage = resp_obj.get("usage") if isinstance(resp_obj, dict) else None
-    fields = _sanitized_error_fields({"error": err})
+    fields = [] if _private_audio.get() else _sanitized_error_fields({"error": err})
     detail = "; ".join(fields)[:400] if fields else "unstructured stream error event"
     return CodexStreamError(
         f"{event_type}: {detail}",
@@ -884,6 +887,8 @@ class CodexChatClient(ClientLifecycle):
     ) -> None:
         self.auth = auth
         self.model = model
+        self.audio_enabled: Callable[[], bool] = lambda: True
+        self.listener_usage = CostTracker()
         # None omits the reasoning field entirely (backend default applies) —
         # the auxiliary client stays None until its model is compatibility-probed.
         self.reasoning_effort = reasoning_effort
@@ -1060,10 +1065,13 @@ class CodexChatClient(ClientLifecycle):
         resolved_model = model or self.model
         effort = self.reasoning_effort
         _reject_known_bad_pair(resolved_model, effort)
+        native = await listener.prepare(self, messages, resolved_model)
+        audio = listener.has_audio(messages)
         body = {
             "model": resolved_model,
-            "instructions": system,
-            "input": self._convert_messages(messages),
+            "instructions": system + listener.GUIDANCE if audio else system,
+            "input": self._convert_audio_messages(messages, native) if audio
+            else self._convert_messages(messages),
             "store": False,
             "stream": True,
         }
@@ -1073,6 +1081,10 @@ class CodexChatClient(ClientLifecycle):
         # Note: Codex Responses API does not support max_output_tokens.
         # Callers needing short responses should use prompt instructions instead.
 
+        if audio:
+            body = listener.AudioRequest(body)
+            body.require_route = native is not None
+            listener.fit(body)
         input_tokens = self._estimate_body_input_tokens(body)
         started = time.monotonic()
 
@@ -1100,11 +1112,52 @@ class CodexChatClient(ClientLifecycle):
             exc.partial_text = accounted(exc.partial_text)
             exc.model = resolved_model
             raise
+        if audio and text:
+            input_tokens = self._estimate_body_input_tokens(body)
+            await listener.commit(body)
         text = accounted(text)
         output_tokens = estimate_tokens(text) if text else 0
         self._last_input_tokens = input_tokens
         self._last_output_tokens = output_tokens
         return text
+
+    def _convert_audio_messages(self, messages: list[dict], native: bool | None) -> list[dict]:
+        """Keep user parts in order and replay paired calls even in plain chat."""
+        result: list[dict] = []
+        for msg in messages:
+            content = msg.get("content")
+            if not isinstance(content, list) or msg.get("role", "user") != "user":
+                result.extend(self._convert_messages_with_tools([msg]))
+                continue
+            caption = "\n".join(str(b.get("text", "")) for b in content
+                                if isinstance(b, dict) and b.get("type") == "text")
+            parts: list[dict] = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                kind = block.get("type")
+                if kind == "audio":
+                    parts.extend(listener.project(block, native, caption))
+                    continue
+                single = {"role": "user", "content": [block]}
+                for item in self._convert_messages_with_tools([single]):
+                    if item["type"] == "message":
+                        parts.extend(item["content"])
+                        continue
+                    if parts:
+                        result.append({"type": "message", "role": "user", "content": parts})
+                        parts = []
+                    if kind == "tool_result" and "audio_blocks" in block:
+                        extra = listener.project(block, native)
+                        if any(p["type"] == "input_audio" for p in extra):
+                            text = {"type": "input_text", "text": item["output"]}
+                            item["output"] = [text, *extra]
+                        else:
+                            item["output"] += "\n" + "\n".join(p["text"] for p in extra)
+                    result.append(item)
+            if parts:
+                result.append({"type": "message", "role": "user", "content": parts})
+        return result
 
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
         """Convert internal message format to Codex Responses API format."""
@@ -1331,14 +1384,22 @@ class CodexChatClient(ClientLifecycle):
     def _estimate_body_input_tokens(body: dict) -> int:
         """Estimate input tokens from a Codex API request body."""
         chars = len(body.get("instructions", ""))
+        audio_tokens = 0
         for item in body.get("input", []):
             if isinstance(item, dict):
-                for block in item.get("content", []):
-                    if isinstance(block, dict):
-                        chars += len(block.get("text", ""))
                 chars += len(item.get("arguments", ""))
-                chars += len(item.get("output", ""))
-        return estimate_tokens("x" * chars) if chars else 1
+                for field in ("content", "output"):
+                    value = item.get(field, [])
+                    if isinstance(value, str):
+                        chars += len(value)
+                    elif isinstance(value, list):
+                        for block in value:
+                            if isinstance(block, dict):
+                                chars += len(block.get("text", ""))
+                            if (isinstance(block, listener.AudioPart)
+                                    and block["type"] == "input_audio"):
+                                audio_tokens += block.tokens
+        return estimate_tokens("x" * chars) + audio_tokens
 
     def _convert_tools_cached(self, tools: list[dict]) -> list[dict]:
         """Convert tools with identity-based caching.
@@ -1395,10 +1456,13 @@ class CodexChatClient(ClientLifecycle):
         from .strict_tool_adapter import compile_catalog
 
         adapter = compile_catalog(tools)
+        native = await listener.prepare(self, messages, resolved_model)
+        audio = listener.has_audio(messages)
         body = {
             "model": resolved_model,
-            "instructions": system,
-            "input": self._convert_messages_with_tools(messages),
+            "instructions": system + listener.GUIDANCE if audio else system,
+            "input": self._convert_audio_messages(messages, native) if audio
+            else self._convert_messages_with_tools(messages),
             "tools": adapter.wire_tools,
             "tool_choice": "auto",
             "store": False,
@@ -1408,7 +1472,10 @@ class CodexChatClient(ClientLifecycle):
             body["reasoning"] = {"effort": effort}
         self._bind_cache_session(body)
 
-        input_tokens = self._estimate_body_input_tokens(body)
+        if audio:
+            body = listener.AudioRequest(body)
+            body.require_route = native is not None
+            listener.fit(body)
         stream_kwargs: dict = {}
         if progress_observer is not None:
             stream_kwargs["progress_observer"] = progress_observer
@@ -1419,6 +1486,11 @@ class CodexChatClient(ClientLifecycle):
             result = await self._stream_tool_request(body, **stream_kwargs)
         finally:
             _request_tool_adapter.reset(token)
+        input_tokens = self._estimate_body_input_tokens(body)
+        if audio and result.stop_reason != "incomplete" and (
+            result.text or result.tool_calls or allow_empty_reply
+        ):
+            await listener.commit(body)
         output_chars = len(result.text)
         for tc in result.tool_calls:
             output_chars += len(tc.name) + len(json.dumps(tc.input))
@@ -1500,6 +1572,16 @@ class CodexChatClient(ClientLifecycle):
 
     async def _stream_request(self, body: dict) -> str:
         """Send a streaming request and collect the full response text."""
+        if isinstance(body, listener.AudioRequest) and body.listening:
+            # Listener refusal is a local omission, not evidence about the
+            # primary attempt for its outer deadline/recovery layer.
+            scope = attempt_refusal_evidence.set(None)
+            try:
+                return await self._send_with_retries(
+                    body, lambda resp: self._read_stream(resp, listening=True), lambda r: not r,
+                )
+            finally:
+                attempt_refusal_evidence.reset(scope)
         return await self._send_with_retries(
             body,
             self._read_stream,
@@ -1515,6 +1597,19 @@ class CodexChatClient(ClientLifecycle):
         *,
         progress_observer: GenerationProgressObserver | None = None,
     ):
+        # A size rejection is deterministic. Rebuild the selection once, never
+        # rerun the producing tool or truncate an encoded recording in place.
+        try:
+            return await self._send_attempts(body, reader, result_is_empty, progress_observer)
+        except LLMRequestError as exc:
+            if exc.code != "audio_too_large" or not listener.reduce_once(body):
+                raise
+            if (isinstance(body, listener.AudioRequest) and body.listening
+                    and not listener.active(body)):
+                raise
+        return await self._send_attempts(body, reader, result_is_empty, progress_observer)
+
+    async def _send_attempts(self, body: dict, reader, result_is_empty, progress_observer):
         """Shared retry/rotation/breaker engine for both streaming paths.
 
         The text and tool paths previously carried duplicated copies of this
@@ -1529,6 +1624,12 @@ class CodexChatClient(ClientLifecycle):
         concurrent traffic "whatever account is current when I take the lock"
         is frequently a different, healthy one.
         """
+        audio = listener.active(body)
+        private = bool(audio) or isinstance(body, listener.AudioRequest)
+        check_route = bool(audio) or (
+            isinstance(body, listener.AudioRequest) and body.require_route
+        )
+        post_options: dict[str, Any] = {"allow_redirects": False} if private else {}
         session = await self._get_session()
         self._total_requests += 1
         last_error = None
@@ -1548,10 +1649,24 @@ class CodexChatClient(ClientLifecycle):
                 headers = self._auth_headers(token, account_id)
                 if body.get("prompt_cache_key"):
                     headers["session_id"] = body["prompt_cache_key"]
+                listener.validate_send(body)
+                if audio:
+                    await listener.flight(audio, True)
+                if check_route and not listener.allowed(self.audio_enabled):
+                    await listener.flight(audio, False)
+                    raise LLMRequestError("Audio route changed before send", provider="codex")
+                if audio:
+                    if (isinstance(self.auth, CodexAuthPool)
+                            and account_id not in self.auth.eligible_account_ids_snapshot()):
+                        await listener.flight(audio, False)
+                        raise LLMRateLimitError("No ready Codex audio account", provider="codex")
+                    # aiohttp's default JSON serializer uses the same encoding.
+                    log.debug("Codex audio request: wire_bytes=%d", len(json.dumps(body)))
                 async with session.post(
                     CODEX_API_URL,
                     headers=headers,
                     json=body,
+                    **post_options,
                     timeout=aiohttp.ClientTimeout(
                         total=self.request_timeout,
                         sock_connect=CONNECT_TIMEOUT,
@@ -1564,7 +1679,11 @@ class CodexChatClient(ClientLifecycle):
                     self._record_quota_headers(getattr(resp, "headers", None), account_id)
                     if resp.status == 200:
                         try:
-                            result = await reader(resp)
+                            privacy = _private_audio.set(private)
+                            try:
+                                result = await reader(resp)
+                            finally:
+                                _private_audio.reset(privacy)
                         except LLMIncompleteResponseError as e:
                             if isinstance(e.partial_text, ChatText):
                                 from .account_key import opaque_account_key
@@ -1578,6 +1697,12 @@ class CodexChatClient(ClientLifecycle):
                                 e.model = str(body.get("model") or self.model)
                             raise
                         except CodexStreamError as e:
+                            if audio and e.error_code == "audio_too_large":
+                                await listener.flight(audio, False)
+                                raise LLMRequestError(
+                                    "Codex rejected audio size", provider="codex",
+                                    code=e.error_code, model=body["model"],
+                                ) from e
                             # An explicit content refusal takes precedence over a
                             # generic capacity marker in the same event.
                             if (
@@ -1619,6 +1744,8 @@ class CodexChatClient(ClientLifecycle):
                                 # more refusals, so it fast-fails here too.
                                 from .account_key import opaque_account_key
 
+                                if audio:
+                                    await listener.flight(audio, False)
                                 raise LLMRequestError(
                                     f"Codex stream failed: {e}",
                                     provider="codex",
@@ -1635,7 +1762,7 @@ class CodexChatClient(ClientLifecycle):
                             # out to be a failure mid-stream — retryable.
                             self.breaker.record_failure()
                             last_error = str(e)
-                            if attempt < self.max_retries - 1:
+                            if not audio and attempt < self.max_retries - 1:
                                 wait = compute_backoff(
                                     attempt,
                                     self.retry_base_delay,
@@ -1672,7 +1799,7 @@ class CodexChatClient(ClientLifecycle):
                             attempt + 1,
                             self.max_retries,
                         )
-                        if attempt < self.max_retries - 1:
+                        if not audio and attempt < self.max_retries - 1:
                             wait = compute_backoff(
                                 attempt,
                                 self.retry_base_delay,
@@ -1686,9 +1813,13 @@ class CodexChatClient(ClientLifecycle):
                     raw_error, body_overflowed = await _read_error_body_bounded(resp.content)
                     error_body = raw_error.decode("utf-8", errors="replace")
                     structured = None if body_overflowed else _parse_structured_error(error_body)
-                    descriptor = _describe_error_body(
+                    descriptor = "audio request failed" if private else _describe_error_body(
                         resp.headers.get("Content-Type"), raw_error, structured
                     )
+                    if audio and (resp.status in (401, 429) or (
+                        400 <= resp.status < 500 and structured is not None
+                    )):
+                        await listener.flight(audio, False)
 
                     if resp.status == 401:
                         body_l = error_body.lower()
@@ -1731,7 +1862,9 @@ class CodexChatClient(ClientLifecycle):
                         await self._mark_limited(acct_idx)
                         self.breaker.record_failure()
                         last_error = f"HTTP 429: {descriptor}"
-                        if attempt < self.max_retries - 1:
+                        if attempt < self.max_retries - 1 and (
+                            not audio or isinstance(self.auth, CodexAuthPool)
+                        ):
                             wait = compute_backoff(
                                 attempt,
                                 self.retry_base_delay,
@@ -1771,7 +1904,7 @@ class CodexChatClient(ClientLifecycle):
                         # refresh/rotation and quota semantics.
                         self.breaker.record_failure()
                         last_error = f"HTTP {resp.status}: {descriptor}"
-                        if attempt < self.max_retries - 1:
+                        if not audio and attempt < self.max_retries - 1:
                             wait = compute_backoff(
                                 attempt,
                                 self.retry_base_delay,
@@ -1817,8 +1950,8 @@ class CodexChatClient(ClientLifecycle):
                 # mid-stream; TimeoutError is not an aiohttp.ClientError and
                 # previously escaped both the retry loop and breaker bookkeeping.
                 self.breaker.record_failure()
-                last_error = str(e) or type(e).__name__
-                if attempt < self.max_retries - 1:
+                last_error = type(e).__name__ if private else str(e) or type(e).__name__
+                if not audio and attempt < self.max_retries - 1:
                     wait = compute_backoff(attempt, self.retry_base_delay, self.retry_max_delay)
                     log.warning(
                         "Codex connection error (attempt %d/%d): %s. Retrying in %.1fs...",
@@ -2204,7 +2337,7 @@ class CodexChatClient(ClientLifecycle):
                 _reconcile_terminal_text(text_parts, response_obj)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
-                    reason,
+                    "redacted" if _private_audio.get() else reason,
                 )
                 # Settled at the terminal, so a later read error cannot turn a
                 # refusal into a retryable transport failure. An incomplete
@@ -2383,9 +2516,10 @@ class CodexChatClient(ClientLifecycle):
             reasoning_tokens=reasoning_tokens,
         )
 
-    async def _read_stream(self, resp: aiohttp.ClientResponse) -> str:
+    async def _read_stream(self, resp: aiohttp.ClientResponse, *, listening: bool = False) -> str:
         """Read SSE stream and extract text content."""
         text_parts = []
+        listener_chars = 0
         terminal_received = False
         incomplete = False
         incomplete_reason = None
@@ -2421,12 +2555,20 @@ class CodexChatClient(ClientLifecycle):
             if event_type == "response.output_text.delta":
                 delta = event.get("delta", "")
                 if isinstance(delta, str) and delta:
+                    if listening:
+                        listener_chars += len(delta)
+                        if listener_chars > listener.MAX_ANSWER:
+                            raise LLMRequestError(
+                                "Listener output exceeded bound", provider="codex"
+                            )
                     text_parts.append(delta)
 
             # response.output_text.done — complete text (sometimes sent instead of deltas)
             elif event_type == "response.output_text.done":
                 done_text = event.get("text", "")
                 if isinstance(done_text, str) and done_text and not text_parts:
+                    if listening and len(done_text) > listener.MAX_ANSWER:
+                        raise LLMRequestError("Listener output exceeded bound", provider="codex")
                     text_parts.append(done_text)
 
             # Terminal failure events — surface to the retry engine instead of
@@ -2447,13 +2589,17 @@ class CodexChatClient(ClientLifecycle):
                 response = event.get("response")
                 response = response if isinstance(response, dict) else {}
                 reasoning_tokens = _reasoning_tokens_from_usage(response.get("usage"))
+                if listening:
+                    usage = response.get("usage")
+                    server_input_tokens = _usage_token_from_field(usage, "input_tokens")
+                    server_output_tokens = _usage_token_from_field(usage, "output_tokens")
                 details = response.get("incomplete_details")
                 reason = (details.get("reason") if isinstance(details, dict) else None) or "unknown"
                 incomplete_reason = reason
                 _reconcile_terminal_text(text_parts, response)
                 log.warning(
                     "Codex stream incomplete (reason: %s) — returning partial output",
-                    reason,
+                    "redacted" if _private_audio.get() else reason,
                 )
                 _raise_if_refused("".join(text_parts), (), refusal_seen,
                                   reason == "content_filter")
@@ -2469,6 +2615,10 @@ class CodexChatClient(ClientLifecycle):
                     response.get("output", []), list
                 ):
                     continue  # not proof of completion (as in the tool reader)
+                if listening and (refusal_seen or not _completed_payload_allows_empty_final(
+                    {"output": [], **response}
+                )):
+                    raise LLMRequestError("Listener answer did not settle", provider="codex")
                 terminal_received = True
                 usage = response.get("usage")
                 server_input_tokens = _usage_token_from_field(usage, "input_tokens")

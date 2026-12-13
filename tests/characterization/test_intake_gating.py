@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.discord.attachments import AttachmentResult
 from tests.fakes import FakeAuthor, FakeChannel, FakeLLM, FakeMessage, make_bot, text_response
 
 
@@ -52,7 +53,7 @@ def build(**overrides):
     # Sentinel: the legacy dispatcher is still observable if wired back in.
     bot.process_commands = AsyncMock()
     bot.pipeline.run = AsyncMock()
-    bot.intake._process_attachments = AsyncMock(return_value=("", []))
+    bot.intake._process_attachments = AsyncMock(return_value=AttachmentResult())
     return bot
 
 
@@ -167,17 +168,21 @@ class TestGatingChain:
 
     async def test_attachment_text_appended_to_content(self):
         bot = build()
-        bot.intake._process_attachments = AsyncMock(return_value=("FILE: notes contents", []))
+        bot.intake._process_attachments = AsyncMock(
+            return_value=AttachmentResult(inline_text="FILE: notes contents"),
+        )
         await bot.on_message(FakeMessage("see attached"))
         assert handled_contents(bot) == ["see attached\n\nFILE: notes contents"]
 
     async def test_image_only_message_gets_placeholder_content(self):
         bot = build()
         block = {"type": "image", "source": {}}
-        bot.intake._process_attachments = AsyncMock(return_value=("", [block]))
+        bot.intake._process_attachments = AsyncMock(
+            return_value=AttachmentResult(media_blocks=[block]),
+        )
         await bot.on_message(FakeMessage(""))
         assert handled_contents(bot) == ["(see attached image)"]
-        assert bot.pipeline.run.await_args.kwargs["image_blocks"] == [block]
+        assert bot.pipeline.run.await_args.kwargs["media_blocks"] == [block]
 
     async def test_empty_message_without_attachments_dropped(self):
         bot = build()
@@ -253,7 +258,7 @@ class TestBotAdmissionPreambleConsistency:
         )
         bot._connection.user = FakeClientUser(BOT_USER_ID)
         bot.process_commands = AsyncMock()
-        bot.intake._process_attachments = AsyncMock(return_value=("", []))
+        bot.intake._process_attachments = AsyncMock(return_value=AttachmentResult())
         bot.channel_state.bot_msg_buffer_delay = 0.01
         return bot, fake
 

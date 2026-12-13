@@ -26,11 +26,14 @@ import hashlib
 from dataclasses import asdict
 from typing import Any
 
+from ..audio.checkpoint import FIELD as AUDIO_CHECKPOINT_FIELD
+from ..audio.checkpoint import discard_unrestored, snapshot_messages
 from ..config.schema import CODEX_REASONING_EFFORTS, model_rejects_effort
 from ..config.sensitivity import is_storage_sensitive_key as _is_sensitive_key
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..llm.tool_replay import without_replay
 from ..odin_log import get_logger
+from ..tools.output_authorization import request_scope_id
 
 log = get_logger("turn_state")
 
@@ -286,7 +289,12 @@ def _inline_blocks(obj: Any, load_blob) -> Any:
             new_source["type"] = "base64"
             new_source["data"] = data
             return {**obj, "source": new_source}
-        return {k: _inline_blocks(v, load_blob) for k, v in obj.items()}
+        # Private audio records are validated by the scoped resume path, not
+        # by the image reader. A sidecar can never request an image blob read.
+        return {
+            k: v if k == AUDIO_CHECKPOINT_FIELD else _inline_blocks(v, load_blob)
+            for k, v in obj.items()
+        }
     return obj
 
 
@@ -430,7 +438,13 @@ def snapshot_chat_turn(st, *, store_blob, generation_seq: int, extra: dict | Non
         "fields": {
             "system_prompt": st.system_prompt,
             "messages": _scrub_tool_use_inputs(
-                _externalize_blocks(st.messages, store_blob)
+                _externalize_blocks(
+                    snapshot_messages(
+                        st.messages, start=st._boundary_request_start, owner=st.user_id,
+                        credential=request_scope_id.get(),
+                    ),
+                    store_blob,
+                )
             ),
             "user_id": st.user_id,
             "chat_cap": st.chat_cap,
@@ -752,19 +766,23 @@ def validate_payload(payload: Any) -> None:
                 _fail("_gen_identity", f"attempt {index} server_input_tokens is invalid")
 
 
-def restore_field_values(payload: dict, *, load_blob, stuck_tracker_cls) -> dict:
+def restore_field_values(
+    payload: dict, *, load_blob, stuck_tracker_cls, private_audio_for_resume: bool = False,
+) -> dict:
     """Persisted-field constructor kwargs for `_ChatTurn`.
 
     Validates the payload structurally first (CheckpointInvalidError on
     deviation — the resume flow terminally rejects BEFORE acquiring any
     lease). The resume flow combines the result with its RECONSTRUCTED
     fields (live message, fresh cancel event, current-policy tools, fresh
-    trace, policy object) — see the classification at the top of this
-    module.
+    trace, policy object). Only that flow may set ``private_audio_for_resume``
+    and must resolve the sidecars before exposing the messages to a model.
     """
     validate_payload(payload)
     fields = dict(payload.get("fields") or {})
     fields["messages"] = _inline_blocks(fields.get("messages") or [], load_blob)
+    if not private_audio_for_resume:
+        discard_unrestored(fields["messages"])
     fields["pending_image_blocks"] = _inline_blocks(
         fields.get("pending_image_blocks") or [], load_blob
     )

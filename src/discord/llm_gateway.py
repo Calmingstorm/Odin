@@ -300,6 +300,13 @@ class LLMGateway:
 
     def wire_callbacks(self) -> None:
         """Attach LLM-backed compaction and reflection callbacks using the active provider."""
+        codex = self.codex_client
+        if codex is not None and hasattr(codex, "audio_enabled"):
+            # A pinned generation can outlive a provider switch or pool swap.
+            codex.audio_enabled = lambda: self.active_client is codex
+            # The listener records a separate request under audio_listener,
+            # not a second charge attributed to the primary model.
+            codex.listener_usage = self.cost_tracker
         if self.auxiliary_llm_client is not None:
             primary = self.capture_serving_identity()
             self.auxiliary_llm_client.primary_client = primary.client

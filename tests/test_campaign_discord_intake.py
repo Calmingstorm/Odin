@@ -29,7 +29,7 @@ async def test_buffered_bot_and_webhook_attachment_only_and_mixed(tmp_path, monk
     assert "report" in args.args[1]
     if content:
         assert content in args.args[1]
-    assert len(args.kwargs["image_blocks"]) == 1
+    assert len(args.kwargs["media_blocks"]) == 1
     assert args.kwargs["from_another_bot"] is True
     first.attachments[0].read.assert_awaited_once()
     second.attachments[0].read.assert_awaited_once()

@@ -175,6 +175,13 @@ class Housekeeping:
         while True:
             await asyncio.sleep(tick_seconds)
             self.maybe_cleanup()
+            from ..audio.store import sweep_audio_store
+
+            try:
+                await asyncio.to_thread(sweep_audio_store)
+            except ValueError:
+                # An unavailable optional store must not stop other cleanup.
+                log.debug("Audio store unavailable during expiry sweep")
 
     def maybe_cleanup(self) -> None:
         """Run cache cleanup if enough time has passed since the last run."""

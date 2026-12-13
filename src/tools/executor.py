@@ -189,6 +189,7 @@ EXECUTOR_HANDLERS: dict[str, tuple[str, str]] = {
     "fetch_url": ("browser_web", "_handle_fetch_url"),
     "http_probe": ("browser_web", "_handle_http_probe"),
     "analyze_pdf": ("files_docs", "_handle_analyze_pdf"),
+    "analyze_audio": ("core", "_handle_analyze_audio"),
     "validate_action": ("validation", "_handle_validate_action"),
     "email_send": ("comms", "_handle_email_send"),
     "email_search": ("comms", "_handle_email_search"),
@@ -219,6 +220,7 @@ class ToolExecutor:
         # as one inside ./data (PR #239 round-8 review, reproduced). Optional
         # so tests and the __new__ patch seam still construct.
         self._app_config = app_config
+        self.audio_provider: Callable[[], str | None] | None = None
         self._email_config = email_config
         # Operator tool policy (config-gated built-ins). Injected by wiring
         # AFTER the bot exists (the policy reads live bot.config); None =
@@ -864,6 +866,9 @@ class ToolExecutor:
         alias = prepared.get("host")
         has_instance_override = ("_handle_" + tool_name) in self.__dict__
         if not isinstance(alias, str) or not alias or tool_name in {
+            # Audio must reject conflicting inputs and stale calls before
+            # acquiring a host lease. Its handler acquires its own lease.
+            "analyze_audio",
             "run_command_multi",
             "validate_action",
             "manage_process",
@@ -967,6 +972,16 @@ class ToolExecutor:
         t0 = asyncio.get_event_loop().time()
         raw = await self._try_tool(tool_name, handler, tool_input, timeout, user_id)
         duration_ms = int((asyncio.get_event_loop().time() - t0) * 1000)
+        if isinstance(raw, ToolResult):
+            if tool_name == "analyze_audio":
+                # Typed evidence is deliberately not rendered, retained or passed
+                # through recovery. The handler returns bounded receipt text only.
+                raw.duration_ms = duration_ms
+                raw.tool_name = tool_name
+                raw.risk_level = assessment.level.value
+                raw.risk_reason = assessment.reason
+                return raw
+            raw = ToolFailure("Unexpected structured tool result.")
         unknown = isinstance(raw, _ToolAttemptTimeout) and raw.uncertain_outcome
 
         # Unpack structured (output, exit_code) returns from handlers
@@ -1023,6 +1038,8 @@ class ToolExecutor:
                         retry_raw = await self._try_tool(
                             tool_name, handler, tool_input, timeout, user_id
                         )
+                        if isinstance(retry_raw, ToolResult):
+                            retry_raw = ToolFailure("Unexpected structured tool result.")
                         unknown = unknown or (
                             isinstance(retry_raw, _ToolAttemptTimeout)
                             and retry_raw.uncertain_outcome
@@ -1102,7 +1119,7 @@ class ToolExecutor:
         tool_input: dict,
         timeout: int,
         user_id: str | None,
-    ) -> str | tuple[str, int] | _ToolAttemptTimeout:
+    ) -> str | tuple[str, int] | _ToolAttemptTimeout | ToolResult:
         """Single attempt at executing a tool handler.
 
         Handlers may return either a plain string or a (output, exit_code)
@@ -1149,6 +1166,9 @@ class ToolExecutor:
                 try:
                     with bound_job_origin(job_origin):
                         result = await coro
+                    if tool_name == "analyze_audio" and isinstance(result, ToolResult):
+                        result.uncertain_outcome = result.uncertain_outcome or evidence.uncertain
+                        return result
                     if evidence.uncertain or isinstance(result, ToolSuccess):
                         text = result[0] if isinstance(result, tuple) else str(result)
                         code = result[1] if isinstance(result, tuple) else (
@@ -1318,6 +1338,32 @@ class ToolExecutor:
     def _command_shell_mode(self) -> str:
         provider = getattr(self, "_command_shell_config", None)
         return provider() if provider is not None else self.config.command_shell
+
+    def _audio_available(self) -> bool:
+        from ..audio import enabled
+
+        provider = getattr(self, "audio_provider", None)
+        return enabled(provider() if provider is not None else None)
+
+    async def _handle_analyze_audio(self, inp: dict) -> ToolResult:
+        from .handlers.audio_source import prepare_audio, validate_audio_args
+        from .hosts import HostForceRevokedError
+
+        if not self._audio_available():
+            return ToolResult(
+                output="Audio input is unavailable here.", ok=False, error="audio_disabled",
+            )
+        try:
+            source = validate_audio_args(inp)
+            item = await prepare_audio(self, inp, source)
+        except HostForceRevokedError:
+            return ToolResult(
+                output="Managed audio host access was revoked.",
+                ok=False, error="host_force_revoked",
+            )
+        except ValueError as error:
+            return ToolResult(output=str(error), ok=False, error="audio_unavailable")
+        return ToolResult(output=item.receipt, audio_blocks=(item,))
 
     async def _exec_command(
         self,

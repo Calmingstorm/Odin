@@ -31,12 +31,14 @@ class ToolCatalog:
         computer_available: Callable | None = None,
         get_usage_rollup: Callable | None = None,
         get_email_config: Callable | None = None,
+        get_audio_provider: Callable[[], str | None] | None = None,
     ) -> None:
         self.get_config = get_config
         self.computer_available = computer_available
         self.skill_manager = skill_manager
         self.get_usage_rollup = get_usage_rollup
         self.get_email_config = get_email_config
+        self.get_audio_provider = get_audio_provider
         # Published MCP tool definitions (MCP campaign P3). None keeps the
         # catalog MCP-free; the provider returns ONLY tools satisfying the
         # publication predicate, and every publication transition invalidates
@@ -56,7 +58,8 @@ class ToolCatalog:
         from ..tools.command_shell import apply_shell_contracts
 
         if self.cached is not None:
-            return apply_shell_contracts(self.cached, config.tools.command_shell)
+            tools = self._audio_filter(self.cached)
+            return apply_shell_contracts(tools, config.tools.command_shell)
         builtin = get_tool_definitions(command_shell=None)
         computer_cfg = getattr(config, "computer", None)
         if (
@@ -97,6 +100,9 @@ class ToolCatalog:
             builtin = [t for t in builtin if t["name"] not in operator_disabled]
         # Filter out tools that require unconfigured backends
         hidden = self.backend_hidden_names(config)
+        # Audio routing is live and also consumer-specific. Do not cache
+        # that decision in the shared main/agent/loop catalog.
+        hidden.discard("analyze_audio")
         if hidden:
             builtin = [t for t in builtin if t["name"] not in hidden]
         # Per-spawn agent model/effort catalogue: expose each axis's field +
@@ -124,7 +130,17 @@ class ToolCatalog:
                     merged.append(mcp_def)
         if cache_result:
             self.cached = merged
-        return apply_shell_contracts(merged, config.tools.command_shell)
+        return apply_shell_contracts(self._audio_filter(merged), config.tools.command_shell)
+
+    def audio_available(self) -> bool:
+        from ..audio import enabled
+
+        return enabled(self.get_audio_provider() if self.get_audio_provider is not None else None)
+
+    def _audio_filter(self, definitions: list[dict]) -> list[dict]:
+        if self.audio_available():
+            return definitions
+        return [tool for tool in definitions if tool["name"] != "analyze_audio"]
 
     def backend_hidden_names(self, config=None) -> set[str]:
         """Built-ins hidden because their backend is not configured or their
@@ -134,6 +150,8 @@ class ToolCatalog:
         if config is None:
             config = self.get_config()
         hidden: set[str] = set()
+        if not self.audio_available():
+            hidden.add("analyze_audio")
         email = self.get_email_config() if self.get_email_config else getattr(config, "email", None)
         if not email or not email.enabled:
             hidden.update({"email_send", "email_search", "email_read", "email_list_recent"})

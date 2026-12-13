@@ -72,11 +72,14 @@ class TestAllowlists:
 
 class TestProcessAttachments:
     async def test_no_attachments(self):
-        assert await _intake()._process_attachments(_message()) == ("", [])
+        result = await _intake()._process_attachments(_message())
+        assert not result.inline_text and not result.media_blocks
 
     async def test_with_attachments(self):
-        result = SimpleNamespace(inline_text="file text", image_blocks=[{"b": 1}],
-                                 warnings=["a warning"])
+        from src.discord.attachments import AttachmentResult
+
+        result = AttachmentResult(inline_text="file text", media_blocks=[{"b": 1}],
+                                  warnings=["a warning"])
         proc = MagicMock()
         proc.process = AsyncMock(return_value=result)
         sessions = MagicMock()
@@ -84,8 +87,8 @@ class TestProcessAttachments:
             messages=[SimpleNamespace(role="assistant", content="prior")])
         msg = _message(attachments=[SimpleNamespace(filename="a.txt")])
         with patch("src.discord.attachments.AttachmentProcessor", return_value=proc):
-            text, blocks = await _intake(sessions=sessions)._process_attachments(msg, "look")
-        assert text == "file text" and blocks == [{"b": 1}]
+            processed = await _intake(sessions=sessions)._process_attachments(msg, "look")
+        assert processed is result
         proc.process.assert_awaited_once()
 
 

@@ -8,6 +8,9 @@ COPY src/ src/
 # .[pdf] — analyze_pdf needs PyMuPDF; without it the catalog gate hides the
 # tool, so an official image would ship without a capability it advertises.
 RUN pip install --no-cache-dir ".[pdf,browser]"
+# The confined recording reader also needs permission to create user namespaces.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg bubblewrap util-linux \
+    && rm -rf /var/lib/apt/lists/*
 ENV PLAYWRIGHT_BROWSERS_PATH=/app/.cache/ms-playwright
 COPY scripts/install-browser-runtime.sh /app/install-browser-runtime.sh
 RUN sh /app/install-browser-runtime.sh python --with-deps

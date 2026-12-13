@@ -112,7 +112,7 @@ def test_generation_does_not_load_runtime_configuration_or_discover_extensions(m
     monkeypatch.setattr(SkillManager, "get_tool_definitions", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     monkeypatch.setattr(socket.socket, "bind", forbidden)
-    assert "**67 built-in tools**" in generate()
+    assert "**68 built-in tools**" in generate()
 
 
 def test_cli_check_works_outside_repo_and_without_git(tmp_path):

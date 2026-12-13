@@ -50,6 +50,11 @@ class MCPToolOutcome:
             raise ValueError(f"invalid outcome status: {self.status!r}")
 
     @property
+    def audio_sources(self) -> tuple[BinaryAttachment, ...]:
+        """Only inline audio parts, never a resource with an audio MIME hint."""
+        return tuple(item for item in self.attachments if item.kind == "audio")
+
+    @property
     def ok(self) -> bool:
         return self.status == OUTCOME_OK
 

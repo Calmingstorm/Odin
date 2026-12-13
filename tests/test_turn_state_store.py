@@ -414,6 +414,20 @@ class TestTtlSweep:
         (payload,) = _row(store, cols="payload")
         assert payload is None
 
+    def test_private_audio_checkpoint_does_not_survive_resume_expiry(self, store, store_clock):
+        from src.audio.checkpoint import FIELD
+
+        lease = _admit(store)
+        store.suspend_sync(lease, {"fields": {"messages": [{"content": [
+            {"type": "text", FIELD: [{"observation": "private notes"}]},
+        ]}]}})
+        self._age(store, KEY, progress_age_s=25 * 3600, store_clock=store_clock)
+        out = store.ttl_sweep_sync()
+        assert out["expired_turns"] == 1
+        assert _row(store, cols="status, payload, payload_digest") == (
+            TurnStatus.TERMINAL_EXPIRED, None, None,
+        )
+
     def test_ledger_expires_except_unknown(self, store, store_clock):
         lease = _admit(store)
         store.record_intents_sync(

@@ -459,6 +459,7 @@ _TOOL_RISK_MAP: dict[str, RiskLevel] = {
     "browser_read_table": RiskLevel.LOW,
     "analyze_pdf": RiskLevel.LOW,
     "analyze_image": RiskLevel.LOW,
+    "analyze_audio": RiskLevel.LOW,
     "memory_manage": RiskLevel.LOW,
     "manage_list": RiskLevel.LOW,
     # Medium — writes data

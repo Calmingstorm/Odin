@@ -164,6 +164,18 @@ def build_services(
 
     set_default_timezone(config.timezone)
 
+    from ..audio.store import configure_audio_store
+
+    try:
+        Path("data").mkdir(exist_ok=True)
+        configure_audio_store(
+            Path("data"), retention_seconds=config.attachments.retention_hours * 3600,
+            live_retention=(lambda: get_config().attachments.retention_hours * 3600)
+            if get_config is not None else None,
+        )
+    except (ValueError, OSError):
+        log.warning("Audio retention unavailable; uploads will be usable for one turn only")
+
     # Per-channel mutable state — bot-independent, so it belongs here
     # (RFC-002 P2; the bot keeps facade aliases to its dicts until P7).
     channel_state = ChannelStateRegistry()
@@ -836,6 +848,12 @@ def build_components(bot, services: BotServices) -> BotComponents:
     computer = ComputerLifecycle(bot)
     services.tool_executor.computer_reserved = computer.reserves_tool
     services.tool_executor._command_shell_config = lambda: bot.config.tools.command_shell
+
+    def audio_provider() -> str | None:
+        serving = llm_gateway.capture_serving_identity()
+        return serving.provider if serving.client is not None else None
+
+    services.tool_executor.audio_provider = audio_provider
     tool_catalog = ToolCatalog(
         get_config=lambda: bot.config,
         skill_manager=services.skill_manager,
@@ -845,6 +863,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
         # Email configuration is startup-owned until a restart, unlike the
         # desired hot-saved config. Never advertise an unavailable backend.
         get_email_config=lambda: services.tool_executor._email_config,
+        get_audio_provider=audio_provider,
     )
     # A live provider switch must rebuild the tool registry so provider-gated
     # tools (native image gen is Codex-only) reappear/disappear immediately.

@@ -24,10 +24,17 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
+import discord
+
+from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..tools.media_result import BinaryAttachment
+
+if TYPE_CHECKING:
+    from ..audio import AudioEvidence
 
 log = get_logger("attachments")
 
@@ -35,6 +42,21 @@ _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 #: Intake's image size limit when the config has no attachments section.
 DEFAULT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+MAX_CHAT_AUDIO_BYTES = 50 * 1024 * 1024
+AUDIO_UNAVAILABLE = "Audio input is unavailable here. Please send text."
+_AUDIO_EXTENSIONS = frozenset({
+    ".aac", ".aif", ".aiff", ".amr", ".flac", ".m4a", ".m4b", ".mp3", ".oga",
+    ".ogg", ".opus", ".wav", ".wave", ".wma",
+})
+_VIDEO_EXTENSIONS = frozenset({".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"})
+_EXTRACT_AUDIO = re.compile(
+    r"\b(?:extract|isolate|listen\s+to|transcribe|analy[sz]e)\s+"
+    r"(?:(?:only|just|the|its|this|attached|video(?:'s)?)\s+)*"
+    r"(?:audio|sound(?:\s+track)?|soundtrack)(?:\s+only)?\b",
+    re.IGNORECASE,
+)
+_NEGATED_EXTRACTION = re.compile(r"\b(?:no|not|never|don't|without)\b", re.IGNORECASE)
+_DISCORD_CDN = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
 
 _TEXT_EXTENSIONS = frozenset({
     ".txt", ".md", ".yml", ".yaml", ".json", ".toml", ".ini",
@@ -78,11 +100,62 @@ class SavedAttachment:
 @dataclass
 class AttachmentResult:
     inline_text: str = ""
-    image_blocks: list[dict] = field(default_factory=list)
+    media_blocks: list[dict] = field(default_factory=list, repr=False)
     saved_files: list[SavedAttachment] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     processing_ms: int = 0
     retained_content: list[BinaryAttachment] = field(default_factory=list, repr=False)
+    audio_receipts: list[AudioAttachmentReceipt] = field(default_factory=list, repr=False)
+
+    @property
+    def image_blocks(self) -> list[dict]:
+        return [block for block in self.media_blocks if block["type"] == "image"]
+
+    @property
+    def audio_failures(self) -> dict[int, str]:
+        return {receipt.index: receipt.error for receipt in self.audio_receipts if receipt.error}
+
+
+@dataclass(frozen=True)
+class AudioAttachmentReceipt:
+    index: int
+    filename: str
+    item: AudioEvidence | None = field(default=None, repr=False)
+    error: str = ""
+
+    def public(self) -> dict:
+        """Project metadata only. Listener observations may contain private speech."""
+        result: dict = {"index": self.index, "filename": self.filename, "status": "unavailable"}
+        if self.error:
+            result["reason"] = self.error
+        if self.item is None:
+            return result
+        part = self.item.prepared
+        result.update(duration_s=part.total_s, start_s=part.start_s, end_s=part.end_s)
+        if self.item.delivered:
+            result["status"] = "sent"
+            if part.total_s - part.end_s > 1e-6:
+                result["deferred_start_s"] = part.end_s
+        elif self.item.observation.startswith("[Audio deferred:"):
+            result["status"] = "deferred"
+        return result
+
+
+@dataclass(frozen=True)
+class ChatAudioIntake:
+    """Admission and provenance for one original chat message's attachments."""
+
+    enabled: bool
+    user_id: str
+    credential: str
+    source_message_id: str
+    caption: str = ""
+    voice: bool = False
+
+    @property
+    def extract_audio(self) -> bool:
+        match = _EXTRACT_AUDIO.search(self.caption)
+        return match is not None and not _NEGATED_EXTRACTION.search(self.caption[:match.start()])
 
 
 def infer_attachment_intent(
@@ -103,6 +176,65 @@ def infer_attachment_intent(
 
 def _safe_filename(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]", "_", name)[:200]
+
+
+def _audio_label(filename: str) -> str:
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    return _safe_filename(scrub_output_secrets(name)) or "audio"
+
+
+def _media_type(att: Any) -> str:
+    return (att.content_type or "").partition(";")[0].strip().lower()
+
+
+def is_audio_attachment(att: Any, *, voice: bool = False) -> bool:
+    """Cheap metadata hints, before fetch; they never establish playability."""
+    duration = getattr(att, "duration", None)
+    return (
+        voice or (isinstance(duration, (int, float)) and not isinstance(duration, bool))
+        or _media_type(att).startswith("audio/") or _get_ext(att.filename) in _AUDIO_EXTENSIONS
+    )
+
+
+def is_voice_note(message: Any) -> bool:
+    return getattr(getattr(message, "flags", None), "voice", False) is True
+
+
+def _sniff_audio(data: bytes) -> str:
+    """Recognize strong header hints on otherwise generic files, not validity."""
+    if data[:4] in (b"RIFF", b"RF64", b"RIFX") and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data.startswith(b"OggS") and any(
+        mark in data[:128] for mark in (b"OpusHead", b"\x01vorbis", b"Speex   ", b"FLAC")
+    ):
+        return "audio/ogg"
+    if data.startswith(b"fLaC"):
+        return "audio/flac"
+    if data.startswith(b"ID3") and len(data) >= 10:
+        return "audio/mpeg"
+    if data[:4] == b"FORM" and data[8:12] in (b"AIFF", b"AIFC"):
+        return "audio/aiff"
+    if data[4:12] in (b"ftypM4A ", b"ftypM4B "):
+        return "audio/mp4"
+    return ""
+
+
+async def _read_chat_audio(att: Any) -> bytes:
+    if isinstance(att, discord.Attachment):
+        from ..tools.safe_fetch import safe_fetch
+
+        url = att.url
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname not in _DISCORD_CDN or parsed.port not in (
+            None, 443,
+        ) or parsed.username is not None or parsed.password is not None:
+            raise ValueError("Could not read the attachment.")
+        response = await safe_fetch(url, follow_redirects=False, max_bytes=MAX_CHAT_AUDIO_BYTES)
+        if response.status != 200:
+            raise ValueError("Could not read the attachment.")
+        return response.body
+    # A staged WebUI upload already has a bounded, verified size from admission.
+    return await att.read()
 
 
 def _sha256(data: bytes) -> str:
@@ -249,14 +381,27 @@ class AttachmentProcessor:
         channel_id: str,
         message_id: str,
         intent: AttachmentIntent = AttachmentIntent.CURRENT_TASK,
+        *,
+        audio: ChatAudioIntake | None = None,
     ) -> AttachmentResult:
         t0 = time.monotonic()
         result = AttachmentResult()
         text_parts: list[str] = []
 
-        for att in attachments:
+        for index, att in enumerate(attachments):
             filename = att.filename
             ext = _get_ext(filename)
+            media_type = _media_type(att)
+            video = media_type.startswith("video/") or ext in _VIDEO_EXTENSIONS
+            if audio is not None and (
+                is_audio_attachment(att, voice=audio.voice)
+                or (video and audio.extract_audio)
+            ):
+                await self._handle_audio(
+                    att, channel_id, index, media_type, audio, text_parts, result,
+                    extract_audio=video and audio.extract_audio,
+                )
+                continue
 
             # Images
             if is_still_image(att):
@@ -287,11 +432,64 @@ class AttachmentProcessor:
                 continue
 
             # Unknown binary
-            await self._handle_binary(att, channel_id, message_id, text_parts, result)
+            await self._handle_binary(
+                att, channel_id, message_id, text_parts, result, audio=audio, index=index,
+            )
 
         result.inline_text = "\n\n".join(text_parts) if text_parts else ""
         result.processing_ms = int((time.monotonic() - t0) * 1000)
         return result
+
+    async def _handle_audio(
+        self, att: Any, channel_id: str, index: int, media_type: str,
+        audio: ChatAudioIntake, text_parts: list[str], result: AttachmentResult, *,
+        data: bytes | None = None, extract_audio: bool = False,
+    ) -> None:
+        from ..audio import upload
+        from ..tools.safe_fetch import ResponseTooLargeError
+
+        filename = _audio_label(att.filename)
+
+        def omit(reason: str) -> None:
+            result.audio_receipts.append(AudioAttachmentReceipt(index, filename, error=reason))
+            text_parts.append(f"[Audio omitted: {filename}. {reason}]")
+
+        if not audio.enabled:
+            omit(AUDIO_UNAVAILABLE)
+            return
+        too_large = "The attachment exceeds 50 MiB. Send a smaller file."
+        if att.size > MAX_CHAT_AUDIO_BYTES:
+            omit(too_large)
+            return
+        if data is None:
+            try:
+                data = await _read_chat_audio(att)
+            except ResponseTooLargeError:
+                omit(too_large)
+                return
+            except Exception:
+                # An expired Discord CDN URL may contain signed credentials.
+                omit("Could not read the attachment.")
+                return
+        if len(data) > MAX_CHAT_AUDIO_BYTES:
+            omit(too_large)
+            return
+        try:
+            block = await upload(
+                data, filename=filename, media_type=media_type or "application/octet-stream",
+                user_id=audio.user_id, channel_id=channel_id, credential=audio.credential,
+                message_id=audio.source_message_id, index=index, voice=audio.voice,
+                question=audio.caption, extract_audio=extract_audio,
+            )
+        except ValueError as exc:
+            omit(scrub_output_secrets(str(exc)))
+            return
+        # Keep the same scrubbed text in history and the block so request
+        # conversion can de-duplicate the receipt without touching captions.
+        receipt = scrub_output_secrets(block["text"])
+        result.media_blocks.append({**block, "text": receipt})
+        result.audio_receipts.append(AudioAttachmentReceipt(index, filename, item=block["audio"]))
+        text_parts.append(receipt)
 
     async def _handle_image(
         self, att: Any, ext: str,
@@ -304,7 +502,7 @@ class AttachmentProcessor:
             return
         try:
             data = await att.read()
-            result.image_blocks.append(image_block(data, att, ext))
+            result.media_blocks.append(image_block(data, att, ext))
             text_parts.append(f"[User shared image: {att.filename}]")
             log.info("Processed image: %s (%d KB)", att.filename, att.size // 1024)
         except Exception as e:
@@ -562,9 +760,27 @@ class AttachmentProcessor:
     async def _handle_binary(
         self, att: Any, channel_id: str, message_id: str,
         text_parts: list[str], result: AttachmentResult,
+        *, audio: ChatAudioIntake | None = None, index: int = 0,
     ) -> None:
+        from ..tools.safe_fetch import ResponseTooLargeError
+
+        # Preserve ordinary binary handling for known large non-audio files.
+        # Only bounded files can be considered candidates for listening.
+        sniff = audio is not None and att.size <= MAX_CHAT_AUDIO_BYTES
         try:
-            data = await att.read()
+            data = await _read_chat_audio(att) if sniff else await att.read()
+        except ResponseTooLargeError:
+            text_parts.append(f"[Attachment: {_audio_label(att.filename)} (exceeds 50 MiB)]")
+            return
+        except Exception:
+            text_parts.append(f"[Attachment: {_audio_label(att.filename)} (read failed)]")
+            return
+        sniffed = _sniff_audio(data) if sniff else ""
+        if sniffed and audio is not None:
+            await self._handle_audio(att, channel_id, index, sniffed, audio, text_parts, result,
+                                     data=data)
+            return
+        try:
             digest = _sha256(data)
             save_path = self._save(att, data, channel_id, message_id)
 

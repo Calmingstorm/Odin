@@ -17,6 +17,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from ..audio import AudioEvidence
 from .execution_outcome import is_tool_failure
 from .media_result import BinaryAttachment
 
@@ -113,6 +114,8 @@ class ToolResult:
     # deliver images through native vision, never through string truncation.
     image_blocks: tuple[dict, ...] = field(default=(), repr=False)
     attachments: tuple[BinaryAttachment, ...] = field(default=(), repr=False)
+    audio_sources: tuple[BinaryAttachment, ...] = field(default=(), repr=False)
+    audio_blocks: tuple[AudioEvidence, ...] = field(default=(), repr=False)
 
     def __str__(self) -> str:
         return self.output

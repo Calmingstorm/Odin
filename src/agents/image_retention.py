@@ -19,6 +19,7 @@ import json
 import re
 from collections.abc import Callable
 
+from ..audio import AudioEvidence
 from ..llm.errors import LLMRequestError
 from ..llm.tool_replay import codex_arguments
 
@@ -120,6 +121,13 @@ def _bound(value: object) -> int:
         return _CHAR_BYTES * len(value) + 2
     if isinstance(value, dict):
         total = _NODE_BYTES + sum(_bound(str(key)) + _bound(item) for key, item in value.items())
+        if isinstance(value, AudioEvidence):
+            # Payloads and listener notes deliberately live outside JSON history.
+            # Count every occurrence, including nested paired tool results.
+            if value.observation:
+                total += _bound(value.observation)
+            elif not value.delivered:
+                total += 4 * ((len(value.prepared.data) + 2) // 3) + _NODE_BYTES
         # A tool call may carry its raw wire arguments out of sight (Codex
         # replay); the converter sends those instead of the canonical input.
         arguments = codex_arguments(value)

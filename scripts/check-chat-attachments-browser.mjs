@@ -36,7 +36,10 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
     return {};
   };
   window.posts = [];
-  api.post = async (path, body) => { window.posts.push({ path, body }); return { response: 'ok', tools_used: [] }; };
+  api.post = async (path, body) => {
+    window.posts.push({ path, body });
+    return { response: 'ok', tools_used: [], question_id: body.message_id, ...window.restReply };
+  };
   // Each upload waits until the test settles it: window.finish(name) or window.fail(name, error).
   window.uploads = [];
   api.upload = (path, file, { signal } = {}) => new Promise((resolve, reject) => {
@@ -126,35 +129,45 @@ try {
   // 1. Picked files upload at once; Send waits for them, then carries their ids.
   {
     const { page, tick, chips, pick, sendButton } = await openChat(origin);
-    await pick([['notes.txt', 'disk is 85% full'], ['screen.png', PNG]]);
+    await pick([['notes.txt', 'disk is 85% full'], ['screen.png', PNG], ['clip.ogg', 'sample']]);
     await tick();
-    assert.equal(await page.evaluate(() => window.uploads.length), 2, 'each file uploads when attached');
-    assert.equal((await chips()).filter((c) => c.includes('uploading...')).length, 2);
+    assert.equal(await page.evaluate(() => window.uploads.length), 3, 'each file uploads when attached');
+    assert.equal((await chips()).filter((c) => c.includes('uploading...')).length, 3);
     assert.equal(await page.locator('.chat-attach-thumb').count(), 1, 'an image shows a thumbnail');
     await page.waitForFunction(() => document.querySelector('.chat-attach-thumb')?.complete);
     assert.ok(await page.evaluate(() => document.querySelector('.chat-attach-thumb').naturalWidth) > 0,
       `the thumbnail loads under the server's image policy (${IMG_SRC})`);
     assert.ok(await sendButton.isDisabled(), 'Send waits for the uploads');
-    await page.evaluate(() => { window.finish('notes.txt'); window.finish('screen.png'); });
+    await page.evaluate(() => {
+      window.finish('notes.txt'); window.finish('screen.png'); window.finish('clip.ogg');
+    });
     await tick();
     assert.ok(!(await chips()).some((c) => c.includes('uploading')));
     assert.ok(await sendButton.isEnabled(), 'files alone are a question');
     await sendButton.click();
     await tick();
     const sent = await page.evaluate(() => window.sent[0]);
-    assert.deepEqual(sent.attachments, ['id-notestxt', 'id-screenpng']);
+    assert.deepEqual(sent.attachments, ['id-notestxt', 'id-screenpng', 'id-clipogg']);
     assert.equal(sent.content, '');
     assert.deepEqual(await chips(), [], 'sent files leave the staging list');
     const labels = await page.locator('.chat-bubble-files .chat-attach-name').allTextContents();
-    assert.deepEqual(labels, ['notes.txt', 'screen.png'], 'the question shows its files');
+    assert.deepEqual(labels, ['notes.txt', 'screen.png', 'clip.ogg'], 'the question shows its files');
 
     // 2. During the turn a correction is text only: no attaching.
     assert.ok(await page.locator('.chat-attach-btn').isDisabled());
     await page.evaluate(() => window.paste(['late.txt']));
     await tick();
     assert.deepEqual(await chips(), [], 'a file pasted during a turn is not attached');
-    await page.evaluate(() => window.reply({ content: 'Read both.', reply_id: 'r1' }));
+    await page.evaluate(() => window.reply({
+      content: 'Read them.', reply_id: 'r1', question_id: window.sent[0].messageId,
+      audio_receipts: [{
+        index: 2, filename: 'clip.ogg', status: 'sent', start_s: 0, end_s: 10,
+        duration_s: 12.5, deferred_start_s: 10,
+      }],
+    }));
     await tick();
+    assert.deepEqual(await page.locator('.chat-bubble-files .chat-attach-meta').allTextContents(),
+      ['Sent · 0s–10s of 12.5s · remainder deferred from 10s']);
     assert.ok(await page.locator('.chat-attach-btn').isEnabled());
     await page.close();
   }
@@ -208,17 +221,24 @@ try {
   // 6. Without the socket, the REST question carries the ids.
   {
     const { page, tick, pick, sendButton } = await openChat(origin);
-    await page.evaluate(() => { window.online = false; });
-    await pick([['rest.txt', 'z']]);
+    await page.evaluate(() => {
+      window.online = false;
+      window.restReply = { audio_receipts: [{
+        index: 0, filename: 'rest.wav', status: 'unavailable', reason: 'Cannot play this recording.',
+      }] };
+    });
+    await pick([['rest.wav', 'z']]);
     await tick();
-    await page.evaluate(() => window.finish('rest.txt'));
+    await page.evaluate(() => window.finish('rest.wav'));
     await tick();
     await page.locator('#chat-message-input').fill('over REST');
     await sendButton.click();
     await tick();
     const post = await page.evaluate(() => window.posts.find((p) => p.path === '/api/chat'));
-    assert.deepEqual(post.body.attachments, ['id-resttxt']);
+    assert.deepEqual(post.body.attachments, ['id-restwav']);
     assert.equal(post.body.content, 'over REST');
+    assert.deepEqual(await page.locator('.chat-bubble-files .chat-attach-meta').allTextContents(),
+      ['Unavailable · Cannot play this recording.']);
     await page.close();
   }
 

@@ -363,17 +363,19 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     def build(**overrides):
+        from src.discord.attachments import AttachmentResult
+
         made = make_bot(fake_llm=FakeLLM([]), config_overrides=overrides or None)
         made._connection.user = BOT
         made.pipeline.run = AsyncMock()
-        made.intake._process_attachments = AsyncMock(return_value=("", []))
+        made.intake._process_attachments = AsyncMock(return_value=AttachmentResult())
         return made
 
     return build
 
 
 def _handled(bot) -> list[tuple[str, list]]:
-    return [(call.args[1], call.kwargs["image_blocks"])
+    return [(call.args[1], call.kwargs["media_blocks"])
             for call in bot.pipeline.run.await_args_list]
 
 
@@ -396,9 +398,14 @@ class TestIntake:
         assert content.startswith(reply_context) and reply_context.endswith(HISTORY_END)
 
     async def test_the_replys_own_images_come_first(self, bot):
+        from src.discord.attachments import AttachmentResult
+
         odin = bot()
         odin.intake._process_attachments = AsyncMock(
-            return_value=("[User shared image: mine.png]", [{"own": True}]))
+            return_value=AttachmentResult(
+                inline_text="[User shared image: mine.png]", media_blocks=[{"own": True}],
+            ),
+        )
         channel = FakeChannel(id=42)
         message = _reply("compare these", channel=channel,
                          referenced=_referenced(channel, attachments=[_att("theirs.png")]))

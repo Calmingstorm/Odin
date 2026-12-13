@@ -226,6 +226,7 @@ TOOL_STATUS_LABELS: dict[str, str] = {
     "generate_file": "Forging an artifact",
     "post_file": "Delivering a file",
     "analyze_image": "Staring at a picture",
+    "analyze_audio": "Listening to a recording",
     "analyze_pdf": "Suffering through a PDF",
     "web_search": "Googling it like a mortal",
     "fetch_url": "Fetching a URL",

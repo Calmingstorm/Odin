@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+from ..discord.intake_pipeline import with_current_media
 from ..error_presentation import LLM_SETUP_TEXT, user_facing_llm_failure
 from ..llm.cache_session import bind_session, channel_session_id
 from ..llm.secret_scrubber import scrub_output_secrets
@@ -24,6 +25,7 @@ from ..odin_log import get_logger
 from .uploads import UploadError, UploadStore
 
 if TYPE_CHECKING:
+    from ..discord.attachments import AudioAttachmentReceipt
     from ..discord.client import OdinBot
 
 log = get_logger("web.chat")
@@ -409,6 +411,7 @@ async def process_web_chat(
       - is_error: bool — whether an error occurred
       - question_id / reply_id: str — the stored ids of the question and of
         the reply (or its stored error marker); each only while it is stored
+      - audio_receipts: optional list of final audio attachment statuses
     """
     from ..permissions.host_access import HostAccessManager
     from ..permissions.manager import PermissionManager
@@ -483,7 +486,7 @@ async def _with_attachments(
     """Run a web question, with the files it names claimed and processed first.
 
     The files go through the same processing as a Discord message's (inline
-    text, retained full contents, vision blocks), under a workspace pinned
+    text, retained full contents, ordered media blocks), under a workspace pinned
     for the whole turn. Uploads are deleted once processed; a failure before
     the turn starts returns them unused.
     """
@@ -497,38 +500,57 @@ async def _with_attachments(
     # Nothing is claimed for a question that could not run.
     if message_id is not None and bot.sessions.has_message_id(channel_id, message_id):
         raise ChatMessageIdError("message_id is already used in this chat")
-    if not bot.llm_gateway.active_client:
+    active_client = bot.llm_gateway.active_client
+    if not active_client:
         return await _do_process_web_chat(
             bot, content, channel_id, user_id, username, allowed_tools,
             computer_binding, authority, ephemeral, message_id,
         )
     from ..discord.attachments import pin_workspaces
-    from ..discord.intake_pipeline import process_message_attachments
+    from ..discord.intake_pipeline import audio_only_failure, process_message_attachments
 
+    # Pin audio provenance to the durable question ID, not the workspace or
+    # the virtual Discord message ID used for cancellation and trajectories.
+    if message_id is None:
+        message_id = "w" + secrets.token_hex(8)
+        while bot.sessions.has_message_id(channel_id, message_id):
+            message_id = "w" + secrets.token_hex(8)
     claimed = upload_store.claim(user_id, attachments)
     workspace_id = str(next(_msg_id_counter))
     with pin_workspaces(channel_id, [workspace_id]):
         question = SimpleNamespace(
-            attachments=claimed, channel=SimpleNamespace(id=channel_id), id=workspace_id,
+            attachments=claimed, channel=SimpleNamespace(id=channel_id), id=message_id,
             author=SimpleNamespace(id=user_id),
         )
         try:
-            attachment_text, images = await process_message_attachments(
+            result = await process_message_attachments(
                 question, content, config=bot.config, sessions=bot.sessions,
                 tool_executor=getattr(bot, "tool_executor", None),
+                audio_provider=active_client, workspace_id=workspace_id,
             )
+            audio_error = audio_only_failure(
+                content, len(claimed), list(result.audio_failures.values()),
+            )
+            if result.inline_text:
+                attachment_text = _scrub(result.inline_text)
+                content = f"{content}\n\n{attachment_text}" if content else attachment_text
         except BaseException:
             upload_store.release(claimed)
             raise
-        upload_store.consume(claimed)
-        if attachment_text:
-            attachment_text = _scrub(attachment_text)
-            content = f"{content}\n\n{attachment_text}" if content else attachment_text
-        if not content and images:
+        # A playable audio reference has been secured before deleting its staged file.
+        # Rejected audio isn't usable by this turn; let the caller attach it again.
+        rejected = result.audio_failures
+        upload_store.release([file for i, file in enumerate(claimed) if i in rejected])
+        upload_store.consume([
+            file for i, file in enumerate(claimed) if i not in rejected
+        ])
+        if not content and result.media_blocks:
             content = "(see attached image)"
         return await _do_process_web_chat(
             bot, content, channel_id, user_id, username, allowed_tools,
-            computer_binding, authority, ephemeral, message_id, image_blocks=images,
+            computer_binding, authority, ephemeral, message_id,
+            media_blocks=result.media_blocks, audio_error=audio_error,
+            audio_receipts=result.audio_receipts,
         )
 
 
@@ -543,8 +565,15 @@ async def _do_process_web_chat(
     authority: tuple | None = None,
     ephemeral: bool = False,
     message_id: str | None = None,
-    image_blocks: list[dict] | None = None,
+    media_blocks: list[dict] | None = None,
+    audio_error: str | None = None,
+    audio_receipts: list[AudioAttachmentReceipt] | None = None,
 ) -> dict:
+    def public_audio_receipts() -> dict:
+        if not audio_receipts:
+            return {}
+        return {"audio_receipts": [item.public() for item in audio_receipts]}
+
     msg = WebMessage(channel_id=channel_id, user_id=user_id, username=username, content=content,
                      allowed_tools=allowed_tools, steer_authority=authority,
                      ephemeral=ephemeral)
@@ -563,12 +592,13 @@ async def _do_process_web_chat(
 
     # The serving client, as Discord intake checks it: a compatible or Ollama
     # main model serves web chat with the Codex provider disabled.
-    if not bot.llm_gateway.active_client:
+    if not audio_error and not bot.llm_gateway.active_client:
         bot.sessions.remove_last_message(channel_id, "user")
         return {
             "response": LLM_SETUP_TEXT,
             "tools_used": [],
             "is_error": True,
+            **public_audio_receipts(),
         }
 
     # The page's Stop and corrections name this question; they act on this
@@ -578,34 +608,31 @@ async def _do_process_web_chat(
         turn = WebTurn(channel_id, question_id, str(msg.id), user_id, authority or ())
         _WEB_TURNS[channel_id] = turn
     try:
-        trace = bot.turn_recorder._new_context_trace()
-        sp = bot.prompt_builder.build_full_prompt(
-            channel=None, user_id=user_id, query=content, trace=trace,
-        )
-        history = await bot.sessions.get_task_history(
-            channel_id, max_messages=160, current_query=content, trace=trace,
-        )
-        if image_blocks and history and history[-1]["role"] == "user":
-            # The question's attached images, for this turn's model, as
-            # Discord intake attaches a message's own.
-            last = history[-1]
-            text = last["content"] if isinstance(last["content"], str) else str(last["content"])
-            # Vision turns legitimately swap str content for a block list; the
-            # LLM layer handles both shapes.
-            history = [*history[:-1], {"role": "user", "content": [  # type: ignore[dict-item]
-                *image_blocks, {"type": "text", "text": text}]}]
-
-        try:
-            response, already_sent, is_error, tools_used, handoff = (
-                await bot.tool_loop.run(
-                    # WebMessage is the documented duck-typed stand-in
-                    # for discord.Message (see class docstring).
-                    msg,  # type: ignore[arg-type]
-                    history, system_prompt_override=sp, trace=trace,
-                )
+        tools_used: list[str]
+        if audio_error:
+            response, already_sent, is_error, tools_used = audio_error, False, False, []
+        else:
+            trace = bot.turn_recorder._new_context_trace()
+            sp = bot.prompt_builder.build_full_prompt(
+                channel=None, user_id=user_id, query=content, trace=trace,
             )
-        finally:
-            await bot.delivery.set_status(None, task_end=True)
+            text_history = await bot.sessions.get_task_history(
+                channel_id, max_messages=160, current_query=content, trace=trace,
+                **({"current_message_id": question_id} if media_blocks else {}),
+            )
+            history = with_current_media(text_history, question_id, tagged, media_blocks or [])
+
+            try:
+                response, already_sent, is_error, tools_used, handoff = (
+                    await bot.tool_loop.run(
+                        # WebMessage is the documented duck-typed stand-in
+                        # for discord.Message (see class docstring).
+                        msg,  # type: ignore[arg-type]
+                        history, system_prompt_override=sp, trace=trace,
+                    )
+                )
+            finally:
+                await bot.delivery.set_status(None, task_end=True)
 
         response = _scrub(response)
         # A streamed/progress path has already delivered its own messages via
@@ -643,6 +670,7 @@ async def _do_process_web_chat(
             "files": web_channel.captured_files,
             "question_id": question_id,
             "reply_id": reply_id,
+            **public_audio_receipts(),
         }
     except Exception as e:
         log.error("Web chat error: %s", e, exc_info=True)
@@ -660,6 +688,7 @@ async def _do_process_web_chat(
             "is_error": True,
             "files": [],
             **stored,
+            **public_audio_receipts(),
         }
     finally:
         if turn is not None and _WEB_TURNS.get(channel_id) is turn:

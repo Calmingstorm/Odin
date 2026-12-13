@@ -69,6 +69,17 @@ python -m src
 
 Local shell tools refuse to run without a private workspace directory outside the checkout, owned by the running user and mode `0700`.
 
+## Optional audio input
+
+The [recording reader](chat-audio.md) needs Linux, FFmpeg/ffprobe 6.1 or
+newer with the `fd:` protocol, `prlimit` (util-linux), and bubblewrap 0.8 or
+newer in `/usr/bin`. These are package recommendations. For a source install
+on a supported Debian or Ubuntu release, install `ffmpeg bubblewrap util-linux`.
+The service user must be able to create isolated user and network namespaces.
+Runtimes that block nested namespaces, including some containers, may refuse
+audio even when the binaries are installed. There is no unsandboxed fallback.
+Do not grant a container privileged access just to enable audio.
+
 ## Upgrading
 
 Package installs upgrade through `apt` with the next release's package; configuration and data are preserved and the service restarts only if it was running. Git checkouts can use the WebUI's **System → Update** page, which fetches tags, fast-forwards `master`, reinstalls dependencies when needed, and restarts in place.

@@ -28,7 +28,7 @@ from src.tools.registry import (
     invalidate_tool_defs_cache,
 )
 
-# The exact TOOLS order after recoverable output delivery (67 tools). A failure here means
+# The exact TOOLS order (68 tools). A failure here means
 # a tool was added, removed, renamed, or REORDERED — all of which are
 # out of scope for RFC-004 and must be deliberate, reviewed changes.
 EXPECTED_TOOL_ORDER = [
@@ -43,7 +43,7 @@ EXPECTED_TOOL_ORDER = [
     "browser_fill", "browser_evaluate",
     "web_search", "fetch_url", "set_permission", "analyze_pdf",
     "read_channel", "add_reaction", "create_poll", "manage_process", "manage_list",
-    "analyze_image", "start_loop", "stop_loop", "list_loops", "spawn_agent",
+    "analyze_image", "analyze_audio", "start_loop", "stop_loop", "list_loops", "spawn_agent",
     "send_to_agent", "list_agents", "kill_agent", "get_agent_results", "wait_for_agents",
     "http_probe", "generate_image", "validate_action",
     "email_send", "email_search", "email_read", "email_list_recent",
@@ -112,6 +112,7 @@ EXPECTED_TOOL_HASHES = {
     "manage_process": "a66115ac6abcd907",
     "manage_list": "2142fd3e97fa29c0",  # #641: delete removes a list; clear only empties it
     "analyze_image": "8680a337769f8d09",
+    "analyze_audio": "8cc52027eea4bea9",
     "start_loop": "67faa086c9b0987f",
     "stop_loop": "d098afff69b3da0a",
     "list_loops": "c811f88df56a3005",
@@ -136,7 +137,7 @@ EXPECTED_TOOL_HASHES = {
     "email_list_recent": "f673907aa8906746",
     # MCP attachment pages: byte offsets/base64 reconstruction, unchanged input schema.
     # 4.19.1: retention is "up to 24 hours"; the oldest go earlier under quota pressure.
-    "get_tool_output": "5882bed6ff750944",
+    "get_tool_output": "2d3d4579848f8125",
 }
 
 
@@ -149,7 +150,7 @@ def _canonical_hash(tool_def: dict) -> str:
 class TestToolParity:
     def test_exact_names_and_order(self):
         actual = [t["name"] for t in TOOLS]
-        assert len(actual) == len(EXPECTED_TOOL_ORDER) == 67
+        assert len(actual) == len(EXPECTED_TOOL_ORDER) == 68
         missing = set(EXPECTED_TOOL_ORDER) - set(actual)
         added = set(actual) - set(EXPECTED_TOOL_ORDER)
         assert not missing and not added, (
@@ -184,7 +185,7 @@ class TestBackendGatedVisibility:
     (needs native Codex image generation).
     """
 
-    GATED = {"email_send", "email_search", "email_read",
+    GATED = {"email_send", "email_search", "email_read", "analyze_audio",
              "email_list_recent", "generate_image", "browser_screenshot", "browser_read_page",
              "browser_read_table", "browser_click", "browser_fill", "browser_evaluate"}
 
@@ -202,7 +203,7 @@ class TestBackendGatedVisibility:
 
         return set() if importlib.util.find_spec("fitz") else {"analyze_pdf"}
 
-    def _catalog_names(self, **config_kwargs) -> set[str]:
+    def _catalog_names(self, *, audio_provider=None, **config_kwargs) -> set[str]:
         from src.config.schema import Config
         from src.discord.client import OdinBot
 
@@ -210,6 +211,8 @@ class TestBackendGatedVisibility:
             Config(discord={"token": "pin"}, permissions={"default_tier": "admin"},
                    **config_kwargs)
         )
+        if audio_provider is not None:
+            bot.tool_catalog.get_audio_provider = lambda: audio_provider
         return {t["name"] for t in bot.tool_catalog.merged_definitions()}
 
     def test_unconfigured_backends_are_invisible(self):
@@ -236,6 +239,14 @@ class TestBackendGatedVisibility:
 
         visible = "analyze_pdf" in self._catalog_names()
         assert visible is (importlib.util.find_spec("fitz") is not None)
+
+    def test_analyze_audio_follows_the_live_codex_route(self):
+        assert "analyze_audio" in self._catalog_names(
+            audio_provider="codex",
+        )
+        assert "analyze_audio" not in self._catalog_names(
+            audio_provider="ollama",
+        )
 
     def test_generate_image_follows_codex_auth_not_chat_provider(self):
         native = self._catalog_names(

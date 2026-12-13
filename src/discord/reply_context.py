@@ -25,7 +25,7 @@ import discord
 
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
-from .attachments import _get_ext, image_block, is_still_image
+from .attachments import _get_ext, image_block, is_audio_attachment, is_still_image, is_voice_note
 
 log = get_logger("discord")
 
@@ -197,6 +197,9 @@ async def build_reply_context(
     images: list[dict] = []
     for att in getattr(referenced, "attachments", None) or []:
         name = _meta(att.filename)
+        if is_audio_attachment(att, voice=is_voice_note(referenced)):
+            lines.append(f"[Audio on the replied-to message, not replayed: {name}]")
+            continue
         if not is_still_image(att):
             lines.append(
                 f"[File on the replied-to message: {name}, {att.size} bytes, {att.url} "

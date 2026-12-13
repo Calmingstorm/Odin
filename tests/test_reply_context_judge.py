@@ -169,14 +169,14 @@ class TestPipelineThreading:
     async def test_a_reply_hands_its_history_to_the_tool_loop(self, bot):
         from tests.fakes import FakeMessage
 
-        await bot.pipeline.run(FakeMessage("why?"), "[ctx]\n\nwhy?", image_blocks=[],
+        await bot.pipeline.run(FakeMessage("why?"), "[ctx]\n\nwhy?", media_blocks=[],
                                reply_context="[ctx]")
         assert bot.tool_loop.run.await_args.kwargs["reply_context"] == "[ctx]"
 
     async def test_any_other_message_calls_the_tool_loop_as_before(self, bot):
         from tests.fakes import FakeMessage
 
-        await bot.pipeline.run(FakeMessage("why?"), "why?", image_blocks=[])
+        await bot.pipeline.run(FakeMessage("why?"), "why?", media_blocks=[])
         assert "reply_context" not in bot.tool_loop.run.await_args.kwargs
 
 

@@ -1,6 +1,7 @@
 """Sequential, paired execution of one accepted agent generation."""
 
 import asyncio
+import hashlib
 import time
 
 from ..audit.tool_context import agent_tool_context
@@ -83,6 +84,7 @@ async def execute_cycle(
     active = None
     cause = None  # captured where a call is held back; names the remaining calls' result
     image_messages: list[dict] = []
+    audio_by_call: dict[str, tuple] = {}
     try:
         for call in calls:
             # One clock sample admits the call and bounds its wait, so an admitted
@@ -162,6 +164,12 @@ async def execute_cycle(
                         # even when the tool text is identical.
                         record["evidence_digest"] = image_evidence_digest(
                             evidence_digest(record["result"]), raw.image_blocks)
+                    if raw.audio_blocks:
+                        audio_by_call[call["id"]] = raw.audio_blocks
+                        digest = hashlib.sha256(record["evidence_digest"].encode())
+                        for item in raw.audio_blocks:
+                            digest.update(item.fingerprint.encode())
+                        record["evidence_digest"] = digest.hexdigest()
                 else:
                     from ..tools.execution_outcome import ToolFailure
 
@@ -237,6 +245,8 @@ async def execute_cycle(
                         "is_error": not r["ok"],
                         "status": r["status"],
                         "uncertain_outcome": r["uncertain_outcome"],
+                        **({"audio_blocks": audio_by_call[r["tool_use_id"]]}
+                           if r["tool_use_id"] in audio_by_call else {}),
                     }
                     for r in results
                 ],
