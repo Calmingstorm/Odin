@@ -173,6 +173,9 @@ def helper_thread_report(process):
     """The cheap part of helper_stuck_report, for snapshots taken mid-deadline."""
     if process is None:
         return f"helper not started within {HELPER_EXIT_BOUND} s"
+    code = process.poll()
+    if code is not None:
+        return f"helper {process.pid} exited with {code}"
     return "\n".join([f"helper {process.pid} still running", *_thread_lines(process.pid)])
 
 
@@ -197,6 +200,10 @@ class HelperStacks:
         try:
             if process is not None and process.poll() is None:
                 self.text = "\n".join(_stacks(process, stderr_path))
+            elif process is not None:
+                # An exited helper has no stacks to read; its stderr says why.
+                tail = Path(stderr_path).read_text(errors="replace")[-8000:]
+                self.text = f"Helper stderr (exit {process.returncode}):\n{tail}"
         except Exception as exc:
             self.text = f"  stack capture failed: {type(exc).__name__}"
         finally:
