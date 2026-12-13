@@ -118,18 +118,6 @@ def _thread_lines(pid):
     return lines
 
 
-def _stall_signature(pid):
-    """The CI stall: the main thread in poll(2 fds, infinite) on an array off its
-    stack. A helper waiting for auth polls the same way, but on its stack."""
-    try:
-        call = Path(f"/proc/{pid}/syscall").read_text().split()
-        return (len(call) == 9 and call[0] == "7" and int(call[2], 16) == 2
-                and int(call[3], 16) & 0xFFFFFFFF == 0xFFFFFFFF
-                and _mapping(pid, call[1]) != "[stack]")
-    except (OSError, ValueError):
-        return False
-
-
 def _stacks(process, stderr_path):
     """Python stacks (SIGUSR1) and native stacks (gdb). Slow, and gdb pauses its
     target: run it only on a helper already proven stalled or late."""
@@ -178,28 +166,31 @@ def helper_thread_report(process):
     return "\n".join([f"helper {process.pid} still running", *_thread_lines(process.pid)])
 
 
-class StallStacks:
-    """Stacks of a live stalled helper, collected on a thread: off the event
-    loop, before the session's kill, and apart from the timing verdict."""
+class HelperStacks:
+    """Stacks of a helper the session's graceful wait gave up on."""
 
-    def __init__(self, process, stderr_path):
-        self.lines = []
-        self.thread = threading.Thread(
-            target=lambda: self.lines.extend(_stacks(process, stderr_path)), daemon=True
-        )
-        self.thread.start()
+    def __init__(self):
+        self.text, self.started, self.done = "", threading.Event(), threading.Event()
 
-    def text(self):
-        self.thread.join(40)
-        return "\n".join(self.lines) if not self.thread.is_alive() else "stack capture timed out"
+    def result(self):
+        if self.started.is_set():
+            self.done.wait(40)
+        return self.text
 
 
 def launch_helpers_with_stacks(monkeypatch, stderr_path):
-    """Start session-spawned helpers through HELPER_LAUNCHER with stderr kept, so
-    helper_stuck_report can add their Python and native stacks."""
+    """Start session-spawned helpers through HELPER_LAUNCHER with stderr kept.
+
+    When the session's graceful wait for a helper times out, the helper is late
+    by the product's own rule and is about to be killed: read its Python and
+    native stacks at that moment, then let the timeout propagate. A helper that
+    recovers inside the wait is never paused by a debugger."""
     real = portal.subprocess.Popen
+    stacks = HelperStacks()
 
     class StackPopen(real):
+        _helper = False
+
         def __init__(self, argv, **kwargs):
             if list(argv[:2]) != ["/usr/bin/python3", "-I"] or "--helper" not in argv:
                 super().__init__(argv, **kwargs)
@@ -208,8 +199,22 @@ def launch_helpers_with_stacks(monkeypatch, stderr_path):
                 kwargs["stderr"] = stderr_file
                 super().__init__(["/usr/bin/python3", "-I", "-c", HELPER_LAUNCHER, *argv[2:]],
                                  **kwargs)
+            self._helper = True
+
+        def wait(self, timeout=None):
+            try:
+                return super().wait(timeout)
+            except subprocess.TimeoutExpired:
+                if self._helper and not stacks.started.is_set() and self.poll() is None:
+                    stacks.started.set()
+                    try:
+                        stacks.text = "\n".join(_stacks(self, stderr_path))
+                    finally:
+                        stacks.done.set()
+                raise
 
     monkeypatch.setattr(portal.subprocess, "Popen", StackPopen)
+    return stacks
 
 
 def filled_socket():
@@ -570,7 +575,7 @@ def test_controller_preserves_helper_failure_receipt_without_ack(tmp_path):
 
 def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monkeypatch):
     stderr_path = tmp_path / "helper-stderr.txt"
-    launch_helpers_with_stacks(monkeypatch, stderr_path)
+    stacks = launch_helpers_with_stacks(monkeypatch, stderr_path)
 
     async def run():
         listener = socket.socket(socket.AF_UNIX)
@@ -578,7 +583,7 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monke
         listener.listen(1)
         listener.setblocking(False)
         session = portal.WaylandPortalSession("unix:path=" + str(tmp_path / "bus"), os.getuid())
-        task, peer, stacks, snapshot = None, None, None, None
+        task, peer, snapshot = None, None, None
         try:
             # The session spawns the helper and sends open; the auth cap starts
             # only after the helper receives it, so the clock starts first.
@@ -596,21 +601,16 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monke
                 pytest.fail(helper_stuck_report(session._process, stderr_path))
             task.cancel()
             snapshot_at = min(time.monotonic() + HELPER_SNAPSHOT_AFTER, started + HELPER_EXIT_BOUND)
-            done = set()
-            while not done and time.monotonic() < snapshot_at:
-                done, _ = await asyncio.wait(
-                    {task}, timeout=min(0.1, max(0.0, snapshot_at - time.monotonic())))
-                # Only a proven stall gets the slow, pausing stack capture.
-                if not done and stacks is None and _stall_signature(session._process.pid):
-                    stacks = StallStacks(session._process, stderr_path)
+            done, _ = await asyncio.wait({task}, timeout=max(0.0, snapshot_at - time.monotonic()))
             if not done:
                 snapshot = helper_thread_report(session._process)
                 done, _ = await asyncio.wait({task}, timeout=remaining())
 
             def describe():
-                if stacks is not None:
-                    return "\n".join(filter(None, (snapshot, stacks.text())))
-                return snapshot or helper_stuck_report(session._process, stderr_path)
+                text = stacks.result()
+                if not text and session._process.poll() is None:
+                    text = "\n".join(_stacks(session._process, stderr_path))
+                return "\n".join(filter(None, (snapshot, text)))
 
             if not done or time.monotonic() - started >= HELPER_EXIT_BOUND:
                 pytest.fail(describe())
@@ -627,8 +627,8 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monke
             if task is not None:
                 task.cancel()
             await session.close()
-            if stacks is not None:
-                await asyncio.to_thread(stacks.thread.join, 40)
+            if stacks.started.is_set():
+                await asyncio.to_thread(stacks.done.wait, 40)
             if peer is not None:
                 peer.close()
             listener.close()
