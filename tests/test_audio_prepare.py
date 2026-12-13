@@ -9,7 +9,7 @@ import shutil
 import struct
 import subprocess
 import wave
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from threading import Event, Lock
 from time import monotonic, sleep
@@ -17,7 +17,7 @@ from typing import BinaryIO
 
 import pytest
 
-from src.audio import _worker
+from src.audio import _worker, evidence
 from src.audio.prepare import Prepared, prepare
 
 media = importlib.import_module("src.audio.prepare")
@@ -61,6 +61,15 @@ def _encode(tmp: Path, suffix: str, *args: str, source: bytes | None = None) -> 
 def _run(**kwargs: object) -> Prepared:
     data = kwargs.pop("data", _wav())
     return asyncio.run(prepare(data, **kwargs))  # type: ignore[arg-type]
+
+
+def _format_duration(tmp_path: Path, data: bytes) -> float:
+    path = tmp_path / "prepared"
+    path.write_bytes(data)
+    return float(subprocess.check_output([
+        "/usr/bin/ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "csv=p=0", str(path),
+    ]))
 
 
 @pytest.mark.parametrize(("kwargs", "message"), [
@@ -126,17 +135,25 @@ def test_long_mp3_covers_25_minutes_in_two_parts(
                     f"anullsrc=r={rate}:cl={layout}:d=1500", "-c:a", "libmp3lame",
                     "-b:a", bitrate, str(path)], check=True, capture_output=True)
     data = path.read_bytes()
-    first = _run(data=data)
-    assert first.start_s == 0 and 1199.94 < first.end_s <= 1200
-    last = _run(data=data, start_s=first.end_s)
+    item = asyncio.run(evidence(data))
+    first = item.prepared
+    assert 1198.8 < _format_duration(tmp_path, first.data) <= 1199
+    assert first.start_s == 0 and 1198.8 < first.end_s <= 1199
+    assert f"deferred to 1500.0s, continue with start_s={first.end_s} and sha256" in item.receipt
+    tail = asyncio.run(evidence(data, start_s=first.end_s, expected_sha256=item["sha256"]))
+    assert "deferred" not in tail.receipt and "continue" not in tail.receipt
+    last = tail.prepared
     assert first.end_s == last.start_s and last.end_s == last.total_s == first.total_s == 1500
     for part in (first, last):
         assert part.media_type == "audio/mpeg" and part.conversion == "mp3 stream copy"
         assert len(part.data) < 36 * 1024 * 1024
     if channels == 2:
-        excerpt = _run(data=data, start_s=300, end_s=600)
+        selected = asyncio.run(evidence(data, start_s=300, end_s=600))
+        excerpt = selected.prepared
         assert excerpt.media_type == "audio/mpeg"
-        assert 300 <= excerpt.start_s < 300.03 and 599.97 < excerpt.end_s <= 600
+        assert 300 <= excerpt.start_s < 300.03 and 599.97 < excerpt.end_s < 600
+        assert "deferred" not in selected.receipt and "continue" not in selected.receipt
+        assert "covered to 600s" in selected.receipt
         assert len(excerpt.data) < 5 * 1024 * 1024
 
 
@@ -149,23 +166,87 @@ def test_compressed_cuts_match_decoded_window(
     tmp_path: Path, real_worker: None, extension: str, codec: str, mime: str,
 ) -> None:
     encoded = _encode(tmp_path, extension, "-c:a", codec, source=_wav(44100, 44100))
-    part = _run(data=encoded, start_s=0.21, end_s=0.91)
+    item = asyncio.run(evidence(encoded, start_s=0.21, end_s=0.91))
+    part = item.prepared
     assert part.media_type == mime and "stream copy" in part.conversion
     assert 0.21 <= part.start_s < 0.28 and 0.84 < part.end_s <= 0.91
+    assert "deferred" not in item.receipt and "continue" not in item.receipt
     assert _run(data=part.data).total_s == pytest.approx(part.end_s - part.start_s)
     # Checkpoint restoration re-prepares by reported times, not by packet ID.
     restored = _run(data=encoded, start_s=part.start_s, end_s=part.end_s)
     assert (restored.start_s, restored.end_s) == (part.start_s, part.end_s)
 
 
+def test_passthrough_checks_container_padding_even_when_samples_fit(
+    tmp_path: Path, real_worker: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = _encode(tmp_path, "mp3", "-c:a", "libmp3lame", source=_wav(16000, 16000))
+    assert _format_duration(tmp_path, data) > 1
+    monkeypatch.setattr(media, "_MAX_SECONDS", 1)
+    item = asyncio.run(evidence(data))
+    part = item.prepared
+    assert part.total_s == 1 and part.conversion == "mp3 stream copy"
+    assert 0.85 < _format_duration(tmp_path, part.data) <= 1
+    assert f"continue with start_s={part.end_s}" in item.receipt
+
+
+@pytest.mark.parametrize(("duration", "attempts"), [(0.0, 1), (1199.01, 2)])
+def test_copy_falls_back_to_verified_wav_if_duration_cannot_be_bounded(
+    tmp_path: Path, real_worker: None, monkeypatch: pytest.MonkeyPatch,
+    duration: float, attempts: int,
+) -> None:
+    data = _encode(tmp_path, "mp3", "-c:a", "libmp3lame")
+    remux = media._remux
+    ends = []
+
+    def unverified(*args, **kwargs):
+        ends.append(kwargs["cut"].last)
+        return replace(remux(*args, **kwargs), duration_s=duration)
+
+    monkeypatch.setattr(media, "_remux", unverified)
+    part = _run(data=data, end_s=0.75)
+    assert len(ends) == attempts and (attempts == 1 or ends[1] < ends[0])
+    assert part.media_type == "audio/wav" and _format_duration(tmp_path, part.data) == 0.75
+    assert not part.deferred
+
+
+@pytest.mark.parametrize("missing_samples", [1, 3000])
+def test_copy_at_eof_only_counts_one_frame_of_rounding_as_covered(
+    tmp_path: Path, real_worker: None, monkeypatch: pytest.MonkeyPatch, missing_samples: int,
+) -> None:
+    data = _encode(tmp_path, "mp3", "-c:a", "libmp3lame", source=_wav(44100, 44100))
+    packet_window = media._packet_window
+
+    def short_report(*args, **kwargs):
+        # Simulate a packet report ending before the source's decoded EOF.
+        kwargs["end"] -= missing_samples
+        return packet_window(*args, **kwargs)
+
+    monkeypatch.setattr(media, "_packet_window", short_report)
+    item = asyncio.run(evidence(data, start_s=0.21))
+    assert "deferred" not in item.receipt and "continue" not in item.receipt
+    if missing_samples == 1:
+        assert item.prepared.media_type == "audio/mpeg"
+        assert item.prepared.end_s < 1 and "covered to 1.0s within one frame" in item.receipt
+    else:
+        assert item.prepared.media_type == "audio/wav" and item.prepared.end_s == 1
+
+
 def test_mp3_copy_obeys_byte_limit_and_short_cut_uses_s16(
-    tmp_path: Path, real_worker: None,
+    tmp_path: Path, real_worker: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     data = _encode(tmp_path, "mp3", "-c:a", "libmp3lame", "-b:a", "128k",
                    source=_wav(44100, 44100))
-    cut = _run(data=data, max_bytes=12000)
+    monkeypatch.setattr(media, "_MAX_PART", 12000)
+    item = asyncio.run(evidence(data))
+    cut = item.prepared
     assert cut.media_type == "audio/mpeg" and 0 < len(cut.data) <= 12000
     assert 0 < cut.end_s < cut.total_s
+    assert f"continue with start_s={cut.end_s}" in item.receipt
+    # The very same packet would be excluded by this request even without
+    # the byte budget. A few rounded samples must not prompt another read.
+    rounded = asyncio.run(evidence(data, end_s=cut.end_s + 0.001))
+    assert rounded.prepared.end_s == cut.end_s and "deferred" not in rounded.receipt
     short = _run(data=data, start_s=0.1, end_s=0.101)
     assert short.media_type == "audio/wav" and "pcm_s16le" in short.conversion
     assert len(_readwav(short.data)[2]) == 45 * 2
@@ -212,7 +293,7 @@ def test_byte_windows_continue_without_sample_gaps(real_worker: None) -> None:
 
 
 def test_time_window_exact_cap_and_over(tmp_path: Path, real_worker: None) -> None:
-    # Highly compressible synthetic silence: 1200 seconds plus one decoded sample.
+    # Highly compressible synthetic silence: 20 minutes plus one decoded sample.
     rate = 8000
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav:
@@ -221,11 +302,12 @@ def test_time_window_exact_cap_and_over(tmp_path: Path, real_worker: None) -> No
     encoded = _encode(tmp_path, "flac", "-c:a", "flac", source=buf.getvalue())
     assert len(encoded) < 300_000
     part = _run(data=encoded)
-    assert part.end_s == 1200 and part.total_s == 1200 + 1 / rate
-    assert len(part.data) == 1200 * rate * 2 + 44
+    assert part.end_s == 1199 and part.total_s == 1200 + 1 / rate
+    assert _format_duration(tmp_path, part.data) == 1199
+    assert len(part.data) == 1199 * rate * 2 + 44
     last = _run(data=encoded, start_s=part.end_s)
     assert last.end_s == last.total_s == part.total_s
-    assert len(last.data) == 46
+    assert len(last.data) == 46 + rate * 2
 
 
 def test_voice_conversion_is_disclosed(real_worker: None) -> None:
@@ -333,9 +415,11 @@ def fake_worker(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bytes, list[
             rate, channels, payload = int(args[args.index("-sample_rate") + 1]), 1, content
             kind = "s16le"
         if program == "ffprobe":
+            assert "format=format_name,duration" in args[args.index("-show_entries") + 1]
+            duration = len(payload) / (2 * channels * rate)
             result = {"streams": [{"index": 0, "codec_type": "audio", "channels": channels,
                       "sample_rate": rate, "codec_name": "pcm_s16le", "sample_fmt": "s16"}],
-                      "format": {"format_name": kind}}
+                      "format": {"format_name": kind, "duration": str(duration)}}
             output.write(json.dumps(result).encode())
         elif "framecrc" in args:
             frames = len(payload) // (2 * channels)
@@ -376,7 +460,7 @@ def test_probe_and_sample_count_before_and_after_conversion(
 def test_duration_and_byte_limits_without_native_dependencies(
     monkeypatch: pytest.MonkeyPatch, fake_worker: list[tuple[str, bytes, list[str]]],
 ) -> None:
-    assert media._MAX_PART == 36 * 1024 * 1024 and media._MAX_SECONDS == 1200
+    assert media._MAX_PART == 36 * 1024 * 1024 and media._MAX_SECONDS == 1199
     monkeypatch.setattr(media, "_MAX_SECONDS", 1)
     monkeypatch.setattr(media, "_MAX_PART", 16044)
     exact = _wav(8000)
@@ -384,9 +468,32 @@ def test_duration_and_byte_limits_without_native_dependencies(
     long = _wav(8001)
     first = _run(data=long, max_bytes=100_000_000)
     assert (first.end_s, first.total_s, len(first.data)) == (1.0, 1.000125, 16044)
+    assert first.deferred  # A real limit, even with only one sample left.
     last = _run(data=long, start_s=first.end_s)
     assert len(last.data) == 46 and last.end_s == last.total_s
     assert fake_worker
+
+
+@pytest.mark.parametrize("duration", [1.125, 0.0, float("inf")])
+def test_recut_wav_or_refuse_unverifiable_output(
+    duration: float, monkeypatch: pytest.MonkeyPatch, fake_worker: list,
+) -> None:
+    monkeypatch.setattr(media, "_MAX_SECONDS", 1)
+    probe = media._probe
+
+    def padded(*args, **kwargs):
+        result = probe(*args, **kwargs)
+        return replace(result, duration_s=duration) if len(fake_worker) == 4 else result
+
+    monkeypatch.setattr(media, "_probe", padded)
+    if duration == 1.125:
+        part = _run(data=_wav(16000))
+        assert part.end_s == 0.875 and part.deferred
+        assert len(_readwav(part.data)[2]) == 14000
+        assert len(fake_worker) == 7  # Reconverted, reprobed and decoded the new cut.
+    else:
+        with pytest.raises(ValueError, match="WAV duration"):
+            _run(data=_wav(16000))
 
 
 def test_files_closed_and_slots_held_until_cancel_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:

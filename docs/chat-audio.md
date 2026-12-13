@@ -43,15 +43,18 @@ can pass through verified WAV, MP3, M4A, audio WebM and Ogg. For compressed
 audio it can copy whole packets without re-encoding, so cuts can move to a
 packet boundary. Other selections, including FLAC and AIFF, use WAV with
 16-bit samples or up to 24 bits for high-resolution lossless sources.
-The receipt reports conversion,
-source duration and actual range. Ask for another window at the reported next
-offset with the same source and `sha256` to detect changes. For speech, a
-short overlap can help when a word straddles a cut; count it only once.
+The receipt reports conversion, source duration and actual range. A cut within
+one frame of the requested end counts as covered. If a duration or byte limit
+shortens the window, use the exact next offset with the same source and
+`sha256` to detect changes. For speech, a short overlap can help when a word
+straddles a cut; count it only once.
 
 For listening, chat and HTTPS sources are limited to 50 MiB, managed files
-to 256 MiB. Earlier upload or [MCP limits](mcp-result-media.md) may be smaller. A prepared
-recording can be at most 20 minutes; preparation targets at most 36 MiB so
-the full inline data URL fits within 50 MiB. A request can carry at most
+to 256 MiB. Earlier upload or [MCP limits](mcp-result-media.md) may be smaller.
+The worker checks both decoded audio and file duration, including encoder padding,
+against a 1,199-second ceiling, one second below the service's 20-minute limit.
+Preparation targets at most 36 MiB so the full inline data URL fits within
+50 MiB. A request can carry at most
 64 MiB of audio files after base64 decoding. Context also limits what fits.
 One call can therefore cover less than the selected range. A receipt isn't a
 transcript. Check reported gaps, particularly for long recordings; musical

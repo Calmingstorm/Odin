@@ -18,6 +18,7 @@ from src.config.schema import AttachmentsConfig, ToolsConfig
 from src.discord.attachments import (
     MAX_CHAT_AUDIO_BYTES,
     AttachmentProcessor,
+    AudioAttachmentReceipt,
     ChatAudioIntake,
     SavedAttachment,
 )
@@ -69,12 +70,20 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
 
+def test_public_receipt_omits_continuation_for_frame_aligned_end():
+    part = Prepared(b"synthetic", "audio/mpeg", 0.0, 0.985, 1.0, "mp3 stream copy")
+    item = AudioEvidence(part, "covered to 1s within one frame", delivered=True)
+    public = AudioAttachmentReceipt(0, "test.mp3", item).public()
+    assert public["status"] == "sent" and public["end_s"] == 0.985
+    assert "deferred_start_s" not in public
+
+
 @pytest.fixture
 def upload(monkeypatch):
     async def synthetic(data, *, filename, index, user_id, **kwargs):
         if data == b"broken":
             raise ValueError("That recording is not playable.")
-        part = Prepared(data, "audio/wav", 0.0, 1.25, 2.0, "synthetic")
+        part = Prepared(data, "audio/wav", 0.0, 1.25, 2.0, "synthetic", deferred=True)
         receipt = f"[Audio: {filename}; source item {index}; 0–1.25s of 2s; clip=test-{index}]"
         item = AudioEvidence(part, receipt, owner=user_id)
         return {"type": "audio", "audio": item, "text": receipt}

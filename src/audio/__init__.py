@@ -149,9 +149,13 @@ async def evidence(
     except _StartError:
         raise ValueError("Audio input is unavailable here.") from None
     end = part.total_s if end_s is None else end_s
-    # Keep exact floating-point offsets for sample-accurate continuation.
-    next_range = (f"; deferred to {end}s, continue with start_s={part.end_s} and sha256"
-                  if end - part.end_s > 1e-6 else "")
+    # Keep exact offsets for continuation, without requesting a second listen
+    # for a fractional frame the packet cutter could never include.
+    next_range = ""
+    if part.deferred:
+        next_range = f"; deferred to {end}s, continue with start_s={part.end_s} and sha256"
+    elif part.end_s < end:
+        next_range = f"; covered to {end}s within one frame"
     source = display_label(label or filename)
     kind = "Voice note" if voice else "Audio"
     receipt = (f"[{kind}: {source}; prepared {part.start_s}–{part.end_s}s of "

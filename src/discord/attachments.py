@@ -129,7 +129,7 @@ class AudioAttachmentReceipt:
         result.update(duration_s=part.total_s, start_s=part.start_s, end_s=part.end_s)
         if self.item.delivered:
             result["status"] = "sent"
-            if part.total_s - part.end_s > 1e-6:
+            if part.deferred:
                 result["deferred_start_s"] = part.end_s
         elif self.item.observation.startswith("[Audio deferred:"):
             result["status"] = "deferred"

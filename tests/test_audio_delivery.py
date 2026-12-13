@@ -39,7 +39,7 @@ def decoder(monkeypatch):
         if data == b"bad":
             raise ValueError("bad audio")
         return Prepared(data=data, media_type="audio/wav", start_s=0.0, end_s=1.5,
-                        total_s=2.0, conversion="test conversion")
+                        total_s=2.0, conversion="test conversion", deferred=True)
 
     mock = AsyncMock(side_effect=decode)
     monkeypatch.setattr("src.audio.prepare.prepare", mock)

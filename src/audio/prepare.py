@@ -13,7 +13,7 @@ from ._worker import _run, _StoppedError
 
 _MAX_SOURCE = 256 * 1024 * 1024
 _MAX_PART = 36 * 1024 * 1024
-_MAX_SECONDS = 1200
+_MAX_SECONDS = 1199  # Leave a second below the service limit, including container padding.
 _SLOTS = BoundedSemaphore(2)
 _BATCH = 65_536
 _FORMATS = "wav,mp3,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,flac,aiff"
@@ -34,6 +34,9 @@ class Prepared:
     end_s: float
     total_s: float
     conversion: str
+    # Keep exact sample boundaries for replay. Packet rounding alone does not
+    # leave another window to listen to.
+    deferred: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +56,18 @@ class _Probe:
     mime: str
     passthrough: bool
     extraction_track: int | None
+    duration_s: float
+
+    @property
+    def fits_duration(self) -> bool:
+        return 0 < self.duration_s <= _MAX_SECONDS
+
+    def shorter_end(self, last: int, rate: int) -> int:
+        # A missing duration or an overrun of an entire window cannot be
+        # repaired by trimming. Never use container metadata to extend a cut.
+        if not _MAX_SECONDS < self.duration_s < 2 * _MAX_SECONDS:
+            return 0
+        return last - math.ceil((self.duration_s - _MAX_SECONDS) * rate)
 
 
 def _input(rate: int | None) -> list[str]:
@@ -179,7 +194,7 @@ def _probe(
         "ffprobe", [*_COMMON, *_input(raw_rate), "-of", "json", "-show_entries",
                     "stream=index,codec_type,codec_name,codec_tag_string,sample_fmt,sample_rate,"
                     "channels,bits_per_raw_sample,bits_per_sample,initial_padding:"
-                    "stream_disposition=attached_pic:format=format_name"],
+                    "stream_disposition=attached_pic:format=format_name,duration"],
         source=source, output=scratch, diagnostics=log, output_limit=64 * 1024, stop=stop,
     )
     if log.read(1):
@@ -191,6 +206,9 @@ def _probe(
         video = any(item["codec_type"] == "video" and not item["disposition"].get("attached_pic")
                     for item in streams)
         fmt = metadata["format"]["format_name"].split(",")[0]
+        # Streaming sources can lack a duration. Still decode them, but only
+        # send a container whose duration the worker can verify.
+        duration = float(metadata["format"].get("duration", 0))
     except (KeyError, AttributeError, TypeError, ValueError):
         raise ValueError("Audio metadata could not be verified.") from None
     if not audio:
@@ -224,7 +242,7 @@ def _probe(
     }.get(fmt, ("", False))
     extraction = video or extract or len(audio) > 1
     return _Probe(stream, mime, verified and len(streams) == 1 and not extraction,
-                  track if extraction else None)
+                  track if extraction else None, duration)
 
 
 def _samples(
@@ -308,6 +326,8 @@ class _Cut:
     packets: int
     first: int
     last: int
+    frame_samples: int
+    byte_limited: bool
 
 
 def _packet_window(
@@ -327,7 +347,8 @@ def _packet_window(
     if log.read(1):
         raise ValueError("The recording's packet boundaries could not be verified.")
     position = skip = first = packets = last = 0
-    previous_size = 0
+    previous_size = frame_samples = 0
+    byte_limited = False
     priming = stream.initial_padding if stream.codec == "opus" else 0
     remaining = max_bytes - 4096  # container headers and index
     for line in scratch:
@@ -357,12 +378,14 @@ def _packet_window(
                     packets += 1
                     remaining -= previous_size + 16
             remaining -= value + 16  # per-packet framing / seek table
-            if remaining < 0:
-                break
             packets += 1
         else:
+            frame_samples = value
             position += value
-            if position > end:
+            # An over-budget packet that crosses the requested end would
+            # have been dropped anyway. Check its frame before deferring.
+            if position > end or remaining < 0:
+                byte_limited = position <= end
                 packets -= 1
                 break
             last = position
@@ -371,13 +394,13 @@ def _packet_window(
     # Too short to remux reliably, or beyond the bounded report: use exact PCM.
     if packets < 3 or last <= first:
         return None
-    return _Cut(skip, packets, first, last)
+    return _Cut(skip, packets, first, last, frame_samples, byte_limited)
 
 
-def _copy_window(
+def _remux(
     source: BinaryIO, part: BinaryIO, scratch: BinaryIO, log: BinaryIO, stop: Event, *,
-    info: _Probe, muxer: str, cut: _Cut, count: int, max_bytes: int,
-) -> Prepared | None:
+    info: _Probe, muxer: str, cut: _Cut, max_bytes: int,
+) -> _Probe:
     stream = info.stream
     # Drop by ordinal, not by a timestamp seek. The bitstream filter's amount=0
     # leaves packet bytes unchanged. Keep negative priming timestamps on a
@@ -401,6 +424,31 @@ def _copy_window(
     if (not result.passthrough or result.mime != info.mime or result.stream.codec != stream.codec
             or result.stream.channels != stream.channels or result.stream.rate != stream.rate):
         raise ValueError("The copied audio stream did not match the source.")
+    return result
+
+
+def _copy_window(
+    source: BinaryIO, part: BinaryIO, scratch: BinaryIO, log: BinaryIO, stop: Event, *,
+    info: _Probe, muxer: str, start: int, requested: int, count: int, max_bytes: int,
+) -> Prepared | None:
+    stream = info.stream
+    end = min(requested, start + _MAX_SECONDS * stream.rate)
+    # Encoder delay and padding count toward the service's container limit,
+    # not the source timeline. Recut once from the original; otherwise use PCM.
+    for _ in range(2):
+        cut = _packet_window(source, scratch, log, stop, stream=stream, start=start,
+                             end=end, max_bytes=max_bytes)
+        if cut is None:
+            return None
+        result = _remux(source, part, scratch, log, stop, info=info, muxer=muxer,
+                        cut=cut, max_bytes=max_bytes)
+        if result.fits_duration:
+            break
+        end = result.shorter_end(cut.last, stream.rate)
+        if end <= start:
+            return None
+    else:
+        return None
     measured = _samples(part, scratch, log, stop, result.stream, None)
     # Reopening Opus/Vorbis can consume new priming samples. Conversely a raw
     # MP3 cut at EOF may include the final encoder padding. Do not report that
@@ -412,12 +460,16 @@ def _copy_window(
         return None
     first = max(cut.first, cut.last - measured) if cut.skip else 0
     last = min(cut.last, first + measured)
+    # Frame lengths can vary within a recording. A larger unexplained gap
+    # (e.g. an exhausted packet report) needs exact PCM instead.
+    if not cut.byte_limited and end - last > cut.frame_samples:
+        return None
     part.seek(0)
     conversion = f"{stream.codec} stream copy"
     if info.extraction_track is not None:
         conversion = f"Extracted audio track {info.extraction_track}; {conversion}"
     return Prepared(part.read(), info.mime, first / stream.rate, last / stream.rate,
-                    count / stream.rate, conversion)
+                    count / stream.rate, conversion, deferred=cut.byte_limited or end < requested)
 
 
 def _convert(
@@ -489,27 +541,34 @@ def _prepare(
         if start >= total or (end is not None and end > total):
             raise ValueError("The requested audio range is outside the recording.")
         first = _ceil_sample(start, stream.rate)
-        last = count if end is None else min(count, _ceil_sample(end, stream.rate))
-        last = min(last, first + _MAX_SECONDS * stream.rate)
+        requested = count if end is None else min(count, _ceil_sample(end, stream.rate))
+        last = min(requested, first + _MAX_SECONDS * stream.rate)
         if last <= first:
             raise ValueError("The requested range contains no playable samples.")
-        if info.passthrough and first == 0 and last == count and len(data) <= max_bytes:
+        if (info.passthrough and info.fits_duration and first == 0 and last == count
+                and len(data) <= max_bytes):
             return Prepared(data, info.mime, 0.0, total, total, "unchanged")
 
         with TemporaryFile() as part:
             muxer = _COPY_MUXER.get((info.mime, stream.codec))
-            if muxer and (first or last < count or len(data) > max_bytes):
-                cut = _packet_window(source, scratch, log, stop, stream=stream, start=first,
-                                     end=last, max_bytes=max_bytes)
-                if cut is not None:
-                    copied = _copy_window(source, part, scratch, log, stop, info=info,
-                                          muxer=muxer, cut=cut, count=count, max_bytes=max_bytes)
-                    if copied is not None:
-                        return copied
-            last, conversion = _convert(source, part, log, stop, raw_rate=raw_rate, info=info,
-                                        start=first, end=last, max_bytes=max_bytes, voice=voice)
-            part.seek(0)
-            probed = _probe(part, scratch, log, stop, prefix=part.read(4096))
+            if muxer and (first or last < count or len(data) > max_bytes or not info.fits_duration):
+                copied = _copy_window(source, part, scratch, log, stop, info=info, muxer=muxer,
+                                      start=first, requested=requested, count=count,
+                                      max_bytes=max_bytes)
+                if copied is not None:
+                    return copied
+            for _ in range(2):
+                last, conversion = _convert(source, part, log, stop, raw_rate=raw_rate, info=info,
+                                            start=first, end=last, max_bytes=max_bytes, voice=voice)
+                part.seek(0)
+                probed = _probe(part, scratch, log, stop, prefix=part.read(4096))
+                if probed.fits_duration:
+                    break
+                last = probed.shorter_end(last, stream.rate)
+                if last <= first:
+                    break
+            if not probed.fits_duration:
+                raise ValueError("Could not verify the prepared WAV duration within the limit.")
             result_stream = probed.stream
             measured = _samples(part, scratch, log, stop, result_stream, None)
             rate, channels = (16_000, 1) if voice else (stream.rate, stream.channels)
@@ -523,7 +582,7 @@ def _prepare(
             if len(result) > max_bytes:
                 raise ValueError("The prepared audio exceeds the byte limit.")
         return Prepared(result, "audio/wav", first / stream.rate, last / stream.rate,
-                        total, conversion)
+                        total, conversion, deferred=last < requested)
 
 
 async def prepare(
