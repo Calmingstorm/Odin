@@ -6,6 +6,7 @@ import fcntl
 import importlib.util
 import os
 import resource
+import shutil
 import signal
 import socket
 import subprocess
@@ -37,11 +38,19 @@ HELPER_EXIT_BOUND = 2.8
 HELPER_SNAPSHOT_AFTER = 1.5
 # Starts the helper exactly as its own __main__ would, with all-thread Python
 # stacks on SIGUSR1, so a helper that outlives HELPER_EXIT_BOUND explains why.
-HELPER_LAUNCHER = (
-    "import faulthandler, runpy, signal, sys; "
-    "faulthandler.register(signal.SIGUSR1, all_threads=True); "
-    "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
-)
+# Under Yama ptrace_scope=1 it also names any process as its ptracer, so the
+# test's gdb (not an ancestor of the helper) may read native stacks of a stall.
+HELPER_LAUNCHER = """\
+import faulthandler, runpy, signal, sys
+faulthandler.register(signal.SIGUSR1, all_threads=True)
+try:
+    import ctypes
+    ctypes.CDLL(None).prctl(0x59616D61, ctypes.c_ulong(-1), 0, 0, 0)
+except Exception:
+    pass
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 class BudgetSocket:
@@ -68,9 +77,23 @@ class BudgetSocket:
         return self.sock.recvmsg(*args)
 
 
+def _mapping(pid, address):
+    """Name the mapping holding an address: a library path, [stack], [heap] or anon."""
+    try:
+        value = int(address, 16)
+        for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+            parts = line.split(None, 5)
+            low, high = (int(bound, 16) for bound in parts[0].split("-"))
+            if low <= value < high:
+                return parts[5] if len(parts) == 6 else "anon"
+    except (OSError, ValueError, IndexError):
+        pass
+    return "?"
+
+
 def helper_stuck_report(process, stderr_path=None):
-    """Thread states (and Python stacks, if launched with HELPER_LAUNCHER) of a
-    helper that has not finished within HELPER_EXIT_BOUND."""
+    """Thread states (and Python and native stacks, if launched with
+    HELPER_LAUNCHER) of a helper that has not finished within HELPER_EXIT_BOUND."""
     if process is None:
         return f"helper not started within {HELPER_EXIT_BOUND} s"
     lines = [f"helper {process.pid} not finished within {HELPER_EXIT_BOUND} s"]
@@ -80,15 +103,19 @@ def helper_stuck_report(process, stderr_path=None):
             fields = []
             for name in ("comm", "wchan", "syscall"):
                 try:
-                    fields.append((tasks / tid / name).read_text().split("\n")[0][:60])
+                    fields.append((tasks / tid / name).read_text().split("\n")[0][:160])
                 except OSError as exc:
                     fields.append(type(exc).__name__)
             try:
                 state = (tasks / tid / "stat").read_text().rsplit(")", 1)[1].split()[0]
             except (OSError, IndexError):
                 state = "?"
+            call = fields[2].split()
+            # /proc syscall: number, six arguments, stack pointer, program counter.
+            where = (f" | arg1 in {_mapping(process.pid, call[1])}, pc in "
+                     f"{_mapping(process.pid, call[8])}" if len(call) == 9 else "")
             lines.append(f"  thread {tid} {fields[0]!r} state {state} wchan {fields[1]} "
-                         f"syscall {fields[2]}")
+                         f"syscall {fields[2]}{where}")
     except OSError as exc:
         lines.append(f"  no thread states: {exc}")
     if stderr_path is not None:
@@ -98,7 +125,37 @@ def helper_stuck_report(process, stderr_path=None):
             lines.append("Python stacks:\n" + Path(stderr_path).read_text(errors="replace")[-8000:])
         except OSError as exc:
             lines.append(f"  no Python stacks: {exc}")
+        gdb = shutil.which("gdb")
+        if gdb is not None and process.poll() is None:
+            try:
+                native = subprocess.run(
+                    [gdb, "-p", str(process.pid), "-batch", "-nx", "-ex", "set pagination off",
+                     "-ex", "thread apply all bt 30"],
+                    capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                ).stdout
+                frames = [row for row in native.splitlines() if row.startswith(("Thread ", "#"))]
+                lines.append("Native stacks:\n" + "\n".join(frames)[-8000:])
+            except (OSError, subprocess.SubprocessError) as exc:
+                lines.append(f"  no native stacks: {type(exc).__name__}")
     return "\n".join(lines)
+
+
+def launch_helpers_with_stacks(monkeypatch, stderr_path):
+    """Start session-spawned helpers through HELPER_LAUNCHER with stderr kept, so
+    helper_stuck_report can add their Python and native stacks."""
+    real = portal.subprocess.Popen
+
+    class StackPopen(real):
+        def __init__(self, argv, **kwargs):
+            if list(argv[:2]) != ["/usr/bin/python3", "-I"] or "--helper" not in argv:
+                super().__init__(argv, **kwargs)
+                return
+            with open(stderr_path, "wb") as stderr_file:
+                kwargs["stderr"] = stderr_file
+                super().__init__(["/usr/bin/python3", "-I", "-c", HELPER_LAUNCHER, *argv[2:]],
+                                 **kwargs)
+
+    monkeypatch.setattr(portal.subprocess, "Popen", StackPopen)
 
 
 def filled_socket():
@@ -457,7 +514,10 @@ def test_controller_preserves_helper_failure_receipt_without_ack(tmp_path):
     asyncio.run(run())
 
 
-def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path):
+def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monkeypatch):
+    stderr_path = tmp_path / "helper-stderr.txt"
+    launch_helpers_with_stacks(monkeypatch, stderr_path)
+
     async def run():
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(str(tmp_path / "bus"))
@@ -479,16 +539,16 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path):
                 peer, _ = await asyncio.wait_for(loop.sock_accept(listener), remaining())
                 assert await asyncio.wait_for(loop.sock_recv(peer, 4096), remaining())
             except TimeoutError:
-                pytest.fail(helper_stuck_report(session._process))
+                pytest.fail(helper_stuck_report(session._process, stderr_path))
             task.cancel()
             snapshot_at = min(time.monotonic() + HELPER_SNAPSHOT_AFTER, started + HELPER_EXIT_BOUND)
             done, _ = await asyncio.wait({task}, timeout=max(0.0, snapshot_at - time.monotonic()))
             snapshot = None
             if not done:
-                snapshot = helper_stuck_report(session._process)
+                snapshot = helper_stuck_report(session._process, stderr_path)
                 done, _ = await asyncio.wait({task}, timeout=remaining())
             if not done or time.monotonic() - started >= HELPER_EXIT_BOUND:
-                pytest.fail(snapshot or helper_stuck_report(session._process))
+                pytest.fail(snapshot or helper_stuck_report(session._process, stderr_path))
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert session._process.poll() is not None
