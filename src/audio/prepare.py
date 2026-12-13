@@ -214,7 +214,9 @@ def _probe(
     if not audio:
         raise ValueError("The media has no audio track.")
     if video and not extract:
-        raise ValueError("Video audio requires explicit extraction.")
+        raise ValueError(
+            "Video audio requires explicit extraction: call again with extract_audio=true."
+        )
     if len(audio) > 1 and track is None:
         raise ValueError("Multiple audio tracks are present; select a zero-based audio track.")
     track = 0 if track is None else track

@@ -349,6 +349,7 @@ async def test_video_receipt_allows_later_scoped_extraction(
     result = await listen_as(owner, channel, credential, extract_audio=False)
     assert not result.ok and not result.audio_blocks
     assert "Video audio requires explicit extraction" in result.output
+    assert "extract_audio=true" in result.output
 
 
 @pytest.mark.parametrize("failure", ["declared", "actual", "download", "read", "store"])

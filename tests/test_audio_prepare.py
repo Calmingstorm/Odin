@@ -6,14 +6,17 @@ import io
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
+import sys
 import wave
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from threading import Event, Lock
 from time import monotonic, sleep
 from typing import BinaryIO
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -370,7 +373,7 @@ def test_video_and_zero_based_audio_tracks(tmp_path: Path, real_worker: None) ->
     video = _encode(tmp_path, "mkv", *video_args, "-map", "1:v", "-map", "0:a", "-map", "0:a",
                     "-c:v", "mpeg4", "-c:a", "flac", "-sample_fmt", "s16",
                     "-filter:a:1", "volume=0")
-    with pytest.raises(ValueError, match="explicit extraction"):
+    with pytest.raises(ValueError, match="explicit extraction.*extract_audio=true"):
         _run(data=video, track=1)
     with pytest.raises(ValueError, match="Multiple audio tracks"):
         _run(data=video, extract_audio=True)
@@ -564,6 +567,7 @@ def test_worker_uses_safe_bounded_errors(
         assert options == {"env": {}, "cwd": "/", "close_fds": True}
         assert "--clearenv" in argv and "--unshare-all" in argv
         assert "--die-with-parent" in argv and "--disable-userns" in argv
+        assert "--as-pid-1" in argv[:argv.index("--")]
         assert "--remount-ro" in argv and "--core=0" in argv
         stderr.write(log)
         stderr.flush()
@@ -590,3 +594,75 @@ def test_worker_kills_child_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="worker time limit"):
         _run()
     assert monotonic() - start < 2
+
+
+def test_sandbox_leaves_no_children_under_subreaper(real_worker: None) -> None:
+    result = subprocess.run([sys.executable, "-m", "tests.audio_subreaper"],
+                            cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                            text=True, timeout=25)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("after", [None, (99, 42), (11, 43), (11, 42)])
+def test_worker_pin_rechecks_parent_and_start_time(
+    monkeypatch: pytest.MonkeyPatch, after: tuple[int, int] | None,
+) -> None:
+    def stat(parent: int, start: int) -> bytes:
+        return b"22 (name ) \xff) S %d " % parent + b"0 " * 17 + str(start).encode()
+
+    files = Mock()
+    files.return_value.read_bytes.side_effect = [
+        b"22 ", stat(11, 42), stat(*after) if after else b"bad stat",
+    ]
+    kernel = Mock()
+    kernel.pidfd_open.return_value = 55
+    monkeypatch.setattr(_worker, "Path", files)
+    monkeypatch.setattr(_worker, "os", kernel)
+    fd = _worker._pin_worker(11)
+    assert files.call_args_list == [call("/proc/11/task/11/children"),
+                                    call("/proc/22/stat"), call("/proc/22/stat")]
+    kernel.pidfd_open.assert_called_once_with(22)
+    if after == (11, 42):
+        assert fd == 55
+        kernel.close.assert_not_called()
+    else:
+        assert fd is None
+        kernel.close.assert_called_once_with(55)
+
+
+def test_cleanup_does_not_pin_a_foreign_child_or_kill_an_exited_outer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files, kernel, outer = Mock(), Mock(), Mock(pid=11)
+    files.return_value.read_bytes.side_effect = [b"22 ", b"22 (worker) S 99 " + b"0 " * 18]
+    monkeypatch.setattr(_worker, "Path", files)
+    monkeypatch.setattr(_worker, "os", kernel)
+    _worker._stop_sandbox(outer)
+    kernel.pidfd_open.assert_not_called()
+    outer.wait.assert_called_once()
+    outer.kill.assert_not_called()
+
+
+@pytest.mark.parametrize("escalate", [False, True])
+def test_cleanup_retries_early_cancel_and_targets_only_the_pinned_child(
+    monkeypatch: pytest.MonkeyPatch, escalate: bool,
+) -> None:
+    events = Mock()
+    events.outer.pid = 11
+    events.pin.side_effect = [None, 55]  # cancelled before fork
+    expired = subprocess.TimeoutExpired("bwrap", 0.01)
+    events.outer.wait.side_effect = [expired, expired if escalate else 137, -signal.SIGKILL]
+    events.kernel.waitid.side_effect = ChildProcessError  # reaped just before escalation
+    monkeypatch.setattr(_worker, "monotonic", lambda: 1.0)
+    monkeypatch.setattr(_worker, "_pin_worker", events.pin)
+    monkeypatch.setattr(_worker, "os", events.kernel)
+    monkeypatch.setattr(_worker, "signal", events.signals)
+    events.signals.SIGKILL = signal.SIGKILL
+    _worker._stop_sandbox(events.outer)
+    expected = [call.pin(11), call.outer.wait(timeout=0.01), call.pin(11),
+                call.signals.pidfd_send_signal(55, signal.SIGKILL),
+                call.outer.wait(timeout=_worker._STOP_GRACE)]
+    if escalate:
+        expected.extend([call.outer.kill(), call.outer.wait(),
+                         call.kernel.waitid(events.kernel.P_PIDFD, 55, events.kernel.WEXITED)])
+    assert events.mock_calls == [*expected, call.kernel.close(55)]
