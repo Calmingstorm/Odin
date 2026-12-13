@@ -12,10 +12,11 @@ import pytest
 from src.audio import AudioEvidence, checkpoint_hook, listener
 from src.audio.prepare import Prepared
 from src.llm.codex_auth import CodexAuthPool
-from src.llm.errors import LLMRequestError, LLMTransportError
+from src.llm.errors import LLMCapacityError, LLMRequestError, LLMTransportError
+from src.llm.recovery import RecoveryPolicy, generate_with_recovery
 from tests.test_codex_reliability import FakeResp, FakeSession, _client, _sse
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("audio_worker_available")]
 SOL = "gpt-6.2-sol"
 
 
@@ -52,6 +53,15 @@ def _ok(text="answer", terminal="response.completed"):
 
 def _error(code, status=400):
     return FakeResp(status, json.dumps({"error": {"code": code, "message": "private"}}).encode())
+
+
+def _capacity_error(*preceding, **response_fields):
+    return FakeResp(200, sse_lines=_sse([
+        *preceding,
+        {"type": "response.failed", "response": {
+            "error": {"code": "server_is_overloaded"}, **response_fields,
+        }},
+    ]))
 
 
 def _client_and_wire(*script, auth=None):
@@ -118,11 +128,13 @@ async def test_native_order_pairing_checkpoint_and_send_once(tools):
 
 
 @pytest.mark.parametrize("tools", [False, True])
-async def test_listener_isolated_attributed_and_checkpointed_before_main_retry(tools):
+@pytest.mark.parametrize("answer_format", ["{}", "```\n{}\n```", "  ```json\r\n{}\r\n```\n"])
+async def test_listener_isolated_and_checkpointed_before_main_retry(tools, answer_format):
     a, b = _clip(voice=True), _clip("B", voice=True)
     chat = [{"role": "user", "content": "unrelated history"}, _user(a), *_tool(b)]
     client, wire = _client_and_wire(
-        _ok('{"B":"quiet","A":"not eleven"}'), _error("invalid_request"), _ok(),
+        _ok(answer_format.format('{"B":"quiet","A":"not eleven"}')),
+        _error("invalid_request"), _ok(),
     )
     client.model = listener.ASTRA
     checkpoints = []
@@ -170,6 +182,10 @@ async def test_owners_never_share_listener_and_bad_sibling_is_local():
     TimeoutError(), _error("server_error", 502), FakeResp(200), _ok(""),
     _ok('{"A":"part"}', "response.incomplete"), _ok('{"unknown":"label"}'),
     _ok('{"A":"one","A":"two"}'), _ok("not JSON"), _ok("a" * 48_001),
+    _ok('```json\n{"A":"one","A":"two"}\n```'),
+    _ok('```json\n```\n{"A":"heard"}\n```\n```'),
+    _ok('```python\n{"A":"heard"}\n```'),
+    _ok('```json\n{"A":"heard"}\n```\nextra text'),
     FakeResp(200, sse_lines=_sse([{"type": "error", "code": "unclassified"}])),
 ])
 async def test_ambiguous_or_invalid_listener_does_not_retry(failure):
@@ -200,6 +216,111 @@ async def test_native_ambiguous_failure_not_delivered_or_automatically_replayed(
     assert not item.delivered and item.in_flight
     await client.chat([_user(item)], "", model=listener.ASTRA)
     assert "input_audio" not in json.dumps(wire[1])
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("failure_kind", [
+    "capacity", 500, 502, 503, 504, "edge-page", "503-timeout",
+])
+async def test_native_pre_acceptance_failure_releases_audio_for_outer_recovery(tools, failure_kind):
+    if failure_kind == "capacity":
+        failure = _capacity_error({"type": "response.created", "response": {}})
+        expected_error = LLMCapacityError
+    else:
+        if failure_kind == "edge-page":
+            failure = FakeResp(403, b"<html>gateway error</html>")
+        elif failure_kind == "503-timeout":
+            failure = FakeResp(503)
+            failure.content.read = AsyncMock(side_effect=TimeoutError)
+        else:
+            failure = _error("server_error", failure_kind)
+        expected_error = LLMTransportError
+    item = _clip()
+    messages = [_user(item)]
+    client, wire = _client_and_wire(failure, _ok(), _ok())
+    checkpoints, waits = [], []
+
+    async def save():
+        checkpoints.append((len(wire), item.in_flight, item.delivered))
+
+    def on_wait(_, __, error):
+        waits.append((len(wire), item.in_flight, type(error)))
+
+    hook = checkpoint_hook.set(save)
+    try:
+        result = await generate_with_recovery(
+            lambda: _chat(client, messages, tools, listener.ASTRA),
+            policy=RecoveryPolicy(backoff_base=0, backoff_cap=0), on_wait=on_wait,
+        )
+        assert result == "answer"
+        assert await _chat(client, messages, tools, listener.ASTRA) == "answer"
+    finally:
+        checkpoint_hook.reset(hook)
+    assert waits == [(1, False, expected_error)]
+    assert checkpoints == [(0, True, False), (1, False, False), (1, True, False), (2, False, True)]
+    # The rejected POST and the successful POST each held one occurrence. Only
+    # the successful attempt delivered it; subsequent requests omit the bytes.
+    assert [json.dumps(w).count("data:audio/ogg;base64,YWJj") for w in wire] == [1, 1, 0]
+    assert item.delivered and not item.prepared.data
+
+
+@pytest.mark.parametrize("status", [202, 307])
+async def test_opaque_non_error_status_is_not_proof_of_rejection(status):
+    item = _clip()
+    messages = [_user(item)]
+    client, wire = _client_and_wire(FakeResp(status), _ok())
+    with pytest.raises(LLMTransportError):
+        await _chat(client, messages, False, listener.ASTRA)
+    assert item.in_flight and not item.delivered
+    assert await _chat(client, messages, False, listener.ASTRA) == "answer"
+    assert [json.dumps(w).count("audio_url") for w in wire] == [1, 0]
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("output", [
+    "text-delta", "text-done", "reasoning", "item", "terminal", "usage",
+])
+async def test_native_capacity_after_output_never_replays_audio(tools, output):
+    events = {
+        "text-delta": {"type": "response.output_text.delta", "delta": "partial"},
+        "text-done": {"type": "response.output_text.done", "text": "partial"},
+        "reasoning": {"type": "response.reasoning_summary_text.delta", "delta": "partial"},
+        "item": {"type": "response.output_item.added", "output_index": 0,
+                 "item": {"type": "function_call", "call_id": "call-1", "name": "sample"}},
+    }
+    if output == "terminal":
+        failure = _capacity_error(output=[{"type": "message", "content": []}])
+    elif output == "usage":
+        failure = _capacity_error(usage={"input_tokens": 5, "output_tokens": 1})
+    else:
+        failure = _capacity_error(events[output])
+    item = _clip()
+    messages = [_user(item)]
+    client, wire = _client_and_wire(failure, _ok())
+    with pytest.raises(LLMCapacityError):
+        await _chat(client, messages, tools, listener.ASTRA)
+    assert item.in_flight and not item.delivered
+    assert await _chat(client, messages, tools, listener.ASTRA) == "answer"
+    assert [json.dumps(w).count("audio_url") for w in wire] == [1, 0]
+    assert "Audio omitted" in json.dumps(wire[1])
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("code", ["audio_too_large", "context_length_exceeded"])
+async def test_native_request_rejection_after_output_never_replays_audio(tools, code):
+    failure = FakeResp(200, sse_lines=_sse([
+        {"type": "response.output_text.delta", "delta": "partial"},
+        {"type": "error", "code": code},
+    ]))
+    a, b = _clip(), _clip("B")
+    messages = [_user(a, b)]
+    client, wire = _client_and_wire(failure, _ok())
+    with pytest.raises(LLMRequestError) as exc:
+        await _chat(client, messages, tools, listener.ASTRA)
+    assert exc.value.code == code and len(wire) == 1
+    assert all(item.in_flight and not item.delivered for item in (a, b))
+    assert await _chat(client, messages, tools, listener.ASTRA) == "answer"
+    assert [json.dumps(w).count("audio_url") for w in wire] == [2, 0]
 
 
 @pytest.mark.parametrize("stream", [True, False])

@@ -537,9 +537,8 @@ async def _with_attachments(
         except BaseException:
             upload_store.release(claimed)
             raise
-        # A playable audio reference has been secured before deleting its staged file.
-        # Rejected audio isn't usable by this turn; let the caller attach it again.
-        rejected = result.audio_failures
+        # Let the caller reattach rejected audio or videos we could not retain.
+        rejected = result.audio_failures.keys() | result.video_failures
         upload_store.release([file for i, file in enumerate(claimed) if i in rejected])
         upload_store.consume([
             file for i, file in enumerate(claimed) if i not in rejected

@@ -43,19 +43,12 @@ _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/w
 #: Intake's image size limit when the config has no attachments section.
 DEFAULT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 MAX_CHAT_AUDIO_BYTES = 50 * 1024 * 1024
-AUDIO_UNAVAILABLE = "Audio input is unavailable here. Please send text."
+AUDIO_UNAVAILABLE = "Audio input is unavailable here."
 _AUDIO_EXTENSIONS = frozenset({
     ".aac", ".aif", ".aiff", ".amr", ".flac", ".m4a", ".m4b", ".mp3", ".oga",
     ".ogg", ".opus", ".wav", ".wave", ".wma",
 })
 _VIDEO_EXTENSIONS = frozenset({".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"})
-_EXTRACT_AUDIO = re.compile(
-    r"\b(?:extract|isolate|listen\s+to|transcribe|analy[sz]e)\s+"
-    r"(?:(?:only|just|the|its|this|attached|video(?:'s)?)\s+)*"
-    r"(?:audio|sound(?:\s+track)?|soundtrack)(?:\s+only)?\b",
-    re.IGNORECASE,
-)
-_NEGATED_EXTRACTION = re.compile(r"\b(?:no|not|never|don't|without)\b", re.IGNORECASE)
 _DISCORD_CDN = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
 
 _TEXT_EXTENSIONS = frozenset({
@@ -106,6 +99,7 @@ class AttachmentResult:
     processing_ms: int = 0
     retained_content: list[BinaryAttachment] = field(default_factory=list, repr=False)
     audio_receipts: list[AudioAttachmentReceipt] = field(default_factory=list, repr=False)
+    video_failures: set[int] = field(default_factory=set)
 
     @property
     def image_blocks(self) -> list[dict]:
@@ -151,11 +145,6 @@ class ChatAudioIntake:
     source_message_id: str
     caption: str = ""
     voice: bool = False
-
-    @property
-    def extract_audio(self) -> bool:
-        match = _EXTRACT_AUDIO.search(self.caption)
-        return match is not None and not _NEGATED_EXTRACTION.search(self.caption[:match.start()])
 
 
 def infer_attachment_intent(
@@ -392,14 +381,18 @@ class AttachmentProcessor:
             filename = att.filename
             ext = _get_ext(filename)
             media_type = _media_type(att)
-            video = media_type.startswith("video/") or ext in _VIDEO_EXTENSIONS
-            if audio is not None and (
-                is_audio_attachment(att, voice=audio.voice)
-                or (video and audio.extract_audio)
-            ):
+            video = media_type.startswith("video/") or (
+                ext in _VIDEO_EXTENSIONS and not media_type.startswith("audio/")
+                and not is_still_image(att)
+            )
+            if audio is not None and audio.enabled and not audio.voice and video:
+                await self._handle_video(
+                    att, channel_id, index, media_type, audio, text_parts, result,
+                )
+                continue
+            if audio is not None and is_audio_attachment(att, voice=audio.voice):
                 await self._handle_audio(
                     att, channel_id, index, media_type, audio, text_parts, result,
-                    extract_audio=video and audio.extract_audio,
                 )
                 continue
 
@@ -440,10 +433,55 @@ class AttachmentProcessor:
         result.processing_ms = int((time.monotonic() - t0) * 1000)
         return result
 
+    async def _handle_video(
+        self, att: Any, channel_id: str, index: int, media_type: str,
+        audio: ChatAudioIntake, text_parts: list[str], result: AttachmentResult,
+    ) -> None:
+        from ..audio.store import store_clip
+        from ..tools.safe_fetch import ResponseTooLargeError
+
+        filename = _audio_label(att.filename)
+
+        def omit(reason: str) -> None:
+            result.video_failures.add(index)
+            text_parts.append(f"[Video: {filename}; sound not extracted; {reason}]")
+
+        too_large = "The attachment exceeds 50 MiB. Send a smaller file."
+        if att.size > MAX_CHAT_AUDIO_BYTES:
+            omit(too_large)
+            return
+        try:
+            data = await _read_chat_audio(att)
+        except ResponseTooLargeError:
+            omit(too_large)
+            return
+        except Exception:
+            # Do not echo a potentially signed CDN URL.
+            omit("Could not read the attachment.")
+            return
+        if len(data) > MAX_CHAT_AUDIO_BYTES:
+            omit(too_large)
+            return
+        if not media_type.startswith("video/"):
+            media_type = "application/octet-stream"
+        try:
+            clip = await asyncio.to_thread(
+                store_clip, data, filename=filename, media_type=media_type,
+                user_id=audio.user_id, channel_id=channel_id, credential=audio.credential,
+                message_id=audio.source_message_id, index=index,
+            )
+        except (ValueError, OSError):
+            omit("Could not retain the video for later audio analysis.")
+            return
+        text_parts.append(
+            f"[Video: {filename}; sound not extracted; "
+            f"analyze_audio clip={clip} extract_audio=true]"
+        )
+
     async def _handle_audio(
         self, att: Any, channel_id: str, index: int, media_type: str,
         audio: ChatAudioIntake, text_parts: list[str], result: AttachmentResult, *,
-        data: bytes | None = None, extract_audio: bool = False,
+        data: bytes | None = None,
     ) -> None:
         from ..audio import upload
         from ..tools.safe_fetch import ResponseTooLargeError
@@ -479,7 +517,7 @@ class AttachmentProcessor:
                 data, filename=filename, media_type=media_type or "application/octet-stream",
                 user_id=audio.user_id, channel_id=channel_id, credential=audio.credential,
                 message_id=audio.source_message_id, index=index, voice=audio.voice,
-                question=audio.caption, extract_audio=extract_audio,
+                question=audio.caption,
             )
         except ValueError as exc:
             omit(scrub_output_secrets(str(exc)))

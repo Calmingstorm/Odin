@@ -20,6 +20,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
+
 from src.tools import registry
 from src.tools.registry import (
     TOOL_MAP,
@@ -112,7 +114,7 @@ EXPECTED_TOOL_HASHES = {
     "manage_process": "a66115ac6abcd907",
     "manage_list": "2142fd3e97fa29c0",  # #641: delete removes a list; clear only empties it
     "analyze_image": "8680a337769f8d09",
-    "analyze_audio": "8cc52027eea4bea9",
+    "analyze_audio": "ebe04276e7456e58",  # blank optional SHA-256 is omitted
     "start_loop": "67faa086c9b0987f",
     "stop_loop": "d098afff69b3da0a",
     "list_loops": "c811f88df56a3005",
@@ -240,6 +242,7 @@ class TestBackendGatedVisibility:
         visible = "analyze_pdf" in self._catalog_names()
         assert visible is (importlib.util.find_spec("fitz") is not None)
 
+    @pytest.mark.usefixtures("audio_worker_available")
     def test_analyze_audio_follows_the_live_codex_route(self):
         assert "analyze_audio" in self._catalog_names(
             audio_provider="codex",

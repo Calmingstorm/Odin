@@ -1,4 +1,4 @@
-"""Validate media bytes and return one bounded, sample-aligned audio window."""
+"""Validate media bytes and return one bounded packet or PCM sample window."""
 
 import asyncio
 import json
@@ -19,6 +19,11 @@ _BATCH = 65_536
 _FORMATS = "wav,mp3,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,flac,aiff"
 _COMMON = ["-hide_banner", "-max_alloc", "67108864", "-v", "error"]
 _WAV = {"pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le"}
+_COPY_MUXER = {
+    ("audio/mpeg", "mp3"): "mp3", ("audio/mp4", "aac"): "ipod",
+    ("audio/ogg", "vorbis"): "ogg", ("audio/ogg", "opus"): "ogg",
+    ("audio/webm", "opus"): "webm",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +44,7 @@ class _Stream:
     rate: int
     sample_format: str
     bits: int
+    initial_padding: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +178,7 @@ def _probe(
     _run(
         "ffprobe", [*_COMMON, *_input(raw_rate), "-of", "json", "-show_entries",
                     "stream=index,codec_type,codec_name,codec_tag_string,sample_fmt,sample_rate,"
-                    "channels,bits_per_raw_sample,bits_per_sample:"
+                    "channels,bits_per_raw_sample,bits_per_sample,initial_padding:"
                     "stream_disposition=attached_pic:format=format_name"],
         source=source, output=scratch, diagnostics=log, output_limit=64 * 1024, stop=stop,
     )
@@ -202,7 +208,8 @@ def _probe(
             raise ValueError
         stream = _Stream(int(item["index"]), item["codec_name"], int(item["channels"]),
                          int(item["sample_rate"]), item["sample_fmt"],
-                         int(item.get("bits_per_raw_sample") or item.get("bits_per_sample") or 0))
+                         int(item.get("bits_per_raw_sample") or item.get("bits_per_sample") or 0),
+                         int(item.get("initial_padding") or 0))
     except (KeyError, TypeError, ValueError):
         raise ValueError("The audio track has unknown or encrypted encoding parameters.") from None
     if not (1 <= stream.channels <= 8 and 1 <= stream.rate <= 384_000):
@@ -288,18 +295,129 @@ def _ceil_sample(seconds: float, rate: int) -> int:
 
 
 def _pcm_codec(stream: _Stream, voice: bool) -> tuple[str, int]:
-    if voice:
-        return "pcm_s16le", 2
-    fmt = stream.sample_format.rstrip("p")
-    if fmt == "s32" and 0 < stream.bits <= 24:
+    # A decoder's floating-point working format is not the source precision.
+    lossless = stream.codec.startswith("pcm_") or stream.codec in {"flac", "alac", "wavpack"}
+    if not voice and lossless and stream.bits > 16:
         return "pcm_s24le", 3
-    choices = {
-        "u8": ("pcm_u8", 1), "s16": ("pcm_s16le", 2), "s32": ("pcm_s32le", 4),
-        "s64": ("pcm_f64le", 8), "flt": ("pcm_f32le", 4), "dbl": ("pcm_f64le", 8),
-    }
-    if fmt not in choices:
-        raise ValueError("The audio sample format cannot be converted to WAV.")
-    return choices[fmt]
+    return "pcm_s16le", 2
+
+
+@dataclass(frozen=True, slots=True)
+class _Cut:
+    skip: int
+    packets: int
+    first: int
+    last: int
+
+
+def _packet_window(
+    source: BinaryIO, scratch: BinaryIO, log: BinaryIO, stop: Event, *,
+    stream: _Stream, start: int, end: int, max_bytes: int,
+) -> _Cut | None:
+    # Packet timestamps can include encoder delay, edits, or gaps. Count decoded
+    # samples beside each packet instead. Keep only the boundaries, not an index
+    # proportional to the recording. Bound the side report even for tiny packets.
+    _run(
+        "ffprobe", [*_COMMON, *_input(None), "-select_streams", str(stream.index),
+                    "-read_intervals", "%+#500000", "-show_entries",
+                    "packet=size:frame=nb_samples", "-of", "csv"],
+        source=source, output=scratch, diagnostics=log, output_limit=16 * 1024 * 1024,
+        stop=stop,
+    )
+    if log.read(1):
+        raise ValueError("The recording's packet boundaries could not be verified.")
+    position = skip = first = packets = last = 0
+    previous_size = 0
+    priming = stream.initial_padding if stream.codec == "opus" else 0
+    remaining = max_bytes - 4096  # container headers and index
+    for line in scratch:
+        if stop.is_set():
+            raise _StoppedError
+        kind, _, fields = line.partition(b",")
+        if kind not in (b"packet", b"frame"):
+            continue  # Some ffprobe versions print side-data on separate lines.
+        number = fields.partition(b",")[0].strip()
+        if not number.isdigit() or len(number) > 9:
+            return None
+        value = int(number)
+        if not 0 < value <= _MAX_SOURCE:
+            return None
+        if kind == b"packet":
+            # A fresh Opus stream skips its initial padding again. Vorbis
+            # consumes one prior packet to initialize overlap. Account for
+            # both so reopening the reported range does not drift forward.
+            if position + (priming if skip else 0) < start:
+                skip += 1
+                previous_size = value
+                continue
+            if not packets:
+                first = position
+                if skip and stream.codec == "vorbis":
+                    skip -= 1
+                    packets += 1
+                    remaining -= previous_size + 16
+            remaining -= value + 16  # per-packet framing / seek table
+            if remaining < 0:
+                break
+            packets += 1
+        else:
+            position += value
+            if position > end:
+                packets -= 1
+                break
+            last = position
+            if position == end:
+                break
+    # Too short to remux reliably, or beyond the bounded report: use exact PCM.
+    if packets < 3 or last <= first:
+        return None
+    return _Cut(skip, packets, first, last)
+
+
+def _copy_window(
+    source: BinaryIO, part: BinaryIO, scratch: BinaryIO, log: BinaryIO, stop: Event, *,
+    info: _Probe, muxer: str, cut: _Cut, count: int, max_bytes: int,
+) -> Prepared | None:
+    stream = info.stream
+    # Drop by ordinal, not by a timestamp seek. The bitstream filter's amount=0
+    # leaves packet bytes unchanged. Keep negative priming timestamps on a
+    # prefix, except for Vorbis where they would shorten the last page.
+    options: list[str] = []
+    if cut.skip or stream.codec == "vorbis":
+        options = ["-bsf:a", f"noise=amount=0:drop='lt(n,{cut.skip})',"
+                   "setts=pts=PTS-STARTPTS:dts=DTS-STARTDTS"]
+        if muxer == "mp3":
+            # A new Xing header invents encoder delay for a mid-stream start.
+            options += ["-write_xing", "0"]
+    _run(
+        "ffmpeg", [*_COMMON, "-nostdin", "-xerror", *_input(None), "-map", f"0:{stream.index}",
+                   "-map_metadata", "-1", "-map_chapters", "-1", "-c:a", "copy", *options,
+                   "-frames:a", str(cut.packets), "-f", muxer, "-fd", "1", "fd:"],
+        source=source, output=part, diagnostics=log, output_limit=max_bytes, stop=stop,
+    )
+    if log.read(1):
+        raise ValueError("Audio packets could not be copied cleanly.")
+    result = _probe(part, scratch, log, stop, prefix=part.read(4096))
+    if (not result.passthrough or result.mime != info.mime or result.stream.codec != stream.codec
+            or result.stream.channels != stream.channels or result.stream.rate != stream.rate):
+        raise ValueError("The copied audio stream did not match the source.")
+    measured = _samples(part, scratch, log, stop, result.stream, None)
+    # Reopening Opus/Vorbis can consume new priming samples. Conversely a raw
+    # MP3 cut at EOF may include the final encoder padding. Do not report that
+    # padding as source material or allow it to exceed the service limit.
+    length = cut.last - cut.first
+    padding = muxer == "mp3" and cut.last == count and measured - length <= 2304
+    if (measured > stream.rate * _MAX_SECONDS or (measured > length and not padding)
+            or length - measured > stream.rate // 2):
+        return None
+    first = max(cut.first, cut.last - measured) if cut.skip else 0
+    last = min(cut.last, first + measured)
+    part.seek(0)
+    conversion = f"{stream.codec} stream copy"
+    if info.extraction_track is not None:
+        conversion = f"Extracted audio track {info.extraction_track}; {conversion}"
+    return Prepared(part.read(), info.mime, first / stream.rate, last / stream.rate,
+                    count / stream.rate, conversion)
 
 
 def _convert(
@@ -309,10 +427,8 @@ def _convert(
     stream = info.stream
     codec, width = _pcm_codec(stream, voice)
     channels, rate = (1, 16_000) if voice else (stream.channels, stream.rate)
-    # Bitexact WAV overhead: RIFF/data + basic or extensible fmt + float fact.
+    # Bitexact WAV overhead: RIFF/data + basic or extensible fmt.
     header = 44 + (24 if channels > 2 or rate > 48_000 or width > 2 else 0)
-    if codec.startswith("pcm_f"):
-        header += 12
     stride = channels * width
     max_frames = ((max_bytes & ~1) - header) // stride  # RIFF word padding
     end = min(end, start + max_frames * stream.rate // rate)
@@ -341,8 +457,8 @@ def _convert(
     if voice and (channels != stream.channels or rate != stream.rate
                   or stream.sample_format not in {"s16", "s16p"}):
         change += "; lossy speech conversion to mono 16 kHz"
-    elif stream.sample_format.rstrip("p") == "s64":
-        change += "; lossy 64-bit integer to floating-point conversion"
+    elif stream.bits > width * 8:
+        change += f"; lossy precision reduction to {width * 8} bits"
     return end, change
 
 
@@ -381,6 +497,15 @@ def _prepare(
             return Prepared(data, info.mime, 0.0, total, total, "unchanged")
 
         with TemporaryFile() as part:
+            muxer = _COPY_MUXER.get((info.mime, stream.codec))
+            if muxer and (first or last < count or len(data) > max_bytes):
+                cut = _packet_window(source, scratch, log, stop, stream=stream, start=first,
+                                     end=last, max_bytes=max_bytes)
+                if cut is not None:
+                    copied = _copy_window(source, part, scratch, log, stop, info=info,
+                                          muxer=muxer, cut=cut, count=count, max_bytes=max_bytes)
+                    if copied is not None:
+                        return copied
             last, conversion = _convert(source, part, log, stop, raw_rate=raw_rate, info=info,
                                         start=first, end=last, max_bytes=max_bytes, voice=voice)
             part.seek(0)

@@ -15,6 +15,7 @@ from tests.fakes import FakeAttachment, FakeMessage, make_bot, text_response, to
 ASTRA = "gpt-6.3-astra"
 SOL = "gpt-6.2-sol"
 PAYLOAD = b"synthetic fixture"
+pytestmark = pytest.mark.usefixtures("audio_worker_available")
 
 
 @pytest.fixture

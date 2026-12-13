@@ -245,6 +245,14 @@ _CAPACITY_ERROR_MARKERS = frozenset(
 )
 
 
+# Output can start before either reader has usable text (e.g. reasoning or a
+# function call). Lifecycle events like created/in_progress are not output.
+_OUTPUT_EVENT_PREFIXES = (
+    "response.output_", "response.content_part.", "response.function_call_arguments.",
+    "response.reasoning", "response.refusal.",
+)
+
+
 class CodexStreamError(RuntimeError):
     """The SSE stream reported a terminal failure event (response.failed / error).
 
@@ -265,6 +273,7 @@ class CodexStreamError(RuntimeError):
         error_code: str | None = None,
         retry_after: float | None = None,
         server_input_tokens: int | None = None,
+        before_output: bool = False,
     ) -> None:
         super().__init__(message)
         self.error_type = error_type
@@ -273,6 +282,7 @@ class CodexStreamError(RuntimeError):
         # Server-authoritative usage from the failure event, when the event
         # carried one (strictly parsed; None otherwise — never an estimate).
         self.server_input_tokens = server_input_tokens
+        self.before_output = before_output
 
     @property
     def is_capacity(self) -> bool:
@@ -322,7 +332,9 @@ def _server_input_tokens_from_usage(usage: object) -> int | None:
     return _usage_token_from_field(usage, "input_tokens")
 
 
-def _stream_error_from_event(event_type: str, event: dict) -> CodexStreamError:
+def _stream_error_from_event(
+    event_type: str, event: dict, *, before_output: bool = False,
+) -> CodexStreamError:
     """Build a classified CodexStreamError from a terminal SSE event.
 
     The error object lives at ``event["error"]`` for bare ``error`` events
@@ -347,7 +359,9 @@ def _stream_error_from_event(event_type: str, event: dict) -> CodexStreamError:
     # Authoritative usage rides the failure event's response object when the
     # server provides one; strictly parsed, never estimated.
     resp_obj = event.get("response")
-    usage = resp_obj.get("usage") if isinstance(resp_obj, dict) else None
+    response = resp_obj if isinstance(resp_obj, dict) else {}
+    usage = response.get("usage")
+    server_input_tokens = _server_input_tokens_from_usage(usage)
     fields = [] if _private_audio.get() else _sanitized_error_fields({"error": err})
     detail = "; ".join(fields)[:400] if fields else "unstructured stream error event"
     return CodexStreamError(
@@ -355,7 +369,11 @@ def _stream_error_from_event(event_type: str, event: dict) -> CodexStreamError:
         error_type=error_type if isinstance(error_type, str) else None,
         error_code=error_code if isinstance(error_code, str) else None,
         retry_after=float(retry_after) if isinstance(retry_after, (int, float)) else None,
-        server_input_tokens=_server_input_tokens_from_usage(usage),
+        server_input_tokens=server_input_tokens,
+        before_output=before_output and not (
+            response.get("output") or server_input_tokens
+            or _usage_token_from_field(usage, "output_tokens")
+        ),
     )
 
 
@@ -1602,7 +1620,9 @@ class CodexChatClient(ClientLifecycle):
         try:
             return await self._send_attempts(body, reader, result_is_empty, progress_observer)
         except LLMRequestError as exc:
-            if exc.code != "audio_too_large" or not listener.reduce_once(body):
+            if (exc.code != "audio_too_large"
+                    or any(p.item.in_flight for p in listener.active(body))
+                    or not listener.reduce_once(body)):
                 raise
             if (isinstance(body, listener.AudioRequest) and body.listening
                     and not listener.active(body)):
@@ -1697,8 +1717,12 @@ class CodexChatClient(ClientLifecycle):
                                 e.model = str(body.get("model") or self.model)
                             raise
                         except CodexStreamError as e:
+                            # A rejection code alone isn't proof of non-delivery
+                            # once the stream has started producing output.
+                            release_audio = bool(audio) and e.before_output
                             if audio and e.error_code == "audio_too_large":
-                                await listener.flight(audio, False)
+                                if release_audio:
+                                    await listener.flight(audio, False)
                                 raise LLMRequestError(
                                     "Codex rejected audio size", provider="codex",
                                     code=e.error_code, model=body["model"],
@@ -1718,6 +1742,8 @@ class CodexChatClient(ClientLifecycle):
                                 # based recovery layer owns the wait and
                                 # counts one model-breaker failure per failed
                                 # logical generation.
+                                if release_audio:
+                                    await listener.flight(audio, False)
                                 raise LLMCapacityError(
                                     f"Codex capacity: {e}",
                                     provider="codex",
@@ -1744,7 +1770,7 @@ class CodexChatClient(ClientLifecycle):
                                 # more refusals, so it fast-fails here too.
                                 from .account_key import opaque_account_key
 
-                                if audio:
+                                if release_audio:
                                     await listener.flight(audio, False)
                                 raise LLMRequestError(
                                     f"Codex stream failed: {e}",
@@ -1810,6 +1836,11 @@ class CodexChatClient(ClientLifecycle):
                         self.breaker.record_failure()
                         return result
 
+                    retryable_server_status = resp.status in (500, 502, 503, 504)
+                    if audio and retryable_server_status:
+                        # The status alone is enough; reading the error body
+                        # can itself time out.
+                        await listener.flight(audio, False)
                     raw_error, body_overflowed = await _read_error_body_bounded(resp.content)
                     error_body = raw_error.decode("utf-8", errors="replace")
                     structured = None if body_overflowed else _parse_structured_error(error_body)
@@ -1892,7 +1923,7 @@ class CodexChatClient(ClientLifecycle):
                             model=str(body.get("model") or self.model),
                         )
 
-                    if resp.status in (500, 502, 503, 504) or structured is None:
+                    if retryable_server_status or structured is None:
                         # Retryable server errors — and, since the 2026-08-14
                         # edge incident, ANY status whose body is not a JSON
                         # object: an HTML/opaque error page means the front
@@ -1902,6 +1933,11 @@ class CodexChatClient(ClientLifecycle):
                         # killing the turn on one attempt. 401/429 never
                         # reach here — their branches keep dedicated
                         # refresh/rotation and quota semantics.
+                        # An opaque error page is a front-door rejection, but
+                        # a non-200 success, redirect or unread body isn't.
+                        if (audio and not retryable_server_status
+                                and resp.status >= 400 and not body_overflowed):
+                            await listener.flight(audio, False)
                         self.breaker.record_failure()
                         last_error = f"HTTP {resp.status}: {descriptor}"
                         if not audio and attempt < self.max_retries - 1:
@@ -2022,6 +2058,7 @@ class CodexChatClient(ClientLifecycle):
         event_types_seen: list[str] = []
         adapter = _request_tool_adapter.get()
         resolution_seen = False
+        output_started = False
 
         def settle_arguments(call_info: dict, supplied: str | None) -> object:
             """A call's argument text from the evidence that exists: a complete
@@ -2121,6 +2158,7 @@ class CodexChatClient(ClientLifecycle):
 
             event_type = event.get("type", "")
             event_types_seen.append(event_type)
+            output_started |= event_type.startswith(_OUTPUT_EVENT_PREFIXES)
             if (
                 event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
@@ -2295,7 +2333,9 @@ class CodexChatClient(ClientLifecycle):
             # generation — surface it so the retry engine treats it as an
             # error instead of returning partial output as a completed turn.
             elif event_type in ("response.failed", "error"):
-                exc = _stream_error_from_event(event_type, event)
+                exc = _stream_error_from_event(
+                    event_type, event, before_output=not (output_started or sse.malformed),
+                )
                 refused = refusal_done or _response_has_refusal_text(event)
                 if refused and exc.error_code != "context_length_exceeded":
                     # Definitive refusal evidence wins: this attempt's text is
@@ -2520,6 +2560,7 @@ class CodexChatClient(ClientLifecycle):
         """Read SSE stream and extract text content."""
         text_parts = []
         listener_chars = 0
+        output_started = False
         terminal_received = False
         incomplete = False
         incomplete_reason = None
@@ -2539,6 +2580,7 @@ class CodexChatClient(ClientLifecycle):
 
             # Handle different SSE event types
             event_type = event.get("type", "")
+            output_started |= event_type.startswith(_OUTPUT_EVENT_PREFIXES)
             if (
                 event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
@@ -2574,7 +2616,9 @@ class CodexChatClient(ClientLifecycle):
             # Terminal failure events — surface to the retry engine instead of
             # returning partial output as a normal completion.
             elif event_type in ("response.failed", "error"):
-                exc = _stream_error_from_event(event_type, event)
+                exc = _stream_error_from_event(
+                    event_type, event, before_output=not (output_started or sse.malformed),
+                )
                 refused = refusal_done or _response_has_refusal_text(event)
                 if refused and exc.error_code != "context_length_exceeded":
                     # Definitive refusal evidence wins: this attempt's text is

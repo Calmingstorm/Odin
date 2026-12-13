@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 import aiohttp
 
+from ..input_defaults import default_if_empty
 from ..output_authorization import (
     request_delivery_channel,
     request_host_authorizer,
@@ -44,11 +45,16 @@ _PRIVATE_LABELS = {
 }
 
 
+def _is_blank(value: object) -> bool:
+    """Only blank strings are omitted here; other invalid types still fail validation."""
+    return isinstance(value, str) and not value.strip()
+
+
 def validate_audio_args(inp: dict) -> str:
     """Validate the complete request with no I/O; return the selected source kind."""
     if inp.keys() - (_SOURCES | _OPTIONS):
         raise ValueError("Unknown analyze_audio argument.")
-    sources = inp.keys() & _SOURCES
+    sources = {key for key in inp.keys() & _SOURCES if not _is_blank(inp[key])}
     if sources == {"host", "path"}:
         source = "host"
     elif len(sources) == 1 and not sources & {"host", "path"}:
@@ -57,7 +63,7 @@ def validate_audio_args(inp: dict) -> str:
         raise ValueError("Choose one source: host and path, url, clip, or attachment.")
     for key in sources:
         value = inp[key]
-        if (not isinstance(value, str) or not value.strip() or len(value) > 8192
+        if (not isinstance(value, str) or len(value) > 8192
                 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
             raise ValueError(f"Invalid audio source argument: {key}.")
     if source == "host" and (not PurePosixPath(inp["path"]).is_absolute()
@@ -93,15 +99,15 @@ def validate_audio_args(inp: dict) -> str:
             raise ValueError("sample_rate_hz must be an integer between 8000 and 48000.")
     if "extract_audio" in inp and type(inp["extract_audio"]) is not bool:
         raise ValueError("extract_audio must be true or false.")
-    if "track" in inp:
+    if inp.get("extract_audio") and "track" in inp:
         value = inp["track"]
-        if type(value) is not int or value < 0 or not inp.get("extract_audio"):
-            raise ValueError(
-                "track requires extract_audio=true and a zero-based audio stream ordinal."
-            )
+        if type(value) is not int or value < 0:
+            raise ValueError("track must be a zero-based audio stream ordinal.")
     if "sha256" in inp:
         value = inp["sha256"]
-        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        if not _is_blank(value) and (
+            not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value)
+        ):
             raise ValueError("sha256 must be a 64-digit hexadecimal source digest.")
     return source
 
@@ -214,13 +220,17 @@ async def _prepare_source(
     limit = HOST_AUDIO_MAX_BYTES if source == "host" else WEB_AUDIO_MAX_BYTES
     if not data or len(data) > limit:
         raise ValueError("Audio source is empty or exceeds its byte limit.")
+    extract_audio = inp.get("extract_audio", False)
+    expected_sha256 = default_if_empty(inp.get("sha256"))
     item = await evidence(
         data, filename=filename, media_type=media_type, label=_PRIVATE_LABELS[source],
-        question=inp.get("question", ""), start_s=inp.get("start_s", 0.0), end_s=inp.get("end_s"),
-        sample_rate_hz=inp.get("sample_rate_hz"), extract_audio=inp.get("extract_audio", False),
-        track=inp.get("track"), expected_sha256=inp["sha256"].lower() if "sha256" in inp else None,
+        question=default_if_empty(inp.get("question"), ""),
+        start_s=inp.get("start_s", 0.0), end_s=inp.get("end_s"),
+        sample_rate_hz=inp.get("sample_rate_hz"), extract_audio=extract_audio,
+        track=inp.get("track") if extract_audio else None,
+        expected_sha256=expected_sha256.lower() if expected_sha256 is not None else None,
         owner=str(executor._current_user_id or delivery_scope.get()[0] or ""),
-        clip=inp.get("clip", ""),
+        clip=inp["clip"] if source == "clip" else "",
     )
     if source == "host":
         _authorize_host(executor, inp["host"])

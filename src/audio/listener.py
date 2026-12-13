@@ -237,6 +237,9 @@ def _answers(text: str, parts: list[AudioPart]) -> dict[str, str]:
 
     if not text or len(text) > MAX_ANSWER:
         return {}
+    opening, newline, rest = text.strip().partition("\n")
+    if newline and opening.removesuffix("\r") in ("```", "```json") and rest.endswith("\n```"):
+        text = rest.removesuffix("\n```")
     try:
         parsed = json.loads(text, object_pairs_hook=unique)
     except (ValueError, RecursionError):

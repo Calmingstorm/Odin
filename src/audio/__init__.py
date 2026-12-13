@@ -26,13 +26,29 @@ async def checkpoint_if_active() -> None:
         await hook()
 
 
-def enabled(route: object) -> bool:
+def _codex_route(route: object) -> bool:
     """Require the actual active provider, not a model name or dormant credentials."""
     if consumer_provider.get() not in (None, "codex"):
         return False
     if isinstance(route, str):
         return route == "codex"
     return getattr(route, "provider_name", None) == "codex"
+
+
+def enabled(route: object) -> bool:
+    if not _codex_route(route):
+        return False
+    from ._capability import available
+
+    return available()
+
+
+async def enabled_async(route: object) -> bool:
+    if not _codex_route(route):
+        return False
+    from ._capability import available_async
+
+    return await available_async()
 
 
 class AudioEvidence(dict):
@@ -118,14 +134,20 @@ async def evidence(
     label: str = "", owner: str = "", voice: bool = False, clip: str = "",
 ) -> AudioEvidence:
     """Prepare exactly one source window; continuation is an explicit new read."""
+    from ._worker import _StartError
     from .prepare import prepare
 
     digest = (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
     if expected_sha256 and digest != expected_sha256.lower():
         raise ValueError("Audio source changed; do not combine these ranges. Start again.")
-    part = await prepare(data, filename=filename, media_type=media_type, start_s=start_s,
-                         end_s=end_s, sample_rate_hz=sample_rate_hz, extract_audio=extract_audio,
-                         track=track, voice=voice)
+    try:
+        part = await prepare(
+            data, filename=filename, media_type=media_type, start_s=start_s,
+            end_s=end_s, sample_rate_hz=sample_rate_hz, extract_audio=extract_audio,
+            track=track, voice=voice,
+        )
+    except _StartError:
+        raise ValueError("Audio input is unavailable here.") from None
     end = part.total_s if end_s is None else end_s
     # Keep exact floating-point offsets for sample-accurate continuation.
     next_range = (f"; deferred to {end}s, continue with start_s={part.end_s} and sha256"

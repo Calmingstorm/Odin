@@ -116,6 +116,73 @@ def test_supported_codecs_and_generic_filenames(
     assert 1 <= part.total_s < 1.2
 
 
+@pytest.mark.parametrize(("rate", "channels", "bitrate"), [(44100, 2, "128k"), (16000, 1, "16k")])
+def test_long_mp3_covers_25_minutes_in_two_parts(
+    tmp_path: Path, real_worker: None, rate: int, channels: int, bitrate: str,
+) -> None:
+    path = tmp_path / "podcast.mp3"
+    layout = "stereo" if channels == 2 else "mono"
+    subprocess.run(["/usr/bin/ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    f"anullsrc=r={rate}:cl={layout}:d=1500", "-c:a", "libmp3lame",
+                    "-b:a", bitrate, str(path)], check=True, capture_output=True)
+    data = path.read_bytes()
+    first = _run(data=data)
+    assert first.start_s == 0 and 1199.94 < first.end_s <= 1200
+    last = _run(data=data, start_s=first.end_s)
+    assert first.end_s == last.start_s and last.end_s == last.total_s == first.total_s == 1500
+    for part in (first, last):
+        assert part.media_type == "audio/mpeg" and part.conversion == "mp3 stream copy"
+        assert len(part.data) < 36 * 1024 * 1024
+    if channels == 2:
+        excerpt = _run(data=data, start_s=300, end_s=600)
+        assert excerpt.media_type == "audio/mpeg"
+        assert 300 <= excerpt.start_s < 300.03 and 599.97 < excerpt.end_s <= 600
+        assert len(excerpt.data) < 5 * 1024 * 1024
+
+
+@pytest.mark.parametrize(("extension", "codec", "mime"), [
+    ("mp3", "libmp3lame", "audio/mpeg"), ("ogg", "libopus", "audio/ogg"),
+    ("ogg", "libvorbis", "audio/ogg"), ("webm", "libopus", "audio/webm"),
+    ("m4a", "aac", "audio/mp4"),
+])
+def test_compressed_cuts_match_decoded_window(
+    tmp_path: Path, real_worker: None, extension: str, codec: str, mime: str,
+) -> None:
+    encoded = _encode(tmp_path, extension, "-c:a", codec, source=_wav(44100, 44100))
+    part = _run(data=encoded, start_s=0.21, end_s=0.91)
+    assert part.media_type == mime and "stream copy" in part.conversion
+    assert 0.21 <= part.start_s < 0.28 and 0.84 < part.end_s <= 0.91
+    assert _run(data=part.data).total_s == pytest.approx(part.end_s - part.start_s)
+    # Checkpoint restoration re-prepares by reported times, not by packet ID.
+    restored = _run(data=encoded, start_s=part.start_s, end_s=part.end_s)
+    assert (restored.start_s, restored.end_s) == (part.start_s, part.end_s)
+
+
+def test_mp3_copy_obeys_byte_limit_and_short_cut_uses_s16(
+    tmp_path: Path, real_worker: None,
+) -> None:
+    data = _encode(tmp_path, "mp3", "-c:a", "libmp3lame", "-b:a", "128k",
+                   source=_wav(44100, 44100))
+    cut = _run(data=data, max_bytes=12000)
+    assert cut.media_type == "audio/mpeg" and 0 < len(cut.data) <= 12000
+    assert 0 < cut.end_s < cut.total_s
+    short = _run(data=data, start_s=0.1, end_s=0.101)
+    assert short.media_type == "audio/wav" and "pcm_s16le" in short.conversion
+    assert len(_readwav(short.data)[2]) == 45 * 2
+
+
+@pytest.mark.parametrize("codec", ["pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le"])
+def test_high_precision_wav_cuts_never_write_float(
+    tmp_path: Path, real_worker: None, codec: str,
+) -> None:
+    encoded = _encode(tmp_path, "wav", "-c:a", codec)
+    part = _run(data=encoded, start_s=0.1, end_s=0.2)
+    with wave.open(io.BytesIO(part.data), "rb") as wav:
+        assert wav.getsampwidth() == 3 and wav.getnframes() == 800
+    assert "to pcm_s24le WAV" in part.conversion
+    assert ("lossy" in part.conversion) == (codec != "pcm_s24le")
+
+
 @pytest.mark.parametrize(("extension", "codec"), [("flac", "flac"), ("aiff", "pcm_s16be")])
 def test_lossless_music_wav(tmp_path: Path, real_worker: None, extension: str, codec: str) -> None:
     original = _wav(819, 44100, 2)

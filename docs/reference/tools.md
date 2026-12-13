@@ -799,7 +799,7 @@ Source: [`src/tools/defs/channel_process_loops.py`](https://github.com/Calmingst
 | <code>sample&#95;rate&#95;hz</code> | integer | No | Required only for headerless mono signed 16-bit little-endian PCM.<br>Constraints: <code>&#123;&quot;minimum&quot;:8000,&quot;maximum&quot;:48000&#125;</code> |
 | <code>extract&#95;audio</code> | boolean | No | Opt in to audio-only extraction from video. |
 | <code>track</code> | integer | No | Zero-based audio stream ordinal for video extraction.<br>Constraints: <code>&#123;&quot;minimum&quot;:0&#125;</code> |
-| <code>sha256</code> | string | No | Expected original source SHA-256; pass it when continuing a selection.<br>Constraints: <code>&#123;&quot;pattern&quot;:&quot;^&#91;a-fA-F0-9&#93;&#123;64&#125;$&quot;&#125;</code> |
+| <code>sha256</code> | string | No | Expected original source SHA-256; pass it when continuing a selection.<br>Constraints: <code>&#123;&quot;pattern&quot;:&quot;^(?:&#91;a-fA-F0-9&#93;&#123;64&#125;&#124;&#92;&#92;s&#42;)$&quot;&#125;</code> |
 
 ### start_loop
 

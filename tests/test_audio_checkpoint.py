@@ -227,6 +227,7 @@ def test_interrupted_audio_tool_repaired_without_reexecution_instruction():
 
 
 @pytest.mark.parametrize("deny", [None, "provider", "user", "channel", "tool", "tool_scope"])
+@pytest.mark.usefixtures("audio_worker_available")
 async def test_real_resume_reauthorizes_before_reading_scoped_original(tmp_path, monkeypatch, deny):
     monkeypatch.setattr(checkpoint.store, "_store", None)
     checkpoint.store.configure_audio_store(tmp_path)

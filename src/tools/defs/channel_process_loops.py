@@ -282,7 +282,7 @@ TOOLS_SECTION: list[dict] = [
                     "description": "Zero-based audio stream ordinal for video extraction.",
                 },
                 "sha256": {
-                    "type": "string", "pattern": "^[a-fA-F0-9]{64}$",
+                    "type": "string", "pattern": r"^(?:[a-fA-F0-9]{64}|\s*)$",
                     "description": (
                         "Expected original source SHA-256; pass it when continuing a selection."
                     ),

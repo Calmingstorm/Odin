@@ -78,7 +78,10 @@ on a supported Debian or Ubuntu release, install `ffmpeg bubblewrap util-linux`.
 The service user must be able to create isolated user and network namespaces.
 Runtimes that block nested namespaces, including some containers, may refuse
 audio even when the binaries are installed. There is no unsandboxed fallback.
-Do not grant a container privileged access just to enable audio.
+Odin checks the worker locally with a built-in WAV, caches the result and
+rechecks periodically. If it fails, the tool is hidden and the log reports
+the missing requirement. The check sends nothing to the provider. Do not
+grant a container privileged access just to enable audio.
 
 ## Upgrading
 

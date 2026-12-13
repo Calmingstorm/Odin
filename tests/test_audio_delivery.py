@@ -23,6 +23,7 @@ from tests.fakes import FakeLLM, FakeMessage, make_bot, text_response, tool_call
 
 DATA = b"synthetic-audio-sentinel"
 SCOPE = {"user_id": "user", "channel_id": "channel", "credential": ""}
+pytestmark = pytest.mark.usefixtures("audio_worker_available")
 
 
 @pytest.fixture(autouse=True)

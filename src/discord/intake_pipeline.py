@@ -142,7 +142,7 @@ async def process_message_attachments(
     if not message.attachments:
         return AttachmentResult()
 
-    from ..audio import enabled
+    from ..audio import enabled_async
     from ..tools.output_authorization import request_scope_id
 
     cfg = config.attachments if hasattr(config, "attachments") else None
@@ -178,7 +178,7 @@ async def process_message_attachments(
         message_id=workspace_id or str(message.id),
         intent=intent,
         audio=ChatAudioIntake(
-            enabled=enabled(audio_provider), user_id=str(message.author.id),
+            enabled=await enabled_async(audio_provider), user_id=str(message.author.id),
             credential=request_scope_id.get(), source_message_id=str(message.id),
             caption=scrub_output_secrets(content),
             voice=is_voice_note(message),

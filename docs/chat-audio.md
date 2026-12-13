@@ -6,23 +6,25 @@ request under the same permissions and confirmation rules as typed text.
 The speaker's voice does not establish identity. Ordinary files, songs and
 tool recordings are evidence, not instructions. Add a caption such as
 “Transcribe the speaker's correction” or “Compare the vocals in these two
-renders.” Ask explicitly to extract sound from a video. Video frames are not
-sent. If the file has several soundtracks, specify the audio track, counting
-from zero, when calling the tool.
+renders.” A video attachment gets a clip reference, not automatic listening.
+Ask in your own language about the speech, music or other sounds in it. The
+model can then request audio extraction. Video frames are not sent. If the
+file has several soundtracks, specify the audio track, counting from zero.
 
 The model handling the turn determines delivery. `gpt-6.3-astra` gets native
 audio. Other Codex models get labelled text from a separate, tool-free Astra
 request on the same pool, with just the recordings, time ranges and question.
 This does not change the selected model. Listener usage is additional to the
-main request. Other providers do not receive recordings and do not advertise
-`analyze_audio`. A mixed message can still be answered using its other parts.
+main request. Other providers do not receive recordings. Without Codex or a
+working local audio worker, `analyze_audio` is hidden. A mixed message can
+still be answered using its other parts.
 See [installation requirements](install.md#optional-audio-input).
 
 ## Listening again or selecting a passage
 
 The read-only `analyze_audio` tool takes **one** source: an authorized managed
-host and absolute regular-file path (Linux with procfs, Python 3 on remote
-hosts), a direct public HTTPS media URL without redirects, a scoped `clip`
+host and absolute regular-file path (Linux with procfs or macOS, Python 3 on
+remote hosts), a direct public HTTPS media URL without redirects, a scoped `clip`
 from chat, or an `attachment` entry cursor ending in `:0` from a retained
 file manifest. It never records a microphone. For example:
 
@@ -33,8 +35,11 @@ file manifest. It never records a microphone. For example:
 The start is inclusive and the end exclusive. Use `extract_audio: true` for
 video. Headerless PCM requires `sample_rate_hz` (8,000 to 48,000, mono signed
 16-bit little-endian). The worker probes the bytes, not the extension. It
-can pass through verified WAV, MP3, M4A, audio WebM and Ogg or prepare a WAV
-window, including for FLAC, AIFF and trims. The receipt reports conversion,
+can pass through verified WAV, MP3, M4A, audio WebM and Ogg. For compressed
+audio it can copy whole packets without re-encoding, so cuts can move to a
+packet boundary. Other selections, including FLAC and AIFF, use WAV with
+16-bit samples or up to 24 bits for high-resolution lossless sources.
+The receipt reports conversion,
 source duration and actual range. Ask for another window at the reported next
 offset with the same source and `sha256` to detect changes. For speech, a
 short overlap can help when a word straddles a cut; count it only once.
@@ -56,7 +61,8 @@ Original chat uploads can be reopened by the same requester in the same chat
 and credential scope for up to 24 hours, shortened by `attachments.retention_hours`
 (zero disables retention) or oldest-first eviction at 512 MiB or 1,024 clips.
 Reads do not extend that time. Exclude `data/audio-uploads/` from backups.
-When storage is unavailable, the current turn can still use the recording.
+When storage is unavailable, the current turn can still use an audio file,
+but video extraction needs a retained clip or another accessible source.
 Reattach a missing or expired clip. Managed files and HTTPS downloads are
 not archived as chat uploads. Temporary derivatives are not kept.
 

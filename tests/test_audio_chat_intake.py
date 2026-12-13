@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,14 +11,25 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import discord
 from src.audio import AudioEvidence
-from src.audio.prepare import Prepared
-from src.discord.attachments import AUDIO_UNAVAILABLE, MAX_CHAT_AUDIO_BYTES, AttachmentProcessor
+from src.audio import store as clips
+from src.audio.prepare import Prepared, prepare
+from src.config.schema import ToolsConfig
+from src.discord.attachments import (
+    AUDIO_UNAVAILABLE,
+    MAX_CHAT_AUDIO_BYTES,
+    AttachmentProcessor,
+    ChatAudioIntake,
+)
 from src.discord.intake_pipeline import process_message_attachments, with_current_media
 from src.sessions.manager import SessionManager
+from src.tools.executor import ToolExecutor
 from src.tools.output_authorization import request_scope_id
+from src.tools.runtime_delivery import execution_delivery_scope
 from src.tools.safe_fetch import ResponseTooLargeError, SafeFetchResponse
 from tests.characterization.test_intake_gating import BOT_USER_ID, FakeClientUser, _wait_for_buffer
 from tests.fakes import FakeAuthor, FakeChannel, FakeLLM, FakeMessage, make_bot
+from tests.test_audio_prepare import _encode, _readwav, _wav
+from tests.test_audio_prepare import real_worker as real_worker
 from tests.test_web_chat_uploads import (
     OWNER,
     FakePart,
@@ -31,6 +43,7 @@ from tests.test_web_chat_uploads import (
 
 SYNTHETIC = b"RIFF\x00\x00\x00\x00WAVE-marked synthetic input"
 PROVIDER = SimpleNamespace(provider_name="codex")
+pytestmark = pytest.mark.usefixtures("audio_worker_available")
 
 
 def attachment(name, mime=None, data=SYNTHETIC, **details):
@@ -112,26 +125,193 @@ async def test_web_audio_only_disabled_releases_staging_and_retries_id(tmp_path,
     upload.assert_not_awaited()
 
 
-@pytest.mark.parametrize("caption,extract", [
-    ("Please extract the audio from the video", True),
-    ("Don't extract the audio", False), ("Look at the video", False),
-])
-async def test_video_extraction_requires_explicit_audio_direction(
-    caption, extract, tmp_path, upload,
-):
-    from src.discord.attachments import ChatAudioIntake
+@pytest.fixture
+def clip_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(clips, "_store", None)
+    monkeypatch.setattr(clips, "_live_retention", None)
+    clips.configure_audio_store(tmp_path)
 
-    proc = AttachmentProcessor(temp_dir=str(tmp_path))
-    result = await proc.process(
-        [attachment("x.mp4", "video/mp4", b"video")], "channel", "workspace",
-        audio=ChatAudioIntake(True, "caller", "credential", "source", caption),
-    )
-    if extract:
-        assert upload.await_args.kwargs["extract_audio"] is True
-        assert not result.saved_files
+
+@pytest.mark.parametrize("transport", ["discord", "rest", "websocket"])
+@pytest.mark.parametrize("caption", ["¿Qué dice en este video?", ""])
+async def test_video_receipt_allows_later_scoped_extraction(
+    transport, caption, tmp_path, monkeypatch, real_worker, clip_store,
+):
+    if transport == "discord":
+        bot = make_bot(fake_llm=FakeLLM([]))
+        bot.llm_gateway.active_client.provider_name = "codex"
+        bot._connection.user = FakeClientUser(BOT_USER_ID)
+        # make_bot configures the store from the application data root.
+        clips.configure_audio_store(tmp_path)
+        msg = FakeMessage(caption)
+        owner, channel = str(msg.author.id), str(msg.channel.id)
+        credential = ""
     else:
-        upload.assert_not_called()
-        assert len(result.saved_files) == 1
+        bearer = "synthetic-video-scope"
+        credential = hashlib.sha256(bearer.encode()).hexdigest()
+        owner = channel = OWNER
+
+    audio = _wav(8000)
+    video = _encode(tmp_path, "mkv", "-f", "lavfi", "-i", "color=black:s=32x32:r=10:d=1",
+                    "-map", "1:v", "-map", "0:a", "-c:v", "mpeg4", "-c:a", "flac",
+                    source=audio)
+    prepare_spy = AsyncMock(wraps=prepare)
+    monkeypatch.setattr("src.audio.prepare.prepare", prepare_spy)
+    executor = ToolExecutor(config=ToolsConfig())
+    executor.audio_provider = lambda: "codex"
+    tool_input = {}
+
+    async def run(message, history, **kwargs):
+        assert str(message.author.id) == owner
+        assert str(message.channel.id) == channel
+        assert request_scope_id.get() == credential
+        prepare_spy.assert_not_awaited()
+        text = history[-1]["content"]
+        assert isinstance(text, str)
+        if caption:
+            assert caption in text
+        match = re.search(
+            r"\[Video: sample\.mkv; sound not extracted; "
+            r"analyze_audio clip=(clip_[a-f0-9]{64}) extract_audio=true\]", text,
+        )
+        assert match is not None
+        tool_input.update(clip=match[1], extract_audio=True)
+        return ("Video received.", False, False, [], False)
+
+    if transport == "discord":
+        # Extension fallback, with duration metadata that must not turn it into audio.
+        att = attachment("sample.mkv", "application/octet-stream", video, duration=1.0)
+        msg.attachments = [att]
+        bot.tool_loop.run = AsyncMock(side_effect=run)
+        await bot.on_message(msg)
+        att.read.assert_awaited_once()
+    else:
+        staged = _store(tmp_path)
+        att = await staged.receive(OWNER, FakePart(video, "sample.mkv", "video/x-matroska"))
+        bot = _chat_bot(tmp_path, run)
+        bot.llm_gateway.active_client = PROVIDER
+        bot.sessions = SessionManager(max_history=100, max_age_hours=24,
+                                      persist_dir=str(tmp_path / "sessions"))
+        data = {"message_id": "video-question", "content": caption, "attachments": [att.upload_id]}
+        if transport == "rest":
+            async with TestClient(TestServer(_app(staged, chat_bot=bot))) as client:
+                response = await client.post("/api/chat", json=data,
+                                             headers={"Authorization": f"Bearer {bearer}"})
+                assert response.status == 200, await response.json()
+                assert "audio_receipts" not in await response.json()
+        else:
+            setup = WebSocketHarness()
+            manager, ws = setup._manager(staged), setup._socket()
+            manager._bot = bot
+            ws._odin_credential_policy = SimpleNamespace(bearer=bearer)
+            await manager._handle_chat(ws, data)
+            response = ws.send_json.await_args.args[0]
+            assert response["type"] == "chat_response" and not response["is_error"]
+            assert "audio_receipts" not in response
+        assert not att.path.exists()
+
+    assert "clip" in tool_input
+
+    async def listen_as(user_id, channel_id, credential_id, *, extract_audio=True):
+        scope = request_scope_id.set(credential_id)
+        try:
+            with execution_delivery_scope(user_id, channel_id):
+                return await executor.execute(
+                    "analyze_audio", {**tool_input, "extract_audio": extract_audio},
+                    user_id=user_id,
+                )
+        finally:
+            request_scope_id.reset(scope)
+
+    for wrong_scope in (("other-user", channel, credential), (owner, "other-channel", credential),
+                        (owner, channel, "other-credential")):
+        result = await listen_as(*wrong_scope)
+        assert not result.ok and not result.audio_blocks
+    prepare_spy.assert_not_awaited()
+
+    result = await listen_as(owner, channel, credential)
+    assert result.ok, result.output
+    prepare_spy.assert_awaited_once()
+    assert prepare_spy.await_args.args == (video,)
+    assert prepare_spy.await_args.kwargs["extract_audio"] is True
+    (part,) = result.audio_blocks
+    assert part.prepared.media_type == "audio/wav"
+    assert _readwav(part.prepared.data) == _readwav(audio)
+
+    result = await listen_as(owner, channel, credential, extract_audio=False)
+    assert not result.ok and not result.audio_blocks
+    assert "Video audio requires explicit extraction" in result.output
+
+
+@pytest.mark.parametrize("failure", ["declared", "actual", "download", "store"])
+async def test_video_retention_failure_has_no_clip_or_disk_fallback(
+    failure, tmp_path, monkeypatch, upload,
+):
+    data = b"synthetic video payload"
+    att = attachment("../another sample.mp4", "video/mp4", data)
+    monkeypatch.setattr("src.discord.attachments.MAX_CHAT_AUDIO_BYTES", len(data) - 1)
+    if failure != "declared":
+        att.size = 1
+    if failure == "download":
+        att.read.side_effect = ResponseTooLargeError("private signed link")
+    if failure == "store":
+        monkeypatch.setattr("src.discord.attachments.MAX_CHAT_AUDIO_BYTES", len(data))
+
+    def store(*args, **kwargs):
+        assert failure == "store"
+        raise OSError("private storage path")
+
+    monkeypatch.setattr(clips, "store_clip", store)
+    proc = AttachmentProcessor(temp_dir=str(tmp_path / "workspaces"))
+    result = await proc.process(
+        [att], "room", "workspace", audio=ChatAudioIntake(True, "caller", "", "message"),
+    )
+    assert att.read.await_count == (0 if failure == "declared" else 1)
+    assert result.video_failures == {0}
+    assert result.inline_text.startswith("[Video: another_sample.mp4; sound not extracted;")
+    assert ("exceeds 50 MiB" in result.inline_text) == (failure != "store")
+    assert "clip=" not in result.inline_text and "private" not in result.inline_text
+    assert not result.media_blocks and not result.saved_files and not result.retained_content
+    assert not (tmp_path / "workspaces").exists()
+    upload.assert_not_awaited()
+
+
+async def test_disabled_video_and_audio_webm_keep_existing_handling(tmp_path, upload):
+    proc = AttachmentProcessor(temp_dir=str(tmp_path))
+    video = attachment("clip.mp4", "video/mp4", b"video")
+    result = await proc.process(
+        [video], "room", "workspace", audio=ChatAudioIntake(False, "caller", "", "message"),
+    )
+    assert "Attachment saved:" in result.inline_text
+    assert not result.video_failures and not result.media_blocks
+    upload.assert_not_awaited()
+
+    recording = attachment("audio.webm", "audio/webm")
+    result = await proc.process(
+        [recording], "room", "workspace", audio=ChatAudioIntake(True, "caller", "", "message"),
+    )
+    assert [block["type"] for block in result.media_blocks] == ["audio"]
+    assert not result.video_failures and not result.saved_files
+    upload.assert_awaited_once()
+
+
+async def test_web_video_remains_staged_on_retention_failure(tmp_path, monkeypatch, upload):
+    from src.web.chat import process_web_chat
+
+    monkeypatch.setattr(clips, "_store", None)
+    staged = _store(tmp_path)
+    video = await staged.receive(OWNER, FakePart(b"video", "clip.mp4", "video/mp4"))
+    bot = _chat_bot(tmp_path, AsyncMock(return_value=("Answer", False, False, [], False)))
+    bot.llm_gateway.active_client = PROVIDER
+    response = await process_web_chat(
+        bot, "", OWNER, user_id=OWNER, username=OWNER,
+        attachments=[video.upload_id], upload_store=staged,
+    )
+    assert video.path.exists() and video.state == "staged"
+    stored = bot.sessions.add_unique_message.call_args_list[0].args[2]
+    assert "Could not retain the video for later audio analysis." in stored
+    assert "clip=" not in stored and "audio_receipts" not in response
+    upload.assert_not_awaited()
 
 
 @pytest.mark.parametrize("guest", [False, True])
@@ -152,7 +332,7 @@ async def test_addressed_voice_attaches_only_to_current_request_and_stores_recei
     assert args == {
         "filename": "unknown", "media_type": "audio/ogg", "user_id": str(msg.author.id),
         "channel_id": cid, "credential": "", "message_id": str(msg.id), "index": 0,
-        "voice": True, "question": "", "extract_audio": False,
+        "voice": True, "question": "",
     }
     if guest:
         sent = bot.llm_gateway.chat.await_args.kwargs["messages"]
