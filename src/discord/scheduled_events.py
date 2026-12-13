@@ -323,6 +323,9 @@ class ScheduledEventHandlers:
                 PermissionManager.reset_request_tier(system_scope)
 
         if isinstance(result, ToolResult):
+            from ..audio.delivery import text_only
+
+            result = text_only(result)
             if result.image_blocks:
                 # Typed media keeps its status and metadata; the text-only post
                 # says its images were left out.

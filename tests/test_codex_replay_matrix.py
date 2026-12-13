@@ -84,6 +84,7 @@ BUILTIN_INPUTS = {
     "manage_process": {"action": "poll", "pid": 123, "offset": 0, "wait_seconds": 0},
     "manage_list": {"action": "show", "list_name": "fixture", "items": []},
     "analyze_image": {"url": URL},
+    "analyze_audio": {"url": URL, "start_s": 0, "end_s": 2, "question": "Describe the sound"},
     "start_loop": {"goal": "fixture", "interval_seconds": 10},
     "stop_loop": {"loop_id": "fixture"},
     "list_loops": {},

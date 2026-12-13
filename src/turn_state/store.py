@@ -49,6 +49,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..audio.checkpoint import FIELD as AUDIO_CHECKPOINT_FIELD
 from ..odin_log import get_logger
 from ..tools.effect_classifier import (
     ToolEffectClass,
@@ -1115,9 +1116,16 @@ class TurnStateStore:
                     "WHERE status=? AND last_progress_at < ?",
                     [TurnStatus.SUSPENDED, now - resume_ttl_hours * 3600.0],
                 ).fetchall()
+                # Audio listener notes are private to resumable work, not
+                # part of the terminal diagnostic payload retention clock.
+                audio_marker = f"{json.dumps(AUDIO_CHECKPOINT_FIELD)}:"
                 cur = conn.execute(
-                    "UPDATE turns SET status=? WHERE status=? AND last_progress_at < ?",
-                    [TurnStatus.TERMINAL_EXPIRED, TurnStatus.SUSPENDED,
+                    "UPDATE turns SET status=?, "
+                    "payload_digest=CASE WHEN instr(payload, ?) > 0 THEN NULL "
+                    "ELSE payload_digest END, "
+                    "payload=CASE WHEN instr(payload, ?) > 0 THEN NULL ELSE payload END "
+                    "WHERE status=? AND last_progress_at < ?",
+                    [TurnStatus.TERMINAL_EXPIRED, audio_marker, audio_marker, TurnStatus.SUSPENDED,
                      now - resume_ttl_hours * 3600.0],
                 )
                 expired = cur.rowcount

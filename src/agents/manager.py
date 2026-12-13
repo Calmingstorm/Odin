@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
 
+from ..audio import audio_budget, audio_turn
+from ..audio.delivery import audio_tokens
 from ..discord.tool_loop_helpers import _scrub_tool_input_for_storage
 from ..error_presentation import agent_llm_failure_label, format_user_facing_error
 from ..llm.cache_session import with_new_session
@@ -1459,6 +1461,7 @@ class AgentManager:
 
 
 @with_new_session
+@audio_turn()
 async def _run_agent(
     agent: AgentInfo,
     system_prompt: str,
@@ -2168,6 +2171,7 @@ def _attempt_facts(
         density = getattr(snapshot, "density_milli", 2500)
         chars, images = _measure_payload(messages)
         estimated = estimate_request_tokens(chars, images, density_milli=density)
+        estimated += audio_tokens(messages)
         return RejectedAttemptFacts(
             chars=chars,
             images=images,
@@ -2207,7 +2211,7 @@ def _believed_within_effective_budget(messages: list[dict], snapshot) -> bool | 
         estimated = estimate_request_tokens(
             chars, images, density_milli=getattr(snapshot, "density_milli", 2500)
         )
-        return estimated <= effective
+        return estimated + audio_tokens(messages) <= effective
     except Exception:
         log.exception("belief estimation failed; recording belief as unknown")
         return None
@@ -2459,6 +2463,7 @@ async def _call_llm_with_recovery(
         # attempt sends. Recomputed every pass, so a rescue-compacted retry
         # carries its own belief rather than inheriting the rejected one.
         attempt_chars, attempt_images = _measure_payload(agent.messages)
+        has_audio = bool(audio_tokens(agent.messages))
         attempt_facts = _attempt_facts(
             agent.messages,
             _plan_snapshot,
@@ -2472,15 +2477,16 @@ async def _call_llm_with_recovery(
         refusal_evidence: list = []
         evidence_token = attempt_refusal_evidence.set(refusal_evidence)
         try:
-            response = await asyncio.wait_for(
-                iteration_callback(
-                    agent.messages,
-                    system_prompt,
-                    tools,
-                    generation_state=generation_state,
-                ),
-                timeout=attempt_budget,
-            )
+            with audio_budget(_plan_snapshot):
+                response = await asyncio.wait_for(
+                    iteration_callback(
+                        agent.messages,
+                        system_prompt,
+                        tools,
+                        generation_state=generation_state,
+                    ),
+                    timeout=attempt_budget,
+                )
             try:
                 from ..usage.provenance import accepted_usage_fields
 
@@ -2505,7 +2511,7 @@ async def _call_llm_with_recovery(
                     agent._accepted_usage_facts = {"reasoning_tokens": usage["reasoning_tokens"]}
             except Exception:
                 log.exception("agent usage capture failed (non-fatal)")
-            if density_recorder is not None:
+            if density_recorder is not None and not has_audio:
                 try:
                     density_recorder(response, attempt_chars, attempt_images)
                 except Exception:

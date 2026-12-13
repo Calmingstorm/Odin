@@ -209,6 +209,19 @@ class TestTheQuotedHistory:
         assert images[0]["source"]["media_type"] == "image/png"
         assert log_file.url not in _FETCHED
 
+    @pytest.mark.parametrize("voice", [False, True])
+    async def test_replied_audio_keeps_ordinary_file_link_without_a_download(self, voice):
+        channel = FakeChannel(id=42)
+        audio = _att("clip.ogg", b"OggS", "audio/ogg")
+        original = _referenced(channel, content="", attachments=[audio])
+        original.flags = SimpleNamespace(voice=voice)
+        message = _reply(channel=channel, referenced=original)
+        text, images = await build_reply_context(
+            message, message.reference, bot_user=BOT, image_max_bytes=5_000_000)
+        assert (f"[File on the replied-to message: clip.ogg, 4 bytes, {audio.url} "
+                "(the link may expire)]") in text
+        assert not images and not _FETCHED and "[Audio" not in text
+
     async def test_images_that_cannot_be_shown_are_named(self):
         channel = FakeChannel(id=42)
         big = _att("big.png", size=10_000_000)
@@ -363,17 +376,19 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     def build(**overrides):
+        from src.discord.attachments import AttachmentResult
+
         made = make_bot(fake_llm=FakeLLM([]), config_overrides=overrides or None)
         made._connection.user = BOT
         made.pipeline.run = AsyncMock()
-        made.intake._process_attachments = AsyncMock(return_value=("", []))
+        made.intake._process_attachments = AsyncMock(return_value=AttachmentResult())
         return made
 
     return build
 
 
 def _handled(bot) -> list[tuple[str, list]]:
-    return [(call.args[1], call.kwargs["image_blocks"])
+    return [(call.args[1], call.kwargs["media_blocks"])
             for call in bot.pipeline.run.await_args_list]
 
 
@@ -396,9 +411,14 @@ class TestIntake:
         assert content.startswith(reply_context) and reply_context.endswith(HISTORY_END)
 
     async def test_the_replys_own_images_come_first(self, bot):
+        from src.discord.attachments import AttachmentResult
+
         odin = bot()
         odin.intake._process_attachments = AsyncMock(
-            return_value=("[User shared image: mine.png]", [{"own": True}]))
+            return_value=AttachmentResult(
+                inline_text="[User shared image: mine.png]", media_blocks=[{"own": True}],
+            ),
+        )
         channel = FakeChannel(id=42)
         message = _reply("compare these", channel=channel,
                          referenced=_referenced(channel, attachments=[_att("theirs.png")]))

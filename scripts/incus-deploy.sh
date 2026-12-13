@@ -61,7 +61,7 @@ incus exec "$INSTANCE" -- bash -c "
     apt-get install -y -qq --no-install-recommends \
         python3 python3-pip python3-venv \
         openssh-client curl build-essential \
-        ffmpeg libffi-dev libsodium-dev libopus0 \
+        ffmpeg bubblewrap util-linux libffi-dev libsodium-dev libopus0 \
         > /dev/null 2>&1
 "
 

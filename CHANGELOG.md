@@ -4,6 +4,48 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.33.0] - 2026-12-13
+
+Odin can hear: voice notes and audio attachments in Discord and the WebUI, and a new `analyze_audio` tool for
+recordings on hosts, at public links and in earlier uploads.
+
+### Added
+- **Voice notes and audio attachments.** When Codex is the active provider, Odin hears Discord voice messages and
+  audio files attached in Discord or the WebUI. A voice note sent to Odin is a message he answers or acts on, under
+  the same permissions and confirmations as typed text; a speaker's voice is never treated as identity. Other
+  recordings are evidence for the request, never instructions. Video attachments are kept so Odin can extract their
+  sound when asked; video frames are not sent. Attachments are still saved to disk exactly as before, so Odin can
+  also convert, trim or move the files with his other tools.
+- **`analyze_audio`** (read-only): listen to one recording with an optional question and time range, from an
+  authorized managed host path (Linux or macOS hosts), a direct public HTTPS media URL, an upload clip from the chat,
+  or a retained file entry. It reads WAV, MP3, M4A, audio WebM and Ogg/Opus directly, converts FLAC and AIFF,
+  wraps raw PCM given its sample rate, and extracts a video's audio track on request. One call hears one window of
+  up to 20 minutes (the service's limit) or 36 MiB; for a longer recording the receipt names the exact next offset
+  and the source's SHA-256, and the next call continues from there and detects a changed file.
+- **Model routing.** `gpt-6.3-astra` hears audio directly. Any other Codex model, as the main model or an agent,
+  gets text from a separate, tool-free `gpt-6.3-astra` listening request on the same account pool; the selected
+  model does not change. Compatible endpoints and Ollama never receive recordings, and the tool is hidden for them.
+- Heard audio stays available to the model for the rest of its turn (tool steps and retries) while it fits the
+  request's size and context limits (the oldest recording is dropped first), and is replaced by a receipt
+  afterwards; a later turn re-listens with `analyze_audio` when it needs to.
+- MCP tool results that carry audio are heard the same way; the original file stays retrievable as before.
+- WebUI chat shows each audio attachment's status: sent, deferred (with the remaining range) or unavailable.
+
+### Changed
+- New package recommendations: `ffmpeg` 6.1 or newer and `util-linux` (`prlimit`), next to the existing
+  `bubblewrap` 0.8 or newer. Recordings are probed and converted only inside a sandboxed worker with no network and
+  fixed resource limits. Odin checks that the sandbox works at startup, caches the result for five minutes and
+  checks again when audio is next needed; when it cannot run (a missing package, FFmpeg older than 6.1, or a
+  container that blocks user namespaces) audio input stays off, the tool is hidden and one warning names the
+  missing piece.
+- Upload clips are kept for re-listening for up to 24 hours (shortened by `attachments.retention_hours`; `0` turns
+  retention off), in `data/audio-uploads/`, private to the Odin user, with oldest-first eviction at 512 MiB or
+  1,024 clips. Upgrade note: exclude `data/audio-uploads/` from backups.
+- A recording's host, path, URL and question are redacted in stored tool-call records; logs keep only bounded
+  metadata, never audio or data URLs.
+- Fetching a URL now also refuses multicast and reserved addresses.
+- 68 built-in tools (was 67).
+
 ## [4.32.0] - 2026-12-12
 
 Model failures now read the same whatever model Odin runs on, a refused Codex request is never resent, and six

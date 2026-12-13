@@ -100,7 +100,8 @@ async def test_truncated_attachment_full_content_retrieval_and_owner_channel_fen
         attachments=[_mock_attachment("source.pdf" if pdf else "source.txt",
                                      len(original), data=original)],
     )
-    text, _ = await intake._process_attachments(message, "ingest this file")
+    result = await intake._process_attachments(message, "ingest this file")
+    text = result.inline_text
     manifest_ref = json.loads(text[text.index('{"kind": "tool_attachment_manifest"'):])
     cursor = manifest_ref["retrieval"]["arguments"]["cursor"]
     with execution_delivery_scope("owner", "42"):

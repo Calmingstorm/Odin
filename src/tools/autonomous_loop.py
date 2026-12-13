@@ -335,6 +335,9 @@ class LoopManager:
         consecutive_identical = 0
         consecutive_errors = 0
         last_output = ""
+        from ..audio import loop_heard
+
+        heard: set[str] = set()
 
         try:
             while info.iteration_count < info.max_iterations:
@@ -383,11 +386,13 @@ class LoopManager:
                         channel_id=info.channel_id,
                     )
                     _loop_token = _current_loop.set((id(self), info.id))
+                    audio_scope = loop_heard.set(heard)
                     try:
                         response = await iteration_callback(
                             prompt, channel, prev_context, info._cancel_event
                         )
                     finally:
+                        loop_heard.reset(audio_scope)
                         _current_loop.reset(_loop_token)
                         reset_turn(_turn_token)
                     if info._cancel_event.is_set():

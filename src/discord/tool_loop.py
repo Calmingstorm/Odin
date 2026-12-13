@@ -42,6 +42,8 @@ from ..agents.wait_deadlines import (
     WAIT_FOR_AGENTS_NATIVE_GRACE_SECONDS,
     wait_for_agents_wrapper_timeout,
 )
+from ..audio import audio_budget, audio_turn, checkpoint_hook
+from ..audio.delivery import audio_tokens, for_model
 from ..audit.tool_context import get_agent_tool_context, observe_terminal, start_observer
 from ..error_presentation import (
     INCOMPLETE_RESPONSE_NOTE,
@@ -992,6 +994,7 @@ class ToolLoopRunner:
             raise
         return await self._run_with_guards(st, cache_session_id=cache_session_id)
 
+    @audio_turn()
     async def _run_with_guards(
         self, st: _ChatTurn, cache_session_id: str | None = None
     ) -> tuple[str, bool, bool, list[str], bool]:
@@ -1645,6 +1648,7 @@ class ToolLoopRunner:
             chars = estimate_message_chars(messages)
             images = estimate_message_images(messages)
             estimated = estimate_request_tokens(chars, images, density_milli=density)
+            estimated += audio_tokens(messages)
             return RejectedAttemptFacts(
                 chars=chars,
                 images=images,
@@ -1689,7 +1693,7 @@ class ToolLoopRunner:
                 estimate_message_images(messages),
                 density_milli=getattr(snapshot, "density_milli", 2500),
             )
-            return estimated <= effective
+            return estimated + audio_tokens(messages) <= effective
         except Exception:
             log.exception("belief estimation failed; recording belief as unknown")
             return None
@@ -2104,20 +2108,27 @@ class ToolLoopRunner:
                     require_vision(serving_identity)
                 except PermissionError:
                     self._retire_computer_frames(st)
-            return await self._llm_gateway.call_with_tools(
-                messages=st.messages,
-                system=st.system_prompt,
-                system_provider=lambda: self._refresh_learned_prompt(
-                    st.system_prompt,
-                    st.user_id,
-                ),
-                tools=st.tools or [],
-                **pin_kwargs,
-                user_id=st.user_id,
-                channel_id=_channel_id,
-                tools_used=st.tools_used_in_loop,
-                serving_identity=serving_identity,
-            )
+            # Use the same fenced, non-progress checkpoint as a context rescue.
+            # A listener may settle *before* a main request needs recovery.
+            binding = checkpoint_hook.set(lambda: st.durability.on_context_recovery(st))
+            try:
+                with audio_budget(_snapshot):
+                    return await self._llm_gateway.call_with_tools(
+                        messages=st.messages,
+                        system=st.system_prompt,
+                        system_provider=lambda: self._refresh_learned_prompt(
+                            st.system_prompt,
+                            st.user_id,
+                        ),
+                        tools=st.tools or [],
+                        **pin_kwargs,
+                        user_id=st.user_id,
+                        channel_id=_channel_id,
+                        tools_used=st.tools_used_in_loop,
+                        serving_identity=serving_identity,
+                    )
+            finally:
+                checkpoint_hook.reset(binding)
 
         # A resumed generation carries only its REMAINING budget (persisted
         # UTC deadline): the generation that already spent its five minutes
@@ -2188,6 +2199,7 @@ class ToolLoopRunner:
                     # recomputed after every compaction, so a rescued retry
                     # never inherits the rejected attempt's belief.
                     _attempt_chars, _attempt_images = self._measure_payload(st.messages)
+                    has_audio = bool(audio_tokens(st.messages))
                     _attempt_facts = self._attempt_facts(
                         st.messages, _snapshot, serving_identity, self._workload_scope(st)
                     )
@@ -2213,9 +2225,10 @@ class ToolLoopRunner:
                             images_sent=_attempt_images,
                             snapshot=_snapshot,
                         )
-                        self._record_density(
-                            st, llm_resp, _attempt_chars, _attempt_images, serving_identity
-                        )
+                        if not has_audio:
+                            self._record_density(
+                                st, llm_resp, _attempt_chars, _attempt_images, serving_identity
+                            )
                         if _pending_latch is not None:
                             # Server-accepted evidence (the settled latch
                             # rule); the generation is settled, so its frozen
@@ -3064,6 +3077,9 @@ class ToolLoopRunner:
         elapsed_ms = int((time.monotonic() - t0) * 1000)
 
         # MCP media uses the ordinary evidence path, never the computer gate.
+        if tool_result is not None and (tool_result.audio_sources or tool_result.audio_blocks):
+            tool_result = await for_model(tool_result, self._llm_gateway.active_client, st.user_id)
+            result = tool_result.output
         if tool_result is not None and (tool_result.attachments or tool_result.image_blocks):
             from ..tools.runtime_delivery import deliver_runtime_result
 
@@ -3211,6 +3227,8 @@ class ToolLoopRunner:
             "type": "tool_result",
             "tool_use_id": block.id,
             "content": tool_content,
+            **({"audio_blocks": tool_result.audio_blocks}
+               if tool_result is not None and tool_result.audio_blocks else {}),
         }
 
     async def _audit_tool_outcome(
@@ -3610,6 +3628,7 @@ class ToolLoopRunner:
     # Autonomous pipeline (old _run_loop_iteration) — orchestrator + phases
     # ------------------------------------------------------------------
 
+    @audio_turn()
     async def run_autonomous(
         self,
         prompt: str,
@@ -3942,12 +3961,13 @@ class ToolLoopRunner:
                 st.system_prompt,
                 getattr(st, "user_id", None),
             )
-            return await serving_identity.client.chat_with_tools(
-                messages=st.messages,
-                system=st.system_prompt,
-                tools=st.tools or [],
-                **pin_kwargs,
-            )
+            with audio_budget(_snapshot):
+                return await serving_identity.client.chat_with_tools(
+                    messages=st.messages,
+                    system=st.system_prompt,
+                    tools=st.tools or [],
+                    **pin_kwargs,
+                )
 
         _snapshot = (
             budget_snapshot
@@ -3975,6 +3995,7 @@ class ToolLoopRunner:
             # run_autonomous(). Frozen: the captured client, not live state.
             while True:
                 attempt_chars, attempt_images = self._measure_payload(st.messages)
+                has_audio = bool(audio_tokens(st.messages))
                 attempt_facts = self._attempt_facts(
                     st.messages, _snapshot, serving_identity, self._workload_scope(st)
                 )
@@ -4008,9 +4029,10 @@ class ToolLoopRunner:
                         images_sent=attempt_images,
                         snapshot=_snapshot,
                     )
-                    self._record_density(
-                        st, response, attempt_chars, attempt_images, serving_identity
-                    )
+                    if not has_audio:
+                        self._record_density(
+                            st, response, attempt_chars, attempt_images, serving_identity
+                        )
                     if pending_latch is not None:
                         # Server-accepted evidence, per the settled latch rule.
                         st._char_latch = pending_latch
@@ -4284,6 +4306,7 @@ class ToolLoopRunner:
         # Make structured failure visible (see ensure_failure_visible)
         # and propagate it into the audit error field.
         _audit_meta = None
+        audio = raw.audio_blocks if isinstance(raw, ToolResult) else ()
         if isinstance(raw, ToolResult):
             _audit_meta = raw.audit_metadata
             if not raw.ok and not error:
@@ -4332,6 +4355,7 @@ class ToolLoopRunner:
             "type": "tool_result",
             "tool_use_id": block.id,
             "content": result,
+            **({"audio_blocks": audio} if audio else {}),
         }
 
     @timed_tool_batch
@@ -4670,6 +4694,8 @@ class ToolLoopRunner:
             raw = await ToolLoopRunner._dispatch_loop_tool_captured(
                 self, tool_name, tool_input, msg_proxy, user_id
             )
+            if isinstance(raw, ToolResult) and (raw.audio_sources or raw.audio_blocks):
+                raw = await for_model(raw, self._llm_gateway.active_client, user_id)
             return deliver_runtime_result(
                 self._tool_executor,
                 raw,

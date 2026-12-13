@@ -97,4 +97,5 @@ async def dispatch_mcp_tool(
         uncertain_outcome=outcome.uncertain,
         image_blocks=outcome.image_blocks,
         attachments=outcome.attachments,
+        audio_sources=outcome.audio_sources,
     )

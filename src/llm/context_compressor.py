@@ -14,6 +14,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from ..audio import AudioEvidence
 from ..odin_log import get_logger
 from .tool_replay import codex_arguments
 
@@ -434,6 +435,37 @@ def summarize_iteration(iteration: list[dict]) -> str:
 # ------------------------------------------------------------------
 
 
+def _audio_receipts(iteration: list[dict]) -> list[dict]:
+    """Keep the original call and receipt for live, turn-local native audio.
+
+    A summary alone would strand the handle. Never copy the wire payload,
+    listener notes, unrelated parallel calls or large result text into it.
+    """
+    results = []
+    for msg in iteration:
+        if msg.get("role") != "user" or not isinstance(msg.get("content"), list):
+            continue
+        for block in msg["content"]:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            items = block.get("audio_blocks")
+            if isinstance(items, (list, tuple)) and any(
+                isinstance(item, AudioEvidence) and item.delivered and item.media for item in items
+            ):
+                receipts = "\n".join(i.receipt for i in items if isinstance(i, AudioEvidence))
+                results.append({**block, "content": receipts})
+    if not results:
+        return []
+    ids = {result["tool_use_id"] for result in results}
+    calls = [
+        block for msg in iteration
+        if msg.get("role") == "assistant" and isinstance(msg.get("content"), list)
+        for block in msg["content"] if isinstance(block, dict)
+        and block.get("type") == "tool_use" and block.get("id") in ids
+    ]
+    return [{"role": "assistant", "content": calls}, {"role": "user", "content": results}]
+
+
 def compress_tool_context(
     messages: list[dict],
     *,
@@ -502,9 +534,9 @@ def compress_tool_context(
     summary_msg: dict = {"role": "user", "content": summary_text}
 
     result = list(prefix) + [summary_msg]
-    result.extend(
-        msg for it in to_compress for msg in it if _is_injected_directive(msg)
-    )
+    for it in to_compress:
+        result.extend(_audio_receipts(it))
+        result.extend(msg for msg in it if _is_injected_directive(msg))
     for iteration in to_keep:
         result.extend(iteration)
 
@@ -997,6 +1029,8 @@ def emergency_compress_for_window(
         summary = _summary_message(older_iters, max_content_chars=summary_limit)
         if summary is not None:
             out.append(summary)
+        for it in older_iters:
+            out.extend(_audio_receipts(it))
         for iteration in kept_iters:
             out.extend(iteration)
         return out, estimate_message_chars(out), summary
@@ -1053,9 +1087,8 @@ def emergency_compress_for_window(
             )
 
         if compressed_chars > target_chars:
-            base_messages = list(prefix)
-            if summary is not None:
-                base_messages.append(summary)
+            # Includes any live audio receipt pairs from summarized cycles.
+            base_messages = new_messages[:-len(kept[-1])]
             newest_budget = target_chars - estimate_message_chars(base_messages)
             if newest_budget >= 0:
                 newest, elided = _truncate_iteration(kept[-1], newest_budget)

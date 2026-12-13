@@ -14,8 +14,8 @@ Generate the admin token during setup, or configure a strong private `web.api_to
 ## Debian or Ubuntu package
 
 ```bash
-curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.32.0_amd64.deb
-sudo apt install ./odin_4.32.0_amd64.deb
+curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.33.0_amd64.deb
+sudo apt install ./odin_4.33.0_amd64.deb
 ```
 
 The package installs a dedicated `odin` system user, a Python virtual environment with dependencies, configuration files, and a systemd service. A fresh install starts a restricted loopback bootstrap service so setup happens in the WebUI. Upgrades preserve configuration and restart Odin only when it was already running.
@@ -68,6 +68,20 @@ python -m src
 ```
 
 Local shell tools refuse to run without a private workspace directory outside the checkout, owned by the running user and mode `0700`.
+
+## Optional audio input
+
+The [recording reader](chat-audio.md) needs Linux, FFmpeg/ffprobe 6.1 or
+newer with the `fd:` protocol, `prlimit` (util-linux), and bubblewrap 0.8 or
+newer in `/usr/bin`. These are package recommendations. For a source install
+on a supported Debian or Ubuntu release, install `ffmpeg bubblewrap util-linux`.
+The service user must be able to create isolated user and network namespaces.
+Runtimes that block nested namespaces, including some containers, may refuse
+audio even when the binaries are installed. There is no unsandboxed fallback.
+Odin checks the worker locally with a built-in WAV, caches the result and
+rechecks periodically. If it fails, the tool is hidden and the log reports
+the missing requirement. The check sends nothing to the provider. Do not
+grant a container privileged access just to enable audio.
 
 ## Upgrading
 

@@ -1,9 +1,20 @@
-# MCP result images and files
+# MCP result images, audio and files
 
-MCP `tools/call` results preserve text and media separately. This is a delivery
-change, not an audio-understanding feature. A retained file can be posted with
+MCP `tools/call` results preserve text and media separately. A retained file can be posted with
 `post_file` (see "Posting a retained file" below); nothing is posted
 automatically.
+
+## Audio
+
+With [audio input](chat-audio.md) enabled, explicit `audio.data` parts are
+validated for listening in addition to ordinary binary retention. Each part
+keeps its content index and originating call. Astra receives audio in the
+paired function result; other eligible Codex callers receive listener text.
+An unavailable part does not turn an uncertain tool outcome into a failure
+or a success, and the tool is not replayed. A `resource.blob` remains a file,
+even when labelled as audio. Use `analyze_audio` with an authorized retained
+file entry cursor to request it explicitly. With listening disabled the original
+file manifest is still available under the same limits below.
 
 ## Images and mixed content
 
@@ -88,9 +99,8 @@ byte-retrieval cursors. Large manifests/text use ordinary text continuation.
 Space for the manifest pointer is reserved independently of text retention:
 quota failure cannot strand committed files behind a truncated manifest.
 Context compression retains both text and manifest retrieval when present.
-No public URL, host-path capability, filesystem extraction, transcription, or
-automatic execution is added. The one delivery route is an explicit `post_file`
-call (next section).
+Retention adds no public URL, host-path capability, filesystem extraction or
+automatic execution. Posting requires an explicit `post_file` call (next section).
 
 `get_tool_output` accepts attachment cursors with the existing input schema:
 

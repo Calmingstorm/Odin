@@ -158,6 +158,7 @@ def register_chat(routes: web.RouteTableDef, bot) -> None:
 
     @routes.post("/api/chat")
     async def chat(request: web.Request) -> web.Response:
+        """Send a chat message with staged files and receive optional audio_receipts."""
         try:
             data = await request.json()
         except Exception:
@@ -235,6 +236,8 @@ def register_chat(routes: web.RouteTableDef, bot) -> None:
         files = result.get("files", [])
         if files:
             resp["files"] = files
+        if result.get("audio_receipts"):
+            resp["audio_receipts"] = result["audio_receipts"]
         # The stored ids of the question and the reply, each while stored.
         for key in ("question_id", "reply_id"):
             if result.get(key):

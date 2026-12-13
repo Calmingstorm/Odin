@@ -9,7 +9,7 @@ import pytest
 import discord
 from src.config.schema import AttachmentsConfig
 from src.discord import attachments
-from src.discord.attachments import AttachmentProcessor
+from src.discord.attachments import AttachmentProcessor, AttachmentResult
 from tests.characterization.test_intake_gating import build
 from tests.fakes import FakeMessage
 from tests.test_intake_pipeline import _cfg, _intake, _message
@@ -56,10 +56,10 @@ async def test_retention_failure_reports_no_cursor_but_preserves_attachment_text
 
     att = SimpleNamespace(filename="large.txt", content_type="text/plain",
                           size=len(data), read=AsyncMock(return_value=data))
-    text, images = await intake._process_attachments(_message(attachments=[att]))
-    assert "Large file previewed" in text
-    assert "no cursor was issued" in text
-    assert not images
+    result = await intake._process_attachments(_message(attachments=[att]))
+    assert "Large file previewed" in result.inline_text
+    assert "no cursor was issued" in result.inline_text
+    assert not result.media_blocks
     intake._tool_executor.retain_attachments.assert_called_once()
 
 
@@ -83,7 +83,9 @@ async def test_secret_in_attachment_is_scrubbed_before_pipeline(
         cls = discord.NotFound if delete_error == 404 else discord.Forbidden
         message.delete.side_effect = cls(
             SimpleNamespace(status=delete_error, reason="fixture"), "fixture")
-    bot.intake._process_attachments = AsyncMock(return_value=("attached credential", []))
+    bot.intake._process_attachments = AsyncMock(
+        return_value=AttachmentResult(inline_text="attached credential"),
+    )
     # Only the extracted attachment triggers the second scrub boundary.
     monkeypatch.setattr("src.discord.intake_pipeline.check_for_secrets",
                         lambda text: "attached credential" in text)

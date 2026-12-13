@@ -906,6 +906,8 @@ class WebSocketManager:
             files = result.get("files", [])
             if files:
                 resp["files"] = files
+            if result.get("audio_receipts"):
+                resp["audio_receipts"] = result["audio_receipts"]
             # The stored ids of the question and the reply, each while stored.
             for key in ("question_id", "reply_id"):
                 if result.get(key):

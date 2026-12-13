@@ -114,8 +114,25 @@ function chatResult(data) {
     tools_used: data.tools_used || [],
     files: data.files || [],
     is_error: Boolean(data.is_error),
+    question_id: data.question_id || null,
     reply_id: data.reply_id || null,
+    audio_receipts: Array.isArray(data.audio_receipts) ? data.audio_receipts : [],
   };
+}
+
+function audioReceiptNote(receipt) {
+  const labels = { sent: 'Sent', deferred: 'Deferred', unavailable: 'Unavailable' };
+  const seconds = (n) => `${n.toFixed(2).replace(/\.?0+$/, '')}s`;
+  const parts = [labels[receipt.status] || labels.unavailable];
+  if (Number.isFinite(receipt.start_s) && Number.isFinite(receipt.end_s)
+      && Number.isFinite(receipt.duration_s)) {
+    parts.push(`${seconds(receipt.start_s)}–${seconds(receipt.end_s)} of ${seconds(receipt.duration_s)}`);
+  }
+  if (Number.isFinite(receipt.deferred_start_s)) {
+    parts.push(`remainder deferred from ${seconds(receipt.deferred_start_s)}`);
+  }
+  if (receipt.reason) parts.push(receipt.reason);
+  return parts.join(' · ');
 }
 
 // The page's id for its question: a history load tells the stored copy of a
@@ -185,6 +202,7 @@ export default {
                 <div v-if="msg.attachments.length" class="chat-bubble-files">
                   <span v-for="(file, j) in msg.attachments" :key="'a' + j" class="chat-attach-chip">
                     <odin-icon name="attachment" :size="13" /> <span class="chat-attach-name">{{ file.name }}</span>
+                    <span v-if="file.audioNote" class="chat-attach-meta">{{ file.audioNote }}</span>
                   </span>
                 </div>
               </div>
@@ -837,6 +855,20 @@ export default {
 
     // A reply is shown once: a history load may already show its stored copy.
     function showReply(reply) {
+      const question = reply.question_id && messages.value.find(
+        (m) => m.role === 'user' && m.serverId === reply.question_id);
+      if (question && reply.audio_receipts.length) {
+        if (question.attachments.length) {
+          question.attachments = question.attachments.map((file, i) => {
+            const receipt = reply.audio_receipts.find((item) => item.index === i);
+            return receipt ? { ...file, audioNote: audioReceiptNote(receipt) } : file;
+          });
+        } else {
+          question.attachments = reply.audio_receipts.map((receipt) => ({
+            name: receipt.filename, audioNote: audioReceiptNote(receipt),
+          }));
+        }
+      }
       const shown = reply.reply_id && messages.value.find(
         (m) => m.role === 'bot' && !m.post && m.serverId === reply.reply_id);
       if (shown) {

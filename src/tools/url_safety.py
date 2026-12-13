@@ -31,7 +31,7 @@ def _is_ip_blocked(addr_str: str) -> bool:
         addr = _canonical_ip(ipaddress.ip_address(addr_str))
     except ValueError:
         return False
-    if not addr.is_global:
+    if not addr.is_global or addr.is_multicast or addr.is_reserved:
         return True
     # Metadata endpoints (recognized in any spelling) are always blocked.
     if _is_metadata_ip(addr_str):

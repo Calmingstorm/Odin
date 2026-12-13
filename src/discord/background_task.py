@@ -289,6 +289,9 @@ async def run_background_task(
             structured_ok: bool | None = None
             structured_metadata: dict | None = None
             if isinstance(output, ToolResult):
+                from ..audio.delivery import text_only
+
+                output = text_only(output)
                 structured_ok = output.ok
                 structured_metadata = output.audit_metadata
                 if output.uncertain_outcome:

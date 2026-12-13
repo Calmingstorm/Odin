@@ -685,9 +685,24 @@ class SessionManager:
             ),
         }
 
-    def get_history(self, channel_id: str) -> list[dict[str, str]]:
+    @staticmethod
+    def _history_rows(
+        messages: list[Message], current_message_id: str | None,
+    ) -> list[dict[str, str]]:
+        return [
+            {
+                "role": m.role, "content": m.content,
+                **({"message_id": current_message_id} if current_message_id is not None
+                   and m.role == "user" and m.message_id == current_message_id else {}),
+            }
+            for m in messages
+        ]
+
+    def get_history(
+        self, channel_id: str, *, current_message_id: str | None = None,
+    ) -> list[dict[str, str]]:
         session = self.get_or_create(channel_id)
-        messages = [{"role": m.role, "content": m.content} for m in session.messages]
+        messages = self._history_rows(session.messages, current_message_id)
 
         context_msg = self._summary_context_message(session)
         if context_msg:
@@ -745,7 +760,7 @@ class SessionManager:
         return None
 
     async def get_history_with_compaction(
-        self, channel_id: str,
+        self, channel_id: str, *, current_message_id: str | None = None,
     ) -> list[dict[str, str]]:
         """Get history, compacting old messages if threshold is exceeded.
 
@@ -760,12 +775,16 @@ class SessionManager:
         if self._needs_compaction(session):
             await self._compact(session)
 
-        return self.get_history(channel_id)
+        return self.get_history(channel_id, **(
+            {"current_message_id": current_message_id} if current_message_id is not None else {}
+        ))
 
     async def get_task_history(
         self, channel_id: str, max_messages: int = 10,
         current_query: str | None = None,
         trace=None,
+        *,
+        current_message_id: str | None = None,
     ) -> list[dict[str, str]]:
         """Get abbreviated history for the tool-calling path.
 
@@ -822,7 +841,7 @@ class SessionManager:
             kept_recent_n, kept_relevant_n = len(filtered), 0
             dropped_relevance_n = 0
 
-        messages = [{"role": m.role, "content": m.content} for m in filtered]
+        messages = self._history_rows(filtered, current_message_id)
 
         # Prepend prior-context summaries as a read-only developer block —
         # NOT as fake user/assistant dialogue, which polluted the transcript

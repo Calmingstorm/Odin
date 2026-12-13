@@ -36,8 +36,11 @@ from typing import Any
 
 import discord
 
+from ..audio import enabled as audio_enabled
+from ..audio.checkpoint import restore_messages as restore_audio_messages
 from ..odin_log import get_logger
 from ..tools.effect_classifier import ToolEffectClass
+from ..tools.output_authorization import request_scope_id, tool_scope_allows
 from ..turn_state.codec import compute_content_digest, restore_field_values
 from ..turn_state.durability import TurnDurability
 from ..turn_state.store import OpState, TurnKey, TurnStateStore, TurnStatus
@@ -459,6 +462,20 @@ class TurnResumeManager:
 
     # ── admission + rebuild ──────────────────────────────────────────
 
+    def _audio_resume_allowed(self, user_id: str, channel_id: str, tool: str | None) -> bool:
+        """Consult live intake, provider and tool policy before touching a clip."""
+        config = self._get_config()
+        if ((config.discord.allowed_users and user_id not in config.discord.allowed_users)
+                or (config.discord.channels and channel_id not in config.discord.channels)
+                or not audio_enabled(self._llm_gateway.active_client)):
+            return False
+        if tool is None:
+            return True
+        if not config.tools.enabled or not tool_scope_allows(tool):
+            return False
+        tools = self._permissions.filter_tools(user_id, self._tool_catalog.merged_definitions())
+        return any(definition.get("name") == tool for definition in (tools or ()))
+
     async def _validate_and_rebuild(self, key: TurnKey, row: dict):
         """Full resume admission. Returns (st, original_message, None) or
         (None, None, reason). Hard rejections mark the row terminal."""
@@ -518,6 +535,7 @@ class TurnResumeManager:
                 payload,
                 load_blob=self._store.load_blob_sync,
                 stuck_tracker_cls=self._tool_loop._stuck_loop_tracker_cls,
+                private_audio_for_resume=True,
             )
             # Checkpoints written before learned-context provenance existed
             # cannot be safely scrubbed as text: a deliberate memory value may
@@ -540,6 +558,16 @@ class TurnResumeManager:
             self._repair_unmatched_tool_use(
                 fields["messages"], row.get("operations") or [],
                 generation_seq=payload["generation_seq"],
+            )
+            author_id = str(original.author.id)
+            await restore_audio_messages(
+                fields["messages"], start=fields["_boundary_request_start"],
+                owner=author_id, channel=key.channel_id, credential=request_scope_id.get(),
+                allowed=lambda tool: (
+                    fields["user_id"] == author_id and fields["_ch_id"] == key.channel_id
+                    and str(original.channel.id) == key.channel_id
+                    and self._audio_resume_allowed(author_id, key.channel_id, tool)
+                ),
             )
         except Exception:
             log.exception("Checkpoint reconstruction failed — rejecting")
@@ -602,7 +630,7 @@ class TurnResumeManager:
         stored result; anything else states the truth (unknown / never ran).
         Nothing is re-executed.
         """
-        open_uses: list[tuple[int, str]] = []
+        open_uses: list[tuple[int, str, str]] = []
         for message_index, msg in enumerate(messages):
             content = msg.get("content")
             if not isinstance(content, list):
@@ -611,15 +639,15 @@ class TurnResumeManager:
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "tool_use" and block.get("id"):
-                    open_uses.append((message_index, block["id"]))
+                    open_uses.append((message_index, block["id"], block.get("name", "")))
                 elif block.get("type") == "tool_result" and block.get("tool_use_id"):
-                    for position, (_index, cid) in enumerate(open_uses):
+                    for position, (_index, cid, _name) in enumerate(open_uses):
                         if cid == block["tool_use_id"]:
                             open_uses.pop(position)
                             break
         if not open_uses:
             return
-        if any(index != len(messages) - 1 for index, _cid in open_uses):
+        if any(index != len(messages) - 1 for index, _cid, _name in open_uses):
             raise ValueError("unmatched tool_use outside the checkpoint's final message")
         ops_by_id = {}
         for op in operations:
@@ -631,9 +659,14 @@ class TurnResumeManager:
                 raise ValueError(f"duplicate operation identity: {identity!r}")
             ops_by_id[identity] = op
         repaired = []
-        for _index, cid in open_uses:
+        for _index, cid, name in open_uses:
             matched_op = ops_by_id.get((generation_seq, cid))
-            if matched_op is not None and matched_op["state"] in (
+            if name == "analyze_audio":
+                content = (
+                    "[Audio gap: no audio result survived the interruption. "
+                    "Do not rerun the original read automatically; ask for reattachment if needed.]"
+                )
+            elif matched_op is not None and matched_op["state"] in (
                 OpState.APPLIED,
                 OpState.RECONCILED_APPLIED,
             ):

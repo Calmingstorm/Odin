@@ -66,6 +66,13 @@ def _deep_scrub_strings(value):
 
 def _scrub_tool_input_for_storage(tool_name: str, tool_input: dict) -> dict:
     """Redact privacy-sensitive fields from tool input before any storage path."""
+    if tool_name == "analyze_audio":
+        public_keys = {"start_s", "end_s", "sample_rate_hz", "extract_audio", "track"}
+        return {
+            key: (value if key in public_keys and type(value) in (int, float, bool)
+                  else "[redacted]")
+            for key, value in tool_input.items()
+        }
     if (
         tool_name in {"computer_act", "computer_session", "computer_observe"}
         and isinstance(tool_input, dict)

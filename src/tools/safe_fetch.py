@@ -118,7 +118,9 @@ class _ValidatingResolver(AbstractResolver):
         await self._inner.close()
 
 
-def _validate_hop_url(url: str, allowed_urls: list[str] | None) -> None:
+def _validate_hop_url(
+    url: str, allowed_urls: list[str] | None, *, resolve_dns: bool = True,
+) -> None:
     """Validate a single hop's URL before it is requested. Raises
     ``BlockedAddressError`` on any unsafe URL."""
     try:
@@ -135,7 +137,7 @@ def _validate_hop_url(url: str, allowed_urls: list[str] | None) -> None:
         raise BlockedAddressError("URL has no host")
     if host in _METADATA_HOSTS or _is_metadata_ip(host):
         raise BlockedAddressError("URL targets a cloud-metadata host")
-    if is_url_blocked(url, allowed_urls=allowed_urls):
+    if is_url_blocked(url, allowed_urls=allowed_urls, resolve_dns=resolve_dns):
         raise BlockedAddressError(
             "URL targets a blocked address (localhost, private IP, or metadata endpoint)"
         )
@@ -212,6 +214,8 @@ async def safe_fetch(
     data: object | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     user_agent: str | None = DEFAULT_USER_AGENT,
+    auto_decompress: bool = True,
+    resolve_dns_preflight: bool = True,
 ) -> SafeFetchResponse:
     """Fetch ``url`` with per-hop SSRF validation and a hard byte cap.
 
@@ -240,10 +244,11 @@ async def safe_fetch(
     # can't be resent after a cross-origin redirect (the credential-header
     # stripping only covers caller-supplied headers, not the jar).
     async with aiohttp.ClientSession(
-        connector=connector, timeout=client_timeout, cookie_jar=aiohttp.DummyCookieJar()
+        connector=connector, timeout=client_timeout, cookie_jar=aiohttp.DummyCookieJar(),
+        auto_decompress=auto_decompress, trust_env=False,
     ) as session:
         for _hop in range(max_redirects + 1):
-            _validate_hop_url(current_url, allowed_urls)
+            _validate_hop_url(current_url, allowed_urls, resolve_dns=resolve_dns_preflight)
             async with session.request(
                 current_method,
                 current_url,

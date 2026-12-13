@@ -291,6 +291,13 @@ class OdinBot(commands.Bot):
                 except Exception:
                     log.exception("Failed to initialize audit HMAC chain")
 
+            # Check the real sandbox off-loop before serving requests that use
+            # the synchronous tool catalogue. Other provider routes skip it.
+            from ..audio import enabled_async
+
+            gateway = getattr(self, "llm_gateway", None)
+            await enabled_async(getattr(gateway, "active_client", None))
+
             for ext in INITIAL_EXTENSIONS:
                 try:
                     await self.load_extension(ext)

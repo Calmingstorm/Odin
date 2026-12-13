@@ -1333,10 +1333,15 @@ class AgentTaskTools:
         user_id = str(getattr(author, "id", "0"))
         user_name = str(author) if author else "agent"
 
+        from ...audio import consumer_provider
+
+        agent_audio_provider = selected_provider
         system_prompt = self._prompt_builder.build_full_prompt(channel=channel, user_id=user_id)
         all_tools = (
             self._tool_catalog.merged_definitions() if self._get_config().tools.enabled else []
         )
+        if agent_audio_provider != "codex":
+            all_tools = [tool for tool in all_tools if tool["name"] != "analyze_audio"]
         # Depth-aware filter: root spawn uses depth 0; nested spawns compute
         # the expected child depth from the parent so terminal children don't
         # even see spawn_agent in their tool list.
@@ -1392,6 +1397,7 @@ class AgentTaskTools:
             *,
             generation_state: dict,
         ) -> dict:
+            nonlocal agent_audio_provider
             # ONE capture per logical generation: client, model, effort, and
             # budget snapshot are resolved together on the FIRST attempt and
             # reused verbatim by every rescue retry (R2 frozen-generation
@@ -1412,11 +1418,15 @@ class AgentTaskTools:
                 )
                 generation_state["plan"] = plan
             client = plan["client"]
+            agent_audio_provider = plan["provider"]
+            live_tools = _live_agent_tools()
+            if agent_audio_provider != "codex":
+                live_tools = [tool for tool in live_tools if tool["name"] != "analyze_audio"]
             resp = await self._agent_generate(
                 client,
                 messages=messages,
                 sys_prompt=sys_prompt,
-                tool_defs=_live_agent_tools(),
+                tool_defs=live_tools,
                 agent_effort=plan["effort"],
                 resolved_model=plan["model"],
                 provider=plan["provider"],
@@ -1480,12 +1490,16 @@ class AgentTaskTools:
                 # operate on already-spawned agents and aren't the same as
                 # spawning new ones.
                 pass
-            result = await self._tool_loop.dispatch_loop_tool(
-                tool_name,
-                tool_input,
-                msg_proxy,
-                user_id,
-            )
+            provider_token = consumer_provider.set(agent_audio_provider)
+            try:
+                result = await self._tool_loop.dispatch_loop_tool(
+                    tool_name,
+                    tool_input,
+                    msg_proxy,
+                    user_id,
+                )
+            finally:
+                consumer_provider.reset(provider_token)
             if isinstance(result, ToolResult):
                 return result
             media = classify_native_media(result)

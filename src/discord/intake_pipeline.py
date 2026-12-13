@@ -56,6 +56,7 @@ from .typing_keeper import turn_typing
 if TYPE_CHECKING:
     from ..permissions.manager import PermissionManager
     from ..sessions.manager import SessionManager
+    from .attachments import AttachmentResult
     from .channel_config import ChannelConfigManager
     from .channel_logger import ChannelLogger
     from .channel_state import ChannelStateRegistry
@@ -88,20 +89,57 @@ def _reply_kwargs(reply_context: str | None) -> dict[str, Any]:
     return {"reply_context": reply_context} if reply_context else {}
 
 
+def with_current_media(
+    history: list[dict[str, str]], message_id: str, text: str, blocks: list[dict],
+) -> list[dict]:
+    """Project only the identified current user row as multimodal.
+
+    The tool loop marks the last row as the current request. Keep the identified
+    row there even if history projection put other rows after it or omitted it.
+    Never modify a different user's historical message or pass IDs to the LLM.
+    """
+    if not blocks:
+        return history
+    prior: list[dict] = []
+    for row in history:
+        if row.get("message_id") == message_id and row["role"] == "user":
+            text = row["content"]
+        else:
+            prior.append(row)
+    return [*prior, {"role": "user", "content": [*blocks, {"type": "text", "text": text}]}]
+
+
+def _voice_only_failure(typed: str, number_of_files: int, reasons: list[str]) -> str | None:
+    """Only failed voice notes can leave a spoken request with nothing to act on."""
+    if typed.strip() or not reasons or len(reasons) != number_of_files:
+        return None
+    return "Could not process the audio. " + " ".join(dict.fromkeys(reasons))
+
+
 async def process_message_attachments(
     message: Any, content: str = "", *, config: Any, sessions: Any, tool_executor: Any = None,
-) -> tuple[str, list[dict]]:
+    audio_provider: Any = None, workspace_id: str | None = None,
+) -> AttachmentResult:
     """Process a message's attachments via AttachmentProcessor.
 
-    Returns (inline_text, image_blocks). Discord intake and web chat share it:
+    Returns inline text and ordered typed media. Discord intake and web chat share it:
     ``message`` needs ``attachments`` (filename, size, content_type, read()),
     ``channel.id``, ``id`` and ``author.id``. (Moved verbatim from the bot,
     RFC-002 P4, then out of MessageIntake.)
     """
-    if not message.attachments:
-        return "", []
+    from .attachments import (
+        AttachmentProcessor,
+        AttachmentResult,
+        ChatAudioIntake,
+        infer_attachment_intent,
+        is_voice_note,
+    )
 
-    from .attachments import AttachmentProcessor, infer_attachment_intent
+    if not message.attachments:
+        return AttachmentResult()
+
+    from ..audio import enabled_async
+    from ..tools.output_authorization import request_scope_id
 
     cfg = config.attachments if hasattr(config, "attachments") else None
     processor = AttachmentProcessor(
@@ -133,30 +171,38 @@ async def process_message_attachments(
     result = await processor.process(
         message.attachments,
         channel_id=str(message.channel.id),
-        message_id=str(message.id),
+        message_id=workspace_id or str(message.id),
         intent=intent,
+        audio=ChatAudioIntake(
+            enabled=await enabled_async(audio_provider), user_id=str(message.author.id),
+            credential=request_scope_id.get(), source_message_id=str(message.id),
+            caption=scrub_output_secrets(content),
+            voice=is_voice_note(message),
+        ),
     )
 
     if result.warnings:
         for w in result.warnings:
             log.warning("Attachment warning: %s", w)
 
-    text = result.inline_text
-    retained = getattr(result, "retained_content", None)
+    retained = result.retained_content
     if retained and tool_executor is not None:
         try:
             manifest = tool_executor.retain_attachments(
                 retained, tool_name="get_tool_output", user_id=str(message.author.id),
                 channel_id=str(message.channel.id),
             )
-            text += "\n[Full attachment contents, in labelled source order. "
-            text += "Retrieve via the existing authorized get_tool_output path; "
-            text += "decode and concatenate binary pages before ingestion.]\n"
-            text += json.dumps(manifest)
+            result.inline_text += (
+                "\n[Full attachment contents, in labelled source order. "
+                "Retrieve via the existing authorized get_tool_output path; "
+                "decode and concatenate binary pages before ingestion.]\n" + json.dumps(manifest)
+            )
         except Exception:
             log.exception("Attachment output retention failed")
-            text += "\n[Full-content output retrieval unavailable; no cursor was issued.]"
-    return text, result.image_blocks
+            result.inline_text += (
+                "\n[Full-content output retrieval unavailable; no cursor was issued.]"
+            )
+    return result
 
 
 class MessageIntake:
@@ -182,14 +228,15 @@ class MessageIntake:
 
     async def _process_attachments(
         self, message: discord.Message, content: str = ""
-    ) -> tuple[str, list[dict]]:
+    ) -> AttachmentResult:
         """Process attachments via AttachmentProcessor (see process_message_attachments)."""
         return await process_message_attachments(
             message, content, config=self._get_config(), sessions=self._sessions,
-            tool_executor=self._tool_executor,
+            tool_executor=self._tool_executor, audio_provider=self._pipeline.active_client,
         )
 
     async def handle(self, message: discord.Message) -> None:
+        from .attachments import is_voice_note, pin_workspaces
         from .tool_loop_helpers import _ALLOWED_WEBHOOK_IDS
 
         # Passive channel log — every guild message, including our own, before any filtering
@@ -378,25 +425,31 @@ class MessageIntake:
                 if self._get_user():
                     combined = combined.replace(f"<@{self._get_user().id}>", "").strip()
                     combined = combined.replace(f"<@!{self._get_user().id}>", "").strip()
-                from .attachments import pin_workspaces
-
-                image_blocks = []
+                media_blocks: list[dict] = []
+                voice_errors: list[str] = []
+                number_of_files = sum(len(part.attachments) for part in parts)
+                caption = combined
                 # The saved attachments stay until the turn that reads them ends.
                 with pin_workspaces(
                     str(orig_msg.channel.id), [str(part.id) for part in parts]
                 ):
                     for part in parts:
-                        attachment_text, images = await self._process_attachments(
-                            part, combined
-                        )
-                        if attachment_text:
-                            combined += "\n\n" + scrub_output_secrets(attachment_text)
-                        image_blocks.extend(images)
-                    if combined or image_blocks:
+                        result = await self._process_attachments(part, caption)
+                        if result.inline_text:
+                            combined = "\n\n".join(filter(None, (
+                                combined, scrub_output_secrets(result.inline_text),
+                            )))
+                        media_blocks.extend(result.media_blocks)
+                        if is_voice_note(part):
+                            voice_errors.extend(result.audio_failures.values())
+                    audio_error = _voice_only_failure(caption, number_of_files, voice_errors)
+                    if audio_error:
+                        await orig_msg.channel.send(audio_error)
+                    elif combined or media_blocks:
                         await self._pipeline.run(
                             orig_msg,
                             combined or "(see attached image)",
-                            image_blocks=image_blocks,
+                            media_blocks=media_blocks,
                             from_another_bot=True,
                         )
 
@@ -411,7 +464,6 @@ class MessageIntake:
             content = content.replace(f"<@{self._get_user().id}>", "").strip()
             content = content.replace(f"<@!{self._get_user().id}>", "").strip()
 
-        from .attachments import pin_workspaces
         from .reply_context import reply_reference
 
         # A person's reply to an earlier message gets that message as quoted
@@ -424,17 +476,23 @@ class MessageIntake:
         # The saved attachments stay until the turn that reads them ends.
         with pin_workspaces(str(message.channel.id), [str(message.id)]):
             # Handle file attachments — append file contents to the message
-            attachment_text, image_blocks = await self._process_attachments(message, content)
-            if attachment_text:
-                attachment_text = scrub_output_secrets(attachment_text)
+            result = await self._process_attachments(message, content)
+            media_blocks = result.media_blocks
+            if reference is None and is_voice_note(message) and (audio_error := _voice_only_failure(
+                content, len(message.attachments), list(result.audio_failures.values()),
+            )):
+                await message.channel.send(audio_error)
+                return
+            if result.inline_text:
+                attachment_text = scrub_output_secrets(result.inline_text)
                 content = f"{content}\n\n{attachment_text}" if content else attachment_text
 
             # A reply with no text of its own (just the mention) still asks
             # about the message it points at.
-            if not content and not image_blocks and reference is None:
+            if not content and not media_blocks and reference is None:
                 return
 
-            if not content and image_blocks:
+            if not content and media_blocks:
                 content = "(see attached image)"
 
             # Check for secrets, scrub from history and delete the message.
@@ -472,20 +530,20 @@ class MessageIntake:
             # to delete the new reply.
             reply_context = None
             if reference is not None:
-                content, image_blocks, reply_context = await self._with_reply_context(
-                    message, reference, content, image_blocks
+                content, media_blocks, reply_context = await self._with_reply_context(
+                    message, reference, content, media_blocks
                 )
 
             await self._pipeline.run(
                 message,
                 content,
-                image_blocks=image_blocks,
+                media_blocks=media_blocks,
                 from_another_bot=from_another_bot,
                 **_reply_kwargs(reply_context),
             )
 
     async def _with_reply_context(
-        self, message: discord.Message, reference: Any, content: str, image_blocks: list[dict]
+        self, message: discord.Message, reference: Any, content: str, media_blocks: list[dict]
     ) -> tuple[str, list[dict], str]:
         """The reply's text and images, with the message it replies to added;
         and the quoted history itself."""
@@ -503,7 +561,7 @@ class MessageIntake:
             log.exception("Reply context failed for message %s", message.id)
             context = f"[Replying to message {reference.message_id}, which could not be loaded.]"
             images = []
-        return compose_reply_turn(context, content), [*image_blocks, *images], context
+        return compose_reply_turn(context, content), [*media_blocks, *images], context
 
 
 def preserved_turn_marker(tools_used: list[str], turn_resume) -> str:
@@ -560,12 +618,16 @@ class MessagePipeline:
         self._housekeeping = deps.housekeeping
         self._turn_resume = deps.turn_resume
 
+    @property
+    def active_client(self) -> Any:
+        return self._llm_gateway.active_client
+
     async def run(
         self,
         message: discord.Message,
         content: str,
         *,
-        image_blocks: list[dict] | None = None,
+        media_blocks: list[dict] | None = None,
         from_another_bot: bool | None = None,
         reply_context: str | None = None,
     ) -> None:
@@ -622,7 +684,7 @@ class MessagePipeline:
                     message,
                     content,
                     channel_id,
-                    image_blocks=image_blocks or [],
+                    media_blocks=media_blocks,
                     from_another_bot=from_another_bot,
                     reply_context=reply_context,
                 )
@@ -633,7 +695,7 @@ class MessagePipeline:
         content: str,
         channel_id: str,
         *,
-        image_blocks: list[dict] | None = None,
+        media_blocks: list[dict] | None = None,
         from_another_bot: bool | None = None,
         reply_context: str | None = None,
     ) -> None:
@@ -659,6 +721,7 @@ class MessagePipeline:
         direct_history = []
         direct_prompt = ""
         direct_message_id = str(message.id)
+        history_kwargs = {"current_message_id": direct_message_id} if media_blocks else {}
         try:
             is_guest = self._permissions.is_guest(str(message.author.id))
             already_sent = False
@@ -670,23 +733,12 @@ class MessagePipeline:
                 # Guest tier: chat only, no tools
                 log.info("Guest tier user %s, chat route (no tools)", message.author.id)
                 # Guests use full history (with compaction)
-                history = await self._sessions.get_history_with_compaction(channel_id)
-                if image_blocks:
-                    history = list(history)
-                    if history and history[-1]["role"] == "user":
-                        last_msg = history[-1]
-                        text_content = (
-                            last_msg["content"]
-                            if isinstance(last_msg["content"], str)
-                            else str(last_msg["content"])
-                        )
-                        # Vision turns legitimately swap str content for
-                        # a block list; the LLM layer handles both shapes.
-                        history[-1] = {
-                            "role": "user",
-                            "content": image_blocks + [{"type": "text", "text": text_content}],  # type: ignore[dict-item]
-                        }
-                    log.info("Attached %d image(s) to message for Claude vision", len(image_blocks))
+                text_history = await self._sessions.get_history_with_compaction(
+                    channel_id, **history_kwargs,
+                )
+                history = with_current_media(
+                    text_history, direct_message_id, tagged_content, media_blocks or [],
+                )
                 if self._llm_gateway.active_client:
                     chat_prompt = self._prompt_builder.build_chat_prompt(
                         channel=message.channel,
@@ -700,7 +752,7 @@ class MessagePipeline:
                             system=chat_prompt,
                         )
                         direct_response = response
-                        direct_history = history
+                        direct_history = text_history
                         direct_prompt = chat_prompt
                         direct_duration_ms = (time.monotonic_ns() - direct_started_ns) // 1_000_000
                         if not response:
@@ -713,7 +765,7 @@ class MessagePipeline:
 
                         if isinstance(e, LLMIncompleteResponseError):
                             direct_response = e.partial_text
-                            direct_history = history
+                            direct_history = text_history
                             direct_prompt = chat_prompt
                             direct_duration_ms = (
                                 time.monotonic_ns() - direct_started_ns
@@ -741,7 +793,7 @@ class MessagePipeline:
                 # on unresolved operations must be a genuine zero-LLM path.
                 _resumed = None
                 _resumed_turn_ids: list[str] = []
-                if self._turn_resume is not None:
+                if self._turn_resume is not None and not media_blocks:
                     try:
                         with capture_turn_sessions() as _resumed_turn_ids:
                             _resumed = await self._turn_resume.try_explicit_resume(message)
@@ -783,30 +835,18 @@ class MessagePipeline:
                                 max_messages=160,
                                 current_query=content,
                                 trace=_trace,
+                                **history_kwargs,
                             )
                     else:
                         task_history = await self._sessions.get_task_history(
                             channel_id,
                             max_messages=160,
                             current_query=content,
+                            **history_kwargs,
                         )
-                    if image_blocks and task_history and task_history[-1]["role"] == "user":
-                        last = task_history[-1]
-                        text = (
-                            last["content"]
-                            if isinstance(last["content"], str)
-                            else str(last["content"])
-                        )
-                        # Vision turns legitimately swap str content for
-                        # a block list; the LLM layer handles both shapes.
-                        task_history[-1] = {
-                            "role": "user",
-                            "content": image_blocks + [{"type": "text", "text": text}],  # type: ignore[dict-item]
-                        }
-                        log.info(
-                            "Attached %d image(s) to message for Claude vision",
-                            len(image_blocks),
-                        )
+                    task_history = with_current_media(
+                        task_history, direct_message_id, tagged_content, media_blocks or [],
+                    )
                 try:
                     if _resumed is not None:
                         (

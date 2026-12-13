@@ -9,7 +9,7 @@ priority: optional
 maintainer: Odin Maintainers <odin@localhost>
 description: |
   Odin — autonomous execution agent on Discord.
-  67 built-in tools, shell access, browser automation, scheduled tasks,
+  68 built-in tools, shell access, browser automation, scheduled tasks,
   sub-agents, knowledge base, and a web management UI.
 vendor: Odin
 homepage: https://github.com/Calmingstorm/Odin
@@ -52,6 +52,9 @@ depends:
 
 recommends:
   - python3-pip
+  # Recording validation uses the seekable fd: protocol inside bubblewrap.
+  - ffmpeg (>= 7:6.1)
+  - util-linux
   # Optional computer runtime. APT installs these by default; headless operators
   # can use --no-install-recommends without breaking the base service.
   - bubblewrap (>= 0.8.0)
