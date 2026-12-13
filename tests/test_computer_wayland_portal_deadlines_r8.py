@@ -81,7 +81,7 @@ def _mapping(pid, address):
     """Name the mapping holding an address: a library path, [stack], [heap] or anon."""
     try:
         value = int(address, 16)
-        for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        for line in Path(f"/proc/{pid}/maps").read_text(errors="replace").splitlines():
             parts = line.split(None, 5)
             low, high = (int(bound, 16) for bound in parts[0].split("-"))
             if low <= value < high:
@@ -100,11 +100,13 @@ def _thread_lines(pid):
             fields = []
             for name in ("comm", "wchan", "syscall"):
                 try:
-                    fields.append((tasks / tid / name).read_text().split("\n")[0][:160])
+                    text = (tasks / tid / name).read_text(errors="replace")
+                    fields.append(text.split("\n")[0][:160])
                 except OSError as exc:
                     fields.append(type(exc).__name__)
             try:
-                state = (tasks / tid / "stat").read_text().rsplit(")", 1)[1].split()[0]
+                stat = (tasks / tid / "stat").read_text(errors="replace")
+                state = stat.rsplit(")", 1)[1].split()[0]
             except (OSError, IndexError):
                 state = "?"
             call = fields[2].split()
@@ -120,29 +122,31 @@ def _thread_lines(pid):
 
 def _stacks(process, stderr_path):
     """Python stacks (SIGUSR1) and native stacks (gdb). Slow, and gdb pauses its
-    target: run it only on a helper already proven stalled or late."""
+    target: run it only on a helper already late. Never raises: a diagnostic
+    failure must not replace the error its caller is handling."""
     lines = []
     try:
         os.kill(process.pid, signal.SIGUSR1)
-    except OSError as exc:
-        lines.append(f"  no Python stacks: {exc}")
-    gdb = shutil.which("gdb")
-    if gdb is not None and process.poll() is None:
-        try:
+    except Exception as exc:
+        lines.append(f"  no Python stacks: {type(exc).__name__}")
+    try:
+        gdb = shutil.which("gdb")
+        if gdb is not None and process.poll() is None:
             native = subprocess.run(
                 [gdb, "-p", str(process.pid), "-batch", "-nx", "-ex", "set pagination off",
                  "-ex", "thread apply all bt 30"],
-                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, errors="replace", timeout=30,
+                stdin=subprocess.DEVNULL,
             ).stdout
             frames = [row for row in native.splitlines() if row.startswith(("Thread ", "#"))]
             lines.append("Native stacks:\n" + "\n".join(frames)[-8000:])
-        except (OSError, subprocess.SubprocessError) as exc:
-            lines.append(f"  no native stacks: {type(exc).__name__}")
+    except Exception as exc:
+        lines.append(f"  no native stacks: {type(exc).__name__}")
     time.sleep(0.2)
     try:
         lines.append("Python stacks:\n" + Path(stderr_path).read_text(errors="replace")[-8000:])
-    except OSError as exc:
-        lines.append(f"  no Python stacks: {exc}")
+    except Exception as exc:
+        lines.append(f"  no Python stacks: {type(exc).__name__}")
     return lines
 
 
@@ -167,15 +171,35 @@ def helper_thread_report(process):
 
 
 class HelperStacks:
-    """Stacks of a helper the session's graceful wait gave up on."""
+    """Stacks of one late helper, read once by whichever path claims them first:
+    the session's expired graceful wait, or a test failure after the deadline."""
 
     def __init__(self):
-        self.text, self.started, self.done = "", threading.Event(), threading.Event()
+        self.text = ""
+        self._lock = threading.Lock()
+        self._started, self._done = threading.Event(), threading.Event()
 
-    def result(self):
-        if self.started.is_set():
-            self.done.wait(40)
+    def capture(self, process, stderr_path):
+        """Read the stacks of a live helper, or wait for a capture already under
+        way. Never raises."""
+        with self._lock:
+            claimed = not self._started.is_set()
+            self._started.set()
+        if not claimed:
+            self._done.wait(40)
+            return self.text
+        try:
+            if process is not None and process.poll() is None:
+                self.text = "\n".join(_stacks(process, stderr_path))
+        except Exception as exc:
+            self.text = f"  stack capture failed: {type(exc).__name__}"
+        finally:
+            self._done.set()
         return self.text
+
+    def wait(self):
+        if self._started.is_set():
+            self._done.wait(40)
 
 
 def launch_helpers_with_stacks(monkeypatch, stderr_path):
@@ -205,12 +229,8 @@ def launch_helpers_with_stacks(monkeypatch, stderr_path):
             try:
                 return super().wait(timeout)
             except subprocess.TimeoutExpired:
-                if self._helper and not stacks.started.is_set() and self.poll() is None:
-                    stacks.started.set()
-                    try:
-                        stacks.text = "\n".join(_stacks(self, stderr_path))
-                    finally:
-                        stacks.done.set()
+                if self._helper:
+                    stacks.capture(self, stderr_path)  # never raises
                 raise
 
     monkeypatch.setattr(portal.subprocess, "Popen", StackPopen)
@@ -607,10 +627,8 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monke
                 done, _ = await asyncio.wait({task}, timeout=remaining())
 
             def describe():
-                text = stacks.result()
-                if not text and session._process.poll() is None:
-                    text = "\n".join(_stacks(session._process, stderr_path))
-                return "\n".join(filter(None, (snapshot, text)))
+                return "\n".join(filter(None, (snapshot, stacks.capture(session._process,
+                                                                      stderr_path))))
 
             if not done or time.monotonic() - started >= HELPER_EXIT_BOUND:
                 pytest.fail(describe())
@@ -627,8 +645,7 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monke
             if task is not None:
                 task.cancel()
             await session.close()
-            if stacks.started.is_set():
-                await asyncio.to_thread(stacks.done.wait, 40)
+            await asyncio.to_thread(stacks.wait)
             if peer is not None:
                 peer.close()
             listener.close()
