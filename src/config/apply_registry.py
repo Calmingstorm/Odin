@@ -410,7 +410,7 @@ FIELDS: dict[str, FieldSpec] = {
         owner="mcp",
         apply_handler="POST /api/mcp/limits",
         unit="tools",
-        description="Maximum tools one MCP server may publish (1-128). Read at each "
+        description="Maximum tools one MCP server may publish (1-256). Read at each "
         "publication or tools refresh; saving does not evict existing tools. "
         "The global MCP limit also applies.",
     ),
@@ -420,10 +420,11 @@ FIELDS: dict[str, FieldSpec] = {
         owner="mcp",
         apply_handler="POST /api/mcp/limits",
         unit="tools",
-        description="Maximum published tools across all MCP servers (1-256), excluding "
+        description="Maximum published tools across all MCP servers (1-512), excluding "
         "built-in tools and skills. Read at each publication or tools refresh; saving "
-        "does not evict existing tools. Larger catalogs consume more model context "
-        "and may exceed a provider's total tool limit.",
+        "does not evict existing tools. Every published tool's schema is sent with every "
+        "model request: large catalogs can overflow the model's context window and may "
+        "exceed a provider's total tool limit.",
     ),
     "computer.enabled": FieldSpec(
         apply_mode="live_apply",

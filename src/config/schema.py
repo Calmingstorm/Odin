@@ -1546,9 +1546,9 @@ class EmailConfig(NumericConfig):
 class MCPConfig(NumericConfig):
     enabled: bool = False
     # Publication policy, not wire limits. Read live at each publish/refresh.
-    # Per-server ceiling matches the protocol's 128-tool discovery bound.
-    max_published_tools_per_server: int = Field(default=40, strict=True, ge=1, le=128)
-    max_published_tools_global: int = Field(default=40, strict=True, ge=1, le=256)
+    # Per-server ceiling matches the protocol's 256-tool discovery bound.
+    max_published_tools_per_server: int = Field(default=40, strict=True, ge=1, le=256)
+    max_published_tools_global: int = Field(default=40, strict=True, ge=1, le=512)
     servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
 
 

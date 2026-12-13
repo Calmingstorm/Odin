@@ -375,7 +375,7 @@ const globalLimit = 'max_published_tools_global';
 const limitsForm = findElement(mcpTemplateAst,
   node => node.tag === 'form' && staticAttribute(node, 'aria-label') === 'MCP publication limits');
 assert.ok(limitsForm);
-for (const [field, max] of [[perServer, '128'], [globalLimit, '256']]) {
+for (const [field, max] of [[perServer, '256'], [globalLimit, '512']]) {
   const input = findElement(limitsForm, node => node.tag === 'input'
     && node.props?.some(prop => prop.type === 7 && prop.exp?.content === `limitDraft.${field}`));
   assert.ok(input, `${field} must have its own numeric input`);
@@ -421,7 +421,7 @@ try {
   limitsState.editLimit(perServer, '');
   await limitsState.refreshAll();
   assert.equal(limitsState.limitDraft.value[perServer], '', 'poll must preserve cleared draft');
-  for (const [field, max] of [[perServer, 128], [globalLimit, 256]]) {
+  for (const [field, max] of [[perServer, 256], [globalLimit, 512]]) {
     limitsState.editLimit(perServer, '40');
     limitsState.editLimit(globalLimit, '40');
     for (const value of ['', ' ', '0', '-1', '1.5', 'NaN', 'Infinity', String(max + 1)]) {
@@ -434,22 +434,22 @@ try {
     assert.equal(limitsState.limitDirty.value.size, 0, 'restored value is clean');
     assert.equal(limitsState.limitsError.value, '');
   }
-  limitsState.editLimit(perServer, '128');
+  limitsState.editLimit(perServer, '256');
   canonical[globalLimit] = 200;
   await limitsState.refreshAll();
-  assert.equal(limitsState.limitDraft.value[perServer], '128');
+  assert.equal(limitsState.limitDraft.value[perServer], '256');
   assert.equal(limitsState.limitDraft.value[globalLimit], '200', 'clean field follows polling');
   await limitsState.saveLimits();
-  assert.deepEqual(limitPosts.at(-1), { [perServer]: 128 }, 'save only dirty fields as numbers');
+  assert.deepEqual(limitPosts.at(-1), { [perServer]: 256 }, 'save only dirty fields as numbers');
   assert.equal(limitsState.limitDirty.value.size, 0);
   assert.equal(limitsState.status.value[globalLimit], 200);
 
   // Failed persistence retains the operator draft and old canonical status.
-  limitsState.editLimit(globalLimit, '256');
+  limitsState.editLimit(globalLimit, '512');
   failSave = true;
   await limitsState.saveLimits();
   assert.match(limitsState.limitsError.value, /disk full/);
-  assert.equal(limitsState.limitDraft.value[globalLimit], '256');
+  assert.equal(limitsState.limitDraft.value[globalLimit], '512');
   assert.equal(limitsState.status.value[globalLimit], 200);
   assert.equal(limitsState.limitDirty.value.has(globalLimit), true);
   assert.equal(limitsState.limitsSaving.value, false);
@@ -475,8 +475,8 @@ try {
   pendingSave = null;
   resolveSave();
   await saving;
-  assert.equal(limitsState.status.value[globalLimit], 256);
-  assert.equal(limitsState.limitDraft.value[globalLimit], '256');
+  assert.equal(limitsState.status.value[globalLimit], 512);
+  assert.equal(limitsState.limitDraft.value[globalLimit], '512');
   assert.equal(limitsState.limitDirty.value.size, 0);
 
   limitsState.status.value = { enabled: false, servers: [] };

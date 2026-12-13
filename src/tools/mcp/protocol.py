@@ -86,10 +86,13 @@ MAX_SSE_EVENT_BYTES = WIRE_RESULT_CEILING
 # zero payload bytes but still grows the event accumulator without this cap.
 MAX_SSE_EVENT_LINES = 16_384
 MAX_STDERR_STORE_BYTES = 64 * 1024
-MAX_LIST_PAGES = 32
-MAX_DISCOVERED_TOOLS = 128
+# The discovered-tool bound equals the per-server publication ceiling in
+# MCPConfig; the per-server schema total and the page count scale with it
+# (2 KiB of input schema and 4 tools per page on average at the bound).
+MAX_LIST_PAGES = 64
+MAX_DISCOVERED_TOOLS = 256
 MAX_SCHEMA_BYTES_PER_TOOL = 32 * 1024
-MAX_SCHEMA_BYTES_PER_SERVER = 256 * 1024
+MAX_SCHEMA_BYTES_PER_SERVER = 512 * 1024
 MAX_SCHEMA_DEPTH = 20
 MAX_SCHEMA_NODES = 2048
 MAX_DESCRIPTION_CHARS = 1024
