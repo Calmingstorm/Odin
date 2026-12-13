@@ -22,15 +22,19 @@ portal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(portal)
 
 # Bounds for the real helper process (a fresh interpreter that imports GI).
-# HELPER_START_BOUND only waits for it to start and connect. HELPER_EXIT_BOUND
-# is the property: the helper's worker caps its synchronous bus auth at 3 s
-# from just before it connects, so a helper that ignored EOF, cancellation or
-# its deadline would still exit at that cap. The exit is therefore timed from
-# the bus connection and must beat the cap with room to spare; a prompt exit
-# takes about 0.1 s. (A session that had to kill the helper also fails the
-# empty cleanup_errors receipt.)
+# HELPER_EXIT_BOUND is the property. After the helper receives open and imports
+# GI, its worker caps the synchronous bus auth at 3 s, starting just before it
+# connects; a helper that ignored EOF, cancellation or its deadline would
+# still exit at that cap. Each test starts its clock before the helper can
+# receive open (the cap cannot have started yet), so a late accept() cannot
+# hide it: an exit at the cap measures at least 3 s and fails, while a prompt
+# exit measures well under a second. HELPER_START_BOUND only covers waits before
+# that clock starts. HELPER_SNAPSHOT_AFTER samples a stuck session helper before
+# the session's own 2 s graceful wait ends in a kill. (A session that had to
+# kill the helper also fails the empty cleanup_errors receipt.)
 HELPER_START_BOUND = 10
-HELPER_EXIT_BOUND = 2
+HELPER_EXIT_BOUND = 2.8
+HELPER_SNAPSHOT_AFTER = 1.5
 # Starts the helper exactly as its own __main__ would, with all-thread Python
 # stacks on SIGUSR1, so a helper that outlives HELPER_EXIT_BOUND explains why.
 HELPER_LAUNCHER = (
@@ -42,8 +46,10 @@ HELPER_LAUNCHER = (
 
 def helper_stuck_report(process, stderr_path=None):
     """Thread states (and Python stacks, if launched with HELPER_LAUNCHER) of a
-    helper still running HELPER_EXIT_BOUND seconds after connecting."""
-    lines = [f"helper {process.pid} still running {HELPER_EXIT_BOUND} s after connecting"]
+    helper that has not finished within HELPER_EXIT_BOUND."""
+    if process is None:
+        return f"helper not started within {HELPER_EXIT_BOUND} s"
+    lines = [f"helper {process.pid} not finished within {HELPER_EXIT_BOUND} s"]
     tasks = Path(f"/proc/{process.pid}/task")
     try:
         for tid in sorted(os.listdir(tasks)):
@@ -194,10 +200,17 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(str(tmp_path / "stalled-bus"))
     listener.listen(1)
-    listener.settimeout(HELPER_START_BOUND)
     controller, child = socket.socketpair()
     process, peer = None, None
     stderr_path = tmp_path / "helper-stderr.txt"
+
+    def reply(ident):
+        while True:
+            message, _, fd = portal._receive(controller)
+            assert fd is None
+            if message.get("id") == ident:
+                return message
+
     try:
         with open(stderr_path, "wb") as stderr_file:
             process = subprocess.Popen(
@@ -207,29 +220,39 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
                 pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=stderr_file)
         child.close()
-        portal._send(controller, threading.Lock(), {
+        lock = threading.Lock()
+        # A request with no session is refused but proves the helper's command
+        # loop is running; its auth cap cannot start before the open below.
+        portal._send(controller, lock, {"action": "ready-probe", "id": "ready"})
+        controller.settimeout(HELPER_START_BOUND)
+        assert "error" in reply("ready")
+        ready = time.monotonic()
+
+        def remaining():
+            left = HELPER_EXIT_BOUND - (time.monotonic() - ready)
+            if left <= 0:
+                pytest.fail(helper_stuck_report(process, stderr_path))
+            return left
+
+        portal._send(controller, lock, {
             "action": "open", "id": "test", "timeout_seconds": .3 if end == "deadline" else 10})
-        peer, _ = listener.accept()
-        connected = time.monotonic()
-        peer.settimeout(HELPER_START_BOUND)
-        assert peer.recv(4096)
-        if end == "deadline":
-            controller.settimeout(HELPER_START_BOUND)
-            while True:
-                message, _, fd = portal._receive(controller)
-                assert fd is None
-                if message.get("id") == "test":
-                    assert "error" in message
-                    break
-        if end == "eof":
-            portal._shutdown(controller)
-            controller.close()
         try:
-            process.wait(timeout=max(0.0, HELPER_EXIT_BOUND - (time.monotonic() - connected)))
-        except subprocess.TimeoutExpired:
+            listener.settimeout(remaining())
+            peer, _ = listener.accept()
+            peer.settimeout(remaining())
+            assert peer.recv(4096)
+            if end == "deadline":
+                controller.settimeout(remaining())
+                assert "error" in reply("test")
+            else:
+                portal._shutdown(controller)
+                controller.close()
+            process.wait(timeout=remaining())
+        except (TimeoutError, subprocess.TimeoutExpired):
             pytest.fail(helper_stuck_report(process, stderr_path))
-        assert time.monotonic() - connected < HELPER_EXIT_BOUND
+        assert time.monotonic() - ready < HELPER_EXIT_BOUND
         assert process.poll() is not None
+        peer.settimeout(HELPER_START_BOUND)
         # AUTH may already be buffered behind the first partial read. Drain the
         # bounded handshake and require EOF, not a packet-boundary coincidence.
         trailing = b""
@@ -420,24 +443,37 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path):
         session = portal.WaylandPortalSession("unix:path=" + str(tmp_path / "bus"), os.getuid())
         task, peer = None, None
         try:
+            # The session spawns the helper and sends open; the auth cap starts
+            # only after the helper receives it, so the clock starts first.
+            started = time.monotonic()
             task = asyncio.create_task(session.open(timeout_seconds=10))
             loop = asyncio.get_running_loop()
-            peer, _ = await asyncio.wait_for(loop.sock_accept(listener), HELPER_START_BOUND)
-            connected = time.monotonic()
-            assert await asyncio.wait_for(loop.sock_recv(peer, 4096), HELPER_START_BOUND)
-            task.cancel()
-            remaining = max(0.0, HELPER_EXIT_BOUND - (time.monotonic() - connected))
-            done, _ = await asyncio.wait({task}, timeout=remaining)
-            if not done:
+
+            def remaining():
+                return max(0.0, HELPER_EXIT_BOUND - (time.monotonic() - started))
+
+            try:
+                peer, _ = await asyncio.wait_for(loop.sock_accept(listener), remaining())
+                assert await asyncio.wait_for(loop.sock_recv(peer, 4096), remaining())
+            except TimeoutError:
                 pytest.fail(helper_stuck_report(session._process))
+            task.cancel()
+            snapshot_at = min(time.monotonic() + HELPER_SNAPSHOT_AFTER, started + HELPER_EXIT_BOUND)
+            done, _ = await asyncio.wait({task}, timeout=max(0.0, snapshot_at - time.monotonic()))
+            snapshot = None
+            if not done:
+                snapshot = helper_stuck_report(session._process)
+                done, _ = await asyncio.wait({task}, timeout=remaining())
+            if not done or time.monotonic() - started >= HELPER_EXIT_BOUND:
+                pytest.fail(snapshot or helper_stuck_report(session._process))
             with pytest.raises(asyncio.CancelledError):
                 await task
-            assert time.monotonic() - connected < HELPER_EXIT_BOUND
             assert session._process.poll() is not None
             receipt = await session.close()
             assert receipt["connection_closed"] and receipt["process_reaped"]
             assert not receipt["session_close_acknowledged"]
-            assert receipt["cleanup_errors"] == []
+            # A helper the session had to kill was sampled live before the kill.
+            assert receipt["cleanup_errors"] == [], snapshot
             assert not session._reader_thread.is_alive()
         finally:
             if task is not None:
