@@ -416,6 +416,16 @@ def _has_refusal(part: object) -> bool:
 _SSE_DONE = object()
 _NO_COPY = object()  # a call with no argument text from any frame yet
 
+# aiohttp bounds one stream line at twice the session's read buffer, in bytes:
+# 8 MiB here. Each Codex event is one ``data:`` line, and response.created /
+# response.completed repeat the request's instructions and whole tool catalog,
+# so the longest line grows with the published MCP catalog (about 1.9 MB was
+# measured for 512 MCP tools averaging 2 KiB of schema). This is a deliberate
+# transport ceiling with headroom, not a promise that every legal MCP
+# configuration fits: nothing bounds the schema bytes of all servers together.
+# Memory is used only by a line that long; flow control scales with the buffer.
+_READ_BUFSIZE = 1 << 22
+
 
 class _SSEDataDecoder:
     """Decode the JSON events of a Codex SSE stream.
@@ -429,7 +439,12 @@ class _SSEDataDecoder:
     byte-order mark at the start is ignored. Only JSON objects with a string
     ``type`` are events; anything else counts as malformed and is skipped."""
 
-    _MAX_PENDING_CHARS = 1 << 20
+    # One event collected across lines keeps the single-line ceiling, counted
+    # here in decoded characters plus one separator per line (the line reader
+    # counts bytes), and at most this many lines, which bounds the per-line
+    # overhead of an event split into many tiny lines.
+    _MAX_PENDING_CHARS = 2 * _READ_BUFSIZE
+    _MAX_PENDING_LINES = 16_384
 
     def __init__(self) -> None:
         self._pending: list[str] | None = None  # None: not collecting an event
@@ -496,8 +511,11 @@ class _SSEDataDecoder:
             return  # past the bound: the event is malformed; keep nothing more
         self._pending.append(data)  # type: ignore[union-attr]
         self._pending_chars += len(data) + 1
-        if self._pending_chars > self._MAX_PENDING_CHARS:
-            self._pending.clear()  # type: ignore[union-attr]
+        if (
+            self._pending_chars > self._MAX_PENDING_CHARS
+            or len(self._pending) > self._MAX_PENDING_LINES  # type: ignore[arg-type]
+        ):
+            self._discard_event()
 
     def _end_event(self) -> dict | None:
         if self._pending is None:
@@ -946,7 +964,7 @@ class CodexChatClient(ClientLifecycle):
                 connector=connector,
                 auto_decompress=False,
                 headers={"Accept-Encoding": "identity"},
-                read_bufsize=2**20,
+                read_bufsize=_READ_BUFSIZE,
             )
         return self._session
 
