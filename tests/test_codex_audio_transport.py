@@ -323,6 +323,29 @@ async def test_native_request_rejection_after_output_never_replays_audio(tools, 
     assert [json.dumps(w).count("audio_url") for w in wire] == [2, 0]
 
 
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("terminal", ["error", "response.failed"])
+async def test_audio_stream_logs_error_identifiers_not_message(caplog, tools, terminal):
+    error = {"type": "invalid_request_error", "code": "audio_too_large",
+             "message": "private recording echoed here", "param": "private parameter"}
+    payload = {"error": error}
+    event = {"type": terminal, **(payload if terminal == "error" else {"response": payload})}
+    client, wire = _client_and_wire(FakeResp(200, sse_lines=_sse([event])), _ok())
+    await _chat(client, [_user(_clip())], tools, listener.ASTRA)
+    assert "audio_url" in json.dumps(wire[0])
+    assert any("Codex stream terminal failure" in line and "invalid_request_error" in line
+               and "audio_too_large" in line for line in caplog.messages)
+    assert "private" not in caplog.text
+
+
+async def test_audio_error_does_not_render_free_text_in_identifier_fields(caplog):
+    error = {"type": "private speech", "code": "audio_too_large"}
+    client, _ = _client_and_wire(FakeResp(200, sse_lines=_sse([{"type": "error", "error": error}])),
+                                 _ok())
+    await client.chat([_user(_clip())], "", model=listener.ASTRA)
+    assert "audio_too_large" in caplog.text and "private" not in caplog.text
+
+
 @pytest.mark.parametrize("stream", [True, False])
 async def test_size_rejection_reduces_once_preserving_paired_receipt(stream):
     event = {"type": "error", "code": "audio_too_large"}

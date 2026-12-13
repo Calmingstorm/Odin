@@ -362,7 +362,13 @@ def _stream_error_from_event(
     response = resp_obj if isinstance(resp_obj, dict) else {}
     usage = response.get("usage")
     server_input_tokens = _server_input_tokens_from_usage(usage)
-    fields = [] if _private_audio.get() else _sanitized_error_fields({"error": err})
+    if _private_audio.get():
+        # Messages can echo private input. Only render bounded identifiers;
+        # classification still uses the original fields above.
+        err = {key: value for key in ("type", "code")
+               if isinstance(value := err.get(key), str)
+               and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", value)}
+    fields = _sanitized_error_fields({"error": err})
     detail = "; ".join(fields)[:400] if fields else "unstructured stream error event"
     return CodexStreamError(
         f"{event_type}: {detail}",
