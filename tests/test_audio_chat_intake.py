@@ -243,7 +243,7 @@ async def test_video_receipt_allows_later_scoped_extraction(
     assert "Video audio requires explicit extraction" in result.output
 
 
-@pytest.mark.parametrize("failure", ["declared", "actual", "download", "store"])
+@pytest.mark.parametrize("failure", ["declared", "actual", "download", "read", "store"])
 async def test_video_retention_failure_has_no_clip_or_disk_fallback(
     failure, tmp_path, monkeypatch, upload,
 ):
@@ -254,6 +254,8 @@ async def test_video_retention_failure_has_no_clip_or_disk_fallback(
         att.size = 1
     if failure == "download":
         att.read.side_effect = ResponseTooLargeError("private signed link")
+    if failure == "read":
+        att.read.side_effect = OSError("private signed link")
     if failure == "store":
         monkeypatch.setattr("src.discord.attachments.MAX_CHAT_AUDIO_BYTES", len(data))
 
@@ -269,7 +271,9 @@ async def test_video_retention_failure_has_no_clip_or_disk_fallback(
     assert att.read.await_count == (0 if failure == "declared" else 1)
     assert result.video_failures == {0}
     assert result.inline_text.startswith("[Video: another_sample.mp4; sound not extracted;")
-    assert ("exceeds 50 MiB" in result.inline_text) == (failure != "store")
+    oversized = failure in {"declared", "actual", "download"}
+    assert ("exceeds 50 MiB" in result.inline_text) == oversized
+    assert ("Could not read the attachment." in result.inline_text) == (failure == "read")
     assert "clip=" not in result.inline_text and "private" not in result.inline_text
     assert not result.media_blocks and not result.saved_files and not result.retained_content
     assert not (tmp_path / "workspaces").exists()
