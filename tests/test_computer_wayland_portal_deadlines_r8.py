@@ -44,6 +44,30 @@ HELPER_LAUNCHER = (
 )
 
 
+class BudgetSocket:
+    """A socket view whose every receive gets only what is left of one absolute
+    deadline. A per-socket timeout renews on each read, and a framed reply takes
+    several (portal._receive reads a header, then the payload; a fence event may
+    come first), so a stall anywhere would otherwise be reported late."""
+
+    def __init__(self, sock, deadline):
+        self.sock, self.deadline = sock, deadline
+
+    def _arm(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("helper exit budget spent")
+        self.sock.settimeout(left)
+
+    def recv(self, *args):
+        self._arm()
+        return self.sock.recv(*args)
+
+    def recvmsg(self, *args):
+        self._arm()
+        return self.sock.recvmsg(*args)
+
+
 def helper_stuck_report(process, stderr_path=None):
     """Thread states (and Python stacks, if launched with HELPER_LAUNCHER) of a
     helper that has not finished within HELPER_EXIT_BOUND."""
@@ -204,9 +228,9 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
     process, peer = None, None
     stderr_path = tmp_path / "helper-stderr.txt"
 
-    def reply(ident):
+    def reply(ident, sock=controller):
         while True:
-            message, _, fd = portal._receive(controller)
+            message, _, fd = portal._receive(sock)
             assert fd is None
             if message.get("id") == ident:
                 return message
@@ -242,8 +266,7 @@ def test_initial_bus_auth_is_cancellable_and_helper_exits(tmp_path, end):
             peer.settimeout(remaining())
             assert peer.recv(4096)
             if end == "deadline":
-                controller.settimeout(remaining())
-                assert "error" in reply("test")
+                assert "error" in reply("test", BudgetSocket(controller, ready + HELPER_EXIT_BOUND))
             else:
                 portal._shutdown(controller)
                 controller.close()
