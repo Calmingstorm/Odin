@@ -12,6 +12,11 @@ import { toast } from '../toast.js';
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 
 const POLL_MS = 10000;
+// Upper bounds of the two publication limits; the server enforces the same values.
+const LIMIT_CEILINGS = Object.freeze({
+  max_published_tools_per_server: 256,
+  max_published_tools_global: 512,
+});
 const STATE_LABELS = Object.freeze({
   disabled: 'Disabled',
   connecting: 'Connecting',
@@ -93,22 +98,22 @@ export default {
           <form class="mcp-publication-limits" @submit.prevent="saveLimits" aria-label="MCP publication limits" :aria-busy="limitsSaving ? 'true' : 'false'">
             <label class="mcp-field">
               <span>Published tools per server</span>
-              <input class="hm-input" type="number" min="1" max="128" step="1" required
+              <input class="hm-input" type="number" min="1" max="256" step="1" required
                 :value="limitDraft.max_published_tools_per_server"
                 @input="editLimit('max_published_tools_per_server', $event.target.value)"
                 :disabled="mutating || !limitsAvailable" aria-describedby="mcp-limits-help" />
-              <small>1-128 tools. The global limit also applies.</small>
+              <small>1-256 tools. The global limit also applies.</small>
             </label>
             <label class="mcp-field">
               <span>Published tools across MCP</span>
-              <input class="hm-input" type="number" min="1" max="256" step="1" required
+              <input class="hm-input" type="number" min="1" max="512" step="1" required
                 :value="limitDraft.max_published_tools_global"
                 @input="editLimit('max_published_tools_global', $event.target.value)"
                 :disabled="mutating || !limitsAvailable" aria-describedby="mcp-limits-help" />
-              <small>1-256 tools total. Excludes built-in tools and skills.</small>
+              <small>1-512 tools total. Excludes built-in tools and skills.</small>
             </label>
             <button type="submit" class="btn btn-primary text-xs" :disabled="mutating || !limitsAvailable || !limitDirty.size">{{ limitsSaving ? 'Saving…' : 'Save limits' }}</button>
-            <p id="mcp-limits-help" class="mcp-limits-help">No restart needed. New limits apply on the next publication or tools refresh; saving does not remove existing tools. Use Refresh tools on a server to apply now. Larger catalogs use more context and may exceed the model provider's total tool limit.</p>
+            <p id="mcp-limits-help" class="mcp-limits-help">No restart needed. New limits apply on the next publication or tools refresh; saving does not remove existing tools. Use Refresh tools on a server to apply now. Every published tool is sent with every model request: large catalogs can overflow the model's context window and may exceed the model provider's total tool limit.</p>
             <p v-if="limitsError" class="mcp-limits-error" role="alert">{{ limitsError }}</p>
           </form>
           <div class="mcp-aggregate" aria-label="MCP aggregate status">
@@ -315,7 +320,7 @@ export default {
                 <label v-if="editorMode === 'add' || form.replaceAllowlist" class="mcp-field"><span>Tool allowlist <small>one original name per line; empty allows all</small></span><textarea v-model="form.allowlistText" class="hm-input font-mono" rows="4" placeholder="search_code&#10;create_issue"></textarea></label>
                 <button v-else type="button" class="mcp-replace-field" @click="form.replaceAllowlist = true"><odin-icon name="list" :size="14" /><span><strong>Replace tool allowlist</strong><small>Use this to narrow an over-limit blocked server.</small></span></button>
               </div>
-              <div class="mcp-limit-note"><odin-icon name="shield" :size="15" /><span>Defaults: 40 published tools per server and globally, 128 discovered tools per server, 32 list pages, bounded descriptions and schemas. Over-limit servers publish nothing rather than silently truncating.</span></div>
+              <div class="mcp-limit-note"><odin-icon name="shield" :size="15" /><span>Defaults: 40 published tools per server and globally, 256 discovered tools per server, 64 list pages, bounded descriptions and schemas. Over-limit servers publish nothing rather than silently truncating.</span></div>
             </section>
           </div>
 
@@ -477,7 +482,7 @@ export default {
       const payload = {};
       for (const field of limitDirty.value) {
         const value = Number(limitDraft.value[field]);
-        const max = field === 'max_published_tools_per_server' ? 128 : 256;
+        const max = LIMIT_CEILINGS[field];
         if (!Number.isInteger(value) || value < 1 || value > max) {
           limitsError.value = `Enter a whole number between 1 and ${max}.`;
           return;

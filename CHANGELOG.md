@@ -4,6 +4,28 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.34.0] - 2026-12-13
+
+MCP servers with more tools: up to 256 per server and 512 across all MCP servers.
+
+### Changed
+- **Higher MCP publication ceilings.** In Capabilities > MCP, "Published tools per server" now accepts 1-256
+  (was 1-128) and "Published tools across MCP" 1-512 (was 1-256). The defaults (40 and 40) and saved limits are
+  unchanged. A server whose listing was refused before (more than 128 tools, 256 KiB of schemas or 32 pages) may
+  now connect and publish within those limits, for example through its tool allowlist.
+- **Discovery bounds scale with them.** A server may now list up to 256 tools (was 128), with up to 512 KiB of input
+  schemas (was 256 KiB) over up to 64 pages (was 32). A listing past these bounds still fails as a whole, before any
+  tool allowlist applies; a server over a publication limit is still blocked and publishes nothing, never a
+  truncated subset.
+- **Longer Codex stream lines.** Codex repeats the request's instructions and whole tool catalog in its first and
+  last stream events, so those lines grow with the published catalog. The stream reader now accepts lines up to
+  8 MiB (was 2 MiB). A longer line still ends the stream as a transport failure that is retried, and no tool call
+  from that response runs. An event split across several data lines is bounded the same way, and to 16,384 lines.
+- The MCP page and the setting descriptions now say that every published tool's schema is sent with every model
+  request, so a large catalog can overflow the model's context window as well as exceed a provider's tool limit.
+
+Upgrade note: no configuration change is needed.
+
 ## [4.33.0] - 2026-12-13
 
 Odin can hear: voice notes and audio attachments in Discord and the WebUI, and a new `analyze_audio` tool for

@@ -38,7 +38,7 @@ def server_config(**extra):
     }
 
 
-@pytest.mark.parametrize("field,maximum", [(PER_SERVER, 128), (GLOBAL, 256)])
+@pytest.mark.parametrize("field,maximum", [(PER_SERVER, 256), (GLOBAL, 512)])
 def test_schema_defaults_bounds_and_serialization(field, maximum):
     assert getattr(MCPConfig(), field) == 40
     assert getattr(Config(discord={"token": "test"}).mcp, field) == 40
@@ -51,7 +51,7 @@ def test_schema_defaults_bounds_and_serialization(field, maximum):
             MCPConfig(**{field: value})
 
 
-@pytest.mark.parametrize("field,maximum", [(PER_SERVER, 128), (GLOBAL, 256)])
+@pytest.mark.parametrize("field,maximum", [(PER_SERVER, 256), (GLOBAL, 512)])
 def test_apply_registry_classifies_live_limits_not_server_container(field, maximum):
     record = build_field_record(f"mcp.{field}", maximum, boot_value=40, has_boot=True)
     assert record["owner"] == "mcp"
@@ -115,9 +115,8 @@ async def test_production_wiring_rebind_changes_actual_publication(tmp_path, mon
         await manager.shutdown()
 
 
-@pytest.fixture
-async def live_manager():
-    limits = {PER_SERVER: 128, GLOBAL: 256}
+async def _live_manager(names):
+    limits = {PER_SERVER: 256, GLOBAL: 512}
     changed = []
     manager = MCPManager(
         max_published_tools_per_server_provider=lambda: limits[PER_SERVER],
@@ -125,18 +124,37 @@ async def live_manager():
         on_catalog_changed=lambda: changed.append(True),
     )
     await manager.load_desired_state(
-        enabled=True, servers={name: server_config() for name in ("a", "b")}
+        enabled=True, servers={name: server_config() for name in names}
     )
     await manager.start()
+    return manager, limits, changed
+
+
+@pytest.fixture
+async def live_manager():
+    manager, limits, changed = await _live_manager(("a", "b"))
     try:
         yield manager, limits, changed
     finally:
         await manager.shutdown()
 
 
-async def publish(manager, name, count, *, excluded=0):
+@pytest.fixture
+async def live_manager3():
+    """Three servers; each starts with the fake server's own tools published."""
+    manager, limits, changed = await _live_manager(("a", "b", "c"))
+    try:
+        yield manager, limits, changed
+    finally:
+        await manager.shutdown()
+
+
+async def publish(manager, name, count, *, excluded=0, schema=None):
     runtime = manager._servers[name]
-    records = [ToolRecord(name=f"t{i}", description="test", input_schema={}) for i in range(count)]
+    records = [
+        ToolRecord(name=f"t{i}", description="test", input_schema=dict(schema or {}))
+        for i in range(count)
+    ]
     records += [
         ToolRecord(name=f"excluded{i}", description="test", input_schema={}, excluded=True)
         for i in range(excluded)
@@ -147,7 +165,7 @@ async def publish(manager, name, count, *, excluded=0):
     return runtime
 
 
-@pytest.mark.parametrize("limit", [1, 40, 128])
+@pytest.mark.parametrize("limit", [1, 40, 128, 137, 256])
 async def test_per_server_boundary_is_all_or_nothing_and_live(live_manager, limit):
     manager, limits, changed = live_manager
     limits[PER_SERVER] = limit
@@ -172,25 +190,113 @@ async def test_per_server_boundary_is_all_or_nothing_and_live(live_manager, limi
     assert runtime.blocked_reason == runtime.last_error == ""
 
 
-async def test_global_boundary_256_republish_excludes_own_snapshot(live_manager):
-    manager, limits, _ = live_manager
-    await publish(manager, "a", 128)
-    b = await publish(manager, "b", 128)
-    assert manager.get_status()["published_tool_count"] == 256
-    await publish(manager, "b", 128)
+async def test_global_boundary_512_republish_excludes_own_snapshot(live_manager3):
+    manager, limits, _ = live_manager3
+    await publish(manager, "c", 0)  # c starts empty, so a and b can fill the budget
+    await publish(manager, "a", 256)
+    b = await publish(manager, "b", 256)
+    assert manager.get_status()["published_tool_count"] == 512
+    await publish(manager, "b", 256)
     assert b.state == "connected", "refresh must not double-count its previous snapshot"
-    limits[GLOBAL] = 255
+    # A third server offering a single tool would pass the global ceiling.
+    c = await publish(manager, "c", 1)
+    assert c.state == "blocked" and not c.published
+    assert "global MCP limit of 512" in c.blocked_reason
+    assert "512 already published" in c.blocked_reason
+    limits[GLOBAL] = 511
     # Saving a lower cap does not evict. The next publication enforces it.
-    assert manager.get_status()["published_tool_count"] == 256
-    await publish(manager, "b", 128)
+    assert manager.get_status()["published_tool_count"] == 512
+    await publish(manager, "b", 256)
     assert b.state == "blocked" and not b.published
-    assert "global MCP limit of 255" in b.blocked_reason
-    assert "128 already published" in b.blocked_reason
-    assert manager.get_status()["published_tool_count"] == 128
-    assert manager.has_tool("mcp_a_t0")
-    limits[GLOBAL] = 256
-    await publish(manager, "b", 128)
+    assert "global MCP limit of 511" in b.blocked_reason
+    assert "256 already published" in b.blocked_reason
     assert manager.get_status()["published_tool_count"] == 256
+    assert manager.has_tool("mcp_a_t0")
+    limits[GLOBAL] = 512
+    await publish(manager, "b", 256)
+    assert manager.get_status()["published_tool_count"] == 512
+
+
+# A tool schema the size of a typical real one (about 1.4 KiB of JSON).
+REPRESENTATIVE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        f"argument_{i}": {
+            "type": "string",
+            "description": "What this argument selects, in a sentence or so of plain text.",
+        }
+        for i in range(12)
+    },
+    "required": ["argument_0"],
+}
+
+
+async def test_three_138_tool_servers_publish_414(live_manager3):
+    """The next YAMC release lists 138 tools; three clients at once must fit."""
+    manager, _, _ = live_manager3
+    runtimes = [
+        await publish(manager, name, 138, schema=REPRESENTATIVE_SCHEMA) for name in ("a", "b", "c")
+    ]
+    assert [runtime.state for runtime in runtimes] == ["connected"] * 3
+    assert manager.get_status()["published_tool_count"] == 414
+    definitions = manager.get_tool_definitions()
+    assert len(definitions) == len({d["name"] for d in definitions}) == 414
+    assert all(d["input_schema"] == REPRESENTATIVE_SCHEMA for d in definitions)
+
+
+@pytest.mark.parametrize("allowlist", [None, ["t0"]])
+async def test_refresh_beyond_the_discovery_bound_unpublishes_whatever_the_allowlist(
+    live_manager, allowlist
+):
+    """Discovery bounds apply to the whole listing, before any allowlist."""
+    manager, _, _ = live_manager
+    runtime = await publish(manager, "a", 10)
+    assert runtime.state == "connected" and manager.has_tool("mcp_a_t0")
+    if allowlist is not None:
+        runtime.config["tool_allowlist"] = allowlist
+    connection = runtime.connection
+
+    async def oversized_listing(method, params, **kwargs):
+        assert method == "tools/list"
+        return {"tools": [
+            {"name": f"t{i}", "description": "test", "inputSchema": {"type": "object"}}
+            for i in range(257)
+        ]}
+
+    connection._request = oversized_listing
+    await manager.refresh_server_tools("a")
+    assert runtime.state == "stale"
+    assert not runtime.published
+    assert not manager.has_tool("mcp_a_t0")
+    assert "more than 256 tools discovered" in runtime.last_error
+    other = manager._servers["b"]
+    assert other.state == "connected" and other.published, "the other server is untouched"
+    assert manager.get_status()["published_tool_count"] == len(other.published)
+
+
+async def test_a_512_tool_catalog_survives_assembly_and_strict_conversion(
+    live_manager, tmp_path, monkeypatch
+):
+    from src.llm.strict_tool_adapter import compile_catalog
+    from tests.fakes import make_bot
+
+    manager, _, _ = live_manager
+    await publish(manager, "a", 256, schema=REPRESENTATIVE_SCHEMA)
+    closed = {**REPRESENTATIVE_SCHEMA, "additionalProperties": False}
+    await publish(manager, "b", 256, schema=closed)
+    monkeypatch.chdir(tmp_path)
+    catalog = make_bot().tool_catalog
+    catalog.get_mcp_definitions = manager.get_tool_definitions
+    merged = catalog.merged_definitions(cache_result=False)
+    names = [tool["name"] for tool in merged]
+    published = {d["name"] for d in manager.get_tool_definitions()}
+    assert len(published) == 512
+    assert len(names) == len(set(names)), "no tool is duplicated"
+    assert published <= set(names), "every published MCP tool reaches the catalog"
+    adapter = compile_catalog(merged)
+    assert [tool["name"] for tool in adapter.wire_tools] == names, "none lost or reordered"
+    modes = {adapter.report[name]["mode"] for name in published}
+    assert modes == {"external_envelope", "external_compiled"}
 
 
 async def test_blocked_and_disabled_servers_do_not_consume_global_budget(live_manager):
@@ -265,7 +371,7 @@ async def test_status_always_reports_defaults_even_disabled(limits_api, enabled)
     assert body["enabled"] is enabled
 
 
-@pytest.mark.parametrize("payload", [{PER_SERVER: 128}, {GLOBAL: 256}, {PER_SERVER: 1, GLOBAL: 1}])
+@pytest.mark.parametrize("payload", [{PER_SERVER: 256}, {GLOBAL: 512}, {PER_SERVER: 1, GLOBAL: 1}])
 async def test_save_success_partial_preserves_disk_and_runtime(limits_api, payload):
     client, bot, path = limits_api
     response = await client.post("/api/mcp/limits", json=payload, headers=auth())
@@ -284,9 +390,9 @@ async def test_save_success_partial_preserves_disk_and_runtime(limits_api, paylo
 
 @pytest.mark.parametrize("payload", [
     {}, [], None, "40", {"enabled": False}, {PER_SERVER: 3, "surprise": 1},
-    *({field: value} for field, maximum in ((PER_SERVER, 128), (GLOBAL, 256))
+    *({field: value} for field, maximum in ((PER_SERVER, 256), (GLOBAL, 512))
       for value in (0, -1, maximum + 1, True, False, "12", 1.5, 2.0, None)),
-    {PER_SERVER: 12, GLOBAL: 257},
+    {PER_SERVER: 12, GLOBAL: 513},
 ])
 async def test_validation_rejects_entire_patch_without_mutation(limits_api, payload):
     import json

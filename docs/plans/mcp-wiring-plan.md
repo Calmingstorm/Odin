@@ -109,22 +109,38 @@ control-character-stripped.
 ## Bounds
 
 Published tools default to 40 per server and 40 globally. Live configuration
-`mcp.max_published_tools_per_server` (1-128) and `mcp.max_published_tools_global`
-(1-256) is managed in Capabilities > MCP, exposed by `GET /api/mcp/status`, and
+`mcp.max_published_tools_per_server` (1-256) and `mcp.max_published_tools_global`
+(1-512) is managed in Capabilities > MCP, exposed by `GET /api/mcp/status`, and
 saved through `POST /api/mcp/limits` (either or both integer leaves). Limits are
 read at each publication/refresh, without a restart or reconnect. Saving does
 not evict existing published tools; use **Refresh tools** to apply immediately
-to a server. Over-limit servers publish nothing, never a silently truncated
-subset; narrow their `tool_allowlist` or raise the relevant limit and refresh.
-The global cap covers MCP only, not built-ins/skills: higher values consume
-more context and may exceed the model provider's total tool limit. Discovery
-and wire safety bounds are unchanged. 128-char server/original-tool audit identifiers;
-1,024-char model-facing descriptions;
-32 KiB schema per tool / 256 KiB per server / depth 20 / 2,048 nodes;
-32 list pages / 128 discovered tools; 4 MiB wire-result ceiling before the
-standard 12 K model-facing result cap. Tool-list freshness: TTL-clamped
-polling (60 s–10 min, ±10 % jitter, exponential failure backoff to 30 min,
-single-flight, manual refresh; a failed refresh unpublishes).
+to a server.
+
+Two different outcomes apply to a server that is too large:
+
+- **Discovery failure.** A listing beyond the discovery bounds (more than 256
+  tools, more than 512 KiB of input schemas across non-excluded tools, or more
+  than 64 list pages) fails the whole listing before any allowlist applies:
+  the server does not connect. Excluded tools count toward the discovered-tool
+  bound but not toward the schema total.
+- **Publication block.** A server whose publishable tools (after its
+  `tool_allowlist`) exceed the per-server limit, or would take MCP past the
+  global limit, is BLOCKED: it publishes nothing, never a silently truncated
+  subset, and its status says which limit; narrow its `tool_allowlist` or raise
+  the relevant limit and refresh.
+
+The global cap covers MCP only, not built-ins/skills. Every published tool's
+schema is sent with every model request, so higher values consume more context:
+large catalogs can overflow the model's context window and may exceed the model
+provider's total tool limit. 512 is what Odin permits an operator to publish,
+not what every provider accepts.
+
+Other bounds: 128-char server/original-tool audit identifiers; 1,024-char
+model-facing descriptions; 32 KiB schema per tool / 512 KiB per server / depth
+20 / 2,048 nodes; 64 list pages / 256 discovered tools; 4 MiB wire-result
+ceiling before the standard 12 K model-facing result cap. Tool-list freshness:
+TTL-clamped polling (60 s–10 min, ±10 % jitter, exponential failure backoff to
+30 min, single-flight, manual refresh; a failed refresh unpublishes).
 
 ## Runtime safety
 
