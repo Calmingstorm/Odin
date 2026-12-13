@@ -27,6 +27,14 @@ MIB = 1024 * 1024
 LINE_CEILING = 2 * _READ_BUFSIZE  # aiohttp's bound on one line, in bytes, newline included
 
 
+def _is_line_limit(exc: BaseException | None) -> bool:
+    """aiohttp's refusal of an over-long line: LineTooLong, or ValueError("Chunk too big")
+    on older supported releases."""
+    return isinstance(exc, aiohttp.http_exceptions.LineTooLong) or (
+        isinstance(exc, ValueError) and "Chunk too big" in str(exc)
+    )
+
+
 def _event_line(nbytes: int, event_type: str = "response.created") -> tuple[bytes, int]:
     """One SSE data line of exactly *nbytes* bytes, newline included, and its pad length."""
     head = f'data: {{"type":"{event_type}","response":{{"tools":[],"pad":"'
@@ -101,7 +109,7 @@ async def test_the_old_2_mib_ceiling_lost_such_an_event():
         events, lost, _ = await _read_over_http(session, [line, b"\n"])
     assert events == []
     assert isinstance(lost, aiohttp.ClientPayloadError)
-    assert isinstance(lost.__cause__, aiohttp.http_exceptions.LineTooLong)
+    assert _is_line_limit(lost.__cause__)
 
 
 async def test_exactly_8_mib_is_read_and_one_byte_more_is_a_lost_stream():
@@ -122,7 +130,7 @@ async def test_exactly_8_mib_is_read_and_one_byte_more_is_a_lost_stream():
     # after it is read, so no later event can settle the response.
     assert events == [] and malformed == 0
     assert isinstance(lost, aiohttp.ClientPayloadError)
-    assert isinstance(lost.__cause__, aiohttp.http_exceptions.LineTooLong)
+    assert _is_line_limit(lost.__cause__)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +167,34 @@ async def test_an_older_aiohttp_line_limit_error_is_also_a_lost_stream():
     assert [event["type"] for event in events] == ["response.created"]
     assert isinstance(lost, aiohttp.ClientPayloadError)
     assert isinstance(lost.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("error, decided", [
+    (aiohttp.http_exceptions.LineTooLong("x" * 8), False),
+    (ValueError("Chunk too big"), False),
+    (aiohttp.ClientPayloadError("lost"), True),
+    (ConnectionResetError("reset"), True),
+])
+async def test_only_a_refused_line_leaves_the_event_being_collected_undecided(error, decided):
+    """A refused line may be the rest of the current event; an ordinary loss is not."""
+
+    class Reader:
+        def __aiter__(self):
+            async def lines():
+                yield b'data: {"type":"response.completed",\n'
+                yield b'data: "response":{}}\n'
+                raise error
+
+            return lines()
+
+    events, lost, malformed = await _decode(Reader())
+    assert lost is not None
+    if decided:
+        assert [event["type"] for event in events] == ["response.completed"]
+        assert malformed == 0
+    else:
+        assert events == []
+        assert malformed == 1, "the unfinished event is counted, never decided"
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +318,39 @@ async def test_a_512_tool_catalog_echo_is_resolved_and_its_call_released(monkeyp
     report = adapters[-1].report
     assert len(report) == len(tools)
     assert {item["resolution"] for item in report.values()} <= {"true", "false"}
+
+
+def _with_split_completion(data: bytes, continuation: bytes | None) -> bytes:
+    """Split the response.completed event over two data lines at its first comma (the two
+    lines already form valid JSON) and add *continuation* before the event's blank line."""
+    frames = data.split(b"\n\n")
+    index = next(i for i, frame in enumerate(frames) if frame.startswith(
+        b'data: {"type": "response.completed"'))
+    head, rest = frames[index].split(b",", 1)
+    frames[index] = head + b",\ndata:" + rest + (b"\n" + continuation if continuation else b"")
+    return b"\n\n".join(frames)
+
+
+@pytest.mark.parametrize("continued", [False, True])
+async def test_an_oversized_continuation_never_completes_a_buffered_event(monkeypatch, continued):
+    """#837 review: a refused line inside a multi-line completion must not let the lines
+    before it settle the response and release its call."""
+    tools = list(get_tool_definitions()) + _mcp_tools(10)
+    data = _catalog_stream(tools, instructions=3 * MIB // 2)
+    oversized = b"data: " + b"x" * (LINE_CEILING - len(b"data: \n") + 1)
+    assert len(oversized + b"\n") == LINE_CEILING + 1
+    split = _with_split_completion(data, oversized if continued else None)
+    assert max(map(len, split.split(b"\n")[:-6])) < 2 * MIB, "the prefix reads under any ceiling"
+    client, counts = _client_with(
+        monkeypatch, [_response(split), _stream(_delta("second"), _end())]
+    )
+    result = await client.chat_with_tools([{"role": "user", "content": "go"}], "sys", tools)
+    if continued:
+        assert result.tool_calls == [] and result.text == "second"
+        assert counts == {"posts": 2, "breaker_failures": 1}
+    else:  # the same split event, complete: accepted, and its call released
+        assert [call.name for call in result.tool_calls] == [CALLED]
+        assert counts == {"posts": 1, "breaker_failures": 0}
 
 
 async def test_an_oversized_completion_never_releases_the_streamed_call(monkeypatch):

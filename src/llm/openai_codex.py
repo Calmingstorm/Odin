@@ -553,7 +553,12 @@ class _WireLines:
     collected is decided, then ends the iteration; the reader decides what a
     lost stream means after its loop. That final line is not network
     progress (``flushing`` is set while it is handed out). A raw connection
-    error is kept as the aiohttp payload error the retry paths handle."""
+    error is kept as the aiohttp payload error the retry paths handle.
+
+    A line refused as too long is different: it is not the end of an event,
+    and the event being collected may continue in it. The iteration then ends
+    with no blank line, so that event is never decided from its first lines;
+    the reader treats the lost stream as unsettled."""
 
     def __init__(self, content: object) -> None:
         self._lines = content.__aiter__()  # type: ignore[attr-defined]
@@ -567,6 +572,7 @@ class _WireLines:
     async def __anext__(self) -> bytes:
         if self._ended:
             raise StopAsyncIteration
+        refused_line = False
         try:
             return await self._lines.__anext__()
         except StopAsyncIteration:
@@ -577,6 +583,7 @@ class _WireLines:
             lost = aiohttp.ClientPayloadError(f"stream read failed: {type(exc).__name__}")
             lost.__cause__ = exc
             self.lost = lost
+            refused_line = True
         except (aiohttp.ClientError, TimeoutError) as exc:
             self.lost = exc
         except (ConnectionError, aiohttp.http_exceptions.HttpProcessingError) as exc:
@@ -584,7 +591,10 @@ class _WireLines:
             lost = aiohttp.ClientPayloadError(f"stream read failed: {type(exc).__name__}")
             lost.__cause__ = exc
             self.lost = lost
+            refused_line = isinstance(exc, aiohttp.http_exceptions.LineTooLong)
         self._ended = True
+        if refused_line:
+            raise StopAsyncIteration
         self.flushing = True
         return b"\n"
 

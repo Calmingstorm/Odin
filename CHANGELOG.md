@@ -10,8 +10,9 @@ MCP servers with more tools: up to 256 per server and 512 across all MCP servers
 
 ### Changed
 - **Higher MCP publication ceilings.** In Capabilities > MCP, "Published tools per server" now accepts 1-256
-  (was 1-128) and "Published tools across MCP" 1-512 (was 1-256). The defaults stay 40 and 40 and saved values are
-  kept, so nothing changes until an operator raises a limit.
+  (was 1-128) and "Published tools across MCP" 1-512 (was 1-256). The defaults (40 and 40) and saved limits are
+  unchanged. A server whose listing was refused before (more than 128 tools, 256 KiB of schemas or 32 pages) may
+  now connect and publish within those limits, for example through its tool allowlist.
 - **Discovery bounds scale with them.** A server may now list up to 256 tools (was 128), with up to 512 KiB of input
   schemas (was 256 KiB) over up to 64 pages (was 32). A listing past these bounds still fails as a whole, before any
   tool allowlist applies; a server over a publication limit is still blocked and publishes nothing, never a
