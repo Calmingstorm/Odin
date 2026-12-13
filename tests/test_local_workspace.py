@@ -1765,6 +1765,12 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
     "src/tools/local_supervisor.py": "fixed absolute -I helper; forwards validated cwd/env",
     "src/tools/local_supervisor_worker.py": "shell owner inherits caller-validated cwd/env",
     # --- deliberately does not ----------------------------------------------
+    "src/audio/_worker.py": (
+        "fixed bubblewrap argv and cwd=/; only anonymous media descriptors, no user paths"
+    ),
+    "src/tools/handlers/binary_regular.py": (
+        "argv-form ssh to run a fixed remote reader on an explicit absolute file path"
+    ),
     "src/tools/ssh_pool.py": "argv-form ssh control-socket management, no user command text",
     "src/tools/hosts/control.py": (
         "argv-form ssh-keyscan/ssh-keygen/ssh enrollment probes with validated endpoint fields "

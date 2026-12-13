@@ -158,6 +158,7 @@ def register_chat(routes: web.RouteTableDef, bot) -> None:
 
     @routes.post("/api/chat")
     async def chat(request: web.Request) -> web.Response:
+        """Send a chat message with staged files and receive optional audio_receipts."""
         try:
             data = await request.json()
         except Exception:

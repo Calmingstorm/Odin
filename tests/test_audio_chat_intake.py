@@ -80,6 +80,38 @@ async def test_generic_file_is_sniffed_once_and_kept_out_of_workspaces(data, mim
     assert str(data) not in result.inline_text
 
 
+async def test_disguised_binary_stream_exceeds_limit_before_sniffing(upload):
+    att = attachment("unknown.bin", "application/octet-stream")
+    att.read.side_effect = ResponseTooLargeError("private link")
+    result = await process_message_attachments(
+        FakeMessage(attachments=[att]), config=SimpleNamespace(attachments=None),
+        sessions=SimpleNamespace(get=lambda _: None), audio_provider=PROVIDER,
+    )
+    assert "exceeds 50 MiB" in result.inline_text and "private link" not in result.inline_text
+    assert not result.media_blocks and not result.saved_files
+    upload.assert_not_awaited()
+
+
+async def test_web_audio_only_disabled_releases_staging_and_retries_id(tmp_path, upload):
+    from src.web.chat import process_web_chat
+
+    staged = _store(tmp_path)
+    clip = await staged.receive(OWNER, FakePart(SYNTHETIC, "voice.ogg", "audio/ogg"))
+    bot = _chat_bot(tmp_path, AsyncMock())
+    bot.llm_gateway.active_client = SimpleNamespace(provider_name="compat")
+    bot.sessions.has_message_id.side_effect = [True, False]
+    result = await process_web_chat(
+        bot, "", OWNER, user_id=OWNER, username=OWNER,
+        attachments=[clip.upload_id], upload_store=staged,
+    )
+    assert result["response"] == AUDIO_UNAVAILABLE
+    assert result["audio_receipts"][0]["status"] == "unavailable"
+    assert clip.state == "staged" and clip.path.exists()
+    assert bot.sessions.has_message_id.call_count == 2
+    bot.tool_loop.run.assert_not_awaited()
+    upload.assert_not_awaited()
+
+
 @pytest.mark.parametrize("caption,extract", [
     ("Please extract the audio from the video", True),
     ("Don't extract the audio", False), ("Look at the video", False),
