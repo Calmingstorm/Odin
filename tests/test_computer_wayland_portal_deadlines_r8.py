@@ -137,9 +137,15 @@ def _stacks(process, stderr_path):
                  "-ex", "thread apply all bt 30"],
                 capture_output=True, text=True, errors="replace", timeout=30,
                 stdin=subprocess.DEVNULL,
-            ).stdout
-            frames = [row for row in native.splitlines() if row.startswith(("Thread ", "#"))]
-            lines.append("Native stacks:\n" + "\n".join(frames)[-8000:])
+            )
+            frames = [row for row in native.stdout.splitlines()
+                      if row.startswith(("Thread ", "#"))]
+            if frames:
+                lines.append("Native stacks:\n" + "\n".join(frames)[-8000:])
+            else:
+                # gdb can exit 0 without attaching; keep its reason.
+                lines.append(f"  no native stacks: gdb exit {native.returncode}: "
+                             f"{native.stderr.strip()[-600:]}")
     except Exception as exc:
         lines.append(f"  no native stacks: {type(exc).__name__}")
     time.sleep(0.2)
@@ -618,7 +624,10 @@ def test_open_deadline_and_cancellation_reap_auth_stalled_helper(tmp_path, monke
                 peer, _ = await asyncio.wait_for(loop.sock_accept(listener), remaining())
                 assert await asyncio.wait_for(loop.sock_recv(peer, 4096), remaining())
             except TimeoutError:
-                pytest.fail(helper_stuck_report(session._process, stderr_path))
+                # Share the capture guard: the session's expired wait may claim it too.
+                pytest.fail("\n".join(filter(None, (
+                    helper_thread_report(session._process),
+                    stacks.capture(session._process, stderr_path)))))
             task.cancel()
             snapshot_at = min(time.monotonic() + HELPER_SNAPSHOT_AFTER, started + HELPER_EXIT_BOUND)
             done, _ = await asyncio.wait({task}, timeout=max(0.0, snapshot_at - time.monotonic()))
