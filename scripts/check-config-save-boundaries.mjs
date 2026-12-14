@@ -82,6 +82,7 @@ const globalConfig = {
 };
 let guildRevision = 0;
 let guildSnapshotAtRequest = false;
+let liveUpdatesGuilds = null;
 const deferred = new Map();
 const failed = new Map();
 function defer(path) {
@@ -143,6 +144,7 @@ globalThis.fetch = async (path, options = {}) => {
     return response({ status: 'updated' });
   }
   if (path === '/api/discord/guilds') {
+    if (liveUpdatesGuilds) return response(liveUpdatesGuilds);
     const revision = guildSnapshotAtRequest ? guildRevision : null;
     const gate = deferred.get(`${method} ${path}`);
     if (gate) {
@@ -451,6 +453,52 @@ try {
 }
 assert.equal(globalConfig.discord.live_updates, false, 'the submitted live-updates edit was not saved');
 assert.doesNotMatch((await globalToggleLabels()).find(isLiveUpdatesLabel) || '', disabledInput, 'live-updates switch stayed disabled after save');
+
+// The GET payload describes the old effective state. Keep the guilds expanded
+// across a global save and check the actual rendered channel switches.
+function channelFixture(name, config, inherited) {
+  return { id: name, name, config, effective: { enabled: true, live_updates: config.live_updates ?? inherited } };
+}
+liveUpdatesGuilds = [
+  { id: 'inherit', name: 'Inherits global', config: {}, channels: [
+    channelFixture('global-default', { require_mention: true }, false),
+    channelFixture('channel-on', { live_updates: true }, false),
+    channelFixture('channel-off', { live_updates: false }, false),
+  ] },
+  { id: 'on', name: 'Guild override on', config: { live_updates: true }, channels: [
+    channelFixture('guild-on', {}, true),
+    channelFixture('channel-off-in-on-guild', { live_updates: false }, true),
+  ] },
+  { id: 'off', name: 'Guild override off', config: { live_updates: false }, channels: [
+    channelFixture('guild-off', {}, false),
+  ] },
+];
+await liveUpdatesPage.fetchAll();
+for (const guild of liveUpdatesGuilds) liveUpdatesPage.toggleGuild(guild.id);
+liveUpdatesPage.globalDraft.value.live_updates = true;
+
+async function assertChannelLiveUpdates(globalEnabled) {
+  const html = await renderDiscordPage(liveUpdatesPage);
+  const rows = [...html.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)].map(match => match[0]);
+  for (const [name, expected] of Object.entries({
+    'global-default': globalEnabled,
+    'channel-on': true,
+    'channel-off': false,
+    'guild-on': true,
+    'channel-off-in-on-guild': false,
+    'guild-off': false,
+  })) {
+    const row = rows.find(row => row.includes(`>#${name}</td>`));
+    assert.ok(row, `expanded channel #${name} did not render`);
+    const switches = row.match(/<input\b[^>]*>/g);
+    assert.equal(switches?.length, 4, `expected four switches for #${name}`);
+    assert.equal(/\schecked(?=\s|>)/.test(switches[3]), expected, `wrong rendered live-updates state for #${name} (saved global: ${globalEnabled})`);
+  }
+}
+await assertChannelLiveUpdates(false); // The unsaved draft is not used for inheritance.
+await liveUpdatesPage.saveGlobalDefaults();
+await assertChannelLiveUpdates(true);
+liveUpdatesGuilds = null;
 
 guildRevision = 0;
 guildSnapshotAtRequest = true;

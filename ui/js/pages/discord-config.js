@@ -232,7 +232,7 @@ export default {
                   <td class="text-center">
                     <label class="toggle-switch">
                       <input type="checkbox"
-                        :checked="ch.effective.live_updates === true"
+                        :checked="channelLiveUpdates(ch, guild)"
                         :disabled="mutationPending.has('channel:' + ch.id + ':live_updates')"
                         @change="setChannelConfig(ch.id, guild.id, 'live_updates', $event.target.checked, $event)" />
                       <span class="toggle-slider"></span>
@@ -317,6 +317,11 @@ export default {
 
     function guildLiveUpdates(guild) {
       return guildBehaviorValue(guild, 'live_updates', globalConfig.value) === true;
+    }
+
+    function channelLiveUpdates(channel, guild) {
+      // The API's effective snapshot can predate the latest global save.
+      return channel.config?.live_updates ?? guildLiveUpdates(guild);
     }
 
     function hasOverride(ch) {
@@ -521,7 +526,7 @@ export default {
 
     return {
       guilds, loading, error, expanded, globalDraft, globalSaving, globalError, globalArrayInputs, globalMembers, globalListEditors, globalChanged,
-      guildEnabled, guildMention, guildBots, guildLiveUpdates, hasOverride, toggleGuild,
+      guildEnabled, guildMention, guildBots, guildLiveUpdates, channelLiveUpdates, hasOverride, toggleGuild,
       fetchAll, fetchGuilds, setGuildConfig, setChannelConfig, clearOverride, mutationPending, globalItemLabel, addGlobalItem, removeGlobalItem, saveGlobalDefaults,
       connection, connectionState, connectionToken, connectionTokenDirty, connectionBusy, connectionError, saveDiscordCredentials, connectDiscord, detachDiscord,
     };
