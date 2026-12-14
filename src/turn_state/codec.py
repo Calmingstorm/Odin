@@ -121,6 +121,8 @@ _GEN_EFFORTS = CODEX_REASONING_EFFORTS
 #: - durability: the write-invariant driver — always process-local; a
 #:   resumed turn gets a fresh handle bound to the RESUME lease (restoring
 #:   the old one would carry a fenced-out lease token).
+#: - _live_updates: a process-local note sender bound to one Discord
+#:   attachment; a resume opens its own segment only if the setting is on.
 RECONSTRUCTED_FIELDS: frozenset[str] = frozenset({
     "message",
     "_cancel",
@@ -138,6 +140,7 @@ RECONSTRUCTED_FIELDS: frozenset[str] = frozenset({
     # restore a historical transcript's pixels as current action authority.
     "_computer_frame_error",
     "durability",
+    "_live_updates",
 })
 
 

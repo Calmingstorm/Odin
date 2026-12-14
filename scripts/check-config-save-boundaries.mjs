@@ -381,6 +381,24 @@ assert.equal(discord.guilds.value[0].name, 'Refreshed Guild', 'guild override di
 assert.equal(overrideRequests.some(request => request.path === '/api/config'), false, 'guild override refreshed global config');
 assert.equal(overrideRequests.some(request => request.path === '/api/discord/guilds'), true, 'guild override did not refresh guild data');
 
+// Live updates: a missing value shows as off, an unrelated save never sends the
+// key (so it is never written into config.yml), and a changed toggle is sent.
+const liveUpdatesPage = DiscordConfigPage.setup();
+await liveUpdatesPage.fetchAll();
+assert.equal(liveUpdatesPage.globalDraft.value.live_updates, false, 'a missing live_updates did not show as off');
+liveUpdatesPage.globalDraft.value.require_mention = false;
+let liveSaveStart = requests.length;
+await liveUpdatesPage.saveGlobalDefaults();
+let liveSaves = requests.slice(liveSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(liveSaves.length, 1, 'global defaults save did not PUT /api/config');
+assert.equal('live_updates' in liveSaves[0].body.discord, false, 'an unrelated global save sent live_updates');
+liveUpdatesPage.globalDraft.value.live_updates = true;
+liveSaveStart = requests.length;
+await liveUpdatesPage.saveGlobalDefaults();
+liveSaves = requests.slice(liveSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(liveSaves.length, 1, 'changing live updates did not save');
+assert.equal(liveSaves[0].body.discord.live_updates, true, 'a changed live_updates toggle was not sent');
+
 guildRevision = 0;
 guildSnapshotAtRequest = true;
 const firstGuildFetch = defer('GET /api/discord/guilds');

@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from .turn_recorder import TurnRecorder
 from .channel_state import ChatTurnInbox
 from .delivery import DISCORD_MAX_LEN, TOOL_STATUS_LABELS
+from .live_updates import LiveUpdateSegment
 from .llm_gateway import LLMServingIdentity
 from .mcp_dispatch import dispatch_mcp_tool, is_mcp_tool
 from .mcp_dispatch import uncertain_outcome as _mcp_uncertain
@@ -473,6 +474,9 @@ class _ChatTurn:
     # Event and sequence metadata must not be copied between producer/consumer.
     # Appended to preserve existing positional constructor arguments.
     _steer_inbox: ChatTurnInbox = field(default_factory=ChatTurnInbox, repr=False)
+    # Opt-in Discord live updates for this segment; None unless the setting
+    # was on when it started. Process-local: a resume opens its own.
+    _live_updates: LiveUpdateSegment | None = field(default=None, repr=False)
 
     @property
     def _inbox(self) -> asyncio.Queue:
@@ -899,12 +903,17 @@ class ToolLoopRunner:
         policy: LoopPolicy = CHAT_POLICY,
         from_another_bot: bool | None = None,
         reply_context: str | None = None,
+        live_updates: bool = False,
     ) -> tuple[str, bool, bool, list[str], bool]:
         """Process a message with the tool loop — see module docstring.
 
         ``reply_context``: a Discord reply's quoted history (#745), already in
         the request; the trajectory records it and the completion judge reads
         the request with it.
+
+        ``live_updates``: passed only by the Discord intake while
+        ``discord.live_updates`` is on. Without it nothing about live updates
+        runs (web and API chat never pass it).
 
         Returns (text, already_sent, is_error, tools_used, handoff):
         - text: the response text
@@ -954,7 +963,40 @@ class ToolLoopRunner:
                 st._ch_id,
             )
             return (text, False, False, [], False)
+        if live_updates:
+            st._live_updates = self.open_live_updates(
+                message.channel, generation=self.live_updates_generation(), turn_id=st._req_id
+            )
+            if st._live_updates is not None:
+                st._live_updates.bind(lambda: st._steer_inbox, st._cancel)
         return await self._run_with_guards(st)
+
+    # -- opt-in Discord live updates ------------------------------------------
+
+    def live_updates_enabled(self) -> bool:
+        """Whether ``discord.live_updates`` is on right now."""
+        return bool(getattr(getattr(self._get_config(), "discord", None), "live_updates", False))
+
+    def live_updates_generation(self) -> int | None:
+        """The Discord attachment a live-update segment would belong to, or
+        None when the setting is off (resume binds it before any fetch)."""
+        hub = getattr(self._channel_state, "live_updates", None)
+        if hub is None or not self.live_updates_enabled():
+            return None
+        return hub.current_generation()
+
+    def open_live_updates(
+        self, channel, *, generation: int | None, turn_id: str
+    ) -> LiveUpdateSegment | None:
+        """A live-update segment, when the setting is on and ``generation`` is
+        still the owned attachment; otherwise None."""
+        hub = getattr(self._channel_state, "live_updates", None)
+        if hub is None or generation is None or not self.live_updates_enabled():
+            return None
+        return hub.open_segment(
+            channel=channel, generation=generation, live=self.live_updates_enabled,
+            turn_id=str(turn_id),
+        )
 
     async def run_resumed(self, st: _ChatTurn) -> tuple[str, bool, bool, list[str], bool]:
         """Continue a restored turn (built by TurnResumeManager) through the
@@ -982,6 +1024,8 @@ class ToolLoopRunner:
             reports=ReportMailbox(sequence=last_consumed_report_sequence(st.messages)),
         )
         self._channel_state.bind_steer_inbox(st._ch_id, st._req_id, st._steer_inbox)
+        if st._live_updates is not None:
+            st._live_updates.bind(lambda: st._steer_inbox, st._cancel)
         set_turn(
             turn_id=st._trajectory.message_id or None,
             source=st._trajectory.source,
@@ -1016,6 +1060,20 @@ class ToolLoopRunner:
             ):
                 async with turn_typing(getattr(getattr(st, "message", None), "channel", None)):
                     result = await self._run_chat_iterations(st)
+            updates = st._live_updates
+            if updates is not None:
+                # Close note admission before any terminal await. Only an
+                # ordinary finish waits, and only for the one send already
+                # started, so no note lands after the final reply.
+                ordinary = not (
+                    st._cancel.is_set()
+                    or getattr(st.durability, "cancelled", False)
+                    or getattr(st.durability, "suspended", False)
+                    or bool(result[2])
+                )
+                await updates.finish(
+                    wait_for_started_send=ordinary, reason="end" if ordinary else "interrupted"
+                )
             # Terminal bookkeeping (best-effort; a suspension already settled
             # itself and this no-ops). Cancellation is terminal by design —
             # a cancelled turn never becomes resumable.
@@ -1052,6 +1110,8 @@ class ToolLoopRunner:
             # and let it propagate untouched (no error trajectory). The
             # durable cancel mark is bounded + best-effort so propagation
             # stays prompt.
+            if st._live_updates is not None:
+                st._live_updates.close("cancelled")
             self._clear_active(st)
             try:
                 await asyncio.wait_for(
@@ -1067,6 +1127,8 @@ class ToolLoopRunner:
             # endpoint 500s left six dead turns with no trajectory at all).
             # Record bounded, clean up, re-raise — the user-facing message
             # is intake_pipeline's job, not ours.
+            if st._live_updates is not None:
+                st._live_updates.close("error")
             self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
             try:
                 await self._turn_recorder._save_turn_trajectory(
@@ -1088,6 +1150,9 @@ class ToolLoopRunner:
                 log.warning("Durable failure mark failed (non-fatal)")
             raise
         finally:
+            if st._live_updates is not None:
+                st._live_updates.close("end")
+                st._live_updates.summarize()
             # A suspended durable turn still owns its lineage and may resume.
             self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
             await self._stop_computer_turn(st, completed=completed and not st._cancel.is_set())
@@ -1209,6 +1274,8 @@ class ToolLoopRunner:
             # (the R5-extracted fragment; the pre-carve chat body inlined
             # the byte-identical block).
             st.messages.append({"role": "assistant", "content": build_assistant_content(llm_resp)})
+            if st._live_updates is not None:
+                st._live_updates.stage(llm_resp.text, steer_mark=st.last_consumed_sequence)
 
             tool_calls = llm_resp.tool_calls
             st.tools_used_in_loop.extend(t.name for t in tool_calls)
@@ -2116,10 +2183,7 @@ class ToolLoopRunner:
                     return await self._llm_gateway.call_with_tools(
                         messages=st.messages,
                         system=st.system_prompt,
-                        system_provider=lambda: self._refresh_learned_prompt(
-                            st.system_prompt,
-                            st.user_id,
-                        ),
+                        system_provider=self._request_system_provider(st),
                         tools=st.tools or [],
                         **pin_kwargs,
                         user_id=st.user_id,
@@ -2999,6 +3063,10 @@ class ToolLoopRunner:
         # failure here raises and blocks the effect (fail-closed) — the run()
         # escape guard turns it into a bounded error turn.
         await st.durability.before_tool(block)
+        if st._live_updates is not None:
+            # The batch's live-update note (if any) goes out once, with the
+            # first call that is really about to run.
+            st._live_updates.release()
 
         t0 = time.monotonic()
         error = None
@@ -3445,6 +3513,23 @@ class ToolLoopRunner:
                 cancel_task.cancel()
                 await asyncio.gather(cancel_task, return_exceptions=True)
 
+    def _request_system_provider(self, st: _ChatTurn):
+        """The request-scoped system prompt: the live learned overlay, plus the
+        live-updates section for a permitted segment while its setting is on."""
+
+        def learned() -> str:
+            return self._refresh_learned_prompt(st.system_prompt, st.user_id)
+
+        updates = st._live_updates
+        if updates is None:
+            return learned
+        updates.request_started()
+
+        def with_live_updates() -> str:
+            return updates.request_prompt(learned(), has_tools=bool(st.tools))
+
+        return with_live_updates
+
     @timed_tool_batch
     async def _execute_tool_calls(self, st: _ChatTurn, tool_calls) -> list:
         """Run all tool calls concurrently with per-tool timeout; append the
@@ -3456,6 +3541,8 @@ class ToolLoopRunner:
         try:
             await st.durability.on_llm_response(st, tool_calls)
         except LedgerIntentError as intent_err:
+            if st._live_updates is not None:
+                st._live_updates.discard("rejected_batch")
             log.warning("Tool batch rejected before execution: %s", intent_err)
             tool_results = [
                 {
@@ -3471,6 +3558,8 @@ class ToolLoopRunner:
             st.messages.append({"role": "user", "content": list(tool_results)})
             return tool_results
 
+        if st._live_updates is not None:
+            st._live_updates.arm()
         # Best-effort typing: the 2026-07-16 Discord incident (typing
         # endpoint returning HTML 500s) aborted whole turns at exactly this
         # line and dumped raw DiscordServerError HTML into chat.
@@ -3479,6 +3568,8 @@ class ToolLoopRunner:
                 *[self._run_one_tool_with_timeout(st, b) for b in tool_calls],
                 return_exceptions=True,
             )
+        if st._live_updates is not None:
+            st._live_updates.disarm()
         # A member re-raises on purpose (a ledger settlement failure fails the
         # turn closed). Raise only once every sibling has settled: until then
         # the turn keeps its stop/steer ownership and ACTIVE state, so no tool

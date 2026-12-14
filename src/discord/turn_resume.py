@@ -480,6 +480,9 @@ class TurnResumeManager:
         """Full resume admission. Returns (st, original_message, None) or
         (None, None, reason). Hard rejections mark the row terminal."""
         original = None
+        # Live updates: bind the Discord attachment before the fetch; a
+        # retirement while reconstructing leaves this segment without notes.
+        live_generation = self._tool_loop.live_updates_generation()
         try:
             original = await self._fetch_message(key.channel_id, key.message_id)
         except discord.NotFound:
@@ -603,6 +606,11 @@ class TurnResumeManager:
                 payload.get("generation_seq", 0),
                 first_generation_budget=remaining_budget,
             )
+            live_updates = None
+            if live_generation is not None:
+                live_updates = self._tool_loop.open_live_updates(
+                    original.channel, generation=live_generation, turn_id=key.message_id
+                )
             st = _ChatTurn(
                 message=original,
                 policy=CHAT_POLICY,
@@ -610,6 +618,7 @@ class TurnResumeManager:
                 tools=tools,
                 _cancel=cancel,
                 durability=durability,
+                _live_updates=live_updates,
                 **fields,
             )
         except Exception:

@@ -80,6 +80,9 @@ export default {
             <label title="A person's reply also gives Odin the message it replies to, quoted as history">Show replies what they reply to
               <span class="toggle-switch"><input v-model="globalDraft.reply_context" type="checkbox" /><span class="toggle-slider"></span></span>
             </label>
+            <label title="While a Discord turn works, Odin posts one-line notes starting with Update: as silent messages. Off by default">Post live updates while working
+              <span class="toggle-switch"><input v-model="globalDraft.live_updates" type="checkbox" /><span class="toggle-slider"></span></span>
+            </label>
           </div>
           <div class="discord-global-rows">
             <div v-for="editor in globalListEditors" :key="editor.key" class="discord-global-row">
@@ -305,6 +308,7 @@ export default {
         require_mention: Boolean(discord.require_mention),
         ignore_bot_ids: [...(discord.ignore_bot_ids || [])],
         reply_context: discord.reply_context !== false,
+        live_updates: discord.live_updates === true,
       };
     }
 
@@ -454,7 +458,13 @@ export default {
       globalSaving.value = true;
       globalError.value = null;
       try {
-        const result = await api.put('/api/config', { discord: globalDraft.value });
+        // live_updates is sent only when it was changed here, so saving the
+        // other defaults never writes the key into config.yml.
+        const { live_updates: liveUpdates, ...otherDefaults } = globalDraft.value;
+        const submitted = liveUpdates === globalConfig.value.live_updates
+          ? otherDefaults
+          : { ...otherDefaults, live_updates: liveUpdates };
+        const result = await api.put('/api/config', { discord: submitted });
         const discord = result.discord || globalDraft.value;
         globalConfig.value = {
           allowed_users: [...(discord.allowed_users || [])],
@@ -463,6 +473,7 @@ export default {
           require_mention: Boolean(discord.require_mention),
           ignore_bot_ids: [...(discord.ignore_bot_ids || [])],
           reply_context: discord.reply_context !== false,
+          live_updates: discord.live_updates === true,
         };
         globalDraft.value = JSON.parse(JSON.stringify(globalConfig.value));
       } catch (saveError) {

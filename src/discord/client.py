@@ -214,6 +214,10 @@ class OdinBot(commands.Bot):
         """Install the gateway authority and its scheduler admission source."""
         self.connection_supervisor = supervisor
         self.scheduler.set_connection_state_provider(supervisor.connection_availability)
+        # Live-update notes are admitted only for the owned attachment.
+        live_updates = getattr(getattr(self, "channel_state", None), "live_updates", None)
+        if live_updates is not None:
+            live_updates.bind_transport(supervisor)
 
     def _log_startup_config(self) -> None:
         """Log configuration summary at startup to help users verify setup."""

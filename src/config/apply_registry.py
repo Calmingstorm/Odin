@@ -645,6 +645,12 @@ FIELDS: dict[str, FieldSpec] = {
         "time, text, embed text, file list and images) as quoted history. Off: "
         "replies are handled like any other message.",
     ),
+    "discord.live_updates": FieldSpec(
+        description="Let a Discord chat turn post short public notes, each one "
+        "line starting \"Update: \", beside its tool calls while it works: silent "
+        "and pinging no one. Read when each turn starts; turning it off pauses "
+        "notes at once. Off (the default): Odin behaves exactly as without it.",
+    ),
     "llm_provider.active_provider": FieldSpec(
         description="Provider used for new primary requests.",
     ),
