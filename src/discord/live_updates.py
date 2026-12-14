@@ -220,7 +220,8 @@ class LiveUpdateHub:
         key = segment.channel_key
         self._outstanding[key] = segment.serial
         task = asyncio.create_task(
-            self._send(segment, payload, notes), name=f"live-update-{segment.serial}"
+            self._send(segment, payload, notes, segment.steer_sequence()),
+            name=f"live-update-{segment.serial}",
         )
         self._sends.add(task)
 
@@ -233,10 +234,16 @@ class LiveUpdateHub:
         task.add_done_callback(settled)
         return task
 
-    async def _send(self, segment: LiveUpdateSegment, payload: str, notes: int) -> str:
+    async def _send(
+        self, segment: LiveUpdateSegment, payload: str, notes: int, steer_mark: int
+    ) -> str:
         # Last check inside the owned task, immediately before the library.
         if segment.closed_by_stop() or not segment.live() or not self.owns(segment.generation):
             return "dropped"
+        # The worker filtered before merging, without yielding. A steer in
+        # the task handoff therefore supersedes every line of this payload.
+        if segment.steer_sequence() > steer_mark:
+            return "steered"
         segment.stats["submitted"] += notes
         segment.stats["sends"] += 1
         await segment.channel.send(
@@ -317,9 +324,12 @@ class LiveUpdateSegment:
         if count:
             self.stats[f"dropped_{reason}"] += count
 
-    def _steered(self, candidate: _Candidate) -> bool:
+    def steer_sequence(self) -> int:
         inbox = self._inbox()
-        return inbox is not None and inbox.inbox_sequence > candidate.steer_mark
+        return inbox.inbox_sequence if inbox is not None else 0
+
+    def _steered(self, candidate: _Candidate) -> bool:
+        return self.steer_sequence() > candidate.steer_mark
 
     # -- request overlay ---------------------------------------------------
 
@@ -439,8 +449,8 @@ class LiveUpdateSegment:
     def settle(self, task: asyncio.Task, notes: int) -> None:
         """Record one send's outcome; after the summary, as a late delta."""
         outcome = _outcome(task)
-        if outcome == "dropped":
-            self._drop("before_send", notes)
+        if outcome in ("dropped", "steered"):
+            self._drop("before_send" if outcome == "dropped" else "steered", notes)
             return
         self.stats[outcome] += notes
         if self._summarized:

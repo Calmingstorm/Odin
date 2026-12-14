@@ -287,6 +287,19 @@ async def test_a_note_older_than_the_newest_steer_is_dropped():
     assert [s["content"] for s in channel.sends] == ["Update: Using the sample as asked."]
 
 
+async def test_steer_between_worker_and_library_drops_the_whole_stale_send():
+    _hub, segment, channel, _s, _t, inbox = _segment()
+    _offer(segment, "Update: first stale line")
+    _offer(segment, "Update: second stale line")
+    await asyncio.sleep(0)
+    assert segment._send is not None and not channel.entered.is_set()
+    inbox.inbox_sequence += 1
+    await _drain(segment)
+    assert channel.sends == []
+    assert segment.stats["dropped_steered"] == 2
+    assert segment.stats["submitted"] == 0
+
+
 async def test_a_backlogged_note_is_dropped_when_a_steer_arrives():
     inbox = ChatTurnInbox()
     _hub, segment, channel, _s, _t, _inbox = _segment(inbox=inbox)
