@@ -753,6 +753,38 @@ async def test_an_all_parse_error_batch_posts_nothing():
 
 
 @pytest.mark.usefixtures("_cwd")
+@pytest.mark.parametrize("admission", ["mixed", "denied", "duplicate_ids", "failed_running"])
+async def test_only_the_first_dispatchable_sibling_releases_a_note(admission, monkeypatch):
+    note = "Update: Checking both hosts."
+    batch = tool_call_response(
+        ("run_command", {"host": "h", "command": "uptime"}),
+        ("run_command", {"host": "h2", "command": "uptime"}),
+        text=note,
+    )
+    if admission == "duplicate_ids":
+        batch.tool_calls[1].id = batch.tool_calls[0].id
+    if admission == "mixed":
+        batch.tool_calls.insert(0, parse_error_call("run_command").tool_calls[0])
+        denied = tool_call_response(("denied", {}), id_prefix="deny")
+        batch.tool_calls.insert(1, denied.tool_calls[0])
+    bot, _fake = _bot([batch, text_response("Done.")], on=True)
+    monkeypatch.setattr(
+        bot.tool_executor, "check_permission",
+        lambda name, uid: "denied" if name == "denied" or admission == "denied" else None,
+    )
+    if admission == "failed_running":
+        from src.turn_state.durability import TurnDurability
+
+        monkeypatch.setattr(TurnDurability, "before_tool", AsyncMock(side_effect=OSError("full")))
+    msg = FakeMessage("Check both hosts", id=5155)
+    await bot.on_message(msg)
+    assert [s["content"] for s in msg.channel.sent if s.get("silent")] == (
+        [note] if admission == "mixed" else []
+    )
+    assert bot.tool_executor.execute.await_count == (2 if admission == "mixed" else 0)
+
+
+@pytest.mark.usefixtures("_cwd")
 async def test_setting_off_adds_no_section_and_posts_nothing():
     bot, fake = _bot(
         [

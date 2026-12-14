@@ -1025,6 +1025,47 @@ class TestCancellationCoherence:
     """
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("committed", [False, True])
+    async def test_only_published_global_live_updates_affect_a_running_turn(
+        self, monkeypatch, committed
+    ):
+        from src.discord.channel_config import ChannelConfigManager
+        from src.discord.channel_state import ChannelStateRegistry
+        from src.discord.tool_loop import ToolLoopRunner
+
+        app, bot = _app(register_discord_config)
+        bot.config.discord.live_updates = True
+        runner = ToolLoopRunner.__new__(ToolLoopRunner)
+        runner._get_config = lambda: bot.config
+        runner._channel_config = ChannelConfigManager()
+        runner._channel_state = ChannelStateRegistry()
+        hub = runner._channel_state.live_updates
+        hub.bind_transport(SimpleNamespace(
+            owns=lambda generation: generation == 1,
+            connection_availability=lambda: SimpleNamespace(available=True),
+        ))
+        segment = runner.open_live_updates(
+            SimpleNamespace(id=9), guild_id="5", generation=1, turn_id="t"
+        )
+        assert segment is not None and segment.live()
+
+        async def persist(_changes):
+            assert segment.live()  # a draft is not a publication
+            return (None, True) if committed else (OSError("disk full"), False)
+
+        monkeypatch.setattr("src.web.api.config_admin.persist_config_paths_locked", persist)
+        async with TestClient(TestServer(app)) as c:
+            change = {"discord": {"live_updates": False}}
+            if committed:
+                from aiohttp import ServerDisconnectedError
+
+                with pytest.raises(ServerDisconnectedError):
+                    await c.put("/api/config", json=change)
+            else:
+                assert (await c.put("/api/config", json=change)).status == 500
+        assert segment.live() is not committed
+
+    @pytest.mark.asyncio
     async def test_runtime_matches_disk_after_a_cancelled_save(self, _active_config):
         import asyncio
         import threading

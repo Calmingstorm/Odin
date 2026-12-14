@@ -362,6 +362,7 @@ def _observe(bot):
                 # Make admission possible: an unbound hub would hide bugs.
                 hub.bind_transport(SimpleNamespace(
                     callback_generation=lambda: 1, owns=lambda g: g == 1,
+                    connection_availability=lambda: SimpleNamespace(available=True),
                 ))
                 watch(patch, hub, "open_segment", effects.setdefault("live_segments", []),
                       freeze=lambda _: "opened")
