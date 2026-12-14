@@ -219,6 +219,8 @@ class LiveUpdateHub:
     def start_send(self, segment: LiveUpdateSegment, payload: str, notes: int) -> asyncio.Task:
         key = segment.channel_key
         self._outstanding[key] = segment.serial
+        segment.sending_notes = notes
+        segment.entered_library = False
         task = asyncio.create_task(
             self._send(segment, payload, notes, segment.steer_sequence()),
             name=f"live-update-{segment.serial}",
@@ -229,7 +231,7 @@ class LiveUpdateHub:
             self._sends.discard(done)
             if self._outstanding.get(key) == segment.serial:
                 del self._outstanding[key]
-            segment.settle(done, notes)
+            segment.settle(done)
 
         task.add_done_callback(settled)
         return task
@@ -244,6 +246,7 @@ class LiveUpdateHub:
         # the task handoff therefore supersedes every line of this payload.
         if segment.steer_sequence() > steer_mark:
             return "steered"
+        segment.entered_library = True
         segment.stats["submitted"] += notes
         segment.stats["sends"] += 1
         await segment.channel.send(
@@ -289,7 +292,9 @@ class LiveUpdateSegment:
         self.turn_id = turn_id
         self.serial = serial
         self.channel_key = (str(getattr(channel, "id", "")), generation if generation else 0)
-        self.stats: Counter[str] = Counter()
+        self.stats: Counter[str] = Counter(generated=0, submitted=0, sends=0)
+        self.sending_notes = 0
+        self.entered_library = False
         #: Whether the latest physical request carried the section.
         self.attempt_carried = False
         self._inbox: Callable[[], ChatTurnInbox | None] = lambda: None
@@ -459,18 +464,22 @@ class LiveUpdateSegment:
             except Exception:
                 pass  # the send's own settlement records the outcome
 
-    def settle(self, task: asyncio.Task, notes: int) -> None:
+    def settle(self, task: asyncio.Task) -> None:
         """Record one send's outcome; after the summary, as a late delta."""
         outcome = _outcome(task)
-        if outcome in ("dropped", "steered"):
-            self._drop("before_send" if outcome == "dropped" else "steered", notes)
+        notes, self.sending_notes = self.sending_notes, 0
+        if not notes:  # already accounted synchronously at close
+            return
+        if not self.entered_library:
+            self._drop("steered" if outcome == "steered" else "before_send", notes)
             return
         self.stats[outcome] += notes
         if self._summarized:
             log.info(
-                "Live updates turn=%s segment=%d settled late: %s=%d",
+                "Live updates turn=%s segment=%d send=%d settled late: %s=%d",
                 self.turn_id,
                 self.serial,
+                self.stats["sends"],
                 outcome,
                 notes,
             )
@@ -488,6 +497,11 @@ class LiveUpdateSegment:
         self._drop(f"closed_{reason}", unsent)
         self._pending.clear()
         self._staged = self._armed = None
+        if self.sending_notes and not self.entered_library:
+            # The task owns the payload, but the library has not seen it.
+            # The synchronous closed fence guarantees it never will.
+            self._drop("before_send", self.sending_notes)
+            self.sending_notes = 0
         worker = self._worker
         if worker is not None and not worker.done():
             worker.cancel()
@@ -496,24 +510,29 @@ class LiveUpdateSegment:
         """Close; on an ordinary finish wait only for the send already started."""
         self.close(reason)
         send = self._send
-        if wait_for_started_send and send is not None and not send.done():
+        if wait_for_started_send and self.entered_library and send is not None and not send.done():
             await asyncio.wait({send})
         self.summarize()
 
     def summarize(self) -> None:
         if self._summarized:
             return
-        self._summarized = True
         send = self._send
-        outstanding = 1 if send is not None and not send.done() else 0
+        if send is not None and send.done() and self.sending_notes:
+            # A task may have completed one event-loop tick before its callback.
+            self.settle(send)
+        self._summarized = True
+        outstanding = int(bool(self.sending_notes))
         counts = " ".join(f"{key}={value}" for key, value in sorted(self.stats.items()))
         log.info(
-            "Live updates turn=%s segment=%d channel=%s %s outstanding=%d",
+            "Live updates turn=%s segment=%d send=%d channel=%s %s outstanding=%d pending_notes=%d",
             self.turn_id,
             self.serial,
+            self.stats["sends"],
             self.channel_key[0],
-            counts or "notes=0",
+            counts,
             outstanding,
+            self.sending_notes,
         )
 
 

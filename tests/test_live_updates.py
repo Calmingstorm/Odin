@@ -411,7 +411,7 @@ async def test_terminal_persistence_cannot_flush_a_waiting_note(ending):
     await channel.entered.wait()
     _offer(segment, "Update: no longer relevant")
 
-    class Saved(Exception):
+    class SavedError(Exception):
         pass
 
     async def persist(*args, **kwargs):
@@ -419,7 +419,7 @@ async def test_terminal_persistence_cannot_flush_a_waiting_note(ending):
         # send settles. Admission must already have closed at this point.
         channel.hold.set()
         await _drain(segment)
-        raise Saved
+        raise SavedError
 
     runner = ToolLoopRunner.__new__(ToolLoopRunner)
     runner._channel_state = ChannelStateRegistry()
@@ -432,7 +432,7 @@ async def test_terminal_persistence_cannot_flush_a_waiting_note(ending):
         promise_retried=True, unavail_retried=True, hedging_retried=True,
         code_hedging_retried=True, premature_failure_retried=True,
     )
-    with pytest.raises(Saved):
+    with pytest.raises(SavedError):
         if ending == "suspend":
             await runner._suspend_turn(st, RuntimeError("capacity"))
         elif ending == "cap":
@@ -459,6 +459,35 @@ async def test_ordinary_finish_waits_only_for_the_started_send():
     assert segment.stats["dropped_closed_end"] == 1
 
 
+async def test_close_before_library_entry_accounts_for_the_unsent_handoff(caplog):
+    _hub, segment, channel, _s, _t, _inbox = _segment()
+    _offer(segment, "Update: unsent")
+    await asyncio.sleep(0)
+    assert segment._send is not None and not channel.entered.is_set()
+    with caplog.at_level(logging.INFO, logger="odin.discord"):
+        await segment.finish(wait_for_started_send=False, reason="interrupted")
+        await _drain(segment)
+    assert not channel.sends
+    assert len(caplog.messages) == 1
+    assert "dropped_before_send=1" in caplog.messages[0]
+    assert "outstanding=0" in caplog.messages[0]
+    assert "submitted=0" in caplog.messages[0]
+
+
+async def test_completed_send_is_in_summary_even_before_its_callback(caplog):
+    _hub, segment, channel, _s, _t, _inbox = _segment()
+    _offer(segment, "Update: done")
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert segment._send.done()
+    with caplog.at_level(logging.INFO, logger="odin.discord"):
+        segment.close("end")
+        segment.summarize()
+        await asyncio.sleep(0)
+    assert len(caplog.messages) == 1
+    assert "confirmed=1" in caplog.messages[0] and "outstanding=0" in caplog.messages[0]
+
+
 async def test_interrupted_finish_does_not_wait_and_never_cancels_the_send(caplog):
     _hub, segment, channel, _s, _t, _inbox = _segment()
     channel.hold = asyncio.Event()
@@ -472,6 +501,7 @@ async def test_interrupted_finish_does_not_wait_and_never_cancels_the_send(caplo
         await asyncio.sleep(0)
     assert [s["content"] for s in channel.sends] == ["Update: started"]
     assert any("settled late: confirmed=1" in r.getMessage() for r in caplog.records)
+    assert all("turn=t1 segment=1 send=1" in line for line in caplog.messages)
     assert all("Update:" not in r.getMessage() for r in caplog.records)
 
 
