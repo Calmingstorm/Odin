@@ -401,6 +401,23 @@ class LiveUpdateSegment:
         except Exception:
             self._drop("scrub_failed")
             return
+        # Bound the queue *while* a send is blocked. Waiting until it settles
+        # would retain every response, including individually oversized ones.
+        try:
+            if _units(candidate.text) > MESSAGE_LIMIT:
+                self._drop("oversized")
+                return
+        except UnicodeEncodeError:
+            self._drop("invalid_text")
+            return
+        if self._pending:
+            fresh = [item for item in self._pending if not self._steered(item)]
+            self._drop("steered", len(self._pending) - len(fresh))
+            # All items passed the single-note limit, so the newest whole
+            # notes are a suffix. Retain their individual steering marks.
+            _, _, overflow = merge_notes([item.text for item in fresh] + [candidate.text])
+            self._drop("overflow", overflow)
+            self._pending = fresh[overflow:]
         self._pending.append(candidate)
         if self._worker is None or self._worker.done():
             self._worker = asyncio.create_task(
@@ -424,20 +441,16 @@ class LiveUpdateSegment:
             if self._hub.earlier_send_outstanding(self):
                 self._drop("earlier_segment", len(fresh))
                 continue
-            kept, oversized, overflow = merge_notes([candidate.text for candidate in fresh])
-            self._drop("oversized", oversized)
-            self._drop("overflow", overflow)
-            if not kept:
-                continue
             try:
-                payload = scrub_response_secrets(_SEPARATOR.join(kept))
+                payload = scrub_response_secrets(_SEPARATOR.join(item.text for item in fresh))
+                oversized = _units(payload) > MESSAGE_LIMIT
             except Exception:
-                self._drop("scrub_failed", len(kept))
+                self._drop("scrub_failed", len(fresh))
                 continue
-            if _units(payload) > MESSAGE_LIMIT:
-                self._drop("oversized", len(kept))
+            if oversized:
+                self._drop("oversized", len(fresh))
                 continue
-            send = self._hub.start_send(self, payload, len(kept))
+            send = self._hub.start_send(self, payload, len(fresh))
             self._send = send
             try:
                 await asyncio.shield(send)

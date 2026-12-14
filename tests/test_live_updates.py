@@ -253,6 +253,30 @@ async def test_secrets_are_scrubbed_and_a_scrub_failure_drops(monkeypatch):
     assert segment.stats["dropped_scrub_failed"] == 1
 
 
+async def test_waiting_text_is_bounded_while_the_library_is_blocked():
+    _hub, segment, channel, _s, _t, inbox = _segment()
+    channel.hold = asyncio.Event()
+    _offer(segment, "Update: first")
+    await channel.entered.wait()
+    try:
+        _offer(segment, "Update: stale")
+        inbox.inbox_sequence += 1
+        _offer(segment, "Update: " + "x" * 5000, steer_mark=1)
+        _offer(segment, "Update: malformed \ud800", steer_mark=1)
+        notes = [f"Update: {i} " + "a" * 900 for i in range(10)]
+        for note in notes:
+            _offer(segment, note, steer_mark=1)
+        assert [c.text for c in segment._pending] == notes[-2:]
+        assert segment.stats["dropped_steered"] == 1
+        assert segment.stats["dropped_oversized"] == 1
+        assert segment.stats["dropped_invalid_text"] == 1
+        assert segment.stats["dropped_overflow"] == 8
+    finally:
+        channel.hold.set()
+        await _drain(segment)
+    assert [s["content"] for s in channel.sends] == ["Update: first", "\n".join(notes[-2:])]
+
+
 async def test_notes_waiting_behind_a_send_go_out_as_one_message():
     _hub, segment, channel, _s, _t, _inbox = _segment()
     channel.hold = asyncio.Event()
