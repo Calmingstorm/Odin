@@ -48,6 +48,26 @@ class TestResolutionLadder:
 
 
 class TestMutatorsAndPersistence:
+    @pytest.mark.parametrize("scope", ["guild", "channel", "clear"])
+    def test_failed_write_cannot_publish_live_updates(self, mgr, monkeypatch, scope):
+        mgr.set_guild_config("g", live_updates=False)
+        if scope == "clear":
+            mgr.set_channel_config("c", live_updates=True)
+
+        def failed_save():
+            raise OSError("disk full")
+
+        monkeypatch.setattr(mgr, "_save", failed_save)
+        with pytest.raises(OSError, match="disk full"):
+            if scope == "guild":
+                mgr.set_guild_config("g", live_updates=True)
+            elif scope == "channel":
+                mgr.set_channel_config("c", live_updates=True)
+            else:
+                mgr.set_channel_config("c", clear=True)
+        assert mgr.should_post_live_updates("g", "c") is (scope == "clear")
+        assert mgr.get_all() == ChannelConfigManager(str(mgr._path)).get_all()
+
     def test_set_and_get(self, mgr):
         got = mgr.set_guild_config("g1", enabled=True, require_mention=True, respond_to_bots=None)
         assert got["enabled"] is True and got["require_mention"] is True
