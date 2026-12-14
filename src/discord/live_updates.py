@@ -180,7 +180,12 @@ class LiveUpdateHub:
         if self._closed or self._transport is None or generation is None:
             return False
         try:
-            return bool(self._transport.owns(generation))
+            # A gateway task still owns its generation while logging in,
+            # reconnecting, and even during a cancelled detach's retirement.
+            return bool(
+                self._transport.owns(generation)
+                and self._transport.connection_availability().available
+            )
         except Exception:
             return False
 

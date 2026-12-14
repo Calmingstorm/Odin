@@ -47,6 +47,9 @@ class Transport:
     def callback_generation(self) -> int:
         return self.generation
 
+    def connection_availability(self):
+        return SimpleNamespace(available=not self.closed)
+
     def owns(self, generation, transition=None) -> bool:
         return not self.closed and generation == self.generation
 
@@ -417,6 +420,43 @@ async def test_send_outcomes(error, outcome):
 
 
 # -- transport fence and reconnect cleanup -----------------------------------
+
+
+async def test_only_a_ready_owned_gateway_can_open_or_submit():
+    from src.discord.connection_supervisor import ConnectionSupervisor
+
+    started = asyncio.Event()
+
+    async def start(_token):
+        await started.wait()
+
+    supervisor = ConnectionSupervisor(SimpleNamespace(start=start), adapter=SimpleNamespace())
+    hub = lu.LiveUpdateHub()
+    hub.bind_transport(supervisor)
+    channel = Channel()
+    generation = (await supervisor.attach("fake")).generation
+
+    def open_segment():
+        return hub.open_segment(channel=channel, generation=generation, live=Setting(), turn_id="t")
+
+    try:
+        assert supervisor.owns(generation)  # also true while connecting or disconnected
+        assert open_segment() is None
+        supervisor.transport_ready(generation)
+        segment = open_segment()
+        assert segment is not None
+        _offer(segment, "Update: still connecting")
+        await asyncio.sleep(0)  # the worker handed it to the send task
+        supervisor.transport_disconnected(generation)
+        await _drain(segment)
+        assert channel.sends == [] and open_segment() is None
+        supervisor.transport_ready(generation)
+        _offer(segment, "Update: ready again")
+        await _drain(segment)
+        assert [s["content"] for s in channel.sends] == ["Update: ready again"]
+    finally:
+        started.set()
+        await supervisor._task
 
 
 async def test_no_segment_and_no_send_once_the_attachment_changes():
