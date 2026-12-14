@@ -101,13 +101,14 @@ class ChannelConfigManager:
     ) -> bool:
         """Discord live updates for this channel: channel override > guild
         default > global (DMs have no overrides, so they follow the global)."""
+        if not guild_id:
+            return global_default
         ch = self._channel_overrides.get(channel_id, {})
         if ch.get("live_updates") is not None:
             return bool(ch["live_updates"])
-        if guild_id:
-            gd = self._guild_defaults.get(guild_id, {})
-            if gd.get("live_updates") is not None:
-                return bool(gd["live_updates"])
+        gd = self._guild_defaults.get(guild_id, {})
+        if gd.get("live_updates") is not None:
+            return bool(gd["live_updates"])
         return global_default
 
     def set_guild_config(self, guild_id: str, **kwargs: Any) -> dict[str, Any]:

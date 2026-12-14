@@ -758,6 +758,11 @@ def test_channel_override_beats_server_beats_global(tmp_path):
     # A DM has no guild and no override: it follows the global setting.
     assert cc.should_post_live_updates(None, "dm-1", True) is True
     assert cc.should_post_live_updates(None, "dm-1", False) is False
+    # The admin API can store an override for any channel ID, including a DM.
+    for on in (True, False):
+        cc.set_channel_config("dm-1", live_updates=not on)
+        assert cc.should_post_live_updates(None, "dm-1", on) is on
+        assert cc.should_post_live_updates("", "dm-1", on) is on  # persisted resume row
     cc.set_channel_config("c1", clear=True)
     assert cc.should_post_live_updates("g1", "c1", False) is True
     reloaded = ChannelConfigManager(str(tmp_path / "channel_config.json"))
