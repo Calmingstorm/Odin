@@ -401,6 +401,12 @@ def build_assistant_content(response) -> list[dict]:
     return assistant_content
 
 
+def _live_updates_of(st) -> LiveUpdateSegment | None:
+    """The turn's live-update segment. Turn objects without the field (older
+    constructions, test doubles) have none, exactly as with the setting off."""
+    return getattr(st, "_live_updates", None)
+
+
 @dataclass
 class _ChatTurn:
     """Per-turn mutable state of the chat pipeline (RFC-002 P1).
@@ -964,37 +970,57 @@ class ToolLoopRunner:
             )
             return (text, False, False, [], False)
         if live_updates:
+            _guild = getattr(message, "guild", None)
+            _gid = str(_guild.id) if _guild is not None else None
             st._live_updates = self.open_live_updates(
-                message.channel, generation=self.live_updates_generation(), turn_id=st._req_id
+                message.channel,
+                guild_id=_gid,
+                generation=self.live_updates_generation(guild_id=_gid, channel_id=st._ch_id),
+                turn_id=st._req_id,
             )
-            if st._live_updates is not None:
-                st._live_updates.bind(lambda: st._steer_inbox, st._cancel)
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.bind(lambda: st._steer_inbox, st._cancel)
         return await self._run_with_guards(st)
 
     # -- opt-in Discord live updates ------------------------------------------
 
-    def live_updates_enabled(self) -> bool:
-        """Whether ``discord.live_updates`` is on right now."""
-        return bool(getattr(getattr(self._get_config(), "discord", None), "live_updates", False))
+    def live_updates_enabled_for(self, guild_id: str | None, channel_id: str) -> bool:
+        """Whether live updates are on for this channel right now: a channel
+        override, else the guild's, else ``discord.live_updates`` (DMs)."""
+        global_on = bool(
+            getattr(getattr(self._get_config(), "discord", None), "live_updates", False)
+        )
+        resolve = getattr(self._channel_config, "should_post_live_updates", None)
+        if not callable(resolve):
+            return global_on
+        return bool(resolve(guild_id, str(channel_id), global_on))
 
-    def live_updates_generation(self) -> int | None:
+    def live_updates_generation(self, *, guild_id: str | None, channel_id: str) -> int | None:
         """The Discord attachment a live-update segment would belong to, or
-        None when the setting is off (resume binds it before any fetch)."""
+        None when live updates are off there (resume binds it before any fetch)."""
         hub = getattr(self._channel_state, "live_updates", None)
-        if hub is None or not self.live_updates_enabled():
+        if hub is None or not self.live_updates_enabled_for(guild_id, channel_id):
             return None
         return hub.current_generation()
 
     def open_live_updates(
-        self, channel, *, generation: int | None, turn_id: str
+        self, channel, *, guild_id: str | None, generation: int | None, turn_id: str
     ) -> LiveUpdateSegment | None:
-        """A live-update segment, when the setting is on and ``generation`` is
-        still the owned attachment; otherwise None."""
+        """A live-update segment, when live updates are on for the channel and
+        ``generation`` is still the owned attachment; otherwise None."""
         hub = getattr(self._channel_state, "live_updates", None)
-        if hub is None or generation is None or not self.live_updates_enabled():
+        channel_id = str(getattr(channel, "id", ""))
+        if (
+            hub is None
+            or generation is None
+            or not self.live_updates_enabled_for(guild_id, channel_id)
+        ):
             return None
         return hub.open_segment(
-            channel=channel, generation=generation, live=self.live_updates_enabled,
+            channel=channel,
+            generation=generation,
+            live=lambda: self.live_updates_enabled_for(guild_id, channel_id),
             turn_id=str(turn_id),
         )
 
@@ -1024,8 +1050,9 @@ class ToolLoopRunner:
             reports=ReportMailbox(sequence=last_consumed_report_sequence(st.messages)),
         )
         self._channel_state.bind_steer_inbox(st._ch_id, st._req_id, st._steer_inbox)
-        if st._live_updates is not None:
-            st._live_updates.bind(lambda: st._steer_inbox, st._cancel)
+        updates = _live_updates_of(st)
+        if updates is not None:
+            updates.bind(lambda: st._steer_inbox, st._cancel)
         set_turn(
             turn_id=st._trajectory.message_id or None,
             source=st._trajectory.source,
@@ -1060,7 +1087,7 @@ class ToolLoopRunner:
             ):
                 async with turn_typing(getattr(getattr(st, "message", None), "channel", None)):
                     result = await self._run_chat_iterations(st)
-            updates = st._live_updates
+            updates = _live_updates_of(st)
             if updates is not None:
                 # Close note admission before any terminal await. Only an
                 # ordinary finish waits, and only for the one send already
@@ -1110,8 +1137,9 @@ class ToolLoopRunner:
             # and let it propagate untouched (no error trajectory). The
             # durable cancel mark is bounded + best-effort so propagation
             # stays prompt.
-            if st._live_updates is not None:
-                st._live_updates.close("cancelled")
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.close("cancelled")
             self._clear_active(st)
             try:
                 await asyncio.wait_for(
@@ -1127,8 +1155,9 @@ class ToolLoopRunner:
             # endpoint 500s left six dead turns with no trajectory at all).
             # Record bounded, clean up, re-raise — the user-facing message
             # is intake_pipeline's job, not ours.
-            if st._live_updates is not None:
-                st._live_updates.close("error")
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.close("error")
             self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
             try:
                 await self._turn_recorder._save_turn_trajectory(
@@ -1150,9 +1179,10 @@ class ToolLoopRunner:
                 log.warning("Durable failure mark failed (non-fatal)")
             raise
         finally:
-            if st._live_updates is not None:
-                st._live_updates.close("end")
-                st._live_updates.summarize()
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.close("end")
+                updates.summarize()
             # A suspended durable turn still owns its lineage and may resume.
             self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
             await self._stop_computer_turn(st, completed=completed and not st._cancel.is_set())
@@ -1274,8 +1304,9 @@ class ToolLoopRunner:
             # (the R5-extracted fragment; the pre-carve chat body inlined
             # the byte-identical block).
             st.messages.append({"role": "assistant", "content": build_assistant_content(llm_resp)})
-            if st._live_updates is not None:
-                st._live_updates.stage(llm_resp.text, steer_mark=st.last_consumed_sequence)
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.stage(llm_resp.text, steer_mark=st.last_consumed_sequence)
 
             tool_calls = llm_resp.tool_calls
             st.tools_used_in_loop.extend(t.name for t in tool_calls)
@@ -3063,10 +3094,11 @@ class ToolLoopRunner:
         # failure here raises and blocks the effect (fail-closed) — the run()
         # escape guard turns it into a bounded error turn.
         await st.durability.before_tool(block)
-        if st._live_updates is not None:
+        updates = _live_updates_of(st)
+        if updates is not None:
             # The batch's live-update note (if any) goes out once, with the
             # first call that is really about to run.
-            st._live_updates.release()
+            updates.release()
 
         t0 = time.monotonic()
         error = None
@@ -3520,7 +3552,7 @@ class ToolLoopRunner:
         def learned() -> str:
             return self._refresh_learned_prompt(st.system_prompt, st.user_id)
 
-        updates = st._live_updates
+        updates = _live_updates_of(st)
         if updates is None:
             return learned
         updates.request_started()
@@ -3541,8 +3573,9 @@ class ToolLoopRunner:
         try:
             await st.durability.on_llm_response(st, tool_calls)
         except LedgerIntentError as intent_err:
-            if st._live_updates is not None:
-                st._live_updates.discard("rejected_batch")
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.discard("rejected_batch")
             log.warning("Tool batch rejected before execution: %s", intent_err)
             tool_results = [
                 {
@@ -3558,8 +3591,9 @@ class ToolLoopRunner:
             st.messages.append({"role": "user", "content": list(tool_results)})
             return tool_results
 
-        if st._live_updates is not None:
-            st._live_updates.arm()
+        updates = _live_updates_of(st)
+        if updates is not None:
+            updates.arm()
         # Best-effort typing: the 2026-07-16 Discord incident (typing
         # endpoint returning HTML 500s) aborted whole turns at exactly this
         # line and dumped raw DiscordServerError HTML into chat.
@@ -3568,8 +3602,9 @@ class ToolLoopRunner:
                 *[self._run_one_tool_with_timeout(st, b) for b in tool_calls],
                 return_exceptions=True,
             )
-        if st._live_updates is not None:
-            st._live_updates.disarm()
+        updates = _live_updates_of(st)
+        if updates is not None:
+            updates.disarm()
         # A member re-raises on purpose (a ledger settlement failure fails the
         # turn closed). Raise only once every sibling has settled: until then
         # the turn keeps its stop/steer ownership and ACTIVE state, so no tool

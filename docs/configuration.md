@@ -32,7 +32,9 @@ request text: `trajectory_user_content`, `max_user_content_chars`, and the same 
 
 `live_updates` is off by default, and off means Odin behaves exactly as without it. Turn it on (WebUI: Discord, Global
 defaults, "Post live updates while working") to let Discord chat turns post short progress notes while they work,
-the way a coding assistant narrates its steps:
+the way a coding assistant narrates its steps. It works like the require-mention and bot-response defaults: each server
+(its header row on the Discord page) and each channel (the channel table) can override it either way, and DMs always
+use the global setting.
 
 - A note is one line starting `Update: `, written in the same response as Odin's tool calls, for a long step, a
   verified finding or a change of plan. Odin is asked for notes only on requests that carry tools, while the setting
@@ -44,7 +46,8 @@ the way a coding assistant narrates its steps:
   a running turn. A Discord reply to a note is an ordinary message and waits for the next turn.
 - Notes stop when the turn ends; the final reply waits only for a note that is already sending. Unsent notes are
   dropped, never posted after the final reply.
-- The setting is read when each turn starts, and again when a turn resumes; turning it off pauses notes at once.
+- The setting for the turn's channel (its override, else its server's, else the global one) is read when each turn
+  starts, and again when a turn resumes; turning it off there pauses notes at once.
   Turning it back on can let a turn that started with it on post a note prepared before the pause. A send already
   inside Discord's client can still arrive.
 - Only Discord chat turns post notes. WebUI and API chats, loops, agents and schedules never do.

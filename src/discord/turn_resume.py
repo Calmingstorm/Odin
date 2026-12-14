@@ -482,7 +482,12 @@ class TurnResumeManager:
         original = None
         # Live updates: bind the Discord attachment before the fetch; a
         # retirement while reconstructing leaves this segment without notes.
-        live_generation = self._tool_loop.live_updates_generation()
+        live_generation = None
+        live_updates_generation = getattr(self._tool_loop, "live_updates_generation", None)
+        if callable(live_updates_generation):
+            live_generation = live_updates_generation(
+                guild_id=row.get("guild_id"), channel_id=str(key.channel_id)
+            )
         try:
             original = await self._fetch_message(key.channel_id, key.message_id)
         except discord.NotFound:
@@ -608,8 +613,12 @@ class TurnResumeManager:
             )
             live_updates = None
             if live_generation is not None:
+                original_guild = getattr(original, "guild", None)
                 live_updates = self._tool_loop.open_live_updates(
-                    original.channel, generation=live_generation, turn_id=key.message_id
+                    original.channel,
+                    guild_id=str(original_guild.id) if original_guild is not None else None,
+                    generation=live_generation,
+                    turn_id=key.message_id,
                 )
             st = _ChatTurn(
                 message=original,

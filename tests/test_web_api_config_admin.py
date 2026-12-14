@@ -211,6 +211,7 @@ def _channel_config():
     cc.should_require_mention.return_value = True
     cc.is_enabled.return_value = True
     cc.should_respond_to_bots.return_value = False
+    cc.should_post_live_updates.return_value = False
     cc.set_guild_config.return_value = {"enabled": False}
     cc.set_channel_config.return_value = {"enabled": True}
     return cc
@@ -376,6 +377,7 @@ class TestDiscordConfig:
             body = await (await c.get("/api/discord/guilds")).json()
             assert body[0]["name"] == "Guild" and len(body[0]["channels"]) == 2
             assert body[0]["channels"][0]["effective"]["require_mention"] is True
+            assert body[0]["channels"][0]["effective"]["live_updates"] is False
 
     @pytest.mark.asyncio
     async def test_members_deduped_sorted(self):
@@ -449,6 +451,23 @@ class TestDiscordIdentityLookup:
             r = await c.put("/api/discord/channel/9/config", json={"clear": True})
             assert r.status == 200 and (await r.json())["channel_id"] == "9"
             assert (await c.put("/api/discord/channel/9/config", data="bad")).status == 400
+
+    @pytest.mark.asyncio
+    async def test_live_updates_overrides_are_booleans_passed_through(self):
+        app, bot = _app(register_discord_config)
+        bot.channel_config = _channel_config()
+        bot.channel_config.set_guild_config.return_value = {"live_updates": True}
+        bot.channel_config.set_channel_config.return_value = {"live_updates": False}
+        async with TestClient(TestServer(app)) as c:
+            r = await c.put("/api/discord/guild/5/config", json={"live_updates": True})
+            assert r.status == 200
+            assert bot.channel_config.set_guild_config.call_args.kwargs["live_updates"] is True
+            r = await c.put("/api/discord/channel/9/config", json={"live_updates": False})
+            assert r.status == 200
+            assert bot.channel_config.set_channel_config.call_args.kwargs["live_updates"] is False
+            for path in ("/api/discord/guild/5/config", "/api/discord/channel/9/config"):
+                bad = await c.put(path, json={"live_updates": "yes"})
+                assert bad.status == 400
 
     @pytest.mark.asyncio
     async def test_update_config_persists_normalized_dropping_removed_keys(self, _active_config):

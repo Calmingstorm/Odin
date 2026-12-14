@@ -3562,10 +3562,10 @@ a:focus-visible {
 .discord-global-card { display: grid; gap: var(--hm-space-4); }
 .discord-global-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--hm-space-4); }
 .discord-global-heading p { margin-top: 0.2rem; color: var(--hm-text-dim); font-size: var(--hm-text-xs); }
-.discord-global-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--hm-space-5); padding: var(--hm-space-3) 0; border-top: 1px solid var(--hm-border-subtle); border-bottom: 1px solid var(--hm-border-subtle); }
-.discord-global-toggles label { display: flex; align-items: center; justify-content: space-between; gap: var(--hm-space-4); color: var(--hm-text-muted); font-size: var(--hm-text-xs); }
-.discord-global-rows { display: grid; }
-.discord-global-row { min-width: 0; display: grid; grid-template-columns: minmax(120px, 0.45fr) minmax(180px, 1fr) minmax(260px, 1.2fr); align-items: center; gap: var(--hm-space-4); padding: var(--hm-space-3) 0; border-bottom: 1px solid var(--hm-border-subtle); }
+.discord-global-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hm-space-3) var(--hm-space-8); padding: var(--hm-space-3) 0; border-top: 1px solid var(--hm-border-subtle); border-bottom: 1px solid var(--hm-border-subtle); }
+.discord-global-toggles label { display: inline-flex; align-items: center; gap: var(--hm-space-3); color: var(--hm-text-muted); font-size: var(--hm-text-xs); cursor: pointer; }
+.discord-global-rows { display: grid; grid-template-columns: 11rem minmax(0, max-content) minmax(14rem, 24rem) minmax(0, 1fr); column-gap: var(--hm-space-5); }
+.discord-global-row { grid-column: 1 / -1; min-width: 0; display: grid; grid-template-columns: subgrid; align-items: center; padding: var(--hm-space-3) 0; border-bottom: 1px solid var(--hm-border-subtle); }
 .discord-global-row:last-child { border-bottom: 0; }
 .discord-global-row-label { display: flex; align-items: center; gap: var(--hm-space-2); }
 .discord-global-row-label strong { color: var(--hm-text); font-size: var(--hm-text-xs); }
@@ -3589,7 +3589,8 @@ a:focus-visible {
   .discord-gateway-actions .btn { flex: 1; }
   .discord-global-heading,
   .discord-global-footer { align-items: stretch; flex-direction: column; }
-  .discord-global-toggles { grid-template-columns: minmax(0, 1fr); gap: var(--hm-space-3); }
+  .discord-global-toggles { flex-direction: column; align-items: flex-start; gap: var(--hm-space-3); }
+  .discord-global-rows { grid-template-columns: minmax(0, 1fr); }
   .discord-global-row { grid-template-columns: minmax(0, 1fr); gap: var(--hm-space-2); }
   .discord-global-footer .btn { width: 100%; }
 }

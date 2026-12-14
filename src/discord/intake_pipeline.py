@@ -89,11 +89,16 @@ def _reply_kwargs(reply_context: str | None) -> dict[str, Any]:
     return {"reply_context": reply_context} if reply_context else {}
 
 
-def _live_update_kwargs(tool_loop: Any) -> dict[str, Any]:
-    """The live-updates capability while ``discord.live_updates`` is on, or
-    none: with it off the call is exactly as before."""
-    enabled = getattr(tool_loop, "live_updates_enabled", None)
-    return {"live_updates": True} if callable(enabled) and enabled() else {}
+def _live_update_kwargs(tool_loop: Any, message: Any) -> dict[str, Any]:
+    """The live-updates capability while they are on for this channel (its
+    override, its guild's, else ``discord.live_updates``), or none: with them
+    off the call is exactly as before."""
+    enabled = getattr(tool_loop, "live_updates_enabled_for", None)
+    if not callable(enabled):
+        return {}
+    guild = getattr(message, "guild", None)
+    guild_id = str(guild.id) if guild is not None else None
+    return {"live_updates": True} if enabled(guild_id, str(message.channel.id)) else {}
 
 
 def with_current_media(
@@ -877,7 +882,7 @@ class MessagePipeline:
                             trace=_trace,
                             from_another_bot=from_another_bot,
                             **_reply_kwargs(reply_context),
-                            **_live_update_kwargs(self._tool_loop),
+                            **_live_update_kwargs(self._tool_loop, message),
                         )
                 except TimeoutError as codex_err:
                     _err = format_user_facing_error(codex_err)

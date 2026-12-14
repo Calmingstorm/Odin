@@ -642,3 +642,123 @@ async def test_a_turn_from_a_retired_attachment_gets_no_notes():
         _callback_generation.reset(token)
     assert msg.channel.sent == []
     assert all(lu.LIVE_UPDATES_SECTION not in call["system"] for call in fake.calls)
+
+
+# -- per-server and per-channel settings ---------------------------------------
+
+
+def test_channel_override_beats_server_beats_global(tmp_path):
+    from src.discord.channel_config import ChannelConfigManager
+
+    cc = ChannelConfigManager(str(tmp_path / "channel_config.json"))
+    assert cc.should_post_live_updates("g1", "c1", False) is False
+    assert cc.should_post_live_updates("g1", "c1", True) is True
+    cc.set_guild_config("g1", live_updates=True)
+    assert cc.should_post_live_updates("g1", "c1", False) is True
+    cc.set_channel_config("c1", live_updates=False)
+    assert cc.should_post_live_updates("g1", "c1", True) is False
+    assert cc.should_post_live_updates("g1", "c2", False) is True
+    # A DM has no guild and no override: it follows the global setting.
+    assert cc.should_post_live_updates(None, "dm-1", True) is True
+    assert cc.should_post_live_updates(None, "dm-1", False) is False
+    cc.set_channel_config("c1", clear=True)
+    assert cc.should_post_live_updates("g1", "c1", False) is True
+    reloaded = ChannelConfigManager(str(tmp_path / "channel_config.json"))
+    assert reloaded.should_post_live_updates("g1", "c2", False) is True
+
+
+def _guild_message(content: str, *, msg_id: int, guild_id: int | None, channel_id: int = 77):
+    from tests.fakes.discord_objects import FakeChannel
+
+    guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
+    channel = FakeChannel(id=channel_id, guild=guild)
+    return FakeMessage(content, id=msg_id, channel=channel, guild=guild)
+
+
+def _note_script():
+    return [
+        tool_call_response(
+            ("run_command", {"host": "h", "command": "uptime"}),
+            text="Update: Checking the uptime now.",
+        ),
+        text_response("All good."),
+    ]
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_global_off_channel_on_posts_only_in_that_channel():
+    bot, _fake = _bot(_note_script(), on=False)
+    bot.channel_config.set_channel_config("77", live_updates=True)
+    msg = _guild_message("check the server please", msg_id=6001, guild_id=5, channel_id=77)
+    await bot.on_message(msg)
+    assert [s["content"] for s in msg.channel.sent] == ["Update: Checking the uptime now."]
+
+    bot2, fake2 = _bot(_note_script(), on=False)
+    bot2.channel_config.set_channel_config("77", live_updates=True)
+    other = _guild_message("check the server please", msg_id=6002, guild_id=5, channel_id=78)
+    await bot2.on_message(other)
+    assert other.channel.sent == []
+    assert all(lu.LIVE_UPDATES_SECTION not in call["system"] for call in fake2.calls)
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_dms_follow_the_global_setting():
+    bot, _fake = _bot(_note_script(), on=True)
+    bot.channel_config.set_guild_config("5", live_updates=False)  # a server says off
+    dm = _guild_message("check the server please", msg_id=6003, guild_id=None, channel_id=91)
+    await bot.on_message(dm)
+    assert [s["content"] for s in dm.channel.sent] == ["Update: Checking the uptime now."]
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_server_off_overrides_global_on_and_a_channel_can_turn_it_back_on():
+    bot, _fake = _bot(_note_script(), on=True)
+    bot.channel_config.set_guild_config("5", live_updates=False)
+    off = _guild_message("check the server please", msg_id=6004, guild_id=5, channel_id=80)
+    await bot.on_message(off)
+    assert off.channel.sent == []
+
+    bot2, _fake2 = _bot(_note_script(), on=True)
+    bot2.channel_config.set_guild_config("5", live_updates=False)
+    bot2.channel_config.set_channel_config("81", live_updates=True)
+    on = _guild_message("check the server please", msg_id=6005, guild_id=5, channel_id=81)
+    await bot2.on_message(on)
+    assert [s["content"] for s in on.channel.sent] == ["Update: Checking the uptime now."]
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_turning_the_channel_off_mid_turn_pauses_its_notes():
+    script = [
+        tool_call_response(
+            ("run_command", {"host": "h", "command": "uptime"}), text="Update: First step."
+        ),
+        tool_call_response(
+            ("run_command", {"host": "h", "command": "df -h"}),
+            text="Update: Second step.",
+            id_prefix="b",
+        ),
+        text_response("All good."),
+    ]
+    bot, fake = _bot(script, on=False)
+    bot.channel_config.set_channel_config("82", live_updates=True)
+    calls = 0
+
+    msg = _guild_message("check the server please", msg_id=6006, guild_id=5, channel_id=82)
+
+    async def execute(tool_name, tool_input, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # once the first note is out, the channel is switched off
+            for _ in range(50):
+                if msg.channel.sent:
+                    break
+                await asyncio.sleep(0)
+            bot.channel_config.set_channel_config("82", live_updates=False)
+        return ToolResult(output="ok", tool_name=tool_name)
+
+    bot.tool_executor.execute = AsyncMock(side_effect=execute)
+    await bot.on_message(msg)
+    assert [s["content"] for s in msg.channel.sent] == ["Update: First step."]
+    # The paused segment's later requests no longer carry the section.
+    assert lu.LIVE_UPDATES_SECTION in fake.calls[0]["system"]
+    assert lu.LIVE_UPDATES_SECTION not in fake.calls[1]["system"]

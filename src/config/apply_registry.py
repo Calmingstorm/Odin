@@ -648,8 +648,10 @@ FIELDS: dict[str, FieldSpec] = {
     "discord.live_updates": FieldSpec(
         description="Let a Discord chat turn post short public notes, each one "
         "line starting \"Update: \", beside its tool calls while it works: silent "
-        "and pinging no one. Read when each turn starts; turning it off pauses "
-        "notes at once. Off (the default): Odin behaves exactly as without it.",
+        "and pinging no one. The default for DMs and for servers and channels "
+        "without their own setting on the Discord page. Read when each turn "
+        "starts; turning it off pauses notes at once. Off (the default): Odin "
+        "behaves exactly as without it.",
     ),
     "llm_provider.active_provider": FieldSpec(
         description="Provider used for new primary requests.",

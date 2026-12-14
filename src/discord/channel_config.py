@@ -14,6 +14,8 @@ from ..odin_log import get_logger
 log = get_logger("discord.channel_config")
 
 _DEFAULT_ENTRY = {"enabled": True, "require_mention": None}
+# Settings a guild default or a channel override may set.
+_OVERRIDE_KEYS = ("enabled", "require_mention", "respond_to_bots", "live_updates")
 
 
 class ChannelConfigManager:
@@ -91,9 +93,26 @@ class ChannelConfigManager:
                 return gd["require_mention"]
         return global_default
 
+    def should_post_live_updates(
+        self,
+        guild_id: str | None,
+        channel_id: str,
+        global_default: bool = False,
+    ) -> bool:
+        """Discord live updates for this channel: channel override > guild
+        default > global (DMs have no overrides, so they follow the global)."""
+        ch = self._channel_overrides.get(channel_id, {})
+        if ch.get("live_updates") is not None:
+            return bool(ch["live_updates"])
+        if guild_id:
+            gd = self._guild_defaults.get(guild_id, {})
+            if gd.get("live_updates") is not None:
+                return bool(gd["live_updates"])
+        return global_default
+
     def set_guild_config(self, guild_id: str, **kwargs: Any) -> dict[str, Any]:
         current = self._guild_defaults.get(guild_id, {})
-        for k in ("enabled", "require_mention", "respond_to_bots"):
+        for k in _OVERRIDE_KEYS:
             if k in kwargs and kwargs[k] is not None:
                 current[k] = kwargs[k]
         self._guild_defaults[guild_id] = current
@@ -102,7 +121,7 @@ class ChannelConfigManager:
 
     def set_channel_config(self, channel_id: str, **kwargs: Any) -> dict[str, Any]:
         current = self._channel_overrides.get(channel_id, {})
-        for k in ("enabled", "require_mention", "respond_to_bots"):
+        for k in _OVERRIDE_KEYS:
             if k in kwargs and kwargs[k] is not None:
                 current[k] = kwargs[k]
         if kwargs.get("clear"):
