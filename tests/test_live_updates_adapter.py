@@ -8,18 +8,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import aiohttp
-import discord
 import pytest
 import pytest_asyncio
 from discord.ext import commands
 
+import discord
 from src.discord.channel_state import ChannelStateRegistry
 from src.discord.client import OdinBot
 from src.discord.connection_supervisor import ConnectionSupervisor
 from src.discord.delivery import ResponseDelivery
 from src.discord.tool_loop import ToolLoopRunner
 from src.discord.turn_resume import TurnKey, TurnResumeManager
-
 
 _CHANNEL = 123
 _TIMEOUT = 3
@@ -237,6 +236,40 @@ async def test_replacement_joins_inline_final_and_note_in_real_502_backoff(attac
     assert old_gate.writes == new_gate.writes == []
 
 
+async def test_cancelled_detach_keeps_notes_fenced_through_retirement(attachment, monkeypatch):
+    a = attachment
+    old, gate = await a.attach()
+    supervisor = a.bot.connection_supervisor
+    gate.clear()
+    segment = _offer(a, "Update: blocked on old gate")
+    assert await asyncio.wait_for(gate.waiters.get(), _TIMEOUT) is segment._send
+    _original = supervisor.adapter.close_transport
+    retiring, release = asyncio.Event(), asyncio.Event()
+
+    async def close_transport():
+        retiring.set()
+        await release.wait()
+        await _original()
+
+    monkeypatch.setattr(supervisor.adapter, "close_transport", close_transport)
+    detach = asyncio.create_task(supervisor.detach())
+    a.tracked.append(detach)
+    try:
+        await asyncio.wait_for(retiring.wait(), _TIMEOUT)
+        detach.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await detach
+        assert not segment._send.done()  # transport not closed yet
+        assert not a.hub.owns(a.hub.current_generation())
+    finally:
+        release.set()
+    new, _new_gate = await a.attach()
+    assert old.closed and segment._send.cancelled()
+    assert segment.stats["unresolved"] == 1
+    await asyncio.wait_for(_next_turn(a, "Update: new owner", "New final"), _TIMEOUT)
+    assert old.contents() == [] and new.contents() == ["Update: new owner", "New final"]
+
+
 async def test_replacement_unstrands_auto_resume_waiting_on_real_global_429(attachment):
     a = attachment
     old, old_gate = await a.attach()
@@ -247,7 +280,8 @@ async def test_replacement_unstrands_auto_resume_waiting_on_real_global_429(atta
         a.delivery.send_chunked, "on_message", a.message, "Global limit trigger"
     )
     a.tracked.append(limiter)
-    assert await asyncio.wait_for(a.retry.entered.get(), _TIMEOUT) == (a.retry.GLOBAL_RETRY, limiter)
+    retry = await asyncio.wait_for(a.retry.entered.get(), _TIMEOUT)
+    assert retry == (a.retry.GLOBAL_RETRY, limiter)
     assert not old_gate.is_set()
 
     # Drive the real auto-resume lock, guarded finish and delivery. Stub the
@@ -278,7 +312,8 @@ async def test_replacement_unstrands_auto_resume_waiting_on_real_global_429(atta
         mutation_revision=lambda _: 1, add_message=lambda *_: None, prune=lambda: None,
     )
     manager = TurnResumeManager(
-        store=None, tool_loop=SimpleNamespace(run_resumed=runner._run_with_guards), llm_gateway=None,
+        store=None, tool_loop=SimpleNamespace(run_resumed=runner._run_with_guards),
+        llm_gateway=None,
         channel_state=a.bot.channel_state, sessions=sessions, delivery=a.delivery,
         permissions=None, tool_catalog=None, get_config=None, fetch_message=None,
     )
