@@ -1061,7 +1061,10 @@ class ToolLoopRunner:
         try:
             await self._delivery.set_status("Resuming preserved work...", task_start=True)
         except BaseException:
-            self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+            self._close_turn_admission(st)
+            updates = _live_updates_of(st)
+            if updates is not None:
+                updates.summarize()
             raise
         return await self._run_with_guards(st, cache_session_id=cache_session_id)
 
@@ -1874,13 +1877,25 @@ class ToolLoopRunner:
             log.exception("predictive pre-send failed (non-fatal); sending as-is")
         return consumed
 
+    def _close_turn_admission(self, st: _ChatTurn) -> None:
+        # A terminal save may yield to a settling send. Drop the backlog at
+        # the same synchronous boundary as steering, not after persistence.
+        updates = _live_updates_of(st)
+        if updates is not None:
+            updates.close("end")
+        self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+
     def _clear_active(self, st: _ChatTurn) -> None:
+        # Cap exits and handoff clear ownership without a separate fence.
+        updates = _live_updates_of(st)
+        if updates is not None:
+            updates.close("end")
         self._channel_state.clear_active_request(st._ch_id, st._req_id)
 
     def _stopped(self, st: _ChatTurn, where: str) -> tuple[str, bool, bool, list[str], bool]:
         log.info("Task stopped by /stop in channel %s at %s", st._ch_id, where)
         self._channel_state.close_reports(st._ch_id, st._req_id, "stopped")
-        self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+        self._close_turn_admission(st)
         # Carry the cancellation fact past _clear_active (which clears the
         # shared event) so terminal settlement records TERMINAL_CANCELLED —
         # a cancelled turn must never look resumable or completed.
@@ -2454,7 +2469,7 @@ class ToolLoopRunner:
         """
         err_msg = format_user_facing_error(api_err)
         log.error("LLM API call failed: %s", err_msg, exc_info=api_err)
-        self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+        self._close_turn_admission(st)
         await self._turn_recorder._save_turn_trajectory(
             st._trajectory, error=err_msg, trace=st.trace
         )
@@ -2468,7 +2483,7 @@ class ToolLoopRunner:
         suspension persistence itself fails (no false preservation claims)."""
         reason = str(cap_err) or "capacity exhausted"
         self._channel_state.close_reports(st._ch_id, st._req_id, "suspended")
-        self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+        self._close_turn_admission(st)
         preserved = await st.durability.suspend(st, reason)
         if not preserved:
             return await self._llm_error_done(st, cap_err)
@@ -2575,7 +2590,7 @@ class ToolLoopRunner:
         if st.stuck_tracker.check():
             if st.stuck_tracker.warned:
                 log.warning("Stuck loop confirmed after warning — terminating tool loop")
-                self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+                self._close_turn_admission(st)
                 await self._turn_recorder._save_turn_trajectory(st._trajectory, trace=st.trace)
                 await self._turn_recorder._emit_lifecycle_event(
                     "loop.stuck",
@@ -2640,7 +2655,7 @@ class ToolLoopRunner:
         last_fp = st.stuck_tracker.last_fingerprint
         if st.stuck_tracker.warned:
             log.warning("Restored tracker already confirmed-stuck — terminating before generation")
-            self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+            self._close_turn_admission(st)
             await self._turn_recorder._save_turn_trajectory(st._trajectory, trace=st.trace)
             await self._turn_recorder._emit_lifecycle_event(
                 "loop.stuck",
@@ -2757,7 +2772,7 @@ class ToolLoopRunner:
             return None
         if st.stuck_tracker.warned:
             log.warning("Frozen wait repetition confirmed after warning — terminating tool loop")
-            self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+            self._close_turn_admission(st)
             await self._turn_recorder._save_turn_trajectory(st._trajectory, trace=st.trace)
             await self._turn_recorder._emit_lifecycle_event(
                 "loop.stuck",
@@ -2816,7 +2831,7 @@ class ToolLoopRunner:
             # Preserve every byte of the accepted output. No automatic retry,
             # guard budget, or successful trajectory can erase its settlement.
             final = (llm_resp.text or "") + "\n\n" + INCOMPLETE_RESPONSE_NOTE
-            self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+            self._close_turn_admission(st)
             await self._turn_recorder._save_turn_trajectory(
                 st._trajectory, error=final,
                 tools_used=st.tools_used_in_loop, trace=st.trace,
@@ -2982,7 +2997,7 @@ class ToolLoopRunner:
         # this admission fence. A slash command during the asynchronous save
         # must not receive a queued receipt for an already-final answer. Keep
         # the existing /stop and active-request cleanup timing unchanged.
-        self._channel_state.close_steer_inbox(st._ch_id, st._req_id)
+        self._close_turn_admission(st)
         await self._turn_recorder._save_turn_trajectory(
             st._trajectory,
             final_response=_final,

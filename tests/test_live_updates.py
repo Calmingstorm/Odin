@@ -376,6 +376,50 @@ async def test_stop_closes_the_segment():
 # -- turn end ----------------------------------------------------------------
 
 
+@pytest.mark.parametrize("ending", ["final", "incomplete", "suspend", "cap", "error"])
+async def test_terminal_persistence_cannot_flush_a_waiting_note(ending):
+    from src.discord.channel_state import ChannelStateRegistry
+    from src.discord.tool_loop import ToolLoopRunner
+
+    _hub, segment, channel, _s, _t, _i = _segment()
+    channel.hold = asyncio.Event()
+    _offer(segment, "Update: started")
+    await channel.entered.wait()
+    _offer(segment, "Update: no longer relevant")
+
+    class Saved(Exception):
+        pass
+
+    async def persist(*args, **kwargs):
+        # The terminal trajectory/suspension save yields while the first
+        # send settles. Admission must already have closed at this point.
+        channel.hold.set()
+        await _drain(segment)
+        raise Saved
+
+    runner = ToolLoopRunner.__new__(ToolLoopRunner)
+    runner._channel_state = ChannelStateRegistry()
+    runner._turn_recorder = SimpleNamespace(_save_turn_trajectory=persist)
+    st = SimpleNamespace(
+        _ch_id="77", _req_id="t", _live_updates=segment, _cancel=asyncio.Event(),
+        _trajectory=None, trace=None, chat_cap=1, tools_used_in_loop=["sample"],
+        _validation_required=False, continuation_count=0, max_continuations=0,
+        durability=SimpleNamespace(suspend=persist), fabrication_retried=True,
+        promise_retried=True, unavail_retried=True, hedging_retried=True,
+        code_hedging_retried=True, premature_failure_retried=True,
+    )
+    with pytest.raises(Saved):
+        if ending == "suspend":
+            await runner._suspend_turn(st, RuntimeError("capacity"))
+        elif ending == "cap":
+            await runner._finalize_cap_hit(st)
+        elif ending == "error":
+            await runner._llm_error_done(st, RuntimeError("error"))
+        else:
+            await runner._finalize_or_retry(st, SimpleNamespace(text="Done.", stop_reason=ending))
+    assert [s["content"] for s in channel.sends] == ["Update: started"]
+
+
 async def test_ordinary_finish_waits_only_for_the_started_send():
     _hub, segment, channel, _s, _t, _inbox = _segment()
     channel.hold = asyncio.Event()
