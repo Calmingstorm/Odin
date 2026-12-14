@@ -161,7 +161,10 @@ globalThis.fetch = async (path, options = {}) => {
     }]);
   }
   if (path === '/api/discord/members') return response([]);
-  if (path === '/api/config') return response(globalConfig);
+  if (path === '/api/config') {
+    if (method === 'PUT') Object.assign(globalConfig.discord, body.discord);
+    return response(globalConfig);
+  }
   if (method === 'PUT' && path === '/api/discord/guild/g1/config') {
     guildRevision += 1;
     return response({ guild_id: 'g1', config: body });
@@ -398,6 +401,27 @@ await liveUpdatesPage.saveGlobalDefaults();
 liveSaves = requests.slice(liveSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
 assert.equal(liveSaves.length, 1, 'changing live updates did not save');
 assert.equal(liveSaves[0].body.discord.live_updates, true, 'a changed live_updates toggle was not sent');
+
+// Refresh must distinguish editing the switch from editing another global default.
+liveUpdatesPage.globalDraft.value.channels.push('200');
+globalConfig.discord.live_updates = false; // Another admin turns it off.
+await liveUpdatesPage.fetchAll();
+assert.deepEqual(liveUpdatesPage.globalDraft.value.channels, ['100', '200'], 'Refresh erased an unrelated draft');
+assert.equal(liveUpdatesPage.globalDraft.value.live_updates, false, 'Refresh kept the stale value of the untouched live-updates switch');
+liveSaveStart = requests.length;
+await liveUpdatesPage.saveGlobalDefaults();
+liveSaves = requests.slice(liveSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(liveSaves.length, 1, 'rebasing live updates prevented the unrelated draft from saving');
+assert.equal('live_updates' in liveSaves[0].body.discord, false, 'saving the refreshed draft would undo the other admin’s change');
+assert.equal(globalConfig.discord.live_updates, false);
+
+liveUpdatesPage.globalDraft.value.live_updates = true;
+await liveUpdatesPage.fetchAll();
+assert.equal(liveUpdatesPage.globalDraft.value.live_updates, true, 'Refresh erased an explicit live-updates edit');
+liveSaveStart = requests.length;
+await liveUpdatesPage.saveGlobalDefaults();
+liveSaves = requests.slice(liveSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(liveSaves[0]?.body.discord.live_updates, true, 'the preserved live-updates edit was not saved');
 
 guildRevision = 0;
 guildSnapshotAtRequest = true;

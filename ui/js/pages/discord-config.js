@@ -390,9 +390,14 @@ export default {
         ]);
         const loadedGlobalConfig = normalizeGlobalConfig(loadedConfig);
         const preserveGlobalDraft = globalChanged.value;
+        // Compare against the previous baseline before replacing it. A dirty
+        // draft for another default must not turn a stale switch into an edit.
+        const liveUpdatesEdited = globalDraft.value?.live_updates !== globalConfig.value?.live_updates;
         globalConfig.value = loadedGlobalConfig;
         if (!preserveGlobalDraft) {
           globalDraft.value = JSON.parse(JSON.stringify(loadedGlobalConfig));
+        } else if (!liveUpdatesEdited) {
+          globalDraft.value.live_updates = loadedGlobalConfig.live_updates;
         }
         globalMembers.value = loadedMembers;
         guilds.value = loadedGuilds;
