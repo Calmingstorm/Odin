@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createSSRApp } from 'vue';
+import { renderToString } from '@vue/server-renderer';
 
 function storage() {
   const values = new Map();
@@ -372,6 +374,9 @@ assert.equal(llm.ollamaForm.value.api_key, 'second-key', 'failed Ollama save era
 assert.equal(llm.ollamaKeyDirty.value, true, 'failed Ollama save marked a newer API-key replacement clean');
 
 const { default: DiscordConfigPage } = await import('../ui/js/pages/discord-config.js');
+function renderDiscordPage(state) {
+  return renderToString(createSSRApp({ ...DiscordConfigPage, setup: () => state }));
+}
 const discord = DiscordConfigPage.setup();
 await discord.fetchAll();
 discord.globalDraft.value.require_mention = false;
@@ -422,6 +427,30 @@ liveSaveStart = requests.length;
 await liveUpdatesPage.saveGlobalDefaults();
 liveSaves = requests.slice(liveSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
 assert.equal(liveSaves[0]?.body.discord.live_updates, true, 'the preserved live-updates edit was not saved');
+
+// A pending global save may replace the draft. Disable only the new switch
+// so it cannot appear to accept a live-updates edit that will be discarded.
+async function globalToggleLabels() {
+  const html = await renderDiscordPage(liveUpdatesPage);
+  const toggles = html.match(/<div class="discord-global-toggles">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(toggles, 'Global defaults toggles did not render');
+  return [...toggles.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)].map(match => match[0]);
+}
+const isLiveUpdatesLabel = label => label.includes('Post live updates while working');
+const disabledInput = /<input\b[^>]*\sdisabled(?=\s|>)/;
+const pendingGlobalPut = defer('PUT /api/config');
+liveUpdatesPage.globalDraft.value.live_updates = false;
+const pendingGlobalSave = liveUpdatesPage.saveGlobalDefaults();
+try {
+  const labels = await globalToggleLabels();
+  assert.match(labels.find(isLiveUpdatesLabel) || '', disabledInput, 'live-updates switch accepts edits while the global save is pending');
+  for (const label of labels.filter(label => !isLiveUpdatesLabel(label))) assert.doesNotMatch(label, disabledInput);
+} finally {
+  pendingGlobalPut.resolve();
+  await pendingGlobalSave;
+}
+assert.equal(globalConfig.discord.live_updates, false, 'the submitted live-updates edit was not saved');
+assert.doesNotMatch((await globalToggleLabels()).find(isLiveUpdatesLabel) || '', disabledInput, 'live-updates switch stayed disabled after save');
 
 guildRevision = 0;
 guildSnapshotAtRequest = true;
