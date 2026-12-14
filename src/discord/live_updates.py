@@ -76,15 +76,14 @@ _STOPPED = "stopped"
 def public_note(text: object) -> str | None:
     """The note a response's text carries, or ``None``.
 
-    The whole stripped text must be one line that starts with ``Update: `` and
-    says something after it. Nothing is mined out of longer prose.
+    The whole stripped text must be one line that starts with ``Update: ``
+    (stripping guarantees something follows the label). Nothing is mined out
+    of longer prose.
     """
     if not isinstance(text, str):
         return None
     note = text.strip()
     if not note.startswith(NOTE_LABEL) or len(note.splitlines()) != 1:
-        return None
-    if not note[len(NOTE_LABEL) :].strip():
         return None
     return note
 
@@ -156,10 +155,6 @@ class LiveUpdateHub:
     def close_permanently(self) -> None:
         """Graceful shutdown: no note is admitted or sent from here on."""
         self._closed = True
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
 
     def current_generation(self) -> int | None:
         """The attachment a turn belongs to.

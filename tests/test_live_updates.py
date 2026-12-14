@@ -950,3 +950,351 @@ async def test_turning_the_channel_off_mid_turn_pauses_its_notes():
     # The paused segment's later requests no longer carry the section.
     assert lu.LIVE_UPDATES_SECTION in fake.calls[0]["system"]
     assert lu.LIVE_UPDATES_SECTION not in fake.calls[1]["system"]
+
+
+# -- turn lifecycle and resume admission ----------------------------------------
+
+
+def _segments_of(bot) -> list:
+    """Record every segment the hub opens."""
+    hub = bot.channel_state.live_updates
+    opened = []
+    original = hub.open_segment
+
+    def recording(**kwargs):
+        segment = original(**kwargs)
+        opened.append(segment)
+        return segment
+
+    hub.open_segment = recording
+    return opened
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_a_cancelled_turn_closes_its_segment_without_waiting():
+    bot, _fake = _bot(_note_script(), on=True)
+    opened = _segments_of(bot)
+
+    async def cancelled(_st):
+        raise asyncio.CancelledError()
+
+    bot.tool_loop._run_chat_iterations = cancelled
+    msg = FakeMessage("check the server please", id=6101)
+    with pytest.raises(asyncio.CancelledError):
+        await bot.tool_loop.run(msg, [{"role": "user", "content": msg.content}], live_updates=True)
+    assert len(opened) == 1 and opened[0]._closed is True
+    assert opened[0]._summarized is True
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_an_escaping_error_closes_its_segment():
+    bot, _fake = _bot(_note_script(), on=True)
+    opened = _segments_of(bot)
+
+    async def broken(_st):
+        raise RuntimeError("iteration failure")
+
+    bot.tool_loop._run_chat_iterations = broken
+    msg = FakeMessage("check the server please", id=6102)
+    with pytest.raises(RuntimeError):
+        await bot.tool_loop.run(msg, [{"role": "user", "content": msg.content}], live_updates=True)
+    assert len(opened) == 1 and opened[0]._closed is True
+
+
+@pytest.mark.usefixtures("_cwd")
+async def test_a_rejected_batch_posts_no_note():
+    from src.llm.types import LLMResponse, ToolCall
+
+    duplicate_ids = LLMResponse(
+        text="Update: never runs",
+        tool_calls=[
+            ToolCall(id="same", name="run_command", input={"host": "h", "command": "uptime"}),
+            ToolCall(id="same", name="run_command", input={"host": "h", "command": "df -h"}),
+        ],
+        stop_reason="tool_use",
+    )
+    bot, _fake = _bot([duplicate_ids, text_response("Done.")], on=True)
+    opened = _segments_of(bot)
+    msg = FakeMessage("check the server please", id=6103)
+    await bot.on_message(msg)
+    assert msg.channel.sent == []
+    assert opened[0].stats["dropped_rejected_batch"] == 1
+
+
+def test_without_the_override_method_the_global_setting_applies(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    bot, _fake = _bot([], on=True)
+    bot.tool_loop._channel_config = SimpleNamespace()  # an older manager
+    assert bot.tool_loop.live_updates_enabled_for("5", "77") is True
+    bot.channel_state.live_updates.close_permanently()
+    assert (
+        bot.tool_loop.open_live_updates(Channel(), guild_id=None, generation=None, turn_id="t")
+        is None
+    )
+
+
+async def _suspended_turn(tmp_path, *, on: bool):
+    """A real turn suspended by a capacity outage, with its resume manager."""
+    from src.discord.turn_resume import TurnKey, TurnResumeManager
+    from src.llm.errors import LLMCapacityError
+    from src.llm.recovery import RecoveryPolicy
+    from src.turn_state import TurnStateStore, TurnStatus
+
+    def outage():
+        fake.responses.append(outage)
+        raise LLMCapacityError("Codex capacity: overloaded", provider="codex", model="fake-model")
+
+    fake = FakeLLM([tool_call_response(("parse_time", {"text": "tomorrow"}))])
+    bot = make_bot(fake_llm=fake, config_overrides={"discord": {"live_updates": on}})
+    transport = Transport()
+    bot.channel_state.live_updates.bind_transport(transport)
+    store = TurnStateStore(tmp_path / "ts" / "turns.sqlite3")
+    bot.tool_loop._turn_store = store
+    bot.llm_gateway._recovery_policy_source = lambda: RecoveryPolicy(
+        deadline_seconds=0.15, backoff_base=0.01, backoff_cap=0.02, retry_after_cap=0.05
+    )
+    messages = {}
+    fetch_hook = []
+
+    async def fetch(channel_id, message_id):
+        for hook in fetch_hook:
+            hook()
+        return messages.get((channel_id, message_id))
+
+    manager = TurnResumeManager(
+        store=store,
+        tool_loop=bot.tool_loop,
+        llm_gateway=bot.llm_gateway,
+        channel_state=bot.channel_state,
+        sessions=bot.sessions,
+        delivery=bot.delivery,
+        permissions=bot.permissions,
+        tool_catalog=bot.tool_catalog,
+        get_config=lambda: bot.config,
+        fetch_message=fetch,
+        release_workload=lambda *_: None,
+    )
+    bot.tool_loop._on_turn_suspended = manager.on_turn_suspended
+    fake.responses.append(outage)
+    original = _guild_message("do the long thing", msg_id=6200, guild_id=5, channel_id=77)
+    messages[(str(original.channel.id), str(original.id))] = original
+    _text, _sent, is_error, *_ = await bot.tool_loop.run(
+        original, [{"role": "user", "content": original.content}]
+    )
+    assert is_error is True
+    assert store._conn.execute("SELECT status FROM turns").fetchone()[0] == TurnStatus.SUSPENDED
+    for task in list(manager._waiters.values()):
+        task.cancel()
+    await asyncio.sleep(0)
+    key = TurnKey("discord", str(original.channel.id), str(original.id))
+    return SimpleNamespace(
+        manager=manager,
+        store=store,
+        key=key,
+        transport=transport,
+        hooks=fetch_hook,
+        bot=bot,
+        fake=fake,
+        original=original,
+    )
+
+
+async def test_resume_opens_a_segment_on_the_owned_attachment(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    t = await _suspended_turn(tmp_path, on=True)
+    rebuilt, _message, reason = await t.manager._validate_and_rebuild(
+        t.key, t.store.load_resumable_sync(t.key)
+    )
+    assert reason is None and rebuilt._live_updates is not None
+    assert rebuilt._live_updates.generation == t.transport.generation
+
+
+async def test_resume_gets_no_notes_when_the_attachment_changes_during_the_fetch(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    t = await _suspended_turn(tmp_path, on=True)
+    t.hooks.append(lambda: setattr(t.transport, "generation", t.transport.generation + 1))
+    rebuilt, _message, reason = await t.manager._validate_and_rebuild(
+        t.key, t.store.load_resumable_sync(t.key)
+    )
+    assert reason is None and rebuilt._live_updates is None
+
+
+async def test_resume_with_the_setting_off_opens_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    t = await _suspended_turn(tmp_path, on=False)
+    rebuilt, _message, reason = await t.manager._validate_and_rebuild(
+        t.key, t.store.load_resumable_sync(t.key)
+    )
+    assert reason is None and rebuilt._live_updates is None
+
+
+async def test_an_explicitly_resumed_turn_posts_through_its_own_segment(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    t = await _suspended_turn(tmp_path, on=True)
+    t.fake.responses.clear()
+    t.fake.responses.extend(
+        [
+            tool_call_response(
+                ("parse_time", {"text": "tomorrow"}),
+                text="Update: Picking up where I left off.",
+                id_prefix="r",
+            ),
+            text_response("Finished what I started."),
+        ]
+    )
+    breaker = t.bot.llm_gateway.capacity_breaker_for()
+    token = breaker.acquire_attempt()
+    if isinstance(token, float):  # still pacing: open the probe window for the test
+        breaker._opened_at = 0.0
+        token = breaker.acquire_attempt()
+    if not isinstance(token, float):
+        breaker.attempt_succeeded(token)
+    resume = FakeMessage("resume", author=t.original.author, channel=t.original.channel)
+    result = await t.manager.try_explicit_resume(resume)
+    assert result is not None and result[0] == "Finished what I started."
+    assert [s["content"] for s in t.original.channel.sent] == [
+        "Update: Picking up where I left off."
+    ]
+
+
+# -- worker edge paths ------------------------------------------------------------
+
+
+async def test_a_note_admitted_after_off_is_dropped_at_admission():
+    _hub, segment, channel, setting, _t, _inbox = _segment()
+    segment.request_started()
+    segment.request_prompt("SYSTEM", has_tools=True)
+    segment.stage("Update: prepared while on", steer_mark=0)
+    segment.arm()
+    setting.on = False
+    segment.release()
+    await _drain(segment)
+    assert channel.sends == [] and segment.stats["dropped_paused"] == 1
+
+
+async def test_backlog_dropped_when_the_attachment_changes_or_a_steer_covers_it():
+    inbox = ChatTurnInbox()
+    _hub, segment, channel, _s, transport, _inbox = _segment(inbox=inbox)
+    channel.hold = asyncio.Event()
+    _offer(segment, "Update: in flight")
+    await channel.entered.wait()
+    _offer(segment, "Update: queued")
+    transport.generation = 2
+    channel.hold.set()
+    await _drain(segment)
+    await _drain(segment)
+    assert [s["content"] for s in channel.sends] == ["Update: in flight"]
+    assert segment.stats["dropped_transport"] == 1
+
+
+async def test_a_backlog_that_is_entirely_steered_sends_nothing():
+    inbox = ChatTurnInbox()
+    _hub, segment, channel, _s, _t, _inbox = _segment(inbox=inbox)
+    channel.hold = asyncio.Event()
+    _offer(segment, "Update: in flight")
+    await channel.entered.wait()
+    _offer(segment, "Update: old plan one", steer_mark=0)
+    _offer(segment, "Update: old plan two", steer_mark=0)
+    inbox.inbox_sequence = 1
+    channel.hold.set()
+    await _drain(segment)
+    await _drain(segment)
+    assert [s["content"] for s in channel.sends] == ["Update: in flight"]
+    assert segment.stats["dropped_steered"] == 2
+
+
+async def test_an_oversized_note_is_dropped_never_cut():
+    _hub, segment, channel, _s, _t, _inbox = _segment()
+    _offer(segment, "Update: " + "x" * 2100)
+    await _drain(segment)
+    assert channel.sends == [] and segment.stats["dropped_oversized"] == 1
+
+
+async def test_the_combined_payload_is_scrubbed_again(monkeypatch):
+    calls = []
+    real = lu.scrub_response_secrets
+
+    def scrub(text):
+        calls.append(text)
+        if len(calls) == 2:  # the worker's recheck of the merged payload
+            raise RuntimeError("scrubber down")
+        return real(text)
+
+    _hub, segment, channel, _s, _t, _inbox = _segment()
+    monkeypatch.setattr(lu, "scrub_response_secrets", scrub)
+    _offer(segment, "Update: one")
+    await _drain(segment)
+    assert channel.sends == [] and segment.stats["dropped_scrub_failed"] == 1
+
+    calls.clear()
+
+    def growing(text):
+        calls.append(text)
+        return text if len(calls) == 1 else text * 400  # the merged payload grows
+
+    monkeypatch.setattr(lu, "scrub_response_secrets", growing)
+    _offer(segment, "Update: grows past the limit when scrubbed")
+    await _drain(segment)
+    assert channel.sends == [] and segment.stats["dropped_oversized"] == 1
+
+
+async def test_failures_in_the_owner_surface_and_settings_fail_closed(caplog, monkeypatch):
+    class Broken(Transport):
+        def owns(self, generation, transition=None):
+            raise RuntimeError("supervisor gone")
+
+    hub = lu.LiveUpdateHub()
+    hub.bind_transport(Broken())
+    assert hub.owns(1) is False
+
+    def raising_setting():
+        raise RuntimeError("config unavailable")
+
+    _hub, segment, _channel, _s, _t, _inbox = _segment(setting=raising_setting)
+    assert segment.live() is False
+
+    hub2, segment2, _channel2, _s2, _t2, _inbox2 = _segment()
+
+    def boom(*_args, **_kwargs):
+        raise ValueError("send start failed")
+
+    monkeypatch.setattr(hub2, "start_send", boom)
+    with caplog.at_level(logging.WARNING, logger="odin.discord"):
+        _offer(segment2, "Update: one")
+        await _drain(segment2)
+        await asyncio.sleep(0)
+    assert any("Live updates worker failed: ValueError" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_send_started_by_an_earlier_segment_blocks_a_queued_note():
+    hub, first, channel, setting, _t, _inbox = _segment()
+    later = hub.open_segment(channel=channel, generation=1, live=setting, turn_id="t2")
+    later.bind(lambda: ChatTurnInbox(), asyncio.Event())
+    channel.hold = asyncio.Event()
+    _offer(later, "Update: queued before the earlier send started")
+    hub.start_send(first, "Update: from the earlier segment", 1)
+    await _drain(later)
+    assert later.stats["dropped_earlier_segment"] == 1
+    channel.hold.set()
+    await _drain(first)
+    assert [s["content"] for s in channel.sends] == ["Update: from the earlier segment"]
+
+
+async def test_a_resume_that_fails_to_start_closes_its_segment(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    t = await _suspended_turn(tmp_path, on=True)
+    rebuilt, _message, reason = await t.manager._validate_and_rebuild(
+        t.key, t.store.load_resumable_sync(t.key)
+    )
+    assert reason is None and rebuilt._live_updates is not None
+
+    async def failing_status(*_args, **_kwargs):
+        raise RuntimeError("presence update failed")
+
+    monkeypatch.setattr(t.bot.tool_loop._delivery, "set_status", failing_status)
+    with pytest.raises(RuntimeError):
+        await t.bot.tool_loop.run_resumed(rebuilt)
+    assert rebuilt._live_updates._closed is True
+    assert rebuilt._live_updates._summarized is True
