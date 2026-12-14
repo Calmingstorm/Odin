@@ -21,6 +21,7 @@ and request time frozen, and compares:
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -196,7 +197,8 @@ def _session_records() -> list:
 
 async def _run_case(name: str, provider: str, entry: str, setting: str) -> dict:
     spec = _SCENARIOS[name]
-    fake = FakeLLM(list(spec["responses"]))
+    # Fresh objects per case: the fake provider stamps provenance onto them.
+    fake = FakeLLM(copy.deepcopy(spec["responses"]))
     overrides: dict = {}
     if provider == "compat":
         overrides = {
@@ -284,6 +286,8 @@ def _freeze_clocks(setattr_) -> None:
 
     setattr_(helpers, "current_request_time", lambda: _FROZEN_REQUEST_TIME)
     setattr_(system_prompt, "_format_datetime", lambda _tz: _FROZEN_PROMPT_CLOCK)
+    # The prompt names the checkout path; goldens must not depend on it.
+    setattr_(system_prompt, "runtime_install_root", lambda: Path("/srv/odin"))
 
 
 async def _run_isolated(name: str, provider: str, entry: str, setting: str) -> dict:
