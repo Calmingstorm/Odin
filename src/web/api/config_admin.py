@@ -546,7 +546,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
-        if data.get("live_updates") is not None and not isinstance(data["live_updates"], bool):
+        if "live_updates" in data and not isinstance(data["live_updates"], bool):
             return web.json_response({"error": "live_updates must be true or false"}, status=400)
         cfg = bot.channel_config.set_guild_config(
             gid,
@@ -564,7 +564,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
-        if data.get("live_updates") is not None and not isinstance(data["live_updates"], bool):
+        if "live_updates" in data and not isinstance(data["live_updates"], bool):
             return web.json_response({"error": "live_updates must be true or false"}, status=400)
         cfg = bot.channel_config.set_channel_config(
             cid,

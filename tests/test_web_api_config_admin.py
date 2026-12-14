@@ -466,8 +466,11 @@ class TestDiscordIdentityLookup:
             assert r.status == 200
             assert bot.channel_config.set_channel_config.call_args.kwargs["live_updates"] is False
             for path in ("/api/discord/guild/5/config", "/api/discord/channel/9/config"):
-                bad = await c.put(path, json={"live_updates": "yes"})
-                assert bad.status == 400
+                for invalid in ("yes", None, 0, 1, [], {}):
+                    bad = await c.put(path, json={"live_updates": invalid})
+                    assert bad.status == 400
+            bot.channel_config.set_guild_config.assert_called_once()
+            bot.channel_config.set_channel_config.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_update_config_persists_normalized_dropping_removed_keys(self, _active_config):
