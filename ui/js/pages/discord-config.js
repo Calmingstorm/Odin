@@ -66,19 +66,26 @@ export default {
           <div class="discord-global-heading">
             <div>
               <h2 class="text-sm font-semibold text-gray-300">Global defaults</h2>
-              <p>Allowed users and channels are absolute. Require-mention and bot-response values are defaults that guild or channel settings may override.</p>
+              <p>Allowed users and channels are absolute. Require-mention, bot-response and live-update values are defaults that guild or channel settings may override; DMs always use these defaults.</p>
             </div>
           </div>
           <div v-if="globalError" class="text-xs text-red-400 mb-3" role="alert">{{ globalError }}</div>
           <div class="discord-global-toggles">
-            <label>Require @mention by default
+            <label>
               <span class="toggle-switch"><input v-model="globalDraft.require_mention" type="checkbox" /><span class="toggle-slider"></span></span>
+              Require @mention by default
             </label>
-            <label>Respond to bots by default
+            <label>
               <span class="toggle-switch"><input v-model="globalDraft.respond_to_bots" type="checkbox" /><span class="toggle-slider"></span></span>
+              Respond to bots by default
             </label>
-            <label title="A person's reply also gives Odin the message it replies to, quoted as history">Show replies what they reply to
+            <label title="A person's reply also gives Odin the message it replies to, quoted as history">
               <span class="toggle-switch"><input v-model="globalDraft.reply_context" type="checkbox" /><span class="toggle-slider"></span></span>
+              Show replies what they reply to
+            </label>
+            <label title="While a Discord turn works, Odin posts one-line notes starting with Update: as silent messages. This is the setting for DMs, and the default for servers and channels without their own. Off by default">
+              <span class="toggle-switch"><input v-model="globalDraft.live_updates" type="checkbox" :disabled="globalSaving" /><span class="toggle-slider"></span></span>
+              Post live updates while working
             </label>
           </div>
           <div class="discord-global-rows">
@@ -159,6 +166,16 @@ export default {
                   <span class="toggle-slider"></span>
                 </span>
               </label>
+              <label class="flex items-center gap-2 text-xs text-gray-400" title="Odin's one-line progress notes while he works, in this server's channels unless a channel sets its own">
+                Live updates
+                <span class="toggle-switch">
+                  <input type="checkbox"
+                    :checked="guildLiveUpdates(guild)"
+                    :disabled="mutationPending.has('guild:' + guild.id + ':live_updates')"
+                    @change="setGuildConfig(guild.id, 'live_updates', $event.target.checked, $event)" />
+                  <span class="toggle-slider"></span>
+                </span>
+              </label>
               <button @click="toggleGuild(guild.id)" class="btn btn-ghost text-xs">
                 {{ expanded[guild.id] ? 'Hide channels' : 'Show channels' }}
               </button>
@@ -176,6 +193,7 @@ export default {
                   <th class="text-center" style="width:100px">Enabled</th>
                   <th class="text-center" style="width:120px">Require @mention</th>
                   <th class="text-center" style="width:120px">Respond to bots</th>
+                  <th class="text-center" style="width:110px">Live updates</th>
                   <th class="text-center" style="width:80px">Override</th>
                 </tr>
               </thead>
@@ -208,6 +226,15 @@ export default {
                         :checked="ch.effective.respond_to_bots"
                         :disabled="mutationPending.has('channel:' + ch.id + ':respond_to_bots')"
                         @change="setChannelConfig(ch.id, guild.id, 'respond_to_bots', $event.target.checked, $event)" />
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </td>
+                  <td class="text-center">
+                    <label class="toggle-switch">
+                      <input type="checkbox"
+                        :checked="channelLiveUpdates(ch, guild)"
+                        :disabled="mutationPending.has('channel:' + ch.id + ':live_updates')"
+                        @change="setChannelConfig(ch.id, guild.id, 'live_updates', $event.target.checked, $event)" />
                       <span class="toggle-slider"></span>
                     </label>
                   </td>
@@ -288,6 +315,15 @@ export default {
       return guildBehaviorValue(guild, 'respond_to_bots', globalConfig.value);
     }
 
+    function guildLiveUpdates(guild) {
+      return guildBehaviorValue(guild, 'live_updates', globalConfig.value) === true;
+    }
+
+    function channelLiveUpdates(channel, guild) {
+      // The API's effective snapshot can predate the latest global save.
+      return channel.config?.live_updates ?? guildLiveUpdates(guild);
+    }
+
     function hasOverride(ch) {
       return ch.config && Object.keys(ch.config).length > 0;
     }
@@ -305,6 +341,7 @@ export default {
         require_mention: Boolean(discord.require_mention),
         ignore_bot_ids: [...(discord.ignore_bot_ids || [])],
         reply_context: discord.reply_context !== false,
+        live_updates: discord.live_updates === true,
       };
     }
 
@@ -358,9 +395,14 @@ export default {
         ]);
         const loadedGlobalConfig = normalizeGlobalConfig(loadedConfig);
         const preserveGlobalDraft = globalChanged.value;
+        // Compare against the previous baseline before replacing it. A dirty
+        // draft for another default must not turn a stale switch into an edit.
+        const liveUpdatesEdited = globalDraft.value?.live_updates !== globalConfig.value?.live_updates;
         globalConfig.value = loadedGlobalConfig;
         if (!preserveGlobalDraft) {
           globalDraft.value = JSON.parse(JSON.stringify(loadedGlobalConfig));
+        } else if (!liveUpdatesEdited) {
+          globalDraft.value.live_updates = loadedGlobalConfig.live_updates;
         }
         globalMembers.value = loadedMembers;
         guilds.value = loadedGuilds;
@@ -454,7 +496,13 @@ export default {
       globalSaving.value = true;
       globalError.value = null;
       try {
-        const result = await api.put('/api/config', { discord: globalDraft.value });
+        // live_updates is sent only when it was changed here, so saving the
+        // other defaults never writes the key into config.yml.
+        const { live_updates: liveUpdates, ...otherDefaults } = globalDraft.value;
+        const submitted = liveUpdates === globalConfig.value.live_updates
+          ? otherDefaults
+          : { ...otherDefaults, live_updates: liveUpdates };
+        const result = await api.put('/api/config', { discord: submitted });
         const discord = result.discord || globalDraft.value;
         globalConfig.value = {
           allowed_users: [...(discord.allowed_users || [])],
@@ -463,6 +511,7 @@ export default {
           require_mention: Boolean(discord.require_mention),
           ignore_bot_ids: [...(discord.ignore_bot_ids || [])],
           reply_context: discord.reply_context !== false,
+          live_updates: discord.live_updates === true,
         };
         globalDraft.value = JSON.parse(JSON.stringify(globalConfig.value));
       } catch (saveError) {
@@ -477,7 +526,7 @@ export default {
 
     return {
       guilds, loading, error, expanded, globalDraft, globalSaving, globalError, globalArrayInputs, globalMembers, globalListEditors, globalChanged,
-      guildEnabled, guildMention, guildBots, hasOverride, toggleGuild,
+      guildEnabled, guildMention, guildBots, guildLiveUpdates, channelLiveUpdates, hasOverride, toggleGuild,
       fetchAll, fetchGuilds, setGuildConfig, setChannelConfig, clearOverride, mutationPending, globalItemLabel, addGlobalItem, removeGlobalItem, saveGlobalDefaults,
       connection, connectionState, connectionToken, connectionTokenDirty, connectionBusy, connectionError, saveDiscordCredentials, connectDiscord, detachDiscord,
     };

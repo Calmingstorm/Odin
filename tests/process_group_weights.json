@@ -236,6 +236,7 @@
  "tests/test_image_default_update_paths.py": 0.5,
  "tests/test_learning_transport_switch.py": 0.5,
  "tests/test_lifecycle_review_regressions.py": 0.0,
+ "tests/test_live_updates_resume.py": 1.5,
  "tests/test_local_supervisor.py": 2.8,
  "tests/test_local_supervisor_ack.py": 2.2,
  "tests/test_local_supervisor_late_ack.py": 18.5,

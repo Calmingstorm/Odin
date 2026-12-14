@@ -491,6 +491,11 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                     cid,
                     bot.config.discord.respond_to_bots,
                 )
+                effective_updates = cc.should_post_live_updates(
+                    gid,
+                    cid,
+                    bot.config.discord.live_updates,
+                )
                 channels.append(
                     {
                         "id": cid,
@@ -501,6 +506,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                             "enabled": effective_enabled,
                             "require_mention": effective_mention,
                             "respond_to_bots": effective_bots,
+                            "live_updates": effective_updates,
                         },
                     }
                 )
@@ -540,11 +546,14 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
+        if "live_updates" in data and not isinstance(data["live_updates"], bool):
+            return web.json_response({"error": "live_updates must be true or false"}, status=400)
         cfg = bot.channel_config.set_guild_config(
             gid,
             enabled=data.get("enabled"),
             require_mention=data.get("require_mention"),
             respond_to_bots=data.get("respond_to_bots"),
+            live_updates=data.get("live_updates"),
         )
         return web.json_response({"guild_id": gid, "config": cfg})
 
@@ -555,11 +564,14 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
+        if "live_updates" in data and not isinstance(data["live_updates"], bool):
+            return web.json_response({"error": "live_updates must be true or false"}, status=400)
         cfg = bot.channel_config.set_channel_config(
             cid,
             enabled=data.get("enabled"),
             require_mention=data.get("require_mention"),
             respond_to_bots=data.get("respond_to_bots"),
+            live_updates=data.get("live_updates"),
             clear=data.get("clear", False),
         )
         return web.json_response({"channel_id": cid, "config": cfg})

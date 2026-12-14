@@ -734,6 +734,11 @@ def main() -> None:
 
     async def shutdown() -> None:
         log.info("Shutting down…")
+        # No live-update note is admitted or sent once shutdown is requested,
+        # well before the gateway detaches.
+        live_updates = getattr(getattr(bot, "channel_state", None), "live_updates", None)
+        if live_updates is not None:
+            live_updates.close_permanently()
         if not service_stopped.done():
             service_stopped.set_result(None)
         # Desktop authority must not wait for browser/provider/model teardown.

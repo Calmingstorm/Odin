@@ -108,6 +108,13 @@ class DiscordPyReattachmentAdapter:
         if active_events:
             await asyncio.gather(*active_events, return_exceptions=True)
         generation_tasks.clear()
+        # Live-update note sends run outside the callbacks above. The transport
+        # is closed and the gateway stopped, so cancelling them here cannot
+        # strand a live client; it keeps a sleeping retry from reaching the
+        # session the next attachment installs on this same HTTP client.
+        live_updates = getattr(getattr(self.bot, "channel_state", None), "live_updates", None)
+        if live_updates is not None and live_updates.has_sends():
+            await live_updates.retire_sends()
         tasks = [getattr(state, "_ready_task", None)]
         tasks.extend(getattr(state, "_ready_tasks", {}).values())
         active = [task for task in tasks if task is not None and not task.done()]

@@ -123,6 +123,9 @@ class DiscordConfig(BaseModel):
     ignore_bot_ids: list[str] = Field(default_factory=list)  # Bot user IDs to never auto-respond to
     # A person's reply gets the message it replies to as quoted history.
     reply_context: bool = True
+    # Opt-in: a Discord chat turn may post short "Update: " notes beside its
+    # tool calls while it works. Off: Odin behaves exactly as without it.
+    live_updates: bool = False
 
     @field_validator("token", mode="before")
     @classmethod

@@ -211,6 +211,7 @@ def _channel_config():
     cc.should_require_mention.return_value = True
     cc.is_enabled.return_value = True
     cc.should_respond_to_bots.return_value = False
+    cc.should_post_live_updates.return_value = False
     cc.set_guild_config.return_value = {"enabled": False}
     cc.set_channel_config.return_value = {"enabled": True}
     return cc
@@ -376,6 +377,7 @@ class TestDiscordConfig:
             body = await (await c.get("/api/discord/guilds")).json()
             assert body[0]["name"] == "Guild" and len(body[0]["channels"]) == 2
             assert body[0]["channels"][0]["effective"]["require_mention"] is True
+            assert body[0]["channels"][0]["effective"]["live_updates"] is False
 
     @pytest.mark.asyncio
     async def test_members_deduped_sorted(self):
@@ -449,6 +451,26 @@ class TestDiscordIdentityLookup:
             r = await c.put("/api/discord/channel/9/config", json={"clear": True})
             assert r.status == 200 and (await r.json())["channel_id"] == "9"
             assert (await c.put("/api/discord/channel/9/config", data="bad")).status == 400
+
+    @pytest.mark.asyncio
+    async def test_live_updates_overrides_are_booleans_passed_through(self):
+        app, bot = _app(register_discord_config)
+        bot.channel_config = _channel_config()
+        bot.channel_config.set_guild_config.return_value = {"live_updates": True}
+        bot.channel_config.set_channel_config.return_value = {"live_updates": False}
+        async with TestClient(TestServer(app)) as c:
+            r = await c.put("/api/discord/guild/5/config", json={"live_updates": True})
+            assert r.status == 200
+            assert bot.channel_config.set_guild_config.call_args.kwargs["live_updates"] is True
+            r = await c.put("/api/discord/channel/9/config", json={"live_updates": False})
+            assert r.status == 200
+            assert bot.channel_config.set_channel_config.call_args.kwargs["live_updates"] is False
+            for path in ("/api/discord/guild/5/config", "/api/discord/channel/9/config"):
+                for invalid in ("yes", None, 0, 1, [], {}):
+                    bad = await c.put(path, json={"live_updates": invalid})
+                    assert bad.status == 400
+            bot.channel_config.set_guild_config.assert_called_once()
+            bot.channel_config.set_channel_config.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_update_config_persists_normalized_dropping_removed_keys(self, _active_config):
@@ -1001,6 +1023,47 @@ class TestCancellationCoherence:
     point would strand the handler before it updates bot.config — disk would
     say DEBUG while the process kept serving INFO.
     """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("committed", [False, True])
+    async def test_only_published_global_live_updates_affect_a_running_turn(
+        self, monkeypatch, committed
+    ):
+        from src.discord.channel_config import ChannelConfigManager
+        from src.discord.channel_state import ChannelStateRegistry
+        from src.discord.tool_loop import ToolLoopRunner
+
+        app, bot = _app(register_discord_config)
+        bot.config.discord.live_updates = True
+        runner = ToolLoopRunner.__new__(ToolLoopRunner)
+        runner._get_config = lambda: bot.config
+        runner._channel_config = ChannelConfigManager()
+        runner._channel_state = ChannelStateRegistry()
+        hub = runner._channel_state.live_updates
+        hub.bind_transport(SimpleNamespace(
+            owns=lambda generation: generation == 1,
+            connection_availability=lambda: SimpleNamespace(available=True),
+        ))
+        segment = runner.open_live_updates(
+            SimpleNamespace(id=9), guild_id="5", generation=1, turn_id="t"
+        )
+        assert segment is not None and segment.live()
+
+        async def persist(_changes):
+            assert segment.live()  # a draft is not a publication
+            return (None, True) if committed else (OSError("disk full"), False)
+
+        monkeypatch.setattr("src.web.api.config_admin.persist_config_paths_locked", persist)
+        async with TestClient(TestServer(app)) as c:
+            change = {"discord": {"live_updates": False}}
+            if committed:
+                from aiohttp import ServerDisconnectedError
+
+                with pytest.raises(ServerDisconnectedError):
+                    await c.put("/api/config", json=change)
+            else:
+                assert (await c.put("/api/config", json=change)).status == 500
+        assert segment.live() is not committed
 
     @pytest.mark.asyncio
     async def test_runtime_matches_disk_after_a_cancelled_save(self, _active_config):

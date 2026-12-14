@@ -4,6 +4,38 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.35.0] - 2026-12-14
+
+Odin can post short progress notes in Discord while he works. This is opt-in and off by default.
+
+### Added
+- **Live updates (opt-in).** When live updates are on for a channel, a Discord chat turn posts short one-line notes
+  starting `Update: ` beside its tool calls, for a long step, a verified finding or a change of plan, so people can
+  follow long work.
+  - Notes are plain, silent channel messages that ping no one and show no link previews. The final reply still
+    replies and notifies as before.
+  - A note goes out once, when the first tool of its batch actually starts.
+  - A note written before your newest `/steer`, or still queued when the turn ends, is dropped, so no note is posted
+    after the final reply. `/steer` is still the way to redirect a running turn.
+- **Where to turn it on.**
+  - On the Discord page, "Post live updates while working" in Global defaults is the setting for DMs and the default
+    for servers and channels without their own. Each server (its header row) and channel (the channel table) can
+    override it either way.
+  - In configuration it is `discord.live_updates` (default false).
+  - Only Discord chat turns post notes. WebUI and API chats, loops, agents and schedules never do.
+- While live updates are on for a turn, Odin's requests carry a short instruction about the notes. His saved prompt
+  never changes, and turning live updates off pauses notes at once.
+- Odin's log records content-free counts per turn: notes generated, dropped (with the reason), sent and confirmed.
+
+### Changed
+- **Discord page, Global defaults:** the switches sit beside their labels, and the allowed users, allowed channels
+  and ignored bot ID rows are aligned in one compact grid.
+- `GET /api/discord/guilds` reports each channel's `effective.live_updates`. The guild and channel config routes
+  accept a boolean `live_updates`; any other value is a 400.
+
+Upgrade note: no configuration change is needed. With live updates off (the default), Odin behaves exactly as
+before.
+
 ## [4.34.0] - 2026-12-13
 
 MCP servers with more tools: up to 256 per server and 512 across all MCP servers.

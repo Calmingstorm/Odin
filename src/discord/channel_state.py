@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ..agents.reports import ReportEndpoint, ReportMailbox, ReportTarget
 from ..odin_log import get_logger
+from .live_updates import LiveUpdateHub
 from .steer_notifications import SteerNotifier, finish_steer_notifications, notify_steer
 
 if TYPE_CHECKING:
@@ -146,6 +147,9 @@ class ChannelStateRegistry:
         # Background task tracking
         self.background_tasks: dict[str, BackgroundTask] = {}
         self.background_tasks_max = background_tasks_max
+        # Opt-in Discord live updates: note admission, transport fence and the
+        # note sends a retiring gateway attachment cleans up.
+        self.live_updates = LiveUpdateHub()
         # Throttled housekeeping
         self.last_cleanup: float = 0.0
         self.cleanup_interval = cleanup_interval
