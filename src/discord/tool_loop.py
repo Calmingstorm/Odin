@@ -683,6 +683,24 @@ def _suspension_notice(
     )
 
 
+def _bind_absorption(channel_state, inbox: ChatTurnInbox, durability) -> None:
+    """Auto-steer: a durable Discord chat turn records absorbed follow-ups in
+    its checkpoints; their claims last until those writes finish. Runner and
+    registry doubles without these hooks simply skip it."""
+    bind = getattr(durability, "bind_absorption", None)
+    dispatched = getattr(channel_state, "absorption_dispatched", None)
+    settled = getattr(channel_state, "absorption_settled", None)
+    if (
+        getattr(inbox, "auto_steer_target", False)
+        and getattr(durability, "enabled", False) is True
+        and callable(bind)
+        and callable(dispatched)
+        and callable(settled)
+    ):
+        inbox.absorbs_durably = True
+        bind(dispatched, settled)
+
+
 def _request_envelope_text(st) -> str:
     """The text of the turn's own request: the user message after the preamble.
 
@@ -1003,17 +1021,6 @@ class ToolLoopRunner:
             return global_on
         return bool(resolve(guild_id, str(channel_id), global_on))
 
-    def _bind_absorption(self, inbox: ChatTurnInbox, durability) -> None:
-        """Auto-steer: a durable Discord chat turn records absorbed follow-ups
-        in its checkpoints; their claims last until those writes finish."""
-        bind = getattr(durability, "bind_absorption", None)
-        if inbox.auto_steer_target and getattr(durability, "enabled", False) and callable(bind):
-            inbox.absorbs_durably = True
-            bind(
-                self._channel_state.absorption_dispatched,
-                self._channel_state.absorption_settled,
-            )
-
     def auto_steer_enabled_for(self, guild_id: str | None, channel_id: str) -> bool:
         """Whether auto-steer is on for this channel right now: a channel
         override, else the guild's, else ``discord.auto_steer`` (DMs)."""
@@ -1099,7 +1106,9 @@ class ToolLoopRunner:
             default=0,
         )
         auto_items, auto_chars, auto_media = auto_steer.recovered_charges(st.messages)
-        seed_absorbed = getattr(st.durability, "seed_absorbed", None)
+        # Tolerant reads: resumed-turn doubles in tests carry only some fields.
+        durability = getattr(st, "durability", None)
+        seed_absorbed = getattr(durability, "seed_absorbed", None)
         if auto_items and callable(seed_absorbed):
             seed_absorbed(st.messages)
         st._steer_inbox = ChatTurnInbox(
@@ -1112,17 +1121,17 @@ class ToolLoopRunner:
             # Auto-steer eligibility from the re-fetched, validated original
             # message; its consumed charges carry over to the resumed segment.
             auto_steer_target=auto_steer.is_target(
-                chat_policy=st.policy is CHAT_POLICY,
-                source=str(getattr(st._trajectory, "source", "")),
+                chat_policy=getattr(st, "policy", None) is CHAT_POLICY,
+                source=str(getattr(getattr(st, "_trajectory", None), "source", "")),
                 bot_message=False,
-                message=st.message,
+                message=getattr(st, "message", None),
             ),
             auto_items=auto_items,
             auto_chars=auto_chars,
             auto_media=auto_media,
         )
         self._channel_state.bind_steer_inbox(st._ch_id, st._req_id, st._steer_inbox)
-        self._bind_absorption(st._steer_inbox, st.durability)
+        _bind_absorption(self._channel_state, st._steer_inbox, durability)
         updates = _live_updates_of(st)
         if updates is not None:
             updates.bind(lambda: st._steer_inbox, st._cancel)
@@ -1624,7 +1633,7 @@ class ToolLoopRunner:
             except BaseException:
                 self._channel_state.close_steer_inbox(_ch_id, _req_id)
                 raise
-        self._bind_absorption(_steer_inbox, durability)
+        _bind_absorption(self._channel_state, _steer_inbox, durability)
 
         return _ChatTurn(
             message=message,
