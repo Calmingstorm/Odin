@@ -1,0 +1,278 @@
+"""The updater's reset of preserved files decides by git's exit codes (#844).
+
+git translates its messages, so the updater must never read their wording:
+under a German locale every update used to roll back because the message for
+the untracked .env no longer contained "pathspec". The fake-git tests feed
+translated text everywhere; the real-git tests pin the exit-code and
+skip-worktree semantics the handler relies on.
+"""
+
+import asyncio
+import os
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from src.web.api import self_update
+
+OPERATOR_CONFIG = b"operator: live values\n"
+OPERATOR_ENV = b"SECRET=keep\n"
+
+
+def _german_unmatched(fname: str) -> bytes:
+    return (
+        f"Fehler: Pfadspezifikation '{fname}' stimmt mit keinen Git bekannten "
+        "Dateien überein\n"
+    ).encode()
+
+
+async def _apply(monkeypatch, base) -> tuple[int, dict, Mock, list]:
+    """POST /api/update/apply against `base`; restart and SIGTERM are captured."""
+    monkeypatch.setattr(self_update, "_repo_root", lambda: str(base))
+    monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+    restart = Mock()
+    monkeypatch.setattr(self_update.restart, "request_restart", restart)
+    monkeypatch.setattr(self_update.os, "kill", Mock(side_effect=AssertionError("no signal")))
+    loop = asyncio.get_running_loop()
+    real_call_later = loop.call_later
+    scheduled = []
+
+    def call_later(delay, callback, *args, **kwargs):
+        if delay == 2 and getattr(callback, "__name__", "") == "<lambda>":
+            scheduled.append(callback)
+            return Mock()
+        return real_call_later(delay, callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_later", call_later)
+    routes = web.RouteTableDef()
+    self_update.register_self_update(routes, SimpleNamespace())
+    app = web.Application()
+    app.add_routes(routes)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/api/update/apply", json={"version": "v1.0.1"})
+        return response.status, await response.json(), restart, scheduled
+
+
+def _fake_git(calls, probe, checkout=None):
+    """Fake git: `probe`/`checkout` map a preserved file to (exit code, output)."""
+
+    def run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if "--is-inside-work-tree" in cmd:
+            return SimpleNamespace(returncode=0, stdout="true\n", stderr="")
+        if "rev-parse" in cmd:
+            return SimpleNamespace(returncode=0, stdout="previous-ref\n", stderr="")
+        if "diff" in cmd:
+            return SimpleNamespace(returncode=0, stdout="config.yml\n", stderr="")
+        if "ls-files" in cmd:
+            code, out = probe[cmd[-1]]
+            err = _german_unmatched(cmd[-1]) if code == 1 else b""
+            return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+        if "checkout" in cmd and "--" in cmd:
+            code, err = (checkout or {}).get(cmd[-1], (0, b""))
+            return SimpleNamespace(returncode=code, stdout=b"", stderr=err)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return run
+
+
+def _checkouts(calls):
+    return [cmd[-1] for cmd in calls if "checkout" in cmd and "--" in cmd]
+
+
+def _operator_files(base):
+    (base / "config.yml").write_bytes(OPERATOR_CONFIG)
+    (base / ".env").write_bytes(OPERATOR_ENV)
+
+
+async def test_translated_git_messages_do_not_block_an_update(tmp_path, monkeypatch):
+    _operator_files(tmp_path)
+    calls = []
+    run = _fake_git(
+        calls,
+        probe={".env": (1, b""), "config.yml": (0, b"H config.yml\n")},
+        # What a German git prints for the untracked .env; the handler must not need it.
+        checkout={".env": (1, _german_unmatched(".env"))},
+    )
+    monkeypatch.setattr(self_update.subprocess, "run", run)
+
+    status, body, restart, scheduled = await _apply(monkeypatch, tmp_path)
+
+    assert status == 200, body
+    assert body["status"] == "updating" and body["version"] == "v1.0.1"
+    assert _checkouts(calls) == ["config.yml"]  # never .env: untracked needs no reset
+    assert any("fetch" in cmd for cmd in calls)
+    restart.assert_called_once_with()
+    assert len(scheduled) == 1
+    assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert (tmp_path / ".env").read_bytes() == OPERATOR_ENV
+
+
+async def test_skip_worktree_config_is_left_in_place(tmp_path, monkeypatch):
+    _operator_files(tmp_path)
+    calls = []
+    run = _fake_git(
+        calls,
+        probe={".env": (1, b""), "config.yml": (0, b"S config.yml\n")},
+        checkout={"config.yml": (1, _german_unmatched("config.yml"))},
+    )
+    monkeypatch.setattr(self_update.subprocess, "run", run)
+
+    status, body, _restart, _scheduled = await _apply(monkeypatch, tmp_path)
+
+    assert status == 200, body
+    assert _checkouts(calls) == []
+    assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
+
+
+@pytest.mark.parametrize("code", [128, 129])
+async def test_a_failed_tracking_probe_rolls_back(tmp_path, monkeypatch, code):
+    _operator_files(tmp_path)
+    calls = []
+    run = _fake_git(calls, probe={".env": (code, b""), "config.yml": (code, b"")})
+    monkeypatch.setattr(self_update.subprocess, "run", run)
+
+    status, body, restart, scheduled = await _apply(monkeypatch, tmp_path)
+
+    assert status == 500
+    assert body["error"] == "preserved config checkout failed"
+    assert any("reset" in cmd for cmd in calls)
+    assert not any("fetch" in cmd for cmd in calls)
+    restart.assert_not_called()
+    assert scheduled == []
+    assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert (tmp_path / ".env").read_bytes() == OPERATOR_ENV
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        b"error: pathspec 'config.yml' did not match any file(s) known to git\n",
+        _german_unmatched("config.yml"),
+    ],
+    ids=["english-pathspec-text", "german-text"],
+)
+async def test_a_failed_reset_of_a_tracked_file_rolls_back_whatever_its_text(
+    tmp_path, monkeypatch, stderr,
+):
+    _operator_files(tmp_path)
+    calls = []
+    run = _fake_git(
+        calls,
+        probe={".env": (1, b""), "config.yml": (0, b"H config.yml\n")},
+        checkout={"config.yml": (1, stderr)},
+    )
+    monkeypatch.setattr(self_update.subprocess, "run", run)
+
+    status, body, restart, _scheduled = await _apply(monkeypatch, tmp_path)
+
+    assert status == 500
+    assert body["error"] == "preserved config checkout failed"
+    assert not any("fetch" in cmd for cmd in calls)
+    restart.assert_not_called()
+    assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
+
+
+# ---------------------------------------------------------------------------
+# Real git: an origin with release tags and an install cloned one release back
+# ---------------------------------------------------------------------------
+
+
+def _git(cwd, *args) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+    )
+    return result.stdout.strip()
+
+
+def _release_fixture(tmp_path, monkeypatch):
+    """Return (install dir, commit of v1.0.1); the install is at v1.0.0."""
+    # Git hooks can export a caller's index or worktree. Neither cwd nor
+    # git -C overrides those, including for the handler's real git commands.
+    for name in tuple(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
+    for name, value in {
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    }.items():
+        monkeypatch.setenv(name, value)
+    origin, seed, install = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "install"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "master", str(origin))
+    _git(tmp_path, "init", "-q", "-b", "master", str(seed))
+    (seed / "pyproject.toml").write_text("[project]\nname = 'fixture'\n")
+    (seed / "config.yml").write_text("template: 1\n")
+    (seed / ".gitignore").write_text(".env\n")
+    (seed / "app.py").write_text("VERSION = '1.0.0'\n")
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-qm", "v1.0.0")
+    _git(seed, "tag", "v1.0.0")
+    _git(seed, "push", "-q", str(origin), "master", "--tags")
+    _git(tmp_path, "clone", "-q", str(origin), str(install))
+    (seed / "app.py").write_text("VERSION = '1.0.1'\n")
+    _git(seed, "commit", "-qam", "v1.0.1")
+    _git(seed, "tag", "v1.0.1")
+    _git(seed, "push", "-q", str(origin), "master", "--tags")
+    return install, _git(seed, "rev-parse", "v1.0.1")
+
+
+@pytest.mark.parametrize(
+    ("env_bytes", "skip_worktree"),
+    [(None, False), (OPERATOR_ENV, False), (OPERATOR_ENV, True)],
+    ids=["no-env-file", "untracked-env-file", "skip-worktree-config"],
+)
+async def test_real_git_update_keeps_operator_files(
+    tmp_path, monkeypatch, env_bytes, skip_worktree,
+):
+    install, release = _release_fixture(tmp_path, monkeypatch)
+    if skip_worktree:
+        _git(install, "update-index", "--skip-worktree", "config.yml")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    if env_bytes is not None:
+        (install / ".env").write_bytes(env_bytes)
+
+    status, body, restart, scheduled = await _apply(monkeypatch, install)
+
+    assert status == 200, body
+    assert _git(install, "rev-parse", "HEAD") == release
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    if env_bytes is None:
+        assert not (install / ".env").exists()
+    else:
+        assert (install / ".env").read_bytes() == env_bytes
+    if skip_worktree:
+        assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    restart.assert_called_once_with()
+    assert len(scheduled) == 1
+
+
+async def test_real_git_untracked_probe_exits_1_and_skip_worktree_is_tagged(
+    tmp_path, monkeypatch,
+):
+    """The exit-code contract the handler relies on, straight from git."""
+    caller_index = tmp_path / "caller-index"
+    monkeypatch.setenv("GIT_INDEX_FILE", str(caller_index))
+    install, _release = _release_fixture(tmp_path, monkeypatch)
+    assert not caller_index.exists()
+    (install / ".env").write_bytes(OPERATOR_ENV)
+
+    def probe(fname):
+        return subprocess.run(
+            ["git", "-C", str(install), "ls-files", "--error-unmatch", "-t", "--", fname],
+            capture_output=True,
+        )
+
+    assert probe(".env").returncode == 1
+    tracked = probe("config.yml")
+    assert (tracked.returncode, tracked.stdout) == (0, b"H config.yml\n")
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+    hidden = probe("config.yml")
+    assert (hidden.returncode, hidden.stdout) == (0, b"S config.yml\n")

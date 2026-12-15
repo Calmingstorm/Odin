@@ -4,6 +4,21 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.35.3] - 2026-12-15
+
+### Fixed
+- **WebUI updates no longer depend on the language of git's messages.** Since 4.11.0, source installs rolled back
+  with HTTP 500 before fetching the release if git translated the word "pathspec" in its error message (for
+  example, in German, #844). The updater tried to reset `.env` even though git doesn't track it, then looked for
+  that English word to decide whether to continue. It now checks git's exit code and file status instead. It still
+  skips the reset for a `config.yml` marked skip-worktree (`git update-index --skip-worktree`).
+
+Upgrade note: **Affected source installs need English messages for one last WebUI update** because the installed
+updater runs the upgrade to 4.35.3. With systemd, put `Environment=LC_MESSAGES=C.UTF-8` under `[Service]` in a
+temporary `odin.service` drop-in. If the service sets `LC_ALL`, add `UnsetEnvironment=LC_ALL` there too, since
+it overrides `LC_MESSAGES`. Run `sudo systemctl daemon-reload` and `sudo systemctl restart odin`, then update
+from the WebUI. Remove the drop-in and repeat the reload and restart to restore the original locale.
+
 ## [4.35.2] - 2026-12-14
 
 ### Changed
