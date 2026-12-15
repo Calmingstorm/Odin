@@ -14,6 +14,7 @@ discord:
   ignore_bot_ids: []             # Bot IDs to never respond to
   reply_context: true            # A reply sees the message it replies to
   live_updates: false            # Post short progress notes while a turn works
+  auto_steer: false              # A requester's follow-up joins their running turn
 ```
 
 With `reply_context` on (the default), a person's Discord reply to an earlier message also gives Odin that
@@ -57,6 +58,29 @@ use the global setting.
 - Only Discord chat turns post notes. WebUI and API chats, loops, agents and schedules never do.
 - Odin's log records content-free counts per turn: notes generated, dropped (with the reason), submitted and
   confirmed.
+
+### Auto-steer
+
+`auto_steer` is off by default, and off means Odin behaves exactly as without it. Turn it on (WebUI: Discord, Global
+defaults, "Steer follow-ups into a running turn"; or per server and per channel, like live updates; DMs always use the
+global setting) to let a person's follow-up reach their running turn instead of waiting for it to finish:
+
+- While Odin works on your request in a channel, a message **you** send in the same channel goes into that turn at
+  its next checkpoint, like `/steer`. It reaches him as a channel message that names you, not as an order: he
+  answers it, uses it, or carries on. Your one reply covers both.
+- Every intake rule still comes first. With "Require @mention" on, a message that doesn't mention Odin is ignored as
+  always: it is neither steered in nor queued.
+- Only the person whose turn is running is steered in. Anyone else's message waits and runs as its own turn with
+  their own permissions, as before (an admin can still use `/steer` on purpose). Bot and webhook messages, a bare
+  `resume`/`continue` command, and anything that would push the turn past 64 follow-ups, 32,000 characters or 8
+  images/clips keep today's path too, whole.
+- A follow-up that arrives too late for the running turn (it ended, stopped or was suspended first) runs once as
+  its own turn, as it would have without the setting. One the turn took in never runs a second time.
+- Each follow-up the turn took in is saved to the conversation history in order, between your request and the
+  reply. With turn durability on, it is also recorded under its own Discord message, in the same write as the
+  checkpoint that carries it, so a redelivered copy is refused like any other already-processed message.
+- The setting is read as each message arrives. Turning it off affects only messages that arrive afterwards.
+- `/steer` is unchanged and remains the way to correct a turn on purpose, including someone else's (admins).
 
 ## Tools & Hosts
 
