@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from .response_guards import StuckLoopTracker
     from .tool_catalog import ToolCatalog
     from .turn_recorder import TurnRecorder
+from . import auto_steer
 from .channel_state import ChatTurnInbox
 from .delivery import DISCORD_MAX_LEN, TOOL_STATUS_LABELS
 from .live_updates import LiveUpdateSegment
@@ -518,17 +519,23 @@ class _ChatTurn:
         while not self._inbox.empty():
             item = self._inbox.get_nowait()
             sequence = item["sequence"]
-            self.messages.append(
-                {
-                    "role": "user",
-                    "content": f"[Human steering from user {item['user_id']}] {item['text']}",
-                    "provenance": "human_steer",
-                    "sequence": sequence,
-                    "user_id": item["user_id"],
-                }
-            )
+            if item.get("kind") == "message":
+                # An auto-steered channel message (discord.auto_steer).
+                self.messages.append(auto_steer.transcript_row(item))
+            else:
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": f"[Human steering from user {item['user_id']}] {item['text']}",
+                        "provenance": "human_steer",
+                        "sequence": sequence,
+                        "user_id": item["user_id"],
+                    }
+                )
             self._steer_inbox.last_consumed_sequence = sequence
             self.inbox_events.append({"event": "consumed", "sequence": sequence, "at": time.time()})
+            if item.get("kind") == "message":
+                auto_steer.consume(item)
             notify_steer(item, "consumed")
             consumed = True
         if consumed:
@@ -996,6 +1003,38 @@ class ToolLoopRunner:
             return global_on
         return bool(resolve(guild_id, str(channel_id), global_on))
 
+    def auto_steer_enabled_for(self, guild_id: str | None, channel_id: str) -> bool:
+        """Whether auto-steer is on for this channel right now: a channel
+        override, else the guild's, else ``discord.auto_steer`` (DMs)."""
+        global_on = bool(
+            getattr(getattr(self._get_config(), "discord", None), "auto_steer", False)
+        )
+        resolve = getattr(self._channel_config, "should_auto_steer", None)
+        if not callable(resolve):
+            return global_on
+        return bool(resolve(guild_id, str(channel_id), global_on))
+
+    async def auto_steer_admissible(self, message) -> bool:
+        """Whether the durable ledger lets this Discord message be absorbed.
+
+        No store at wiring: legacy (in-process claims only). A wired store
+        must positively show no row for the message; a known message or an
+        unavailable/failing store means today's checked admission instead.
+        """
+        store = self._turn_store
+        if store is None:
+            return True
+        from ..turn_state.store import TurnKey
+
+        key = TurnKey(
+            source="discord", channel_id=str(message.channel.id), message_id=str(message.id)
+        )
+        try:
+            return await asyncio.to_thread(store.auto_steer_lookup_sync, key) == "absent"
+        except Exception:
+            log.warning("Auto-steer ledger check failed for %s; using its own turn", key)
+            return False
+
     def live_updates_generation(self, *, guild_id: str | None, channel_id: str) -> int | None:
         """The Discord attachment a live-update segment would belong to, or
         None when live updates are off there (resume binds it before any fetch)."""
@@ -1038,9 +1077,17 @@ class ToolLoopRunner:
         # Only consumed directives survive in the checkpoint transcript. Never
         # resurrect a pending mailbox from a suspended/replaced process owner.
         last_sequence = max(
-            (m.get("sequence", 0) for m in st.messages if m.get("provenance") == "human_steer"),
+            (
+                m.get("sequence", 0)
+                for m in st.messages
+                if m.get("provenance") in auto_steer.STEERING_PROVENANCES
+            ),
             default=0,
         )
+        auto_items, auto_chars, auto_media = auto_steer.recovered_charges(st.messages)
+        seed_absorbed = getattr(st.durability, "seed_absorbed", None)
+        if auto_items and callable(seed_absorbed):
+            seed_absorbed(st.messages)
         st._steer_inbox = ChatTurnInbox(
             requester_id=st.user_id,
             inbox_sequence=last_sequence,
@@ -1048,6 +1095,17 @@ class ToolLoopRunner:
             # A fresh report incarnation; the visible numbering continues past
             # the consumed reports. Uniqueness is (owner, incarnation, sequence).
             reports=ReportMailbox(sequence=last_consumed_report_sequence(st.messages)),
+            # Auto-steer eligibility from the re-fetched, validated original
+            # message; its consumed charges carry over to the resumed segment.
+            auto_steer_target=auto_steer.is_target(
+                chat_policy=st.policy is CHAT_POLICY,
+                source=str(getattr(st._trajectory, "source", "")),
+                bot_message=False,
+                message=st.message,
+            ),
+            auto_items=auto_items,
+            auto_chars=auto_chars,
+            auto_media=auto_media,
         )
         self._channel_state.bind_steer_inbox(st._ch_id, st._req_id, st._steer_inbox)
         updates = _live_updates_of(st)
@@ -1520,6 +1578,12 @@ class ToolLoopRunner:
         _steer_inbox = ChatTurnInbox(
             requester_id=user_id,
             requester_authority=getattr(message, "_odin_steer_authority", None),
+            auto_steer_target=auto_steer.is_target(
+                chat_policy=policy is CHAT_POLICY,
+                source=_trajectory.source,
+                bot_message=bool(is_bot_message),
+                message=message,
+            ),
         )
         self._channel_state.bind_steer_inbox(_ch_id, _req_id, _steer_inbox)
 
@@ -2931,7 +2995,13 @@ class ToolLoopRunner:
                 # request envelope's own user message, which compaction never
                 # elides and the checkpoint keeps whole through a resume.
                 completion_request = _request_envelope_text(st) or completion_request
-            if st.last_consumed_sequence:
+            if st.last_consumed_sequence and any(
+                m.get("provenance") == auto_steer.PROVENANCE for m in st.messages
+            ):
+                # Channel messages and steering in one ordered list: grouping
+                # them would lose which instruction came last.
+                completion_request += auto_steer.turn_input_block(st.messages, st.user_id)
+            elif st.last_consumed_sequence:
                 # A correction can replace the original goal. Do not let the
                 # classifier force completion of a goal the human withdrew.
                 directives = "\n".join(
@@ -3731,10 +3801,16 @@ class ToolLoopRunner:
     ) -> tuple[str, bool, bool, list[str], bool]:
         """A consumed correction is not a completed correction without a generation."""
         self._clear_active(st)
-        text = (
-            "Steering message consumed, but no chat iteration budget remains to replan. "
-            "The correction has not been acted on. Send a new message to continue."
-        )
+        if auto_steer.only_messages_at_tail(st.messages):
+            text = (
+                "A new message arrived, but no chat iteration budget remains to answer "
+                "it. Send a new message to continue."
+            )
+        else:
+            text = (
+                "Steering message consumed, but no chat iteration budget remains to replan. "
+                "The correction has not been acted on. Send a new message to continue."
+            )
         await self._turn_recorder._save_turn_trajectory(
             st._trajectory,
             error=text,

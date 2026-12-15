@@ -83,6 +83,9 @@ class TurnDurability:
         self.cancelled = False
         # One-shot remaining budget for a resumed generation (see resumed()).
         self._resume_budget: float | None = None
+        # Auto-steered follow-ups whose absorbed rows this handle committed
+        # (process-local; a resumed handle re-offers them, idempotently).
+        self._absorbed_committed: set[str] = set()
         # Admission refusal disposition (review blocker #2, PR #242):
         # "already_processed" / "in_progress" / "resumable" /
         # "admission_error" — the loop must REFUSE fresh execution, never
@@ -270,12 +273,58 @@ class TurnDurability:
             generation_seq=self.generation_seq,
             extra=extra,
         )
-        self._store.checkpoint_sync(
-            self._lease,
-            payload,
-            progressed=progressed,
-            recovery_deadline_utc=recovery_deadline_utc,
-        )
+        absorbed = self._absorbed_pending(st)
+        if absorbed:
+            # One fenced transaction: the checkpoint carrying the follow-ups
+            # and their absorbed rows commit together or not at all.
+            self._store.checkpoint_sync(
+                self._lease,
+                payload,
+                progressed=progressed,
+                recovery_deadline_utc=recovery_deadline_utc,
+                absorbed=absorbed,
+            )
+            self._absorbed_committed.update(row["message_id"] for row in absorbed)
+        else:
+            self._store.checkpoint_sync(
+                self._lease,
+                payload,
+                progressed=progressed,
+                recovery_deadline_utc=recovery_deadline_utc,
+            )
+
+    def seed_absorbed(self, messages) -> None:
+        """A resumed owner: every follow-up in the validated checkpoint was
+        committed atomically with it, so only new ones are offered again."""
+        for m in messages or ():
+            if isinstance(m, dict) and m.get("provenance") == "human_message":
+                message_id = str(m.get("discord_message_id") or "")
+                if message_id:
+                    self._absorbed_committed.add(message_id)
+
+    def _absorbed_pending(self, st) -> tuple[dict, ...]:
+        """Consumed auto-steered follow-ups (``human_message`` rows) whose
+        absorbed rows this handle has not committed yet, once each."""
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for m in getattr(st, "messages", None) or ():
+            if not isinstance(m, dict) or m.get("provenance") != "human_message":
+                continue
+            message_id = str(m.get("discord_message_id") or "")
+            if not message_id or message_id in seen or message_id in self._absorbed_committed:
+                continue
+            seen.add(message_id)
+            rows.append({
+                "message_id": message_id,
+                "user_id": str(m.get("user_id") or ""),
+                "content_digest": str(m.get("discord_content_digest") or ""),
+            })
+        if not rows:
+            return ()
+        guild = getattr(getattr(st, "message", None), "guild", None)
+        guild_id = str(getattr(guild, "id", "") or "")
+        version = _code_version()
+        return tuple({**row, "guild_id": guild_id, "code_version": version} for row in rows)
 
     # -- the invariant hooks -------------------------------------------
 

@@ -319,6 +319,23 @@ def image_block(data: bytes, att: Any, ext: str) -> dict:
 _PINNED_WORKSPACES: Counter[tuple[str, str]] = Counter()
 
 
+def hold_workspace_pins(channel_id: str, message_ids: Iterable[str]) -> list[tuple[str, str]]:
+    """Take pins that outlive the caller (an auto-steered message's own pins,
+    held from enqueue until it is dropped or its consuming turn ends)."""
+    keys = [(str(channel_id), str(message_id)) for message_id in message_ids]
+    _PINNED_WORKSPACES.update(keys)
+    return keys
+
+
+def release_workspace_pins(keys: Iterable[tuple[str, str]]) -> None:
+    """Release pins taken by :func:`hold_workspace_pins`, once."""
+    keys = list(keys)
+    _PINNED_WORKSPACES.subtract(keys)
+    for key in keys:
+        if _PINNED_WORKSPACES[key] <= 0:
+            del _PINNED_WORKSPACES[key]
+
+
 @contextmanager
 def pin_workspaces(channel_id: str, message_ids: Iterable[str]) -> Iterator[None]:
     """Keep these messages' workspaces out of cleanup while they are handled."""

@@ -605,6 +605,26 @@ class SessionManager:
             return True
         return False
 
+    @_owned
+    def remove_user_message(self, channel_id: str, message_id: str) -> bool:
+        """Remove the most recent user message with this Discord message id.
+
+        The rollback for a turn that absorbed auto-steered follow-ups: its
+        own request row is no longer the last row, and the follow-ups stay.
+        Absent means no change (never a substitute row).
+        """
+        session = self._sessions.get(channel_id)
+        if not session:
+            return False
+        for index in range(len(session.messages) - 1, -1, -1):
+            row = session.messages[index]
+            if row.role == "user" and row.message_id == message_id:
+                del session.messages[index]
+                self._dirty.add(channel_id)
+                self._bump_mutation_revision(channel_id)
+                return True
+        return False
+
     @staticmethod
     def _render_context_summary(
         session: Session, query: str | None = None, max_segments: int = 5,

@@ -1,0 +1,618 @@
+"""Discord auto-steer (``discord.auto_steer``) with the setting on.
+
+The off path is pinned against master by ``test_auto_steer_off_parity.py``.
+These tests drive the real ``on_message`` → intake → pipeline → tool loop
+with a second message arriving while the first turn's tool batch runs, and
+check what the model saw, what was posted, the session history and the
+durable ledger.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.discord import auto_steer
+from src.discord.attachments import _PINNED_WORKSPACES
+from src.discord.channel_state import ChannelStateRegistry, ChatTurnInbox
+from src.tools.result_validator import ToolResult
+from tests.fakes import (
+    FakeAuthor,
+    FakeChannel,
+    FakeLLM,
+    FakeMessage,
+    make_bot,
+    text_response,
+    tool_call_response,
+)
+from tests.fakes.discord_objects import FakeAttachment
+
+BOT_ID = 999_000
+GUILD_ID = 424_242
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+AARON = (12345, "aaron")
+JESS = (23456, "jess")
+
+
+class _ClientUser:
+    def __init__(self) -> None:
+        self.id = BOT_ID
+        self.bot = True
+
+    def mentioned_in(self, message) -> bool:
+        return f"<@{self.id}>" in (message.content or "")
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _PINNED_WORKSPACES.clear()
+    yield
+    _PINNED_WORKSPACES.clear()
+
+
+def _uptime(text: str = "", prefix: str = "call") -> object:
+    return tool_call_response(
+        ("run_command", {"host": "h", "command": "uptime"}), text=text, id_prefix=prefix
+    )
+
+
+class Harness:
+    """One bot, one guild channel, and hooks that run while a batch executes."""
+
+    def __init__(self, responses, *, discord=None, chat_responses=None, dm=False):
+        settings = {"auto_steer": True, **(discord or {})}
+        self.fake = FakeLLM(list(responses), list(chat_responses or []))
+        self.bot = make_bot(
+            fake_llm=self.fake,
+            config_overrides={
+                "discord": settings,
+                "attachments": {"temp_directory": "data/attachments"},
+            },
+        )
+        self.bot._connection.user = _ClientUser()
+        self.bot.channel_state.bot_msg_buffer_delay = 0
+        self.guild = None if dm else SimpleNamespace(id=GUILD_ID)
+        self.channel = FakeChannel(id=77, name="steer", guild=self.guild)
+        self.during_batch: list = []
+        self.tasks: list[asyncio.Task] = []
+        self.batches = 0
+        self.bot.tool_executor.execute = self._execute
+
+    def message(self, content, *, who=AARON, id=None, bot=False, attachments=None):
+        return FakeMessage(
+            content, author=FakeAuthor(id=who[0], name=who[1], bot=bot),
+            channel=self.channel, guild=self.guild, id=id, attachments=attachments,
+        )
+
+    async def _execute(self, tool_name, tool_input, **_kwargs):
+        self.batches += 1
+        while self.during_batch:
+            await self.during_batch.pop(0)()
+        return ToolResult(output=f"{tool_input.get('host')}: ok", tool_name=tool_name)
+
+    def arrive_during_batch(self, message) -> None:
+        async def deliver():
+            task = asyncio.ensure_future(self.bot.on_message(message))
+            self.tasks.append(task)
+            await self.settle(task)
+        self.during_batch.append(deliver)
+
+    async def settle(self, task: asyncio.Task) -> None:
+        """Until the message waits on the channel lock or its handling ended."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        lock = self.bot.channel_state.channel_locks.get(str(self.channel.id))
+        while not (task.done() or (lock is not None and getattr(lock, "_waiters", None))):
+            assert loop.time() < deadline, "the message never settled"
+            await asyncio.sleep(0.001)
+            lock = self.bot.channel_state.channel_locks.get(str(self.channel.id))
+
+    async def run(self, first) -> None:
+        await self.bot.on_message(first)
+        if self.tasks:
+            await asyncio.gather(*self.tasks)
+
+    def history(self) -> list[tuple[str, str]]:
+        session = self.bot.sessions.get(str(self.channel.id))
+        return [(m.role, m.content) for m in session.messages] if session else []
+
+    def rows(self, call: int) -> list[dict]:
+        return [m for m in self.fake.messages_of_call(call)
+                if m.get("provenance") == auto_steer.PROVENANCE]
+
+    def replies(self, message) -> list:
+        return message.reply_texts
+
+
+def _text(row: dict) -> str:
+    content = row["content"]
+    if isinstance(content, str):
+        return content
+    return "".join(b.get("text", "") for b in content if b.get("type") == "text")
+
+
+# -- the main path -----------------------------------------------------------
+
+
+async def test_requesters_follow_up_goes_into_the_running_turn():
+    h = Harness([_uptime(), text_response("Server and disk are fine.")])
+    first = h.message("check the server please", id=4201)
+    second = h.message("also check the disk", id=4202)
+    h.arrive_during_batch(second)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 2  # one turn: no second turn ran
+    assert h.rows(0) == []
+    (row,) = h.rows(1)
+    assert _text(row) == (
+        "[Channel message while you were working · aaron · user 12345 · message 4202]\n"
+        "also check the disk"
+    )
+    assert h.replies(first) == ["Server and disk are fine."]
+    assert h.replies(second) == []
+    assert h.history() == [
+        ("user", "[aaron]: check the server please"),
+        ("user", "[aaron]: also check the disk"),
+        ("assistant", "Server and disk are fine."),
+    ]
+    session = h.bot.sessions.get(str(h.channel.id))
+    assert [m.message_id for m in session.messages[:2]] == ["4201", "4202"]
+    # Nothing is left claimed, pinned or queued.
+    assert h.bot.channel_state._auto_claims == {}
+    assert "4202" in h.bot.channel_state._auto_recent
+    assert not _PINNED_WORKSPACES
+
+
+async def test_another_person_keeps_their_own_turn():
+    h = Harness([_uptime(), text_response("The server is up."),
+                 text_response("Checking the server for Aaron.")])
+    first = h.message("check the server please", id=4301)
+    second = h.message("what are you working on?", who=JESS, id=4302)
+    h.arrive_during_batch(second)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 3
+    assert h.rows(1) == [] and h.rows(2) == []
+    assert h.replies(first) == ["The server is up."]
+    assert h.replies(second) == ["Checking the server for Aaron."]
+
+
+async def test_mention_gate_comes_first():
+    h = Harness(
+        [_uptime(), text_response("The server is up.")],
+        discord={"require_mention": True},
+    )
+    first = h.message(f"<@{BOT_ID}> check the server please", id=4401)
+    chatter = h.message("lunch at noon?", id=4402)
+    mentioned = h.message(f"<@{BOT_ID}> also check the disk", id=4403)
+    h.arrive_during_batch(chatter)
+    h.arrive_during_batch(mentioned)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 2
+    (row,) = h.rows(1)
+    assert _text(row).endswith("\nalso check the disk")  # the mention is stripped, as today
+    assert ("user", "[aaron]: lunch at noon?") not in h.history()
+
+
+@pytest.mark.parametrize("kind", ["bot", "resume"])
+async def test_bots_and_resume_commands_keep_their_own_turn(kind, monkeypatch):
+    responses = [_uptime(), text_response("The server is up."), text_response("Second turn.")]
+    h = Harness(responses, discord={"respond_to_bots": True})
+    first = h.message("check the server please", id=4501)
+    if kind == "bot":
+        second = h.message("helper report: disk at 40%", who=(34567, "helper"), bot=True,
+                           id=4502)
+    else:
+        second = h.message("resume", id=4502)
+        if h.bot.pipeline._turn_resume is None:
+            pytest.skip("no resume manager wired in this configuration")
+    h.arrive_during_batch(second)
+
+    await h.run(first)
+
+    assert all(h.rows(i) == [] for i in range(len(h.fake.calls)))
+    assert h.bot.channel_state._auto_claims == {}
+
+
+async def test_off_in_this_channel_means_own_turn():
+    h = Harness([_uptime(), text_response("The server is up."), text_response("Disk fine.")])
+    h.bot.channel_config.set_channel_config(str(h.channel.id), auto_steer=False)
+    first = h.message("check the server please", id=4601)
+    second = h.message("also check the disk", id=4602)
+    h.arrive_during_batch(second)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 3
+    assert h.replies(second) == ["Disk fine."]
+
+
+async def test_dm_follows_the_global_setting():
+    h = Harness([_uptime(), text_response("Both fine.")], dm=True)
+    first = h.message("check the server please", id=4701)
+    second = h.message("also check the disk", id=4702)
+    h.arrive_during_batch(second)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 2
+    assert len(h.rows(1)) == 1
+
+
+# -- not consumed: the waiter runs it once -------------------------------------
+
+
+async def test_arrival_after_the_last_checkpoint_runs_as_its_own_turn(monkeypatch):
+    h = Harness([_uptime(), text_response("The server is up."), text_response("Disk fine.")])
+    first = h.message("check the server please", id=4801)
+    late = h.message("also check the disk", id=4802)
+    recorder = h.bot.tool_loop._turn_recorder
+    save = recorder._save_turn_trajectory
+    sent = []
+
+    async def save_then_arrive(*args, **kwargs):
+        # The success path saves the trajectory before closing admission;
+        # a follow-up admitted now is closed unconsumed.
+        if not sent:
+            sent.append(late)
+            task = asyncio.ensure_future(h.bot.on_message(late))
+            h.tasks.append(task)
+            await h.settle(task)
+        return await save(*args, **kwargs)
+
+    monkeypatch.setattr(recorder, "_save_turn_trajectory", save_then_arrive)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 3
+    assert h.rows(1) == [] and h.rows(2) == []
+    assert h.replies(late) == ["Disk fine."]
+    assert h.history()[-2:] == [("user", "[aaron]: also check the disk"),
+                                ("assistant", "Disk fine.")]
+    assert h.bot.channel_state._auto_claims == {}
+
+
+async def test_duplicate_copy_is_dropped_while_the_first_is_pending():
+    h = Harness([_uptime(), text_response("Both fine.")])
+    first = h.message("check the server please", id=4901)
+    second = h.message("also check the disk", id=4902)
+    copy_of_second = h.message("also check the disk", id=4902)
+    h.arrive_during_batch(second)
+
+    async def redeliver():
+        # The bounded intake cache forgot it; the claim has not.
+        h.bot.channel_state.processed_messages.clear()
+        await h.bot.on_message(copy_of_second)
+
+    h.during_batch.append(redeliver)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 2
+    assert len(h.rows(1)) == 1
+    assert sum(1 for _, text in h.history() if text == "[aaron]: also check the disk") == 1
+
+
+async def test_claim_survives_closure_until_the_fallback_ran(monkeypatch):
+    """Closure is not lock acquisition: a copy redelivered in between is dropped."""
+    h = Harness([_uptime(), text_response("The server is up."), text_response("Disk fine.")])
+    first = h.message("check the server please", id=5001)
+    late = h.message("also check the disk", id=5002)
+    recorder = h.bot.tool_loop._turn_recorder
+    save = recorder._save_turn_trajectory
+    state = {"phase": 0}
+
+    async def save_then_arrive(*args, **kwargs):
+        if state["phase"] == 0:
+            state["phase"] = 1
+            task = asyncio.ensure_future(h.bot.on_message(late))
+            h.tasks.append(task)
+            await h.settle(task)
+        return await save(*args, **kwargs)
+
+    monkeypatch.setattr(recorder, "_save_turn_trajectory", save_then_arrive)
+    close = h.bot.channel_state.close_steer_inbox
+
+    def close_then_redeliver(channel_id, request_id):
+        close(channel_id, request_id)
+        if state["phase"] == 1 and request_id == "5001":
+            state["phase"] = 2
+            h.bot.channel_state.processed_messages.clear()
+            h.tasks.append(asyncio.ensure_future(
+                h.bot.on_message(h.message("also check the disk", id=5002))
+            ))
+
+    monkeypatch.setattr(h.bot.channel_state, "close_steer_inbox", close_then_redeliver)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 3  # the original ran once; the copy never ran
+    assert h.replies(late) == ["Disk fine."]
+    assert h.bot.channel_state._auto_claims == {}
+
+
+# -- limits ----------------------------------------------------------------------
+
+
+def _inbox_registry(target=True):
+    registry = ChannelStateRegistry()
+    registry.set_active_request("c", "r")
+    inbox = ChatTurnInbox(requester_id="u", auto_steer_target=target)
+    registry.bind_steer_inbox("c", "r", inbox)
+    return registry, inbox
+
+
+def _admit(registry, message_id, *, user="u", text="hello", media=(), workspace=()):
+    return registry.admit_message(
+        "c", user_id=user, message_id=message_id, display_name="Name", text=text,
+        media_blocks=list(media), content_digest="d", workspace_ids=list(workspace),
+        record=lambda: None,
+    )
+
+
+async def test_admission_rules():
+    registry, inbox = _inbox_registry()
+    assert _admit(registry, "1", user="someone else") is None
+    ticket = _admit(registry, "2")
+    assert ticket is not None and ticket.sequence == 1 and not ticket.consumed
+    assert _admit(registry, "2") == "duplicate"
+    assert registry.seen_message(2) is True  # the intake dedup sees the claim
+    registry.request_stop("c")
+    assert _admit(registry, "3") is None  # stopping
+
+    other, _ = _inbox_registry(target=False)
+    assert _admit(other, "4") is None  # not a person's Discord chat turn
+    assert _admit(ChannelStateRegistry(), "5") is None  # no turn
+
+
+async def test_limits_fall_back_whole_and_keep_room_for_steer():
+    registry, inbox = _inbox_registry()
+    for n in range(auto_steer.AUTO_STEER_MESSAGES_PER_TURN):
+        assert _admit(registry, f"m{n}", text="x") is not None
+    assert _admit(registry, "over", text="x") is None
+    assert registry.admit_steer("c", "use green", user_id="u").queued
+
+    registry, inbox = _inbox_registry()
+    assert _admit(registry, "a", text="x" * (auto_steer.AUTO_STEER_CHARS_PER_TURN - 1)) is not None
+    assert _admit(registry, "b", text="xx") is None
+    assert _admit(registry, "c", text="x") is not None
+
+    registry, inbox = _inbox_registry()
+    block = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "x"}}
+    assert _admit(registry, "i1", media=[block] * auto_steer.AUTO_STEER_MEDIA_PER_TURN)
+    assert _admit(registry, "i2", media=[block]) is None
+
+
+async def test_pins_are_held_from_enqueue_and_released_once():
+    registry, inbox = _inbox_registry()
+    pending = _admit(registry, "p1", workspace=["p1"])
+    consumed = _admit(registry, "p2", workspace=["p2"])
+    assert _PINNED_WORKSPACES[("c", "p1")] == 1 and _PINNED_WORKSPACES[("c", "p2")] == 1
+
+    # Consume only the first item through the real settle hook.
+    item = inbox.inbox.get_nowait()
+    inbox.last_consumed_sequence = item["sequence"]
+    auto_steer.consume(item)
+    assert inbox.pins == [("c", "p1")]
+
+    registry.close_steer_inbox("c", "r")
+    assert not _PINNED_WORKSPACES  # the consumer's pin and the closed item's pin
+    assert pending.consumed and not consumed.consumed
+    # The closed item's claim stays with its waiter until it ran.
+    assert registry.auto_steer_claimed("p2")
+    registry.release_auto_claim(consumed)
+    assert not registry.auto_steer_claimed("p2")
+    assert registry.auto_steer_claimed("p1")  # recently absorbed
+
+
+async def test_ticket_never_reads_a_replacement_inbox():
+    registry, inbox = _inbox_registry()
+    ticket = _admit(registry, "t1")
+    registry.close_steer_inbox("c", "r")
+    replacement = ChatTurnInbox(requester_id="u", inbox_sequence=5, last_consumed_sequence=5,
+                                auto_steer_target=True)
+    registry.set_active_request("c", "r")
+    registry.bind_steer_inbox("c", "r", replacement)
+    assert ticket.consumed is False
+
+
+# -- what the model and the judge see ----------------------------------------------
+
+
+async def test_judge_gets_one_ordered_list_of_steering_and_messages():
+    h = Harness([_uptime(), text_response("Used green.")])
+    first = h.message("paint it", id=5101)
+    follow_up = h.message("use blue", id=5102)
+
+    async def steer_then_message():
+        h.bot.channel_state.request_steer(str(h.channel.id), "use green", user_id="12345",
+                                          is_admin=True)
+    h.during_batch.append(steer_then_message)
+    h.arrive_during_batch(follow_up)
+
+    await h.run(first)
+
+    judge = h.fake.chat_calls[-1]["messages"][-1]["content"]
+    block = judge[judge.index(auto_steer.TURN_INPUT_HEADING):]
+    assert block.index("use green") < block.index("use blue")
+    assert "(requester) [Human steering from user 12345] use green" in block
+    assert "Human steering received during this turn" not in judge
+
+
+async def test_steer_only_turn_keeps_the_old_judge_block():
+    h = Harness([_uptime(), text_response("Used green.")])
+    first = h.message("paint it", id=5201)
+
+    async def steer():
+        h.bot.channel_state.request_steer(str(h.channel.id), "use green", user_id="12345",
+                                          is_admin=True)
+    h.during_batch.append(steer)
+
+    await h.run(first)
+
+    judge = h.fake.chat_calls[-1]["messages"][-1]["content"]
+    assert "Human steering received during this turn (later corrections" in judge
+    assert auto_steer.TURN_INPUT_HEADING not in judge
+
+
+async def test_image_follow_up_is_one_multimodal_row():
+    h = Harness([_uptime(), text_response("The chart is empty.")])
+    first = h.message("check the server please", id=5301)
+    image = h.message("what about this chart?", id=5302,
+                      attachments=[FakeAttachment("chart.png", PNG, "image/png")])
+    h.arrive_during_batch(image)
+
+    await h.run(first)
+
+    (row,) = h.rows(1)
+    kinds = [block["type"] for block in row["content"]]
+    assert kinds[-1] == "text" and "image" in kinds
+    assert row["auto_media"] == kinds.count("image")
+    assert not _PINNED_WORKSPACES
+
+
+async def test_compression_treats_channel_messages_as_fixed_input():
+    from src.llm.context_compressor import _is_injected_directive
+
+    assert _is_injected_directive({"provenance": auto_steer.PROVENANCE})
+    assert _is_injected_directive({"provenance": "human_steer"})
+
+
+async def test_failed_history_append_is_best_effort(monkeypatch):
+    h = Harness([_uptime(), text_response("Both fine.")])
+    first = h.message("check the server please", id=5401)
+    second = h.message("also check the disk", id=5402)
+    h.arrive_during_batch(second)
+    add = h.bot.sessions.add_message
+
+    def failing_add(channel_id, role, content, **kwargs):
+        if kwargs.get("message_id") == "5402":
+            raise RuntimeError("session store unavailable")
+        return add(channel_id, role, content, **kwargs)
+
+    monkeypatch.setattr(h.bot.sessions, "add_message", failing_add)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 2 and len(h.rows(1)) == 1  # consumed, never re-offered
+    assert h.history() == [("user", "[aaron]: check the server please"),
+                           ("assistant", "Both fine.")]
+
+
+# -- rollback ----------------------------------------------------------------------
+
+
+async def test_cancelled_turn_removes_only_its_own_row():
+    cancel = asyncio.CancelledError()
+    h = Harness([_uptime(), cancel])
+    first = h.message("check the server please", id=5501)
+    second = h.message("also check the disk", id=5502)
+    h.arrive_during_batch(second)
+
+    with pytest.raises(asyncio.CancelledError):
+        await h.bot.on_message(first)
+    await asyncio.gather(*h.tasks)
+
+    assert h.history() == [("user", "[aaron]: also check the disk")]
+
+
+async def test_without_absorption_the_rollback_is_unchanged():
+    h = Harness([_uptime(), asyncio.CancelledError()])
+    first = h.message("check the server please", id=5601)
+
+    with pytest.raises(asyncio.CancelledError):
+        await h.bot.on_message(first)
+
+    assert h.history() == []
+
+
+# -- the durable ledger --------------------------------------------------------------
+
+
+def _turn_rows() -> dict[str, tuple]:
+    db = Path("data/turn_state/turns.sqlite3")
+    con = sqlite3.connect(db)
+    try:
+        return {
+            row[0]: row[1:]
+            for row in con.execute(
+                "SELECT message_id, status, turn_generation, session_snapshot FROM turns"
+            )
+        }
+    finally:
+        con.close()
+
+
+async def test_absorbed_follow_up_is_recorded_and_a_redelivery_never_runs():
+    h = Harness([_uptime(), text_response("Both fine.")])
+    first = h.message("check the server please", id=5701)
+    second = h.message("also check the disk", id=5702)
+    h.arrive_during_batch(second)
+
+    await h.run(first)
+
+    rows = _turn_rows()
+    assert rows["5702"][:2] == ("TERMINAL_COMPLETED", "absorbed")
+    assert '"absorbed_into": "5701"' in rows["5702"][2]
+    # A later redelivery (the in-process caches forgot it) is refused by the
+    # ordinary durable admission: no model call.
+    h.bot.channel_state.processed_messages.clear()
+    h.bot.channel_state._auto_recent.clear()
+    calls = len(h.fake.calls)
+    await h.bot.on_message(h.message("also check the disk", id=5702))
+    assert len(h.fake.calls) == calls
+
+
+async def test_known_message_is_not_absorbed():
+    """A message the ledger already knows takes the normal checked path."""
+    h = Harness([_uptime(), text_response("The server is up.")])
+    first = h.message("check the server please", id=5801)
+    old = h.message("an old message", id=5802)
+    store = h.bot.tool_loop._turn_store
+    from src.turn_state.store import TurnKey
+
+    key = TurnKey(source="discord", channel_id=str(h.channel.id), message_id="5802")
+    assert store.auto_steer_lookup_sync(key) == "absent"
+    lease, _ = store.admit_turn_sync(
+        key, guild_id=None, user_id="12345", content_digest="", code_version="t",
+        prompt_policy_hash="", tool_catalog_hash="", session_snapshot={},
+    )
+    store.finish_sync(lease)
+    assert store.auto_steer_lookup_sync(key) == "present"
+    h.arrive_during_batch(old)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 2  # the old message was refused, not run
+    assert h.rows(1) == []
+
+
+async def test_a_conflicting_owner_halts_the_turn():
+    h = Harness([_uptime(), text_response("never generated")])
+    first = h.message("check the server please", id=5901)
+    second = h.message("also check the disk", id=5902)
+    h.arrive_during_batch(second)
+    store = h.bot.tool_loop._turn_store
+    from src.turn_state.store import TurnKey
+
+    async def another_owner_claims_it():
+        key = TurnKey(source="discord", channel_id=str(h.channel.id), message_id="5902")
+        store.admit_turn_sync(
+            key, guild_id=None, user_id="12345", content_digest="", code_version="t",
+            prompt_policy_hash="", tool_catalog_hash="", session_snapshot={},
+        )
+    h.during_batch.append(another_owner_claims_it)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 1  # halted before generating with the follow-up
+    assert _turn_rows()["5902"][1] != "absorbed"

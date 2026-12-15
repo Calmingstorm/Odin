@@ -17,12 +17,20 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import time
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from ..agents.reports import ReportEndpoint, ReportMailbox, ReportTarget
 from ..odin_log import get_logger
+from .auto_steer import (
+    AUTO_STEER_CHARS_PER_TURN,
+    AUTO_STEER_MEDIA_PER_TURN,
+    AUTO_STEER_MESSAGES_PER_TURN,
+    AUTO_STEER_RECENT_IDS,
+)
 from .live_updates import LiveUpdateHub
 from .steer_notifications import SteerNotifier, finish_steer_notifications, notify_steer
 
@@ -54,6 +62,25 @@ class SteerAdmission:
     @property
     def queued(self) -> bool:
         return self.status == "queued"
+
+
+@dataclass(frozen=True)
+class MessageTicket:
+    """An auto-steered message's admission: the exact inbox and sequence.
+
+    ``consumed`` reads that inbox synchronously. The queue drains a FIFO
+    prefix and closure removes the pending suffix, so the high-water mark is
+    exact; a replacement inbox (a resume) is never consulted.
+    """
+
+    inbox: ChatTurnInbox
+    sequence: int
+    request_id: str
+    message_id: str
+
+    @property
+    def consumed(self) -> bool:
+        return self.inbox.last_consumed_sequence >= self.sequence
 
 
 class StopResult(str):
@@ -90,6 +117,16 @@ class ChatTurnInbox:
     #: shares only the owner key. It never wakes, interrupts or changes the
     #: steering above (docs/agent-transcript-contract.md "Upward reports").
     reports: ReportMailbox = field(default_factory=ReportMailbox, repr=False)
+    #: Auto-steer (``discord.auto_steer``): True only for a Discord chat turn
+    #: a person started. Its charges against the per-turn limits survive a
+    #: resume (recovered from the transcript); pending items charge only the
+    #: inbox that admitted them.
+    auto_steer_target: bool = False
+    auto_items: int = 0
+    auto_chars: int = 0
+    auto_media: int = 0
+    #: Workspace pins of consumed follow-ups, released when steering closes.
+    pins: list = field(default_factory=list, repr=False)
 
 
 class ChannelStateRegistry:
@@ -118,6 +155,11 @@ class ChannelStateRegistry:
         # Request-owned like _stop_waiters, never a channel-only mailbox.
         self._steer_inboxes: dict[tuple[str, str], ChatTurnInbox] = {}
         self._steering_closed = False
+        # Auto-steer claims by Discord message id: pending items (released on
+        # closure; their waiting intake task is the single fallback owner) and
+        # recently consumed ones (a duplicate delivery is dropped, never run).
+        self._auto_claims: dict[str, tuple[ChatTurnInbox, int]] = {}
+        self._auto_recent: collections.OrderedDict[str, None] = collections.OrderedDict()
         self._report_closures: collections.OrderedDict[tuple[str, str], str] = (
             collections.OrderedDict()
         )
@@ -278,7 +320,14 @@ class ChannelStateRegistry:
                     "event": "closed", "sequence": item["sequence"], "at": time.time(),
                 })
                 inbox.event.clear()
+                if item.get("kind") == "message":
+                    self._discard_auto_item(inbox, item)
                 notify_steer(item, "closed")
+            if inbox.pins:
+                from .attachments import release_workspace_pins
+
+                pins, inbox.pins = inbox.pins, []
+                release_workspace_pins(pins)
 
     async def shutdown_steering(self) -> None:
         """Best-effort receipts before graceful restart disconnects Discord."""
@@ -362,6 +411,127 @@ class ChannelStateRegistry:
         return SteerAdmission(
             "queued", f"Message queued (sequence {sequence}; not yet consumed).", sequence
         )
+
+    # -- auto-steer (discord.auto_steer) --------------------------------------
+
+    def auto_steer_claimed(self, message_id: str) -> bool:
+        """A copy of this Discord message is pending in or absorbed by a turn."""
+        return message_id in self._auto_claims or message_id in self._auto_recent
+
+    def admit_message(
+        self,
+        channel_id: str,
+        *,
+        user_id: str,
+        message_id: str,
+        display_name: str,
+        text: str,
+        media_blocks: list[dict],
+        content_digest: str,
+        workspace_ids: list[str],
+        record: Callable[[], None],
+    ) -> MessageTicket | Literal["duplicate"] | None:
+        """Offer a person's follow-up to their running Discord chat turn.
+
+        As with admit_steer, no await separates the owner lookup, the claim
+        and the enqueue. ``None`` means the message takes today's path (its
+        own turn after the lock); ``"duplicate"`` means a copy of this Discord
+        message is already claimed, so this copy is dropped. Only the turn's
+        own requester is admitted, and only into a Discord chat turn a person
+        started; the turn keeps its requester's identity and permissions.
+        """
+        if self.auto_steer_claimed(message_id):
+            return "duplicate"
+        request_id = self.active_requests.get(channel_id)
+        inbox = self._steer_inboxes.get((channel_id, request_id)) if request_id else None
+        if inbox is None or not inbox.accepting or not inbox.auto_steer_target:
+            return None
+        if user_id != inbox.requester_id:
+            return None
+        if self._cancel_request_ids.get(channel_id) == request_id and self.is_cancelled(channel_id):
+            return None
+        chars, media = len(text), len(media_blocks)
+        if (
+            (not text.strip() and not media)
+            or inbox.inbox_sequence >= STEER_MESSAGES_PER_TURN
+            or inbox.auto_items >= AUTO_STEER_MESSAGES_PER_TURN
+            or inbox.auto_chars + chars > AUTO_STEER_CHARS_PER_TURN
+            or inbox.auto_media + media > AUTO_STEER_MEDIA_PER_TURN
+        ):
+            return None
+        from .attachments import hold_workspace_pins
+
+        inbox.inbox_sequence += 1
+        sequence = inbox.inbox_sequence
+        inbox.auto_items += 1
+        inbox.auto_chars += chars
+        inbox.auto_media += media
+        item: dict = {
+            "sequence": sequence,
+            "kind": "message",
+            "text": text,
+            "user_id": user_id,
+            "display_name": display_name,
+            "message_id": message_id,
+            "media_blocks": list(media_blocks),
+            "content_digest": content_digest,
+            "chars": chars,
+            "media": media,
+            "record": record,
+            # Held from enqueue: a waiter cancelled before consumption can no
+            # longer let cleanup delete files the turn will read.
+            "pins": hold_workspace_pins(channel_id, workspace_ids) if workspace_ids else [],
+        }
+        item["settle"] = lambda: self._settle_auto_item(inbox, item)
+        self._auto_claims[message_id] = (inbox, sequence)
+        inbox.inbox.put_nowait(item)
+        inbox.inbox_events.append({"event": "queued", "sequence": sequence, "at": time.time()})
+        inbox.event.set()
+        log.info(
+            "Queued message %d for request %s in channel %s", sequence, request_id, channel_id
+        )
+        return MessageTicket(inbox, sequence, request_id, message_id)
+
+    def release_auto_claim(self, ticket: MessageTicket) -> None:
+        """The ticket's waiting intake task finished (its item was consumed,
+        or it ran as its own turn, or the task was cancelled)."""
+        if self._owns_claim(ticket.message_id, ticket.inbox, ticket.sequence):
+            self._auto_claims.pop(ticket.message_id, None)
+
+    @contextlib.asynccontextmanager
+    async def auto_claim_held(self, ticket: MessageTicket | None) -> AsyncIterator[None]:
+        """Hold an auto-steer claim for the waiting task's whole life, the
+        lock wait included; nothing at all without a ticket."""
+        try:
+            yield
+        finally:
+            if ticket is not None:
+                self.release_auto_claim(ticket)
+
+    def _owns_claim(self, message_id: str, inbox: ChatTurnInbox, sequence: int) -> bool:
+        claim = self._auto_claims.get(message_id)
+        return claim is not None and claim[0] is inbox and claim[1] == sequence
+
+    def _settle_auto_item(self, inbox: ChatTurnInbox, item: dict) -> None:
+        """Consumed: the claim becomes a recent id; the pins move to the turn."""
+        message_id = item["message_id"]
+        if self._owns_claim(message_id, inbox, item["sequence"]):
+            self._auto_claims.pop(message_id, None)
+        self._auto_recent[message_id] = None
+        self._auto_recent.move_to_end(message_id)
+        while len(self._auto_recent) > AUTO_STEER_RECENT_IDS:
+            self._auto_recent.popitem(last=False)
+        inbox.pins.extend(item.pop("pins", None) or ())
+
+    def _discard_auto_item(self, inbox: ChatTurnInbox, item: dict) -> None:
+        """Closed unconsumed: release its pins. Its claim stays with the
+        waiting intake task, which runs it as its own turn (the single
+        fallback owner) and releases the claim when that is done."""
+        pins = item.pop("pins", None)
+        if pins:
+            from .attachments import release_workspace_pins
+
+            release_workspace_pins(pins)
 
     def request_stop(
         self, channel_id: str
@@ -450,6 +620,11 @@ class ChannelStateRegistry:
         """Record a message id; True if it was already processed (duplicate)."""
         if message_id in self.processed_messages:
             return True
+        if self._auto_claims or self._auto_recent:
+            # An auto-steered copy is pending, absorbed or waiting to run as
+            # its own turn: even after the bounded cache above forgot it.
+            if self.auto_steer_claimed(str(message_id)):
+                return True
         self.processed_messages[message_id] = None
         # Keep bounded — remove oldest entries (OrderedDict preserves insertion order)
         while len(self.processed_messages) > self.processed_messages_max:

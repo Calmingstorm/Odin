@@ -128,7 +128,7 @@ def _hash_prefix(system: str, messages: list[dict]) -> str:
 
 def _is_injected_directive(msg: dict) -> bool:
     """Structural control provenance, never inferred from user-controlled text."""
-    return msg.get("provenance") in ("agent_parent", "human_steer")
+    return msg.get("provenance") in ("agent_parent", "human_steer", "human_message")
 
 
 def _is_tool_message(msg: dict) -> bool:
