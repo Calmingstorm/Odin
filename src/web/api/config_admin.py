@@ -463,6 +463,17 @@ def register_status_info(routes: web.RouteTableDef, bot) -> None:
         )
 
 
+def _switch_error(data: dict) -> web.Response | None:
+    """A 400 for a live switch that is present but not a boolean, else None.
+
+    The live switches take only true or false; inheriting is ``clear``.
+    """
+    for key in ("live_updates", "auto_steer"):
+        if key in data and not isinstance(data[key], bool):
+            return web.json_response({"error": f"{key} must be true or false"}, status=400)
+    return None
+
+
 def register_discord_config(routes: web.RouteTableDef, bot) -> None:
     """Discord per-guild/per-channel config (verbatim from the monolith)."""
     # ------------------------------------------------------------------
@@ -496,6 +507,11 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                     cid,
                     bot.config.discord.live_updates,
                 )
+                effective_steer = cc.should_auto_steer(
+                    gid,
+                    cid,
+                    bot.config.discord.auto_steer,
+                )
                 channels.append(
                     {
                         "id": cid,
@@ -507,6 +523,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                             "require_mention": effective_mention,
                             "respond_to_bots": effective_bots,
                             "live_updates": effective_updates,
+                            "auto_steer": effective_steer,
                         },
                     }
                 )
@@ -546,14 +563,15 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
-        if "live_updates" in data and not isinstance(data["live_updates"], bool):
-            return web.json_response({"error": "live_updates must be true or false"}, status=400)
+        if (error := _switch_error(data)) is not None:
+            return error
         cfg = bot.channel_config.set_guild_config(
             gid,
             enabled=data.get("enabled"),
             require_mention=data.get("require_mention"),
             respond_to_bots=data.get("respond_to_bots"),
             live_updates=data.get("live_updates"),
+            auto_steer=data.get("auto_steer"),
         )
         return web.json_response({"guild_id": gid, "config": cfg})
 
@@ -564,14 +582,15 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
-        if "live_updates" in data and not isinstance(data["live_updates"], bool):
-            return web.json_response({"error": "live_updates must be true or false"}, status=400)
+        if (error := _switch_error(data)) is not None:
+            return error
         cfg = bot.channel_config.set_channel_config(
             cid,
             enabled=data.get("enabled"),
             require_mention=data.get("require_mention"),
             respond_to_bots=data.get("respond_to_bots"),
             live_updates=data.get("live_updates"),
+            auto_steer=data.get("auto_steer"),
             clear=data.get("clear", False),
         )
         return web.json_response({"channel_id": cid, "config": cfg})

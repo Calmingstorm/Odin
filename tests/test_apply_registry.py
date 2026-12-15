@@ -187,10 +187,11 @@ class TestResolution:
         facts = schema_facts()
         # Includes managed activation and its qualified companion manifest.
         # Browser wait ceiling, local command-shell selection, discord.reply_context,
-        # discord.live_updates.
-        assert len(facts) == 314
+        # discord.live_updates, discord.auto_steer.
+        assert len(facts) == 315
         assert "discord.reply_context" in facts
         assert "discord.live_updates" in facts
+        assert "discord.auto_steer" in facts
         assert "openai_compatible.openrouter.model_pins" in facts
         assert "openai_compatible.openrouter.catalogue_profiles" in facts
         assert "mcp.max_published_tools_per_server" in facts

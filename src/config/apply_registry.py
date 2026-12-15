@@ -653,6 +653,15 @@ FIELDS: dict[str, FieldSpec] = {
         "starts; turning it off pauses notes at once. Off (the default): Odin "
         "behaves exactly as without it.",
     ),
+    "discord.auto_steer": FieldSpec(
+        description="While a Discord chat turn works, a message its requester "
+        "sends in the same channel goes into the running turn, like /steer, "
+        "instead of waiting to run as its own turn afterwards. The mention "
+        "requirement still applies first. The default for DMs and for servers "
+        "and channels without their own setting on the Discord page. Read as "
+        "each message arrives. Off (the default): Odin behaves exactly as "
+        "without it.",
+    ),
     "llm_provider.active_provider": FieldSpec(
         description="Provider used for new primary requests.",
     ),

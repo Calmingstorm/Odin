@@ -66,7 +66,7 @@ export default {
           <div class="discord-global-heading">
             <div>
               <h2 class="text-sm font-semibold text-gray-300">Global defaults</h2>
-              <p>Allowed users and channels are absolute. Require-mention, bot-response and live-update values are defaults that guild or channel settings may override; DMs always use these defaults.</p>
+              <p>Allowed users and channels are absolute. Require-mention, bot-response, live-update and auto-steer values are defaults that guild or channel settings may override; DMs always use these defaults.</p>
             </div>
           </div>
           <div v-if="globalError" class="text-xs text-red-400 mb-3" role="alert">{{ globalError }}</div>
@@ -86,6 +86,10 @@ export default {
             <label title="While a Discord turn works, Odin posts short one-line progress notes as silent messages. This is the setting for DMs, and the default for servers and channels without their own. Off by default">
               <span class="toggle-switch"><input v-model="globalDraft.live_updates" type="checkbox" :disabled="globalSaving" /><span class="toggle-slider"></span></span>
               Post live updates while working
+            </label>
+            <label title="While a Discord turn works, a message its requester sends in the same channel goes into that turn, like /steer, instead of waiting to run after it. Require @mention still applies first. This is the setting for DMs, and the default for servers and channels without their own. Off by default">
+              <span class="toggle-switch"><input v-model="globalDraft.auto_steer" type="checkbox" :disabled="globalSaving" /><span class="toggle-slider"></span></span>
+              Steer follow-ups into a running turn
             </label>
           </div>
           <div class="discord-global-rows">
@@ -176,6 +180,16 @@ export default {
                   <span class="toggle-slider"></span>
                 </span>
               </label>
+              <label class="flex items-center gap-2 text-xs text-gray-400" title="A requester's follow-up messages go into their running turn, in this server's channels unless a channel sets its own">
+                Auto-steer
+                <span class="toggle-switch">
+                  <input type="checkbox"
+                    :checked="guildAutoSteer(guild)"
+                    :disabled="mutationPending.has('guild:' + guild.id + ':auto_steer')"
+                    @change="setGuildConfig(guild.id, 'auto_steer', $event.target.checked, $event)" />
+                  <span class="toggle-slider"></span>
+                </span>
+              </label>
               <button @click="toggleGuild(guild.id)" class="btn btn-ghost text-xs">
                 {{ expanded[guild.id] ? 'Hide channels' : 'Show channels' }}
               </button>
@@ -194,6 +208,7 @@ export default {
                   <th class="text-center" style="width:120px">Require @mention</th>
                   <th class="text-center" style="width:120px">Respond to bots</th>
                   <th class="text-center" style="width:110px">Live updates</th>
+                  <th class="text-center" style="width:100px">Auto-steer</th>
                   <th class="text-center" style="width:80px">Override</th>
                 </tr>
               </thead>
@@ -235,6 +250,15 @@ export default {
                         :checked="channelLiveUpdates(ch, guild)"
                         :disabled="mutationPending.has('channel:' + ch.id + ':live_updates')"
                         @change="setChannelConfig(ch.id, guild.id, 'live_updates', $event.target.checked, $event)" />
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </td>
+                  <td class="text-center">
+                    <label class="toggle-switch">
+                      <input type="checkbox"
+                        :checked="channelAutoSteer(ch, guild)"
+                        :disabled="mutationPending.has('channel:' + ch.id + ':auto_steer')"
+                        @change="setChannelConfig(ch.id, guild.id, 'auto_steer', $event.target.checked, $event)" />
                       <span class="toggle-slider"></span>
                     </label>
                   </td>
@@ -324,6 +348,15 @@ export default {
       return channel.config?.live_updates ?? guildLiveUpdates(guild);
     }
 
+    function guildAutoSteer(guild) {
+      return guildBehaviorValue(guild, 'auto_steer', globalConfig.value) === true;
+    }
+
+    function channelAutoSteer(channel, guild) {
+      // Like live updates: never trust an effective snapshot older than a global save.
+      return channel.config?.auto_steer ?? guildAutoSteer(guild);
+    }
+
     function hasOverride(ch) {
       return ch.config && Object.keys(ch.config).length > 0;
     }
@@ -342,6 +375,7 @@ export default {
         ignore_bot_ids: [...(discord.ignore_bot_ids || [])],
         reply_context: discord.reply_context !== false,
         live_updates: discord.live_updates === true,
+        auto_steer: discord.auto_steer === true,
       };
     }
 
@@ -398,11 +432,14 @@ export default {
         // Compare against the previous baseline before replacing it. A dirty
         // draft for another default must not turn a stale switch into an edit.
         const liveUpdatesEdited = globalDraft.value?.live_updates !== globalConfig.value?.live_updates;
+        const autoSteerEdited = globalDraft.value?.auto_steer !== globalConfig.value?.auto_steer;
         globalConfig.value = loadedGlobalConfig;
         if (!preserveGlobalDraft) {
           globalDraft.value = JSON.parse(JSON.stringify(loadedGlobalConfig));
-        } else if (!liveUpdatesEdited) {
-          globalDraft.value.live_updates = loadedGlobalConfig.live_updates;
+        } else {
+          // Each live switch keeps the server's value unless it was edited here.
+          if (!liveUpdatesEdited) globalDraft.value.live_updates = loadedGlobalConfig.live_updates;
+          if (!autoSteerEdited) globalDraft.value.auto_steer = loadedGlobalConfig.auto_steer;
         }
         globalMembers.value = loadedMembers;
         guilds.value = loadedGuilds;
@@ -496,12 +533,12 @@ export default {
       globalSaving.value = true;
       globalError.value = null;
       try {
-        // live_updates is sent only when it was changed here, so saving the
-        // other defaults never writes the key into config.yml.
-        const { live_updates: liveUpdates, ...otherDefaults } = globalDraft.value;
-        const submitted = liveUpdates === globalConfig.value.live_updates
-          ? otherDefaults
-          : { ...otherDefaults, live_updates: liveUpdates };
+        // Each live switch is sent only when it was changed here, so saving
+        // the other defaults never writes its key into config.yml.
+        const { live_updates: liveUpdates, auto_steer: autoSteer, ...otherDefaults } = globalDraft.value;
+        const submitted = { ...otherDefaults };
+        if (liveUpdates !== globalConfig.value.live_updates) submitted.live_updates = liveUpdates;
+        if (autoSteer !== globalConfig.value.auto_steer) submitted.auto_steer = autoSteer;
         const result = await api.put('/api/config', { discord: submitted });
         const discord = result.discord || globalDraft.value;
         globalConfig.value = {
@@ -512,6 +549,7 @@ export default {
           ignore_bot_ids: [...(discord.ignore_bot_ids || [])],
           reply_context: discord.reply_context !== false,
           live_updates: discord.live_updates === true,
+          auto_steer: discord.auto_steer === true,
         };
         globalDraft.value = JSON.parse(JSON.stringify(globalConfig.value));
       } catch (saveError) {
@@ -526,7 +564,7 @@ export default {
 
     return {
       guilds, loading, error, expanded, globalDraft, globalSaving, globalError, globalArrayInputs, globalMembers, globalListEditors, globalChanged,
-      guildEnabled, guildMention, guildBots, guildLiveUpdates, channelLiveUpdates, hasOverride, toggleGuild,
+      guildEnabled, guildMention, guildBots, guildLiveUpdates, channelLiveUpdates, guildAutoSteer, channelAutoSteer, hasOverride, toggleGuild,
       fetchAll, fetchGuilds, setGuildConfig, setChannelConfig, clearOverride, mutationPending, globalItemLabel, addGlobalItem, removeGlobalItem, saveGlobalDefaults,
       connection, connectionState, connectionToken, connectionTokenDirty, connectionBusy, connectionError, saveDiscordCredentials, connectDiscord, detachDiscord,
     };
