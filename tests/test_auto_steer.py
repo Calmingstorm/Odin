@@ -616,3 +616,109 @@ async def test_a_conflicting_owner_halts_the_turn():
 
     assert len(h.fake.calls) == 1  # halted before generating with the follow-up
     assert _turn_rows()["5902"][1] != "absorbed"
+
+
+# -- claim lifetime (Odin's round-4 cases) -------------------------------------------
+
+
+async def test_cancelled_waiter_leaves_the_queued_item_owned_by_the_inbox():
+    h = Harness([_uptime(), text_response("Both fine.")])
+    first = h.message("check the server please", id=6101)
+    second = h.message("also check the disk", id=6102)
+    h.arrive_during_batch(second)
+
+    async def cancel_waiter_then_redeliver():
+        waiter = h.tasks[0]
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+        h.bot.channel_state.processed_messages.clear()
+        await h.bot.on_message(h.message("also check the disk", id=6102))
+
+    h.during_batch.append(cancel_waiter_then_redeliver)
+
+    await h.bot.on_message(first)
+
+    assert len(h.fake.calls) == 2
+    assert len(h.rows(1)) == 1  # the queued item was still consumed, once
+    assert [text for _, text in h.history()].count("[aaron]: also check the disk") == 1
+    assert h.bot.channel_state._auto_claims == {}
+
+
+async def test_consumed_claim_is_held_while_its_checkpoint_write_runs(monkeypatch):
+    import threading
+
+    h = Harness([_uptime(), text_response("Both fine.")])
+    first = h.message("check the server please", id=6201)
+    second = h.message("also check the disk", id=6202)
+    h.arrive_during_batch(second)
+    store = h.bot.tool_loop._turn_store
+    checkpoint = store.checkpoint_sync
+    entered, release = threading.Event(), threading.Event()
+
+    def paused_checkpoint(lease, payload, **kwargs):
+        if kwargs.get("absorbed"):
+            entered.set()
+            assert release.wait(5)
+        return checkpoint(lease, payload, **kwargs)
+
+    monkeypatch.setattr(store, "checkpoint_sync", paused_checkpoint)
+    turn = asyncio.ensure_future(h.bot.on_message(first))
+    while not entered.is_set():
+        await asyncio.sleep(0.001)
+    # Both bounded caches forget B while the write is in flight.
+    h.bot.channel_state.processed_messages.clear()
+    h.bot.channel_state._auto_recent.clear()
+    await h.bot.on_message(h.message("also check the disk", id=6202))
+    assert h.bot.channel_state._auto_claims["6202"].state == "consumed"
+    release.set()
+    await turn
+    await asyncio.gather(*h.tasks)
+
+    assert len(h.fake.calls) == 2
+    assert [len(h.rows(i)) for i in range(2)] == [0, 1]
+    assert [text for _, text in h.history()].count("[aaron]: also check the disk") == 1
+    assert h.bot.channel_state._auto_claims == {}
+    assert "6202" in h.bot.channel_state._auto_recent
+
+
+async def test_failed_checkpoint_write_retires_the_claim(monkeypatch):
+    from src.turn_state.store import TurnStateUnavailableError
+
+    h = Harness([_uptime(), text_response("never generated")])
+    first = h.message("check the server please", id=6301)
+    second = h.message("also check the disk", id=6302)
+    h.arrive_during_batch(second)
+    store = h.bot.tool_loop._turn_store
+    checkpoint = store.checkpoint_sync
+
+    def failing_checkpoint(lease, payload, **kwargs):
+        if kwargs.get("absorbed"):
+            raise TurnStateUnavailableError("disk full")
+        return checkpoint(lease, payload, **kwargs)
+
+    monkeypatch.setattr(store, "checkpoint_sync", failing_checkpoint)
+
+    await h.run(first)
+
+    assert len(h.fake.calls) == 1  # halted, fail closed
+    assert h.bot.channel_state._auto_claims == {}  # no permanent in-flight claim
+    assert "6302" in h.bot.channel_state._auto_recent
+
+
+async def test_only_the_owner_task_marks_absorption():
+    marker = auto_steer.Absorption(owner=asyncio.current_task())
+    token = auto_steer.ABSORPTION.set(marker)
+    try:
+        # A task created inside the call (like the auto-resume waiter)
+        # inherits the binding but is not its owner.
+        await asyncio.create_task(asyncio.to_thread(lambda: None))
+
+        async def child():
+            auto_steer.consume({"message_id": "x"})
+
+        await asyncio.create_task(child())
+        assert marker.absorbed is False
+        auto_steer.consume({"message_id": "x"})
+        assert marker.absorbed is True
+    finally:
+        auto_steer.ABSORPTION.reset(token)

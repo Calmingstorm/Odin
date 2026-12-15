@@ -1003,6 +1003,17 @@ class ToolLoopRunner:
             return global_on
         return bool(resolve(guild_id, str(channel_id), global_on))
 
+    def _bind_absorption(self, inbox: ChatTurnInbox, durability) -> None:
+        """Auto-steer: a durable Discord chat turn records absorbed follow-ups
+        in its checkpoints; their claims last until those writes finish."""
+        bind = getattr(durability, "bind_absorption", None)
+        if inbox.auto_steer_target and getattr(durability, "enabled", False) and callable(bind):
+            inbox.absorbs_durably = True
+            bind(
+                self._channel_state.absorption_dispatched,
+                self._channel_state.absorption_settled,
+            )
+
     def auto_steer_enabled_for(self, guild_id: str | None, channel_id: str) -> bool:
         """Whether auto-steer is on for this channel right now: a channel
         override, else the guild's, else ``discord.auto_steer`` (DMs)."""
@@ -1108,6 +1119,7 @@ class ToolLoopRunner:
             auto_media=auto_media,
         )
         self._channel_state.bind_steer_inbox(st._ch_id, st._req_id, st._steer_inbox)
+        self._bind_absorption(st._steer_inbox, st.durability)
         updates = _live_updates_of(st)
         if updates is not None:
             updates.bind(lambda: st._steer_inbox, st._cancel)
@@ -1609,6 +1621,7 @@ class ToolLoopRunner:
             except BaseException:
                 self._channel_state.close_steer_inbox(_ch_id, _req_id)
                 raise
+        self._bind_absorption(_steer_inbox, durability)
 
         return _ChatTurn(
             message=message,

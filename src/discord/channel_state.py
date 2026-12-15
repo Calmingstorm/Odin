@@ -64,6 +64,24 @@ class SteerAdmission:
         return self.status == "queued"
 
 
+@dataclass
+class _AutoClaim:
+    """Who owns one auto-steered Discord message id right now.
+
+    ``queued``: the inbox holds it (a cancelled waiter does not release it).
+    ``fallback``: closed unconsumed; its waiting task runs it as its own turn
+    and releases the claim when done (or at once if that task is gone).
+    ``consumed``: in the turn's transcript; held until every checkpoint write
+    carrying it has finished, then retired to the bounded recent set.
+    """
+
+    inbox: ChatTurnInbox
+    sequence: int
+    state: str = "queued"
+    waiter: bool = True
+    inflight: int = 0
+
+
 @dataclass(frozen=True)
 class MessageTicket:
     """An auto-steered message's admission: the exact inbox and sequence.
@@ -122,6 +140,9 @@ class ChatTurnInbox:
     #: resume (recovered from the transcript); pending items charge only the
     #: inbox that admitted them.
     auto_steer_target: bool = False
+    #: Whether this turn's checkpoints record absorbed follow-ups (durability
+    #: on): their claims then stay until those writes finish.
+    absorbs_durably: bool = False
     auto_items: int = 0
     auto_chars: int = 0
     auto_media: int = 0
@@ -158,7 +179,7 @@ class ChannelStateRegistry:
         # Auto-steer claims by Discord message id: pending items (released on
         # closure; their waiting intake task is the single fallback owner) and
         # recently consumed ones (a duplicate delivery is dropped, never run).
-        self._auto_claims: dict[str, tuple[ChatTurnInbox, int]] = {}
+        self._auto_claims: dict[str, _AutoClaim] = {}
         self._auto_recent: collections.OrderedDict[str, None] = collections.OrderedDict()
         self._report_closures: collections.OrderedDict[tuple[str, str], str] = (
             collections.OrderedDict()
@@ -328,6 +349,11 @@ class ChannelStateRegistry:
 
                 pins, inbox.pins = inbox.pins, []
                 release_workspace_pins(pins)
+            if self._auto_claims:
+                # Consumed follow-ups no checkpoint write still carries.
+                for message_id, claim in list(self._auto_claims.items()):
+                    if claim.inbox is inbox and claim.state == "consumed" and not claim.inflight:
+                        self._retire_claim(message_id)
 
     async def shutdown_steering(self) -> None:
         """Best-effort receipts before graceful restart disconnects Discord."""
@@ -483,7 +509,7 @@ class ChannelStateRegistry:
             "pins": hold_workspace_pins(channel_id, workspace_ids) if workspace_ids else [],
         }
         item["settle"] = lambda: self._settle_auto_item(inbox, item)
-        self._auto_claims[message_id] = (inbox, sequence)
+        self._auto_claims[message_id] = _AutoClaim(inbox, sequence)
         inbox.inbox.put_nowait(item)
         inbox.inbox_events.append({"event": "queued", "sequence": sequence, "at": time.time()})
         inbox.event.set()
@@ -494,44 +520,83 @@ class ChannelStateRegistry:
 
     def release_auto_claim(self, ticket: MessageTicket) -> None:
         """The ticket's waiting intake task finished (its item was consumed,
-        or it ran as its own turn, or the task was cancelled)."""
-        if self._owns_claim(ticket.message_id, ticket.inbox, ticket.sequence):
+        it ran as its own turn, or the task was cancelled)."""
+        claim = self._claim_of(ticket.message_id, ticket.inbox, ticket.sequence)
+        if claim is None:
+            return
+        if claim.state == "queued":
+            claim.waiter = False  # the inbox still owns the queued item
+        elif claim.state == "fallback":
             self._auto_claims.pop(ticket.message_id, None)
 
     @contextlib.asynccontextmanager
     async def auto_claim_held(self, ticket: MessageTicket | None) -> AsyncIterator[None]:
-        """Hold an auto-steer claim for the waiting task's whole life, the
-        lock wait included; nothing at all without a ticket."""
+        """Mark the waiting task's whole life, the lock wait included;
+        nothing at all without a ticket."""
         try:
             yield
         finally:
             if ticket is not None:
                 self.release_auto_claim(ticket)
 
-    def _owns_claim(self, message_id: str, inbox: ChatTurnInbox, sequence: int) -> bool:
-        claim = self._auto_claims.get(message_id)
-        return claim is not None and claim[0] is inbox and claim[1] == sequence
+    def absorption_dispatched(self, message_ids: tuple[str, ...]) -> None:
+        """A checkpoint write carrying these consumed follow-ups started."""
+        for message_id in message_ids:
+            claim = self._auto_claims.get(message_id)
+            if claim is not None and claim.state == "consumed":
+                claim.inflight += 1
 
-    def _settle_auto_item(self, inbox: ChatTurnInbox, item: dict) -> None:
-        """Consumed: the claim becomes a recent id; the pins move to the turn."""
-        message_id = item["message_id"]
-        if self._owns_claim(message_id, inbox, item["sequence"]):
-            self._auto_claims.pop(message_id, None)
+    def absorption_settled(self, message_ids: tuple[str, ...]) -> None:
+        """That write's worker finished (committed or failed): the ids are now
+        durable or definitively not, so they retire to bounded dedup."""
+        for message_id in message_ids:
+            claim = self._auto_claims.get(message_id)
+            if claim is not None and claim.state == "consumed":
+                claim.inflight = max(0, claim.inflight - 1)
+                if not claim.inflight:
+                    self._retire_claim(message_id)
+
+    def _claim_of(
+        self, message_id: str, inbox: ChatTurnInbox, sequence: int
+    ) -> _AutoClaim | None:
+        claim = self._auto_claims.get(message_id)
+        if claim is not None and claim.inbox is inbox and claim.sequence == sequence:
+            return claim
+        return None
+
+    def _retire_claim(self, message_id: str) -> None:
+        self._auto_claims.pop(message_id, None)
         self._auto_recent[message_id] = None
         self._auto_recent.move_to_end(message_id)
         while len(self._auto_recent) > AUTO_STEER_RECENT_IDS:
             self._auto_recent.popitem(last=False)
+
+    def _settle_auto_item(self, inbox: ChatTurnInbox, item: dict) -> None:
+        """Consumed: the pins move to the turn; the claim is held until the
+        checkpoint recording it finishes (at once with no durable writes)."""
+        message_id = item["message_id"]
+        claim = self._claim_of(message_id, inbox, item["sequence"])
+        if claim is not None:
+            claim.state = "consumed"
+            if not inbox.absorbs_durably:
+                self._retire_claim(message_id)
         inbox.pins.extend(item.pop("pins", None) or ())
 
     def _discard_auto_item(self, inbox: ChatTurnInbox, item: dict) -> None:
-        """Closed unconsumed: release its pins. Its claim stays with the
-        waiting intake task, which runs it as its own turn (the single
-        fallback owner) and releases the claim when that is done."""
+        """Closed unconsumed: release its pins; its claim passes to the
+        waiting intake task (the single fallback owner), or is released if
+        that task is already gone."""
         pins = item.pop("pins", None)
         if pins:
             from .attachments import release_workspace_pins
 
             release_workspace_pins(pins)
+        claim = self._claim_of(item["message_id"], inbox, item["sequence"])
+        if claim is not None:
+            if claim.waiter:
+                claim.state = "fallback"
+            else:
+                self._auto_claims.pop(item["message_id"], None)
 
     def request_stop(
         self, channel_id: str
