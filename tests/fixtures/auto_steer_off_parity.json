@@ -1,0 +1,1940 @@
+{
+ "bot_message_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "106716f8239d0f9b4eaf66b3e1f700012ba0ee50dee0149e76783488028df219",
+  "logs": "a1fc917b90e49a043f6a2506ad192a510e149340c0f55de8127d66917302fe75",
+  "outcome": "c0e5e9aabae42506dbaf83f4d5947efe26c4a465b0b703a88e75348aab188bf2",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "ebb584b30ad93b9e28b13a7180e9737c00cd5b35ce03e3600bc256f51b1fec82"
+  ],
+  "scrubs": "73e2c566ddde9e3fbcb8b3ba87c9dda068af60469dd48438647c6ab202a25b8e",
+  "sessions": "592461396daee142a9110c4988d18158abbb4bc53025a6d8fd37be66e31d11af",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "MessageIntake.handle.<locals>._flush_bot_buffer": 1,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "898db7abb0f296c0b33e52b1c1caefc427044d447e696c82414573f4ed3b3741",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "7527928a8b4e6ddb8eb573d14ff8fd4e5f59a7188c9df0ba824b2ee71da8b75c",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ],
+   [
+    "checkpoint_sync",
+    "0f0f481a66fe19f72e42b6b8d763948c89413f79f8cbb05c8030c3a74b745ef7"
+   ]
+  ]
+ },
+ "dm_same_user_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "70d6e8220e33e128214485f5e26bcef548805cf01b72b0de84c8d043972b6146",
+  "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
+  "outcome": "1fb33da61d94a233639044372bbf693f254ac466c979280fca9d0320c7d6bbc0",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "9089c5dcb06998ca497ef3c9f3b11a7eda2df230fe454ddca9f6b8df189d13ed"
+  ],
+  "scrubs": "4a8b8612831930d5dd91e03f97dd85b647e3fadfd0217777efde167eabd1f3aa",
+  "sessions": "1309f3e169de6861f4a7f300b1821e8a8ef27e07c801f4ce5d6dbea9a9dc3496",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "c79f99e9f710436279cd6745e988e07b281ec69f9b3995269960c710ceb9188b",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "8e95fcc7569d13d2ba6ac20427393b385042552cc9e0843576bd0cf0349491a2",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ],
+   [
+    "checkpoint_sync",
+    "9ffa1f5a249d5314099eb222bc44e936aa396c0055031c55d92a8e9a5bbf381c"
+   ]
+  ]
+ },
+ "idle_single_message": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "acc8353f3a70f213b93d3b5daef243eabac242a43d0b90769cb7ee2125e39937",
+  "logs": "43d2397e0faf7d0d5264ae75a8582e8bfb891188cac4be5fcb38b14f035cc93c",
+  "outcome": "250290493a71b610a138803f2c8808ca727f1f4ff992668c3d759b6034b8bb77",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4"
+  ],
+  "scrubs": "af1435bd4e45d679409bc68ad679c44d5b86194d16b384b88125eb43781a58cc",
+  "sessions": "7b343ceffbb264027570c31c6e8bfee9eb36a398c2b1049e8f680b77162e4686",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 2,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 2,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 1,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "usage_observe_turn": 1
+  },
+  "terminal_rows": "b370ee2ea66b2a81801b07c32b41bf78bb0afb2386dfe74c6fb11d54db8bd714",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 1,
+   "_set_result_unless_cancelled": 1
+  },
+  "trajectories": "c589643be44742e8c08a532ecdd649504607725ef86f7bdcbed0beea0ce00dd5",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ]
+  ]
+ },
+ "image_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "8a0477865625eca6e167d265caa17bb239f16460f955dc8244ba403b0b61c971",
+  "logs": "30ae1b4a68b419ea0e5bbdc32972a6eb2c2b046c280b5a5e754a6505f6404e0d",
+  "outcome": "9955a2ae5cd4a79833598f920bfbdfe142a62f8aee1f0c62e9baaf3f5b4b7e22",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "aceff324d20f773f424307a787c81b4accf806c314bc51c5be48e8517876928f"
+  ],
+  "scrubs": "f52f51b30a9250768bb770da764a43b3fa99fe090d52dc171a386bae2e605da2",
+  "sessions": "c833736a878b3efa4bb00bdb68308908e9f1bb438f66edbf1bb486738722748b",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "3351bc0fbb85eb163c731019e8a1441525053c351dbb19f3cc6b0c3b8fe53a42",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "933e9afa391edc100b704df2dccaf1408c2fe7925b594a0b5881434d35c7a53d",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ],
+   [
+    "checkpoint_sync",
+    "196636dfbecd06e6f10824853d21d575b0aca2ca55a441094f0c8cf4d475fcf7"
+   ]
+  ]
+ },
+ "mention_required_ignored_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "acc8353f3a70f213b93d3b5daef243eabac242a43d0b90769cb7ee2125e39937",
+  "logs": "43d2397e0faf7d0d5264ae75a8582e8bfb891188cac4be5fcb38b14f035cc93c",
+  "outcome": "250290493a71b610a138803f2c8808ca727f1f4ff992668c3d759b6034b8bb77",
+  "plain_requests": [
+   "7e5f9513ded05799f217713c1b4cba2b7eb5292d86cfb1530553fbf43db7ba20"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4"
+  ],
+  "scrubs": "af1435bd4e45d679409bc68ad679c44d5b86194d16b384b88125eb43781a58cc",
+  "sessions": "7b343ceffbb264027570c31c6e8bfee9eb36a398c2b1049e8f680b77162e4686",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 2,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 2,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 1,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "usage_observe_turn": 1
+  },
+  "terminal_rows": "7d0def75fc0052feb50bdaef340de0c5e13950dc2c81479198cc221e8d3c2f57",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 1,
+   "_set_result_unless_cancelled": 1
+  },
+  "trajectories": "fdc576810f0181717eeb6bfeaaad9f805c686342a3dc20c1cef4656574e1db46",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "d4eb3c54c8fca6c858ceeb50e8f4722115d64322c0a46658d75a3d6319d82f97"
+   ],
+   [
+    "checkpoint_sync",
+    "a98f95aecaa6e72cf0526cd964d6cef801ac4f1a0a05e0e68b91029c04a611f4"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "a2bafaaba57fe11d99ef7239b4f9addf3917f1c6670308aa71b250d990e299e9"
+   ],
+   [
+    "checkpoint_sync",
+    "02221aea57e303a42ad0098259271e65feceec3aa8863df69022b1d4d351d9a1"
+   ]
+  ]
+ },
+ "mention_required_mentioned_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "70d6e8220e33e128214485f5e26bcef548805cf01b72b0de84c8d043972b6146",
+  "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
+  "outcome": "1fb33da61d94a233639044372bbf693f254ac466c979280fca9d0320c7d6bbc0",
+  "plain_requests": [
+   "7e5f9513ded05799f217713c1b4cba2b7eb5292d86cfb1530553fbf43db7ba20"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "f20d8a806b650c7b8cfda7cd7b29f5d1568be62827c8bd20fea1ea05a25af3e5"
+  ],
+  "scrubs": "4a8b8612831930d5dd91e03f97dd85b647e3fadfd0217777efde167eabd1f3aa",
+  "sessions": "3944fd84758d200f88d47b58773d71a43fffea6f761785544376fc2efa359a2c",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "db9067f7b497354680ac2f8f2efee6abb3645b3a965c68a72f6f9bfec15c5690",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "fb639dd714946c02ffaf39d1ef6dda1dd003168ea8e7851f7794dc2bd17c53e9",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "d4eb3c54c8fca6c858ceeb50e8f4722115d64322c0a46658d75a3d6319d82f97"
+   ],
+   [
+    "checkpoint_sync",
+    "a98f95aecaa6e72cf0526cd964d6cef801ac4f1a0a05e0e68b91029c04a611f4"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "a2bafaaba57fe11d99ef7239b4f9addf3917f1c6670308aa71b250d990e299e9"
+   ],
+   [
+    "checkpoint_sync",
+    "02221aea57e303a42ad0098259271e65feceec3aa8863df69022b1d4d351d9a1"
+   ],
+   [
+    "checkpoint_sync",
+    "07500e798a04903ba1f6356d2a5feacfe39e67aca65a35c147ac887c3d5a690b"
+   ]
+  ]
+ },
+ "other_user_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "b6198ba2a74257098bb75e61e9a19061d8c67ff4993cd7298ae83268553ebfc6",
+  "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
+  "outcome": "1da2d704d3e96fe7038ceb95c748c84bead26d1556886233acbd0506753bd32b",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "923f77b07c1d9d09585f0e41f855ed44e5cfec5f29dc6c1dd66641262927d53a"
+  ],
+  "scrubs": "1f21b53f7849e5056ef42007d0080db80afba4e532cd40f9da3a2f02a0feb198",
+  "sessions": "f1b9a7ccbb58ca16d537b87fc3f1a0da4f5aec3ec0426776f6ef54a52717f4fd",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "dd820f95e056c4c7abeb34d2d09ea82d3e35f9fd40fc05c21027b85f78252189",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "b3d26a0d46b10eafd4674835cfc9c55b30fe27857321a9102a7fb78d28507137",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ],
+   [
+    "checkpoint_sync",
+    "41451488403990f71a3ee9e0f1079fbebe3f361181acbd2459e8f0013eb2c37c"
+   ]
+  ]
+ },
+ "resume_word_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "1fa9a20c424d45816a2b478e722a4109f8b37bb5ec21d32a2a2bf21f386cd3f6",
+  "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
+  "outcome": "c848052bb4140e5a05cdde5b57ba8da1da4765b21ad511361e95f28e7620a80c",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "09abcdaddc132891dc81dedbe5924e7d0b18512750fdd2b35e0198363cc3db45"
+  ],
+  "scrubs": "205ded0e803b37b8b6e443cb5852f681d6f7eaabda9dbc229f094172f348da84",
+  "sessions": "fcf123aa6920a78817b4f09379f64837f0c755326c72b473a4d78942193c6c49",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "3db75a9f24764082fea1497d560fef083b73b1142ea1565178be07b1f4888cfb",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "3a323f266e2ccc37da01f07855ebe1e02f300483cd3bfdedab20cba01cfac442",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ],
+   [
+    "checkpoint_sync",
+    "ec68fc30a266833dda5e938df0975e2a99b4f41cbe4080cc50fde3b2328eb1b7"
+   ]
+  ]
+ },
+ "same_user_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "70d6e8220e33e128214485f5e26bcef548805cf01b72b0de84c8d043972b6146",
+  "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
+  "outcome": "1fb33da61d94a233639044372bbf693f254ac466c979280fca9d0320c7d6bbc0",
+  "plain_requests": [
+   "98a8818def057a78c122556c9d78c0fef43bf67ed9954acef322aaf93bab73e6"
+  ],
+  "reflection": "70e107365221fb00d6cf9c130a37859fc8c6efdbf200c19e2804636bac4e128a",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "0c5815fc5d20ca77950459d5df16dd9a71622c3032ad73be912c0527b2e58cd4",
+   "9089c5dcb06998ca497ef3c9f3b11a7eda2df230fe454ddca9f6b8df189d13ed"
+  ],
+  "scrubs": "4a8b8612831930d5dd91e03f97dd85b647e3fadfd0217777efde167eabd1f3aa",
+  "sessions": "3944fd84758d200f88d47b58773d71a43fffea6f761785544376fc2efa359a2c",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "a0fac818065466549cc139341e457ac5bb02d2916a09a8a11cc3bdc62f11769d",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "8e95fcc7569d13d2ba6ac20427393b385042552cc9e0843576bd0cf0349491a2",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "4e121d6bc41ac434cbe44ffe948b77d0188704b1a37fa0ec2f68000542fe17bf"
+   ],
+   [
+    "checkpoint_sync",
+    "9ffa1f5a249d5314099eb222bc44e936aa396c0055031c55d92a8e9a5bbf381c"
+   ]
+  ]
+ },
+ "steer_and_message_during_batch": {
+  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "guards": "9972365e6c1e57a02949ac8a3fbf3d2463d4e48762086a11c34a73b330ff94f6",
+  "logs": "c596cd0778fdafd2e3e9af73aa0bf5e2762b2faeb686dd0d2f252e738ecb12e7",
+  "outcome": "426b669f89236595ba434c30b4285a794daae980e346d53da91b2733fb3c43e9",
+  "plain_requests": [
+   "6ce45f7db154597eacff04409a76638991ba3f1ccd29baf0f68736df86f18586"
+  ],
+  "reflection": "b840b4449e0d4bb774b032443cc2b15c984a8b852cc6c5ab0bb555c7d4330452",
+  "requests": [
+   "cf342e522c2e5787993877c252b16c5a82abd5f52884fe6d874212a5d83736bd",
+   "c769414b8b3c95aa14adc9a27050c4f298dd02f01aba512531749f2f408b7493",
+   "69abb904d84f1dfda37451e8d688430d53c67f48bf5d2d3272dc0896d185f111"
+  ],
+  "scrubs": "3205ac9a8ccab61b92bb35392e2e745748f07696a8e60adc13b29c55c5cae85f",
+  "sessions": "f338ebd9da87f427c5e1f871fca106a09cdbed67967223989f5528ab9f24777f",
+  "sleeps": [
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     40.0
+    ],
+    "kwargs": {}
+   }
+  ],
+  "status": [
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     "Running a command"
+    ],
+    "kwargs": {}
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   },
+   {
+    "args": [
+     "Working..."
+    ],
+    "kwargs": {
+     "task_start": true
+    }
+   },
+   {
+    "args": [
+     null
+    ],
+    "kwargs": {
+     "task_end": true
+    }
+   }
+  ],
+  "tasks": {
+   "AuditLogger._append_durable": 3,
+   "Event.wait": 3,
+   "OdinBot.on_message": 1,
+   "ToolLoopRunner._call_llm.<locals>._attempt": 3,
+   "ToolLoopRunner._run_one_tool": 1,
+   "ToolLoopRunner._run_one_tool_with_timeout": 1,
+   "_keep_typing": 2,
+   "in_new_session": 1,
+   "turn-heartbeat:77:424201": 1,
+   "turn-heartbeat:77:424202": 1,
+   "usage_observe_turn": 2
+  },
+  "terminal_rows": "e3a6050d7fd636d73241711e356d82e697953a0648998089486a7f6faf40bc64",
+  "timers": {
+   "Timeout._on_timeout": 2,
+   "_release_waiter": 2,
+   "_set_result_unless_cancelled": 2
+  },
+  "trajectories": "8ccfec0e59441b33e143636f230b18a7dd258ddcca38b69a7b6a4c361afebfc2",
+  "usage": {
+   "generation_facts": [
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 47,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 11,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424201:generation:1:1",
+     "input_provenance": "provider_reported",
+     "input_tokens": 48,
+     "model": "gpt-5.6-sol",
+     "ordinal": 1,
+     "output_provenance": "provider_reported",
+     "output_tokens": 12,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424201",
+     "upstream_provider": null
+    },
+    {
+     "actual_cost_usd": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 3,
+     "effort": null,
+     "fact_id": "turn:chat:77::424202:generation:0:0",
+     "input_provenance": "provider_reported",
+     "input_tokens": 49,
+     "model": "gpt-5.6-sol",
+     "ordinal": 0,
+     "output_provenance": "provider_reported",
+     "output_tokens": 13,
+     "provider": "fake",
+     "reasoning_tokens": null,
+     "turn_fact_id": "turn:chat:77::424202",
+     "upstream_provider": null
+    }
+   ],
+   "turn_facts": [
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424201",
+     "is_error": 0,
+     "iteration_count": 2,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    },
+    {
+     "agent_depth": null,
+     "agent_final_state": null,
+     "fact_id": "turn:chat:77::424202",
+     "is_error": 0,
+     "iteration_count": 1,
+     "outcome": "completed",
+     "parent_id": null,
+     "recovery_attempts": 0,
+     "surface": "chat"
+    }
+   ]
+  },
+  "writes": [
+   [
+    "checkpoint_sync",
+    "feaa840b1fe338302f2efb39210e87db6b9667a45a10b03bffd1c525e77ffabf"
+   ],
+   [
+    "checkpoint_sync",
+    "560fa870f78dce81a8b63f400fcf95b3d3c4909141f28abca2033a33f776a20b"
+   ],
+   [
+    "record_intents_sync",
+    "b11de83a6d566adb9f749bde055886566b453926b8446e31119f5af79f8557f4"
+   ],
+   [
+    "mark_running_sync",
+    "7e7b6bf7dbcde9e08288cfc67cbad942806832015bcb66cc911f7b53c725c7d6"
+   ],
+   [
+    "settle_op_sync",
+    "88c1e03e55af378eefd5fa9d728b076976167b032b887830cf6a37f353c3f11d"
+   ],
+   [
+    "checkpoint_sync",
+    "f5b6371e9d62c4ad098955444e7f3e53482de09867a0a451389e807ee43b29c4"
+   ],
+   [
+    "checkpoint_sync",
+    "b3f4111e0548a551dc0f44a1593ecc3be5e629a8f60b21c8391ff2f09838ab13"
+   ],
+   [
+    "checkpoint_sync",
+    "c72ed5fea70dc307270e3b948cf7f4c65150abc37f6974cb6c3a08650f7d1694"
+   ],
+   [
+    "checkpoint_sync",
+    "23b2466890920dd88e751bd6aef60b7e9c591f27b5cdd73a1705e9082d988a8e"
+   ]
+  ]
+ }
+}
