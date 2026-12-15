@@ -83,7 +83,7 @@ export default {
               <span class="toggle-switch"><input v-model="globalDraft.reply_context" type="checkbox" /><span class="toggle-slider"></span></span>
               Show replies what they reply to
             </label>
-            <label title="While a Discord turn works, Odin posts one-line notes starting with Update: as silent messages. This is the setting for DMs, and the default for servers and channels without their own. Off by default">
+            <label title="While a Discord turn works, Odin posts short one-line progress notes as silent messages. This is the setting for DMs, and the default for servers and channels without their own. Off by default">
               <span class="toggle-switch"><input v-model="globalDraft.live_updates" type="checkbox" :disabled="globalSaving" /><span class="toggle-slider"></span></span>
               Post live updates while working
             </label>

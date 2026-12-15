@@ -4,6 +4,17 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.35.2] - 2026-12-14
+
+### Changed
+- **Live updates post notes without the `Update:` label.** Odin still starts each note with `Update: `, which marks a
+  deliberate note so other text beside a tool call is never posted. The channel now shows the note as a plain
+  sentence ("Checking the uptime now.") instead of "Update: Checking the uptime now.". Notes stay silent. Odin's own
+  replies are posted exactly as written, including one that starts with `Update:`, and his conversation history keeps
+  each note as he wrote it.
+
+Upgrade note: no configuration change is needed.
+
 ## [4.35.1] - 2026-12-14
 
 ### Fixed

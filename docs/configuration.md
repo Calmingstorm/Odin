@@ -13,7 +13,7 @@ discord:
   require_mention: true          # Only respond when @mentioned
   ignore_bot_ids: []             # Bot IDs to never respond to
   reply_context: true            # A reply sees the message it replies to
-  live_updates: false            # Post short "Update: " notes while a turn works
+  live_updates: false            # Post short progress notes while a turn works
 ```
 
 With `reply_context` on (the default), a person's Discord reply to an earlier message also gives Odin that
@@ -36,9 +36,12 @@ the way a coding assistant narrates its steps. It works like the require-mention
 (its header row on the Discord page) and each channel (the channel table) can override it either way, and DMs always
 use the global setting.
 
-- A note is one line starting `Update: `, written in the same response as Odin's tool calls, for a long step, a
-  verified finding or a change of plan. Odin is asked for notes only on requests that carry tools, while the setting
-  is on; his saved prompt never changes.
+- A note is one line that Odin starts with `Update: `, written in the same response as his tool calls, for a long
+  step, a verified finding or a change of plan. Odin is asked for notes only on requests that carry tools, while the
+  setting is on; his saved prompt never changes.
+- The label only marks a deliberate note, so other text beside a tool call is never posted. The channel shows the
+  note without it, as a plain sentence. Odin's own replies are posted as written, including one that starts with
+  `Update:`.
 - A note is posted once, when the first tool of its batch actually starts, as a plain, silent channel message: no
   reply, no notification, no pings, no link previews. Notes that wait behind a slow send go out together as one
   message (the newest are kept when they don't fit), and the same secret scrubbing as final replies applies.

@@ -213,7 +213,7 @@ async def test_a_note_is_posted_once_silent_without_pings_or_previews():
     await _drain(segment)
     assert len(channel.sends) == 1
     sent = channel.sends[0]
-    assert sent["content"] == "Update: Stopping the server first."
+    assert sent["content"] == "Stopping the server first."
     assert sent["silent"] is True and sent["suppress_embeds"] is True
     mentions = sent["allowed_mentions"]
     assert isinstance(mentions, discord.AllowedMentions)
@@ -266,7 +266,7 @@ async def test_waiting_text_is_bounded_while_the_library_is_blocked():
         notes = [f"Update: {i} " + "a" * 900 for i in range(10)]
         for note in notes:
             _offer(segment, note, steer_mark=1)
-        assert [c.text for c in segment._pending] == notes[-2:]
+        assert [c.text for c in segment._pending] == [lu.note_text(n) for n in notes[-2:]]
         assert segment.stats["dropped_steered"] == 1
         assert segment.stats["dropped_oversized"] == 1
         assert segment.stats["dropped_invalid_text"] == 1
@@ -274,7 +274,10 @@ async def test_waiting_text_is_bounded_while_the_library_is_blocked():
     finally:
         channel.hold.set()
         await _drain(segment)
-    assert [s["content"] for s in channel.sends] == ["Update: first", "\n".join(notes[-2:])]
+    assert [s["content"] for s in channel.sends] == [
+        "first",
+        "\n".join(lu.note_text(n) for n in notes[-2:]),
+    ]
 
 
 async def test_notes_waiting_behind_a_send_go_out_as_one_message():
@@ -288,8 +291,8 @@ async def test_notes_waiting_behind_a_send_go_out_as_one_message():
     await _drain(segment)
     await _drain(segment)
     assert [s["content"] for s in channel.sends] == [
-        "Update: first",
-        "Update: second\nUpdate: third",
+        "first",
+        "second\nthird",
     ]
     assert segment.stats["submitted"] == 3 and segment.stats["sends"] == 2
 
@@ -308,7 +311,7 @@ async def test_a_note_older_than_the_newest_steer_is_dropped():
     # A note from a generation that consumed the steer goes out.
     _offer(segment, "Update: Using the sample as asked.", steer_mark=1)
     await _drain(segment)
-    assert [s["content"] for s in channel.sends] == ["Update: Using the sample as asked."]
+    assert [s["content"] for s in channel.sends] == ["Using the sample as asked."]
 
 
 async def test_steer_between_worker_and_library_drops_the_whole_stale_send():
@@ -337,8 +340,8 @@ async def test_a_backlogged_note_is_dropped_when_a_steer_arrives():
     await _drain(segment)
     await _drain(segment)
     assert [s["content"] for s in channel.sends] == [
-        "Update: first",
-        "Update: fresh after the steer",
+        "first",
+        "fresh after the steer",
     ]
     assert segment.stats["dropped_steered"] == 1
 
@@ -353,7 +356,7 @@ async def test_off_pauses_notes_and_on_lets_the_segment_continue():
     channel.hold.set()
     await _drain(segment)
     await _drain(segment)
-    assert [s["content"] for s in channel.sends] == ["Update: first"]
+    assert [s["content"] for s in channel.sends] == ["first"]
     assert segment.stats["dropped_paused"] == 1
 
     _offer(segment, "Update: while off")
@@ -364,7 +367,7 @@ async def test_off_pauses_notes_and_on_lets_the_segment_continue():
     setting.on = True
     _offer(segment, "Update: back on")
     await _drain(segment)
-    assert channel.sends[-1]["content"] == "Update: back on"
+    assert channel.sends[-1]["content"] == "back on"
 
 
 async def test_off_between_admission_and_the_send_drops_it():
@@ -441,7 +444,7 @@ async def test_terminal_persistence_cannot_flush_a_waiting_note(ending):
             await runner._llm_error_done(st, RuntimeError("error"))
         else:
             await runner._finalize_or_retry(st, SimpleNamespace(text="Done.", stop_reason=ending))
-    assert [s["content"] for s in channel.sends] == ["Update: started"]
+    assert [s["content"] for s in channel.sends] == ["started"]
 
 
 async def test_ordinary_finish_waits_only_for_the_started_send():
@@ -455,7 +458,7 @@ async def test_ordinary_finish_waits_only_for_the_started_send():
     assert not finishing.done()
     channel.hold.set()
     await finishing
-    assert [s["content"] for s in channel.sends] == ["Update: started"]
+    assert [s["content"] for s in channel.sends] == ["started"]
     assert segment.stats["dropped_closed_end"] == 1
 
 
@@ -499,7 +502,7 @@ async def test_interrupted_finish_does_not_wait_and_never_cancels_the_send(caplo
         channel.hold.set()
         await asyncio.wait({segment._send})
         await asyncio.sleep(0)
-    assert [s["content"] for s in channel.sends] == ["Update: started"]
+    assert [s["content"] for s in channel.sends] == ["started"]
     assert any("settled late: confirmed=1" in r.getMessage() for r in caplog.records)
     assert all("turn=t1 segment=1 send=1" in line for line in caplog.messages)
     assert all("Update:" not in r.getMessage() for r in caplog.records)
@@ -564,7 +567,7 @@ async def test_only_a_ready_owned_gateway_can_open_or_submit():
         supervisor.transport_ready(generation)
         _offer(segment, "Update: ready again")
         await _drain(segment)
-        assert [s["content"] for s in channel.sends] == ["Update: ready again"]
+        assert [s["content"] for s in channel.sends] == ["ready again"]
     finally:
         started.set()
         await supervisor._task
@@ -603,8 +606,8 @@ async def test_a_later_segment_waits_for_an_earlier_segments_send():
     _offer(second, "Update: after it settled")
     await _drain(second)
     assert [s["content"] for s in channel.sends] == [
-        "Update: from the first segment",
-        "Update: after it settled",
+        "from the first segment",
+        "after it settled",
     ]
 
 
@@ -630,7 +633,7 @@ async def test_retirement_cancels_note_sends_and_unblocks_waiters():
     channel.hold = None
     _offer(later, "Update: on the new attachment")
     await _drain(later)
-    assert channel.sends[-1]["content"] == "Update: on the new attachment"
+    assert channel.sends[-1]["content"] == "on the new attachment"
 
 
 async def test_adapter_retirement_cancels_inline_finals_and_notes_before_http_reset():
@@ -707,7 +710,7 @@ async def test_discord_turn_posts_the_note_before_the_final_reply():
     )
     msg = FakeMessage("check the server please", id=5150)
     await bot.on_message(msg)
-    assert [s["content"] for s in msg.channel.sent] == ["Update: Checking the uptime now."]
+    assert [s["content"] for s in msg.channel.sent] == ["Checking the uptime now."]
     assert msg.channel.sent[0]["silent"] is True
     assert msg.reply_texts == ["All good: up 3 days."]
     assert all(lu.LIVE_UPDATES_SECTION in call["system"] for call in fake.calls)
@@ -716,6 +719,34 @@ async def test_discord_turn_posts_the_note_before_the_final_reply():
         "type": "text",
         "text": "Update: Checking the uptime now.",
     }
+
+
+@pytest.mark.usefixtures("_cwd")
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_reply_that_starts_with_update_keeps_its_label(on):
+    """Only a note's posted copy loses the label (4.35.2). Odin's own replies, in a
+    turn with notes or without tools at all, reach the channel exactly as written."""
+    bot, _fake = _bot(
+        [
+            tool_call_response(
+                ("run_command", {"host": "h", "command": "uptime"}),
+                text="Update: Checking the uptime now.",
+            ),
+            text_response("Update: the server is healthy, up 3 days."),
+        ],
+        on=on,
+    )
+    msg = FakeMessage("check the server please", id=5161)
+    await bot.on_message(msg)
+    notes = [s["content"] for s in msg.channel.sent if s.get("silent")]
+    assert notes == (["Checking the uptime now."] if on else [])
+    assert msg.reply_texts == ["Update: the server is healthy, up 3 days."]
+
+    bot, _fake = _bot([text_response("Update: nothing needed checking.")], on=on)
+    msg = FakeMessage("anything to check?", id=5162)
+    await bot.on_message(msg)
+    assert [s for s in msg.channel.sent if s.get("silent")] == []
+    assert msg.reply_texts == ["Update: nothing needed checking."]
 
 
 @pytest.mark.usefixtures("_cwd")
@@ -779,7 +810,7 @@ async def test_only_the_first_dispatchable_sibling_releases_a_note(admission, mo
     msg = FakeMessage("Check both hosts", id=5155)
     await bot.on_message(msg)
     assert [s["content"] for s in msg.channel.sent if s.get("silent")] == (
-        [note] if admission == "mixed" else []
+        [lu.note_text(note)] if admission == "mixed" else []
     )
     assert bot.tool_executor.execute.await_count == (2 if admission == "mixed" else 0)
 
@@ -879,7 +910,7 @@ async def test_global_off_channel_on_posts_only_in_that_channel():
     bot.channel_config.set_channel_config("77", live_updates=True)
     msg = _guild_message("check the server please", msg_id=6001, guild_id=5, channel_id=77)
     await bot.on_message(msg)
-    assert [s["content"] for s in msg.channel.sent] == ["Update: Checking the uptime now."]
+    assert [s["content"] for s in msg.channel.sent] == ["Checking the uptime now."]
 
     bot2, fake2 = _bot(_note_script(), on=False)
     bot2.channel_config.set_channel_config("77", live_updates=True)
@@ -895,7 +926,7 @@ async def test_dms_follow_the_global_setting():
     bot.channel_config.set_guild_config("5", live_updates=False)  # a server says off
     dm = _guild_message("check the server please", msg_id=6003, guild_id=None, channel_id=91)
     await bot.on_message(dm)
-    assert [s["content"] for s in dm.channel.sent] == ["Update: Checking the uptime now."]
+    assert [s["content"] for s in dm.channel.sent] == ["Checking the uptime now."]
 
 
 @pytest.mark.usefixtures("_cwd")
@@ -911,7 +942,7 @@ async def test_server_off_overrides_global_on_and_a_channel_can_turn_it_back_on(
     bot2.channel_config.set_channel_config("81", live_updates=True)
     on = _guild_message("check the server please", msg_id=6005, guild_id=5, channel_id=81)
     await bot2.on_message(on)
-    assert [s["content"] for s in on.channel.sent] == ["Update: Checking the uptime now."]
+    assert [s["content"] for s in on.channel.sent] == ["Checking the uptime now."]
 
 
 @pytest.mark.usefixtures("_cwd")
@@ -946,7 +977,7 @@ async def test_turning_the_channel_off_mid_turn_pauses_its_notes():
 
     bot.tool_executor.execute = AsyncMock(side_effect=execute)
     await bot.on_message(msg)
-    assert [s["content"] for s in msg.channel.sent] == ["Update: First step."]
+    assert [s["content"] for s in msg.channel.sent] == ["First step."]
     # The paused segment's later requests no longer carry the section.
     assert lu.LIVE_UPDATES_SECTION in fake.calls[0]["system"]
     assert lu.LIVE_UPDATES_SECTION not in fake.calls[1]["system"]
@@ -1155,7 +1186,7 @@ async def test_an_explicitly_resumed_turn_posts_through_its_own_segment(tmp_path
     result = await t.manager.try_explicit_resume(resume)
     assert result is not None and result[0] == "Finished what I started."
     assert [s["content"] for s in t.original.channel.sent] == [
-        "Update: Picking up where I left off."
+        "Picking up where I left off."
     ]
 
 
@@ -1185,7 +1216,7 @@ async def test_backlog_dropped_when_the_attachment_changes_or_a_steer_covers_it(
     channel.hold.set()
     await _drain(segment)
     await _drain(segment)
-    assert [s["content"] for s in channel.sends] == ["Update: in flight"]
+    assert [s["content"] for s in channel.sends] == ["in flight"]
     assert segment.stats["dropped_transport"] == 1
 
 
@@ -1201,7 +1232,7 @@ async def test_a_backlog_that_is_entirely_steered_sends_nothing():
     channel.hold.set()
     await _drain(segment)
     await _drain(segment)
-    assert [s["content"] for s in channel.sends] == ["Update: in flight"]
+    assert [s["content"] for s in channel.sends] == ["in flight"]
     assert segment.stats["dropped_steered"] == 2
 
 
@@ -1274,12 +1305,12 @@ async def test_a_send_started_by_an_earlier_segment_blocks_a_queued_note():
     later.bind(lambda: ChatTurnInbox(), asyncio.Event())
     channel.hold = asyncio.Event()
     _offer(later, "Update: queued before the earlier send started")
-    hub.start_send(first, "Update: from the earlier segment", 1)
+    hub.start_send(first, "from the earlier segment", 1)  # a payload is posted text
     await _drain(later)
     assert later.stats["dropped_earlier_segment"] == 1
     channel.hold.set()
     await _drain(first)
-    assert [s["content"] for s in channel.sends] == ["Update: from the earlier segment"]
+    assert [s["content"] for s in channel.sends] == ["from the earlier segment"]
 
 
 async def test_a_resume_that_fails_to_start_closes_its_segment(tmp_path, monkeypatch):
