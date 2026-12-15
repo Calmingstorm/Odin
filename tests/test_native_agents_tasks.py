@@ -377,15 +377,13 @@ class TestLoops:
         assert "loop123" in out and "mode=notify" in out
 
     async def test_start_loop_receipt_marks_a_cut_goal_and_the_loop_gets_it_whole(self):
-        goal = "watch the deploy logs on the staging host " * 4
+        phrase = "watch the deploy logs on the staging host "
+        goal = phrase * 4
         t = _tools()
         t._loop_manager.start_loop.return_value = "loop123"
         out = t._handle_start_loop(_message(), {"goal": goal, "interval_seconds": 30})
         await asyncio.sleep(0)
-        preview = out.split("**")[1]
-        assert preview.endswith("\u2026")
-        assert goal.startswith(preview[:-1])
-        assert len(preview) <= RECEIPT_GOAL_PREVIEW_CHARS + 1
+        assert out.split("**")[1] == phrase * 2 + "watch the\u2026"
         assert t._loop_manager.start_loop.call_args.kwargs["goal"] == goal
 
     async def test_start_loop_receipt_keeps_a_short_goal_whole(self):
@@ -393,7 +391,10 @@ class TestLoops:
         t._loop_manager.start_loop.return_value = "loop123"
         out = t._handle_start_loop(_message(), {"goal": "watch the logs", "interval_seconds": 30})
         await asyncio.sleep(0)
-        assert "**watch the logs** (every 30s" in out
+        assert out == (
+            "Loop started (ID: `loop123`): **watch the logs** "
+            "(every 30s, mode=notify, max 50 iterations)"
+        )
 
     async def test_stop_loop(self):
         t = _tools()
