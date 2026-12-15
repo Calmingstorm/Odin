@@ -57,14 +57,18 @@ if TYPE_CHECKING:
 log = get_logger("discord")
 
 #: Added to a request only while a permitted segment's setting is on. Aaron
-#: approved this exact text (2026-12-14); existing prompt text is untouched.
+#: approved this exact text (2026-12-15: notes at each stage and before long
+#: steps; the 2026-12-14 text kept them to long steps, findings and changes of
+#: plan, and read as "skip almost everything"). Existing prompt text is untouched.
 LIVE_UPDATES_SECTION = (
     "## Live Updates\n"
     "Only with tool calls in the same response, add one short public Discord line starting "
-    'with "Update: " for a long step, a verified finding or a change of plan. Only these notes '
-    "may announce work and exceed one update per task. Skip routine steps and respect requests "
-    "for silence. No reasoning, private details, questions or unverified claims. Never send a "
-    "note alone. Finish the work and answer as usual."
+    'with "Update: " when you start each stage of the work (for example gathering information, '
+    "making changes, checking results), before a step that may take more than about 30 seconds, "
+    "and for a verified finding or a change of plan. Several notes per task are normal; only "
+    "these notes may announce work and exceed one update per task. Don't add one to every tool "
+    "call, and respect requests for silence. No reasoning, private details, questions or "
+    "unverified claims. Never send a note alone. Finish the work and answer as usual."
 )
 NOTE_LABEL = "Update: "
 #: Discord's message length limit, counted in UTF-16 units (never fewer than

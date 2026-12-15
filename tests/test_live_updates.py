@@ -27,13 +27,16 @@ from tests.fakes import (
     tool_call_response,
 )
 
+# Aaron's approved wording (2026-12-15), word for word.
 APPROVED_SECTION = (
     "## Live Updates\n"
     "Only with tool calls in the same response, add one short public Discord line starting with "
-    '"Update: " for a long step, a verified finding or a change of plan. Only these notes may '
-    "announce work and exceed one update per task. Skip routine steps and respect requests for "
-    "silence. No reasoning, private details, questions or unverified claims. Never send a note "
-    "alone. Finish the work and answer as usual."
+    '"Update: " when you start each stage of the work (for example gathering information, making '
+    "changes, checking results), before a step that may take more than about 30 seconds, and for "
+    "a verified finding or a change of plan. Several notes per task are normal; only these notes "
+    "may announce work and exceed one update per task. Don't add one to every tool call, and "
+    "respect requests for silence. No reasoning, private details, questions or unverified claims. "
+    "Never send a note alone. Finish the work and answer as usual."
 )
 
 
@@ -120,7 +123,7 @@ async def _drain(segment) -> None:
 
 def test_prompt_section_is_the_approved_text():
     assert lu.LIVE_UPDATES_SECTION == APPROVED_SECTION
-    assert len(lu.LIVE_UPDATES_SECTION) == 419
+    assert len(lu.LIVE_UPDATES_SECTION) == 625
 
 
 @pytest.mark.parametrize(

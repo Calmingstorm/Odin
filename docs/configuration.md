@@ -36,9 +36,10 @@ the way a coding assistant narrates its steps. It works like the require-mention
 (its header row on the Discord page) and each channel (the channel table) can override it either way, and DMs always
 use the global setting.
 
-- A note is one line that Odin starts with `Update: `, written in the same response as his tool calls, for a long
-  step, a verified finding or a change of plan. Odin is asked for notes only on requests that carry tools, while the
-  setting is on; his saved prompt never changes.
+- A note is one line that Odin starts with `Update: `, written in the same response as his tool calls: at the start
+  of each stage of the work, before a step that may take more than about 30 seconds, and for a verified finding or a
+  change of plan. A task usually gets several notes, but not one per tool call. Odin is asked for notes only on
+  requests that carry tools, while the setting is on; his saved prompt never changes.
 - The label only marks a deliberate note, so other text beside a tool call is never posted. The channel shows the
   note without it, as a plain sentence. Odin's own replies are posted as written, including one that starts with
   `Update:`.
