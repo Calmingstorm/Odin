@@ -17,6 +17,7 @@ from src.discord.channel_state import ChannelStateRegistry
 from src.discord.client import OdinBot
 from src.discord.connection_supervisor import ConnectionSupervisor
 from src.discord.delivery import ResponseDelivery
+from src.discord.live_updates import note_text
 from src.discord.tool_loop import ToolLoopRunner
 from src.discord.turn_resume import TurnKey, TurnResumeManager
 
@@ -207,7 +208,7 @@ async def test_replacement_joins_inline_final_and_note_in_real_502_backoff(attac
     a = attachment
     old, old_gate = await a.attach()
     note, final = "Update: old attachment", "Old inline final"
-    for content in (note, final):
+    for content in (note_text(note), final):  # what each request posts
         # Give both requests a slot in the same real per-channel rate bucket.
         old.responses[content] = _Response(502, {}, **{
             "X-Ratelimit-Limit": "5", "X-Ratelimit-Remaining": "4",
@@ -219,20 +220,20 @@ async def test_replacement_joins_inline_final_and_note_in_real_502_backoff(attac
     callback = a.bot._schedule_event(a.delivery.send_chunked, "on_message", a.message, final)
     a.tracked.append(callback)
     assert await asyncio.wait_for(a.retry.entered.get(), _TIMEOUT) == (1, callback)
-    assert old.contents() == [note, final]
+    assert old.contents() == [note_text(note), final]
 
     new, new_gate = await a.attach()  # replacement, not an explicit detach first
     # Release the original library backoff only after a new session exists.
     # If retirement missed a task, it will retry through that session.
     a.retry.release.set()
     await asyncio.wait_for(_next_turn(a, "Update: new attachment", "New final"), _TIMEOUT)
-    assert new.contents() == ["Update: new attachment", "New final"]
+    assert new.contents() == ["new attachment", "New final"]
     # Client._run_event consumes cancellation; observe it inside HTTP instead.
     assert callback.done() and segment._send.cancelled()
     assert set(a.retry.cancelled) == {callback, segment._send}
     assert segment.stats["unresolved"] == 1
     assert a.retry.resumed == []
-    assert old.closed and old.contents() == [note, final]
+    assert old.closed and old.contents() == [note_text(note), final]
     assert old_gate.writes == new_gate.writes == []
 
 
@@ -267,7 +268,7 @@ async def test_cancelled_detach_keeps_notes_fenced_through_retirement(attachment
     assert old.closed and segment._send.cancelled()
     assert segment.stats["unresolved"] == 1
     await asyncio.wait_for(_next_turn(a, "Update: new owner", "New final"), _TIMEOUT)
-    assert old.contents() == [] and new.contents() == ["Update: new owner", "New final"]
+    assert old.contents() == [] and new.contents() == ["new owner", "New final"]
 
 
 async def test_replacement_unstrands_auto_resume_waiting_on_real_global_429(attachment):
@@ -346,4 +347,4 @@ async def test_replacement_unstrands_auto_resume_waiting_on_real_global_429(atta
     assert new_gate.is_set() and new_gate.writes == []
     assert a.retry.resumed == [] and not a.hub.has_sends()
     assert old.closed and old.contents() == ["Global limit trigger"]
-    assert new.contents() == ["Update: next turn in same channel", "Next turn final"]
+    assert new.contents() == ["next turn in same channel", "Next turn final"]

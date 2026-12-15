@@ -11,7 +11,7 @@ import pytest
 
 from src.discord import turn_resume
 from src.discord.client import _callback_generation
-from src.discord.live_updates import LIVE_UPDATES_SECTION
+from src.discord.live_updates import LIVE_UPDATES_SECTION, note_text
 from src.llm.errors import LLMCapacityError
 from src.llm.recovery import RecoveryPolicy
 from src.scheduler.scheduler import ConnectionAvailability, ConnectionReason
@@ -117,7 +117,7 @@ class ResumeHarness:
         assert row["guild_id"] == str(self.original.guild.id)
         assert LIVE_UPDATES_SECTION not in row["payload"]["fields"]["system_prompt"]
         assert _overlay_counts(self.fake.calls) == [int(enabled)] * 2
-        assert self.channel.sent_texts == ([HISTORICAL_NOTE] if enabled else [])
+        assert self.channel.sent_texts == ([note_text(HISTORICAL_NOTE)] if enabled else [])
         assert self.execute.await_count == 1
         self.channel.sent.clear()
 
@@ -161,7 +161,7 @@ class ResumeHarness:
         assert _overlay_counts(resumed_calls) == [int(expected_updates)] * 2
         assert HISTORICAL_NOTE in json.dumps(resumed_calls[0]["messages"])
         assert not any(m["content"] == "resume" for m in resumed_calls[0]["messages"])
-        assert self.channel.sent_texts == ([RESUMED_NOTE] if expected_updates else [])
+        assert self.channel.sent_texts == ([note_text(RESUMED_NOTE)] if expected_updates else [])
         if expected_updates:
             assert self.channel.sent[0]["silent"] is True
         session = self.bot.sessions.get(self.key.channel_id)
