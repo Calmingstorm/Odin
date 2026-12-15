@@ -26,6 +26,7 @@
  "tests/test_audio_chat_intake.py": 3.8,
  "tests/test_audio_prepare.py": 35.9,
  "tests/test_audio_store.py": 2.3,
+ "tests/test_auto_steer_resume.py": 1.5,
  "tests/test_backoff.py": 0.1,
  "tests/test_binary_host_read.py": 0.0,
  "tests/test_bounded_process_wait.py": 7.4,

@@ -85,8 +85,12 @@ class Harness:
 
     def message(self, content, *, who=AARON, id=None, bot=False, attachments=None):
         return FakeMessage(
-            content, author=FakeAuthor(id=who[0], name=who[1], bot=bot),
-            channel=self.channel, guild=self.guild, id=id, attachments=attachments,
+            content,
+            author=FakeAuthor(id=who[0], name=who[1], bot=bot),
+            channel=self.channel,
+            guild=self.guild,
+            id=id,
+            attachments=attachments,
         )
 
     async def _execute(self, tool_name, tool_input, **_kwargs):
@@ -97,10 +101,17 @@ class Harness:
 
     def arrive_during_batch(self, message) -> None:
         async def deliver():
-            task = asyncio.ensure_future(self.bot.on_message(message))
-            self.tasks.append(task)
-            await self.settle(task)
+            await self.arrive(message)
+
         self.during_batch.append(deliver)
+
+    async def arrive(self, message) -> asyncio.Task:
+        """Deliver a message without waiting for its turn: until it waits on
+        the channel lock or its handling ended (never deadlocks a batch)."""
+        task = asyncio.ensure_future(self.bot.on_message(message))
+        self.tasks.append(task)
+        await self.settle(task)
+        return task
 
     async def settle(self, task: asyncio.Task) -> None:
         """Until the message waits on the channel lock or its handling ended."""
@@ -122,8 +133,11 @@ class Harness:
         return [(m.role, m.content) for m in session.messages] if session else []
 
     def rows(self, call: int) -> list[dict]:
-        return [m for m in self.fake.messages_of_call(call)
-                if m.get("provenance") == auto_steer.PROVENANCE]
+        return [
+            m
+            for m in self.fake.messages_of_call(call)
+            if m.get("provenance") == auto_steer.PROVENANCE
+        ]
 
     def replies(self, message) -> list:
         return message.reply_texts
@@ -170,8 +184,13 @@ async def test_requesters_follow_up_goes_into_the_running_turn():
 
 
 async def test_another_person_keeps_their_own_turn():
-    h = Harness([_uptime(), text_response("The server is up."),
-                 text_response("Checking the server for Aaron.")])
+    h = Harness(
+        [
+            _uptime(),
+            text_response("The server is up."),
+            text_response("Checking the server for Aaron."),
+        ]
+    )
     first = h.message("check the server please", id=4301)
     second = h.message("what are you working on?", who=JESS, id=4302)
     h.arrive_during_batch(second)
@@ -209,8 +228,7 @@ async def test_bots_and_resume_commands_keep_their_own_turn(kind, monkeypatch):
     h = Harness(responses, discord={"respond_to_bots": True})
     first = h.message("check the server please", id=4501)
     if kind == "bot":
-        second = h.message("helper report: disk at 40%", who=(34567, "helper"), bot=True,
-                           id=4502)
+        second = h.message("helper report: disk at 40%", who=(34567, "helper"), bot=True, id=4502)
     else:
         second = h.message("resume", id=4502)
         if h.bot.pipeline._turn_resume is None:
@@ -276,8 +294,10 @@ async def test_arrival_after_the_last_checkpoint_runs_as_its_own_turn(monkeypatc
     assert len(h.fake.calls) == 3
     assert h.rows(1) == [] and h.rows(2) == []
     assert h.replies(late) == ["Disk fine."]
-    assert h.history()[-2:] == [("user", "[aaron]: also check the disk"),
-                                ("assistant", "Disk fine.")]
+    assert h.history()[-2:] == [
+        ("user", "[aaron]: also check the disk"),
+        ("assistant", "Disk fine."),
+    ]
     assert h.bot.channel_state._auto_claims == {}
 
 
@@ -291,7 +311,7 @@ async def test_duplicate_copy_is_dropped_while_the_first_is_pending():
     async def redeliver():
         # The bounded intake cache forgot it; the claim has not.
         h.bot.channel_state.processed_messages.clear()
-        await h.bot.on_message(copy_of_second)
+        await h.arrive(copy_of_second)
 
     h.during_batch.append(redeliver)
 
@@ -327,9 +347,9 @@ async def test_claim_survives_closure_until_the_fallback_ran(monkeypatch):
         if state["phase"] == 1 and request_id == "5001":
             state["phase"] = 2
             h.bot.channel_state.processed_messages.clear()
-            h.tasks.append(asyncio.ensure_future(
-                h.bot.on_message(h.message("also check the disk", id=5002))
-            ))
+            h.tasks.append(
+                asyncio.ensure_future(h.bot.on_message(h.message("also check the disk", id=5002)))
+            )
 
     monkeypatch.setattr(h.bot.channel_state, "close_steer_inbox", close_then_redeliver)
 
@@ -353,8 +373,14 @@ def _inbox_registry(target=True):
 
 def _admit(registry, message_id, *, user="u", text="hello", media=(), workspace=()):
     return registry.admit_message(
-        "c", user_id=user, message_id=message_id, display_name="Name", text=text,
-        media_blocks=list(media), content_digest="d", workspace_ids=list(workspace),
+        "c",
+        user_id=user,
+        message_id=message_id,
+        display_name="Name",
+        text=text,
+        media_blocks=list(media),
+        content_digest="d",
+        workspace_ids=list(workspace),
         record=lambda: None,
     )
 
@@ -418,8 +444,9 @@ async def test_ticket_never_reads_a_replacement_inbox():
     registry, inbox = _inbox_registry()
     ticket = _admit(registry, "t1")
     registry.close_steer_inbox("c", "r")
-    replacement = ChatTurnInbox(requester_id="u", inbox_sequence=5, last_consumed_sequence=5,
-                                auto_steer_target=True)
+    replacement = ChatTurnInbox(
+        requester_id="u", inbox_sequence=5, last_consumed_sequence=5, auto_steer_target=True
+    )
     registry.set_active_request("c", "r")
     registry.bind_steer_inbox("c", "r", replacement)
     assert ticket.consumed is False
@@ -434,15 +461,17 @@ async def test_judge_gets_one_ordered_list_of_steering_and_messages():
     follow_up = h.message("use blue", id=5102)
 
     async def steer_then_message():
-        h.bot.channel_state.request_steer(str(h.channel.id), "use green", user_id="12345",
-                                          is_admin=True)
+        h.bot.channel_state.request_steer(
+            str(h.channel.id), "use green", user_id="12345", is_admin=True
+        )
+
     h.during_batch.append(steer_then_message)
     h.arrive_during_batch(follow_up)
 
     await h.run(first)
 
     judge = h.fake.chat_calls[-1]["messages"][-1]["content"]
-    block = judge[judge.index(auto_steer.TURN_INPUT_HEADING):]
+    block = judge[judge.index(auto_steer.TURN_INPUT_HEADING) :]
     assert block.index("use green") < block.index("use blue")
     assert "(requester) [Human steering from user 12345] use green" in block
     assert "Human steering received during this turn" not in judge
@@ -453,8 +482,10 @@ async def test_steer_only_turn_keeps_the_old_judge_block():
     first = h.message("paint it", id=5201)
 
     async def steer():
-        h.bot.channel_state.request_steer(str(h.channel.id), "use green", user_id="12345",
-                                          is_admin=True)
+        h.bot.channel_state.request_steer(
+            str(h.channel.id), "use green", user_id="12345", is_admin=True
+        )
+
     h.during_batch.append(steer)
 
     await h.run(first)
@@ -467,8 +498,11 @@ async def test_steer_only_turn_keeps_the_old_judge_block():
 async def test_image_follow_up_is_one_multimodal_row():
     h = Harness([_uptime(), text_response("The chart is empty.")])
     first = h.message("check the server please", id=5301)
-    image = h.message("what about this chart?", id=5302,
-                      attachments=[FakeAttachment("chart.png", PNG, "image/png")])
+    image = h.message(
+        "what about this chart?",
+        id=5302,
+        attachments=[FakeAttachment("chart.png", PNG, "image/png")],
+    )
     h.arrive_during_batch(image)
 
     await h.run(first)
@@ -504,8 +538,10 @@ async def test_failed_history_append_is_best_effort(monkeypatch):
     await h.run(first)
 
     assert len(h.fake.calls) == 2 and len(h.rows(1)) == 1  # consumed, never re-offered
-    assert h.history() == [("user", "[aaron]: check the server please"),
-                           ("assistant", "Both fine.")]
+    assert h.history() == [
+        ("user", "[aaron]: check the server please"),
+        ("assistant", "Both fine."),
+    ]
 
 
 # -- rollback ----------------------------------------------------------------------
@@ -583,8 +619,14 @@ async def test_known_message_is_not_absorbed():
     key = TurnKey(source="discord", channel_id=str(h.channel.id), message_id="5802")
     assert store.auto_steer_lookup_sync(key) == "absent"
     lease, _ = store.admit_turn_sync(
-        key, guild_id=None, user_id="12345", content_digest="", code_version="t",
-        prompt_policy_hash="", tool_catalog_hash="", session_snapshot={},
+        key,
+        guild_id=None,
+        user_id="12345",
+        content_digest="",
+        code_version="t",
+        prompt_policy_hash="",
+        tool_catalog_hash="",
+        session_snapshot={},
     )
     store.finish_sync(lease)
     assert store.auto_steer_lookup_sync(key) == "present"
@@ -607,9 +649,16 @@ async def test_a_conflicting_owner_halts_the_turn():
     async def another_owner_claims_it():
         key = TurnKey(source="discord", channel_id=str(h.channel.id), message_id="5902")
         store.admit_turn_sync(
-            key, guild_id=None, user_id="12345", content_digest="", code_version="t",
-            prompt_policy_hash="", tool_catalog_hash="", session_snapshot={},
+            key,
+            guild_id=None,
+            user_id="12345",
+            content_digest="",
+            code_version="t",
+            prompt_policy_hash="",
+            tool_catalog_hash="",
+            session_snapshot={},
         )
+
     h.during_batch.append(another_owner_claims_it)
 
     await h.run(first)
@@ -628,15 +677,15 @@ async def test_cancelled_waiter_leaves_the_queued_item_owned_by_the_inbox():
     h.arrive_during_batch(second)
 
     async def cancel_waiter_then_redeliver():
-        waiter = h.tasks[0]
+        waiter = h.tasks.pop(0)
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
         h.bot.channel_state.processed_messages.clear()
-        await h.bot.on_message(h.message("also check the disk", id=6102))
+        await h.arrive(h.message("also check the disk", id=6102))
 
     h.during_batch.append(cancel_waiter_then_redeliver)
 
-    await h.bot.on_message(first)
+    await h.run(first)
 
     assert len(h.fake.calls) == 2
     assert len(h.rows(1)) == 1  # the queued item was still consumed, once
@@ -663,16 +712,21 @@ async def test_consumed_claim_is_held_while_its_checkpoint_write_runs(monkeypatc
 
     monkeypatch.setattr(store, "checkpoint_sync", paused_checkpoint)
     turn = asyncio.ensure_future(h.bot.on_message(first))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5
     while not entered.is_set():
+        assert loop.time() < deadline, "the absorbed checkpoint never started"
         await asyncio.sleep(0.001)
     # Both bounded caches forget B while the write is in flight.
     h.bot.channel_state.processed_messages.clear()
     h.bot.channel_state._auto_recent.clear()
-    await h.bot.on_message(h.message("also check the disk", id=6202))
-    assert h.bot.channel_state._auto_claims["6202"].state == "consumed"
+    claim_state = h.bot.channel_state._auto_claims.get("6202")
+    copy = await h.arrive(h.message("also check the disk", id=6202))
     release.set()
     await turn
     await asyncio.gather(*h.tasks)
+    assert claim_state is not None and claim_state.state == "consumed"
+    assert copy.done() and copy.exception() is None
 
     assert len(h.fake.calls) == 2
     assert [len(h.rows(i)) for i in range(2)] == [0, 1]
@@ -722,3 +776,51 @@ async def test_only_the_owner_task_marks_absorption():
         assert marker.absorbed is True
     finally:
         auto_steer.ABSORPTION.reset(token)
+
+
+async def test_claim_outlives_a_cancelled_turn_until_its_write_finishes(monkeypatch):
+    """Cancelling the await does not stop the worker thread."""
+    import threading
+
+    h = Harness([_uptime(), text_response("never generated")])
+    first = h.message("check the server please", id=6401)
+    second = h.message("also check the disk", id=6402)
+    h.arrive_during_batch(second)
+    store = h.bot.tool_loop._turn_store
+    checkpoint = store.checkpoint_sync
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def paused_checkpoint(lease, payload, **kwargs):
+        if not kwargs.get("absorbed"):
+            return checkpoint(lease, payload, **kwargs)
+        entered.set()
+        try:
+            assert release.wait(5)
+            return checkpoint(lease, payload, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(store, "checkpoint_sync", paused_checkpoint)
+    turn = asyncio.ensure_future(h.bot.on_message(first))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5
+    while not entered.is_set():
+        assert loop.time() < deadline, "the absorbed checkpoint never started"
+        await asyncio.sleep(0.001)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    claims = h.bot.channel_state._auto_claims
+    assert claims["6402"].state == "consumed" and claims["6402"].inflight == 1
+
+    release.set()
+    while not finished.is_set():
+        assert loop.time() < deadline + 5, "the write never finished"
+        await asyncio.sleep(0.001)
+    for _ in range(100):  # the worker's settle callback runs on the loop
+        if "6402" not in claims:
+            break
+        await asyncio.sleep(0.001)
+    await asyncio.gather(*h.tasks, return_exceptions=True)
+
+    assert claims == {}
+    assert "6402" in h.bot.channel_state._auto_recent
