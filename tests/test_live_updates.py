@@ -494,7 +494,8 @@ async def test_completed_send_is_in_summary_even_before_its_callback(caplog):
 async def test_interrupted_finish_does_not_wait_and_never_cancels_the_send(caplog):
     _hub, segment, channel, _s, _t, _inbox = _segment()
     channel.hold = asyncio.Event()
-    _offer(segment, "Update: started")
+    body = "Checking the late-settlement sample."
+    _offer(segment, f"Update: {body}")
     await channel.entered.wait()
     with caplog.at_level(logging.INFO, logger="odin.discord"):
         await segment.finish(wait_for_started_send=False, reason="interrupted")
@@ -502,10 +503,11 @@ async def test_interrupted_finish_does_not_wait_and_never_cancels_the_send(caplo
         channel.hold.set()
         await asyncio.wait({segment._send})
         await asyncio.sleep(0)
-    assert [s["content"] for s in channel.sends] == ["started"]
+    assert [s["content"] for s in channel.sends] == [body]
     assert any("settled late: confirmed=1" in r.getMessage() for r in caplog.records)
     assert all("turn=t1 segment=1 send=1" in line for line in caplog.messages)
-    assert all("Update:" not in r.getMessage() for r in caplog.records)
+    assert "Update:" not in caplog.text
+    assert body not in caplog.text
 
 
 @pytest.mark.parametrize(
