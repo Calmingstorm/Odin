@@ -1818,9 +1818,10 @@ class TestReceiptGoalPreview:
 
     def test_a_backtick_left_open_by_the_cut_is_still_marked(self):
         goal = (
-            "On localhost count the files using `ls -1A /usr/share/common-licenses | wc -l` "
-            "and report "
-        ) * 2
+            "On localhost count the files in the common license directory using "
+            "`ls -1A /usr/share/common-licenses | wc -l` and report the count."
+        )
         preview = _receipt_goal_preview(goal)
+        assert preview.count("`") == 1
         assert preview.endswith("\u2026")
         assert goal.startswith(preview[:-1])
