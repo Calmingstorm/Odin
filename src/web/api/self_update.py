@@ -209,18 +209,34 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
                 )
             prev_ref = r.stdout.strip()
             mutation_started = True
-            # Reset only the preserved config files for clean pull
+            # Reset only the preserved config files for clean pull. Ask git
+            # whether it tracks each one and decide by exit code, never by
+            # message text: git translates its messages, so matching their
+            # English wording rolled every update back on non-English
+            # systems (#844).
             for fname in _preserve:
+                probe = subprocess.run(
+                    ["git", "-C", base, "ls-files", "--error-unmatch", "-t", "--", fname],
+                    capture_output=True, timeout=10,
+                )
+                if probe.returncode == 1:
+                    continue  # untracked (e.g. .env): nothing to reset
+                if probe.returncode != 0:
+                    return _rollback("preserved config checkout failed")
+                tag = probe.stdout or ""
+                if isinstance(tag, bytes):
+                    tag = tag.decode(errors="replace")
+                if tag.startswith("S "):
+                    # skip-worktree: checkout leaves the operator's file in
+                    # place (git reports no match for it), so skip it as before.
+                    continue
                 result = subprocess.run(
                     ["git", "-C", base, "checkout", "--", fname],
                     capture_output=True, timeout=10,
                 )
-                # An untracked preserved file needs no reset. Other failures
-                # are handled by rollback rather than proceeding half-mutated.
-                error_text = result.stderr or ""
-                if isinstance(error_text, bytes):
-                    error_text = error_text.decode(errors="replace")
-                if result.returncode != 0 and "pathspec" not in error_text:
+                # Failures are handled by rollback rather than proceeding
+                # half-mutated.
+                if result.returncode != 0:
                     return _rollback("preserved config checkout failed")
 
             # Fetch and update master to the release tag's commit

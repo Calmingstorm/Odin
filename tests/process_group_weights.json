@@ -290,6 +290,7 @@
  "tests/test_round40_reviewer.py": 0.2,
  "tests/test_scheduled_digest_identity.py": 1.2,
  "tests/test_self_update_campaign_rollback.py": 0.2,
+ "tests/test_self_update_preserved_files.py": 0.3,
  "tests/test_smoke_run_bot.py": 0.6,
  "tests/test_source_output_capture.py": 0.8,
  "tests/test_ssh_keepalive.py": 1.1,
