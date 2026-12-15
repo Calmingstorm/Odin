@@ -27,6 +27,7 @@ from src.config.schema import (
 )
 from src.discord.background_task import MAX_STEPS
 from src.discord.native_tools.agents_tasks import (
+    RECEIPT_GOAL_PREVIEW_CHARS,
     AgentTaskDeps,
     AgentTaskTools,
     _agent_iteration_cap,
@@ -34,6 +35,7 @@ from src.discord.native_tools.agents_tasks import (
     _compatible_supports_thinking_mode,
     _gateway_serving_for_config,
     _parse_spawn_overrides,
+    _receipt_goal_preview,
 )
 from src.llm.model_breaker import ModelBreakerRegistry
 from src.llm.recovery import RecoveryPolicy
@@ -374,6 +376,26 @@ class TestLoops:
         await asyncio.sleep(0)  # let lifecycle fire-and-forget settle
         assert "loop123" in out and "mode=notify" in out
 
+    async def test_start_loop_receipt_marks_a_cut_goal_and_the_loop_gets_it_whole(self):
+        phrase = "watch the deploy logs on the staging host "
+        goal = phrase * 4
+        t = _tools()
+        t._loop_manager.start_loop.return_value = "loop123"
+        out = t._handle_start_loop(_message(), {"goal": goal, "interval_seconds": 30})
+        await asyncio.sleep(0)
+        assert out.split("**")[1] == phrase * 2 + "watch the\u2026"
+        assert t._loop_manager.start_loop.call_args.kwargs["goal"] == goal
+
+    async def test_start_loop_receipt_keeps_a_short_goal_whole(self):
+        t = _tools()
+        t._loop_manager.start_loop.return_value = "loop123"
+        out = t._handle_start_loop(_message(), {"goal": "watch the logs", "interval_seconds": 30})
+        await asyncio.sleep(0)
+        assert out == (
+            "Loop started (ID: `loop123`): **watch the logs** "
+            "(every 30s, mode=notify, max 50 iterations)"
+        )
+
     async def test_stop_loop(self):
         t = _tools()
         assert "'loop_id' is required" in await t._handle_stop_loop({})
@@ -409,6 +431,29 @@ class TestSpawnAgent:
         t._agent_manager._agents = {}
         out = await t._handle_spawn_agent(_message(), {"label": "worker", "goal": "do it"})
         assert "spawned" in out and "agent-1" in out
+
+    async def test_receipt_marks_a_cut_goal_and_the_agent_gets_it_whole(self):
+        goal = (
+            "On localhost use analyze_image exactly once on /home/odin/vision-fixtures/"
+            "fixture-5.png with a prompt asking for the four-digit number, then return it."
+        )
+        t = _tools()
+        t._agent_manager.spawn.return_value = "agent-1"
+        t._agent_manager._agents = {}
+        out = await t._handle_spawn_agent(_message(), {"label": "V", "goal": goal})
+        preview = out.split("Working on: ", 1)[1]
+        assert preview == (
+            "On localhost use analyze_image exactly once on /home/odin/vision-fixtures/"
+            "fixture-5.png with a\u2026"
+        )
+        assert t._agent_manager.spawn.call_args.kwargs["goal"] == goal
+
+    async def test_receipt_keeps_a_short_goal_whole(self):
+        t = _tools()
+        t._agent_manager.spawn.return_value = "agent-1"
+        t._agent_manager._agents = {}
+        out = await t._handle_spawn_agent(_message(), {"label": "worker", "goal": "do it"})
+        assert out == "Agent 'worker' spawned (ID: `agent-1`). Working on: do it"
 
     async def test_spawn_error_returned(self):
         t = _tools()
@@ -1736,3 +1781,47 @@ class TestCompatibleSpawnEligibility:
                 model_override=None,
                 effort_override=None,
             )
+
+
+# --------------------------------------------------------------------------- #
+# receipt goal previews
+# --------------------------------------------------------------------------- #
+class TestReceiptGoalPreview:
+    def test_a_goal_that_fits_is_unchanged(self):
+        goal = "x" * RECEIPT_GOAL_PREVIEW_CHARS
+        assert _receipt_goal_preview(goal) == goal
+        assert _receipt_goal_preview("") == ""
+
+    def test_a_long_goal_is_cut_at_whitespace_and_marked(self):
+        goal = "alpha " * 30
+        preview = _receipt_goal_preview(goal)
+        assert preview.endswith("alpha\u2026")
+        assert len(preview) <= RECEIPT_GOAL_PREVIEW_CHARS + 1
+        assert goal.startswith(preview[:-1])
+
+    def test_a_long_word_is_cut_at_the_limit_and_marked(self):
+        goal = "/tmp/" + "a" * 200
+        preview = _receipt_goal_preview(goal)
+        assert preview == goal[:RECEIPT_GOAL_PREVIEW_CHARS] + "\u2026"
+
+    def test_hard_cut_keeps_a_nonbreaking_space_at_character_100(self):
+        goal = "x" * 99 + "\u00a0MB"
+        assert _receipt_goal_preview(goal) == goal[:100] + "\u2026"
+
+    def test_whitespace_in_the_first_half_does_not_shorten_the_cut(self):
+        goal = "run " + "b" * 200
+        assert _receipt_goal_preview(goal) == goal[:RECEIPT_GOAL_PREVIEW_CHARS] + "\u2026"
+
+    def test_a_newline_or_tab_counts_as_a_boundary(self):
+        assert _receipt_goal_preview("c" * 70 + "\n" + "d" * 60) == "c" * 70 + "\u2026"
+        assert _receipt_goal_preview("c" * 70 + "\t" + "d" * 60) == "c" * 70 + "\u2026"
+
+    def test_a_backtick_left_open_by_the_cut_is_still_marked(self):
+        goal = (
+            "On localhost count the files in the common license directory using "
+            "`ls -1A /usr/share/common-licenses | wc -l` and report the count."
+        )
+        preview = _receipt_goal_preview(goal)
+        assert preview.count("`") == 1
+        assert preview.endswith("\u2026")
+        assert goal.startswith(preview[:-1])

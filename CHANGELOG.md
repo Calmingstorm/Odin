@@ -4,6 +4,16 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.35.1] - 2026-12-14
+
+### Fixed
+- **Agent and loop receipts mark a cut goal.** The receipts from `spawn_agent` and `start_loop` show the first 100
+  characters of the goal. A longer goal used to stop mid-word, sometimes inside an unclosed code span, with nothing to
+  show it was cut, so it could read as a broken instruction. It is now cut at a word boundary when one is near and ends
+  with "…". The agent or loop still receives the whole goal, as before.
+
+Upgrade note: no configuration change is needed.
+
 ## [4.35.0] - 2026-12-14
 
 Odin can post short progress notes in Discord while he works. This is opt-in and off by default.
