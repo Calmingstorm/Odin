@@ -191,6 +191,11 @@ def _git(cwd, *args) -> str:
 
 def _release_fixture(tmp_path, monkeypatch):
     """Return (install dir, commit of v1.0.1); the install is at v1.0.0."""
+    # Git hooks can export a caller's index or worktree. Neither cwd nor
+    # git -C overrides those, including for the handler's real git commands.
+    for name in tuple(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
     for name, value in {
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
@@ -253,7 +258,10 @@ async def test_real_git_untracked_probe_exits_1_and_skip_worktree_is_tagged(
     tmp_path, monkeypatch,
 ):
     """The exit-code contract the handler relies on, straight from git."""
+    caller_index = tmp_path / "caller-index"
+    monkeypatch.setenv("GIT_INDEX_FILE", str(caller_index))
     install, _release = _release_fixture(tmp_path, monkeypatch)
+    assert not caller_index.exists()
     (install / ".env").write_bytes(OPERATOR_ENV)
 
     def probe(fname):
