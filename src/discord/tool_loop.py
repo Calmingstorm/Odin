@@ -1035,13 +1035,16 @@ class ToolLoopRunner:
         store = self._turn_store
         if store is None:
             return True
+        lookup = getattr(store, "auto_steer_lookup_sync", None)
+        if not callable(lookup):
+            return False
         from ..turn_state.store import TurnKey
 
         key = TurnKey(
             source="discord", channel_id=str(message.channel.id), message_id=str(message.id)
         )
         try:
-            return await asyncio.to_thread(store.auto_steer_lookup_sync, key) == "absent"
+            return await asyncio.to_thread(lookup, key) == "absent"
         except Exception:
             log.warning("Auto-steer ledger check failed for %s; using its own turn", key)
             return False

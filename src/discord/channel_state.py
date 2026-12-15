@@ -469,7 +469,9 @@ class ChannelStateRegistry:
         if self.auto_steer_claimed(message_id):
             return "duplicate"
         request_id = self.active_requests.get(channel_id)
-        inbox = self._steer_inboxes.get((channel_id, request_id)) if request_id else None
+        if request_id is None:
+            return None
+        inbox = self._steer_inboxes.get((channel_id, request_id))
         if inbox is None or not inbox.accepting or not inbox.auto_steer_target:
             return None
         if user_id != inbox.requester_id:
