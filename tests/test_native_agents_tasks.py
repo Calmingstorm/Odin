@@ -1803,6 +1803,10 @@ class TestReceiptGoalPreview:
         preview = _receipt_goal_preview(goal)
         assert preview == goal[:RECEIPT_GOAL_PREVIEW_CHARS] + "\u2026"
 
+    def test_hard_cut_keeps_a_nonbreaking_space_at_character_100(self):
+        goal = "x" * 99 + "\u00a0MB"
+        assert _receipt_goal_preview(goal) == goal[:100] + "\u2026"
+
     def test_whitespace_in_the_first_half_does_not_shorten_the_cut(self):
         goal = "run " + "b" * 200
         assert _receipt_goal_preview(goal) == goal[:RECEIPT_GOAL_PREVIEW_CHARS] + "\u2026"

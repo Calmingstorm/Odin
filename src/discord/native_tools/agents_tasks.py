@@ -72,17 +72,17 @@ RECEIPT_GOAL_PREVIEW_CHARS = 100
 def _receipt_goal_preview(goal: str, limit: int = RECEIPT_GOAL_PREVIEW_CHARS) -> str:
     """The goal as a receipt shows it: whole when it fits, otherwise cut and marked.
 
-    A longer goal is cut at the last whitespace in the second half of the limit when
-    there is one, else at the limit, and ends with an ellipsis, so a cut preview never
-    reads as the whole instruction. The agent or loop itself always gets the whole goal.
+    Prefer the last space, newline or tab in the second half of the preview.
+    Otherwise keep exactly `limit` characters before the ellipsis. The agent or
+    loop itself always gets the whole goal.
     """
     if len(goal) <= limit:
         return goal
     cut = goal[:limit]
     boundary = max(cut.rfind(" "), cut.rfind("\n"), cut.rfind("\t"))
     if boundary >= limit // 2:
-        cut = cut[:boundary]
-    return cut.rstrip() + "\u2026"
+        cut = cut[:boundary].rstrip()
+    return cut + "\u2026"
 
 
 def _outliving_channel(channel: Any) -> Any:
