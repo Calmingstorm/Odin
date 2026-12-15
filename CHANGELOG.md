@@ -6,6 +6,14 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.35.3] - 2026-12-15
 
+### Changed
+- **Live updates post notes more often.** With live updates on, Odin now adds a note when he starts each stage of the
+  work (for example gathering information, making changes, checking results) and before a step that may take more
+  than about 30 seconds, as well as for a verified finding or a change of plan. Several notes per task are normal; he
+  still does not add one to every tool call, and he still respects a request for silence. Before, he noted only long
+  steps, findings and changes of plan and skipped routine steps, so a long turn could show a single note. Nothing
+  changes while live updates are off.
+
 ### Fixed
 - **WebUI updates no longer depend on the language of git's messages.** Since 4.11.0, source installs rolled back
   with HTTP 500 before fetching the release if git translated the word "pathspec" in its error message (for
