@@ -7,18 +7,17 @@ Each GitHub release body is the matching section of this file.
 ## [4.35.3] - 2026-12-15
 
 ### Fixed
-- **Updating from the WebUI works when git prints its messages in another language.** On a source install whose
-  system language is not English, with git's translations installed, every WebUI update since 4.11.0 failed with
-  HTTP 500 and rolled back before anything was fetched (#844). Before pulling, the updater resets `config.yml` and
-  `.env`. `.env` is not tracked by git, so that reset fails, and the updater excused the failure only when git's
-  message contained the English word "pathspec". The updater now asks git whether it tracks each file and decides by
-  exit code, so the wording no longer matters. A `config.yml` marked skip-worktree
-  (`git update-index --skip-worktree`) is still left in place, as before.
+- **WebUI updates no longer depend on the language of git's messages.** Since 4.11.0, source installs rolled back
+  with HTTP 500 before fetching the release if git translated the word "pathspec" in its error message (for
+  example, in German, #844). The updater tried to reset `.env` even though git doesn't track it, then looked for
+  that English word to decide whether to continue. It now checks git's exit code and file status instead. It still
+  skips the reset for a `config.yml` marked skip-worktree (`git update-index --skip-worktree`).
 
-Upgrade note: the update to this release still runs the updater you have installed, so on an affected install the
-WebUI update to 4.35.3 fails the old way. For that one update, switch program messages to English, for example with
-a systemd drop-in for `odin.service` that sets `Environment=LC_MESSAGES=C.UTF-8` (then `systemctl daemon-reload`
-and restart Odin). You can remove the drop-in afterwards. Other installs need no change.
+Upgrade note: **Affected source installs need English messages for one last WebUI update** because the installed
+updater runs the upgrade to 4.35.3. With systemd, put `Environment=LC_MESSAGES=C.UTF-8` under `[Service]` in a
+temporary `odin.service` drop-in. If the service sets `LC_ALL`, add `UnsetEnvironment=LC_ALL` there too, since
+it overrides `LC_MESSAGES`. Run `sudo systemctl daemon-reload` and `sudo systemctl restart odin`, then update
+from the WebUI. Remove the drop-in and repeat the reload and restart to restore the original locale.
 
 ## [4.35.2] - 2026-12-14
 

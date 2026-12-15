@@ -211,9 +211,8 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
             mutation_started = True
             # Reset only the preserved config files for clean pull. Ask git
             # whether it tracks each one and decide by exit code, never by
-            # message text: git translates its messages, so matching their
-            # English wording rolled every update back on non-English
-            # systems (#844).
+            # message text: updates rolled back whenever git translated
+            # "pathspec" in the error for the untracked .env (#844).
             for fname in _preserve:
                 probe = subprocess.run(
                     ["git", "-C", base, "ls-files", "--error-unmatch", "-t", "--", fname],
