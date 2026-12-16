@@ -686,6 +686,42 @@ async def test_absorbed_follow_up_is_recorded_and_a_redelivery_never_runs():
     assert len(h.fake.calls) == calls
 
 
+async def test_unreadable_ledger_routes_the_message_to_checked_admission(monkeypatch):
+    from src.turn_state.store import TurnKey, TurnStateUnavailableError
+
+    h = Harness([_uptime(), text_response("Server is up."), text_response("Disk fine.")])
+    store = h.bot.tool_loop._turn_store
+    # A live connection with a failed SELECT is not proof that an id is absent.
+    with monkeypatch.context() as patch:
+        def fail_select(*_args):
+            raise sqlite3.OperationalError("lookup failed")
+
+        patch.setattr(store, "_require", lambda: SimpleNamespace(execute=fail_select))
+        with pytest.raises(TurnStateUnavailableError, match="lookup failed"):
+            store.auto_steer_lookup_sync(TurnKey("discord", "77", "5752"))
+
+    def unavailable(_key):
+        raise TurnStateUnavailableError("lookup failed")
+
+    monkeypatch.setattr(store, "auto_steer_lookup_sync", unavailable)
+    other = h.message("also check the disk", id=5752)
+    h.arrive_during_batch(other)
+    await h.run(h.message("check the server please", id=5751))
+    assert not h.rows(1) and h.replies(other) == ["Disk fine."]
+    assert _turn_rows()["5752"][1] != "absorbed"
+
+
+async def test_only_requester_follow_up_can_consume_the_last_iteration():
+    h = Harness([_uptime()], chat_cap=1)
+    first = h.message("check the server please", id=5761)
+    other = h.message("also check the disk", id=5762)
+    h.arrive_during_batch(other)
+    await h.run(first)
+    assert len(h.fake.calls) == 1 and not h.replies(other)
+    assert "no chat iteration budget remains to answer" in h.replies(first)[0]
+    assert _turn_rows()["5762"][1] == "absorbed"
+
+
 async def test_known_message_is_not_absorbed():
     """A message the ledger already knows takes the normal checked path."""
     h = Harness([_uptime(), text_response("The server is up.")])
