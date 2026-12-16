@@ -358,6 +358,10 @@ async def test_claim_survives_closure_until_the_fallback_ran(monkeypatch):
     assert h.history().count(("user", "[aaron]: also check the disk")) == 1
     assert h.replies(late) == ["Disk fine."]
     assert h.bot.channel_state._auto_claims == {}
+    assert "5002" in registry._auto_recent
+    # An older copy might have passed intake before the fallback was claimed.
+    await h.bot.pipeline.run(h.message(late.content, id=5002), late.content)
+    assert len(h.fake.calls) == 2
 
 
 async def test_slow_duplicate_that_passed_intake_before_a_claim_never_runs(monkeypatch):
@@ -497,6 +501,24 @@ async def test_ticket_never_reads_a_replacement_inbox():
     assert ticket.consumed is False
 
 
+async def test_close_without_a_waiter_or_a_dispatched_write(monkeypatch):
+    from src.discord import channel_state
+
+    monkeypatch.setattr(channel_state, "AUTO_STEER_RECENT_IDS", 1)
+    registry, inbox = _inbox_registry()
+    inbox.absorbs_durably = True
+    for key in ("a", "b"):
+        _admit(registry, key)
+        item = inbox.inbox.get_nowait()
+        inbox.last_consumed_sequence = item["sequence"]
+        auto_steer.consume(item)
+    pending = _admit(registry, "p", workspace=["p"])
+    registry.release_auto_claim(pending)
+    registry.close_steer_inbox("c", "r")
+    assert not registry._auto_claims and not _PINNED_WORKSPACES
+    assert list(registry._auto_recent) == ["b"]
+
+
 # -- what the model and the judge see ----------------------------------------------
 
 
@@ -614,6 +636,17 @@ async def test_without_absorption_the_rollback_is_unchanged():
         await h.bot.on_message(first)
 
     assert h.history() == []
+
+
+async def test_absorption_rollback_after_reset_never_removes_a_substitute():
+    h = Harness([])
+    sessions = h.bot.sessions
+    assert not sessions.remove_user_message("new", "old")
+    sessions.add_message("new", "user", "replacement", user_id="u", message_id="other")
+    before = sessions.mutation_revision("new")
+    assert not sessions.remove_user_message("new", "old")
+    assert sessions.mutation_revision("new") == before
+    assert sessions.get("new").messages[-1].content == "replacement"
 
 
 # -- the durable ledger --------------------------------------------------------------
@@ -959,6 +992,52 @@ async def test_everyone_does_nothing_while_auto_steer_is_off():
 
     assert len(h.fake.calls) == 3
     assert h.replies(jess) == ["Hi Jess."]
+
+
+async def test_everyone_never_widens_a_dm():
+    h = Harness([_uptime(), text_response("Done."), text_response("Hi Jess.")],
+                dm=True, discord={"auto_steer_everyone": True})
+    other = h.message("hello", who=JESS, id=7212)
+    h.arrive_during_batch(other)
+    await h.run(h.message("check the server please", id=7211))
+    assert not h.rows(1) and h.replies(other) == ["Hi Jess."]
+
+
+@pytest.mark.parametrize("change", ["demotion", "narrow", "attachment", "reply_image"])
+async def test_widening_checks_current_sender_and_whole_message(monkeypatch, change):
+    h = Harness([_uptime(), text_response("Done."), text_response("Hi Jess.")],
+                discord={"auto_steer_everyone": True})
+    other = h.message("hello", who=JESS, id=7222)
+    if change == "attachment":
+        other.attachments = [FakeAttachment("readme.txt", b"hello", "text/plain")]
+    if change == "reply_image":
+        from src.discord.attachments import image_block
+
+        image = image_block(PNG, FakeAttachment("plot.png", PNG, "image/png"), ".png")
+
+        async def composed_reply():
+            turn = h.bot.pipeline.run(other, "quoted reply", media_blocks=[image])
+            task = asyncio.create_task(turn)
+            h.tasks.append(task)
+            await h.settle(task)
+
+        h.during_batch.append(composed_reply)
+    else:
+        h.arrive_during_batch(other)
+    check = h.bot.tool_loop.auto_steer_admissible
+
+    async def changed_while_reading(message):
+        result = await check(message)
+        if change == "demotion":
+            h.bot.pipeline._permissions.set_tier(str(JESS[0]), "user")
+        elif change == "narrow":
+            h.bot.config.discord.auto_steer_everyone = False
+        return result
+
+    monkeypatch.setattr(h.bot.tool_loop, "auto_steer_admissible", changed_while_reading)
+    await h.run(h.message("check the server please", id=7221))
+    assert not h.rows(1) and h.replies(other) == ["Hi Jess."]
+    assert len(h.fake.calls) == 3 and not _PINNED_WORKSPACES
 
 
 async def test_everyone_still_keeps_non_admins_out():

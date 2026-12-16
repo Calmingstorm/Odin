@@ -1,8 +1,9 @@
 """Opt-in Discord auto-steer (``discord.auto_steer``).
 
-While a person's Discord chat turn runs, a later message from that same person
-in the same channel is offered to the running turn instead of waiting to run
-as its own turn afterwards. It shares ``/steer``'s inbox, sequence numbers and
+While a person's Discord chat turn runs, their follow-ups in the same channel
+are offered to it instead of waiting for a separate turn. In guilds the opt-in
+``auto_steer_everyone`` sub-setting includes other Odin admins' text messages.
+Delivery shares ``/steer``'s inbox, sequence numbers and
 four drain checkpoints, but it is delivered as a channel message, not as a
 steering order: the transcript row names who sent it and Odin decides whether
 to answer it, use it or carry on.

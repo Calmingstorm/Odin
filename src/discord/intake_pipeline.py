@@ -798,7 +798,8 @@ class MessagePipeline:
         # The "everyone" sub-setting widens admission from the requester to
         # anyone who may /steer the turn on purpose (an admin), text only.
         everyone_for = getattr(self._tool_loop, "auto_steer_everyone_for", None)
-        everyone = bool(callable(everyone_for) and everyone_for(guild_id, channel_id))
+        # The global sub-setting can be inherited by a guild, never by a DM.
+        everyone = bool(guild_id and callable(everyone_for) and everyone_for(guild_id, channel_id))
         return self._channel_state.admit_message(
             channel_id,
             user_id=user_id,
