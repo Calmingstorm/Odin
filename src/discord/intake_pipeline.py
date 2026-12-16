@@ -681,6 +681,11 @@ class MessagePipeline:
                 # The running turn took it; never run it a second time. Not
                 # consumed (the turn ended first): it runs once, below.
                 return
+            if ticket is None and self._channel_state.auto_steer_claimed(str(message.id)):
+                # A copy may have passed intake dedup before another delivery
+                # claimed the id, then yielded for attachments, the ledger or
+                # this lock. Only the ticket holder may run a fallback.
+                return
             # Thread context inheritance: if this is a thread with no session yet,
             # seed it with the parent channel's summary so context carries over.
             # Must be inside the lock to prevent two concurrent messages from

@@ -161,8 +161,9 @@ waiting on the channel lock. Everything above applies, with these differences:
   own request row removes it by message id once a follow-up was absorbed, and keeps the follow-ups.
 - **Claims.** Each admitted Discord message id is claimed: by the inbox while queued, by its waiting task after an
   unconsumed close (until that task ran it), and after consumption until every checkpoint write carrying it finished,
-  then in a bounded recent set. A duplicate copy is dropped. Attachment workspaces are pinned from enqueue until the
-  item is dropped or its consuming turn ends.
+  then in a bounded recent set. Completed fallbacks also enter that set, so a slow duplicate that already passed
+  intake dedup cannot start a second turn. Attachment workspaces are pinned from enqueue until the item is dropped
+  or its consuming turn ends.
 - **Durability.** With turn durability on, a consumed follow-up gets a terminal row under its own Discord identity in
   the same fenced transaction as the checkpoint that carries it, so a redelivery is `already_processed`; an existing
   row for a new id halts the turn (fail closed). A message the ledger already knows, or a ledger that can't be read,

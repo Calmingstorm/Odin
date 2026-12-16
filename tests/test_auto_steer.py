@@ -282,8 +282,8 @@ async def test_arrival_after_the_last_checkpoint_runs_as_its_own_turn(monkeypatc
     sent = []
 
     async def save_then_arrive(*args, **kwargs):
-        # The success path saves the trajectory before closing admission;
-        # a follow-up admitted now is closed unconsumed.
+        # The success path has already closed admission before saving.
+        # This message was never offered to an accepting inbox.
         if not sent:
             sent.append(late)
             task = asyncio.ensure_future(h.bot.on_message(late))
@@ -328,40 +328,81 @@ async def test_duplicate_copy_is_dropped_while_the_first_is_pending():
 
 async def test_claim_survives_closure_until_the_fallback_ran(monkeypatch):
     """Closure is not lock acquisition: a copy redelivered in between is dropped."""
-    h = Harness([_uptime(), text_response("The server is up."), text_response("Disk fine.")])
+    h = Harness([_uptime(), text_response("Disk fine.")])
+    monkeypatch.setattr(h.bot.tool_loop, "_turn_store", None)  # no ledger to mask duplicates
     first = h.message("check the server please", id=5001)
     late = h.message("also check the disk", id=5002)
-    recorder = h.bot.tool_loop._turn_recorder
-    save = recorder._save_turn_trajectory
-    state = {"phase": 0}
+    registry = h.bot.channel_state
+    h.arrive_during_batch(late)
+    phases = []
 
-    async def save_then_arrive(*args, **kwargs):
-        if state["phase"] == 0:
-            state["phase"] = 1
-            task = asyncio.ensure_future(h.bot.on_message(late))
-            h.tasks.append(task)
-            await h.settle(task)
-        return await save(*args, **kwargs)
+    async def stop_before_drain():
+        phases.append(registry._auto_claims["5002"].state)
+        registry.request_stop(str(h.channel.id))
 
-    monkeypatch.setattr(recorder, "_save_turn_trajectory", save_then_arrive)
-    close = h.bot.channel_state.close_steer_inbox
+    h.during_batch.append(stop_before_drain)
+    clear = registry.clear_active_request
 
-    def close_then_redeliver(channel_id, request_id):
-        close(channel_id, request_id)
-        if state["phase"] == 1 and request_id == "5001":
-            state["phase"] = 2
-            h.bot.channel_state.processed_messages.clear()
-            h.tasks.append(
-                asyncio.ensure_future(h.bot.on_message(h.message("also check the disk", id=5002)))
-            )
+    def redeliver_during_close(channel_id, request_id, **kwargs):
+        clear(channel_id, request_id, **kwargs)
+        if request_id == "5001" and len(phases) == 1:
+            phases.append(registry._auto_claims["5002"].state)
+            registry.processed_messages.clear()
+            h.tasks.append(asyncio.create_task(h.bot.on_message(h.message(late.content, id=5002))))
 
-    monkeypatch.setattr(h.bot.channel_state, "close_steer_inbox", close_then_redeliver)
-
+    monkeypatch.setattr(registry, "clear_active_request", redeliver_during_close)
     await h.run(first)
 
-    assert len(h.fake.calls) == 3  # the original ran once; the copy never ran
+    assert phases == ["queued", "fallback"]
+    assert len(h.fake.calls) == 2
+    assert h.history().count(("user", "[aaron]: also check the disk")) == 1
     assert h.replies(late) == ["Disk fine."]
     assert h.bot.channel_state._auto_claims == {}
+
+
+async def test_slow_duplicate_that_passed_intake_before_a_claim_never_runs(monkeypatch):
+    """An older delivery can finish preparing attachments after a copy was consumed."""
+    h = Harness([_uptime(), text_response("Both fine."), text_response("Duplicate.")])
+    monkeypatch.setattr(h.bot.tool_loop, "_turn_store", None)
+    slow = h.message("also check the disk", id=5012)
+    ready, release = asyncio.Event(), asyncio.Event()
+    process = h.bot.intake._process_attachments
+
+    async def delay(message, content):
+        if message is slow:
+            ready.set()
+            await release.wait()
+        return await process(message, content)
+
+    monkeypatch.setattr(h.bot.intake, "_process_attachments", delay)
+    original = asyncio.create_task(h.bot.on_message(slow))
+    try:
+        await asyncio.wait_for(ready.wait(), 5)
+        h.bot.channel_state.processed_messages.clear()
+        h.arrive_during_batch(h.message(slow.content, id=5012))
+        await h.run(h.message("check the server please", id=5011))
+    finally:
+        release.set()
+        await original
+    assert len(h.rows(1)) == 1
+    assert len(h.fake.calls) == 2 and not h.replies(slow)
+    assert h.history().count(("user", "[aaron]: also check the disk")) == 1
+
+
+async def test_redelivery_of_parent_cannot_join_its_own_inbox(monkeypatch):
+    h = Harness([_uptime(), text_response("Server is up.")])
+    monkeypatch.setattr(h.bot.tool_loop, "_turn_store", None)
+    first = h.message("check the server please", id=5021)
+
+    async def redeliver_parent():
+        h.bot.channel_state.processed_messages.clear()
+        await h.arrive(h.message(first.content, id=first.id))
+
+    h.during_batch.append(redeliver_parent)
+    await h.run(first)
+    assert not h.rows(1)
+    assert len(h.fake.calls) == 2
+    assert h.history().count(("user", "[aaron]: check the server please")) == 1
 
 
 # -- limits ----------------------------------------------------------------------

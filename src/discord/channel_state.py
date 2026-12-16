@@ -70,7 +70,7 @@ class _AutoClaim:
 
     ``queued``: the inbox holds it (a cancelled waiter does not release it).
     ``fallback``: closed unconsumed; its waiting task runs it as its own turn
-    and releases the claim when done (or at once if that task is gone).
+    and retires the claim to recent on completion (releases it if cancelled).
     ``consumed``: in the turn's transcript; held until every checkpoint write
     carrying it has finished, then retired to the bounded recent set.
     """
@@ -179,9 +179,8 @@ class ChannelStateRegistry:
         # Request-owned like _stop_waiters, never a channel-only mailbox.
         self._steer_inboxes: dict[tuple[str, str], ChatTurnInbox] = {}
         self._steering_closed = False
-        # Auto-steer claims by Discord message id: pending items (released on
-        # closure; their waiting intake task is the single fallback owner) and
-        # recently consumed ones (a duplicate delivery is dropped, never run).
+        # Auto-steer claims by Discord message id: queued, consumed or held
+        # by the fallback owner, then bounded recent dedup after handling.
         self._auto_claims: dict[str, _AutoClaim] = {}
         self._auto_recent: collections.OrderedDict[str, None] = collections.OrderedDict()
         self._report_closures: collections.OrderedDict[tuple[str, str], str] = (
@@ -493,6 +492,10 @@ class ChannelStateRegistry:
             and not inbox.last_generation
         ):
             return None
+        if message_id == request_id:
+            # The intake cache may have evicted the running request itself.
+            # Without a ledger its own redelivery would look like a follow-up.
+            return "duplicate"
         if self._cancel_request_ids.get(channel_id) == request_id and self.is_cancelled(channel_id):
             return None
         chars, media = len(text), len(media_blocks)
@@ -538,7 +541,7 @@ class ChannelStateRegistry:
         )
         return MessageTicket(inbox, sequence, request_id, message_id)
 
-    def release_auto_claim(self, ticket: MessageTicket) -> None:
+    def release_auto_claim(self, ticket: MessageTicket, *, completed: bool = False) -> None:
         """The ticket's waiting intake task finished (its item was consumed,
         it ran as its own turn, or the task was cancelled)."""
         claim = self._claim_of(ticket.message_id, ticket.inbox, ticket.sequence)
@@ -547,17 +550,22 @@ class ChannelStateRegistry:
         if claim.state == "queued":
             claim.waiter = False  # the inbox still owns the queued item
         elif claim.state == "fallback":
-            self._auto_claims.pop(ticket.message_id, None)
+            if completed:
+                self._retire_claim(ticket.message_id)
+            else:
+                self._auto_claims.pop(ticket.message_id, None)
 
     @contextlib.asynccontextmanager
     async def auto_claim_held(self, ticket: MessageTicket | None) -> AsyncIterator[None]:
         """Mark the waiting task's whole life, the lock wait included;
         nothing at all without a ticket."""
+        completed = False
         try:
             yield
+            completed = True
         finally:
             if ticket is not None:
-                self.release_auto_claim(ticket)
+                self.release_auto_claim(ticket, completed=completed)
 
     def absorption_dispatched(self, message_ids: tuple[str, ...]) -> None:
         """A checkpoint write carrying these consumed follow-ups started."""
