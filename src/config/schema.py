@@ -126,6 +126,13 @@ class DiscordConfig(BaseModel):
     # Opt-in: a Discord chat turn may post short progress notes beside its
     # tool calls while it works. Off: Odin behaves exactly as without it.
     live_updates: bool = False
+    # Opt-in: a message the turn's own requester sends while their Discord
+    # chat turn runs goes into that turn instead of waiting for it to end.
+    # Off: Odin behaves exactly as without it.
+    auto_steer: bool = False
+    # With auto_steer on: also steer in messages from anyone else in the
+    # channel who may /steer the turn (an admin). Off: the requester only.
+    auto_steer_everyone: bool = False
 
     @field_validator("token", mode="before")
     @classmethod

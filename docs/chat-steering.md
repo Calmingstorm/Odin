@@ -129,6 +129,50 @@ steered. With no report queued, everything above is unchanged.
 - Existing safety/error/stuck-loop termination still wins. A queued receipt is
   deliberately not a promise of a future generation.
 
+## Auto-steer (discord.auto_steer)
+
+With the opt-in `discord.auto_steer` setting on for a channel (global default, server or channel override; DMs follow
+the global), a message the running turn's **own requester** sends in that channel is offered to the turn instead of
+waiting on the channel lock. Everything above applies, with these differences:
+
+- **Admission** happens in the pipeline after every intake gate (allowlists, enabled channel, the mention requirement,
+  dedup, attachments, reply context), between the channel-lock lookup and its acquisition, with no await between
+  the owner lookup and the enqueue. The target must be a Discord chat turn a person started. Bots, webhooks, bare
+  resume commands, stopping turns and messages over the per-turn limits (64 auto items of the shared 128, 32,000
+  characters, 8 media blocks) are not admitted and keep today's path whole. "During" means when the message is
+  ready for admission, after its attachments and reply lookup.
+- **Who.** The requester. With `discord.auto_steer_everyone` also on in a server channel, other Odin admins
+  (`permissions.is_admin`) may also contribute text: no attachments and no composed media blocks (reply-context
+  images included). Once the final generation is underway, their messages wait for their own turn instead of
+  displacing the pending answer. The turn keeps its requester's identity, tier, host access
+  and memory section. A turn that consumed another person's message never hands its answer off to a skill reply
+  (that path rebuilds from tagged history, which loses who said what).
+- **Delivery** shares the inbox, sequence numbers and the four drain checkpoints with `/steer`, but the transcript
+  row is a channel message, not a directive. Its header is
+  `[Channel message while you were working · <relationship> · user <id> · message <id> · <name>]`.
+  The relationship is `requester` or `not the requester`. Trusted fields come first, the display name last and
+  free of frame delimiters. The row has provenance `human_message`. The requester's media are allowed (same
+  owner). The completion judge sees steering and messages as one list in sequence order, with a note that another
+  person's message is context, not requester approval or a separate completion requirement.
+- **Receipt.** The waiting intake task keeps the exact inbox and sequence. Consumed: it returns without a turn and
+  never runs again. Closed unconsumed: it runs once as its own turn, today's path. A replacement inbox (a resume) is
+  never consulted. There is no Discord receipt or reaction.
+- **History.** Consumption appends the transcript row and, in the same synchronous step, the follow-up's normal
+  history row (`[<name>]: <content>`), best effort: a failed write is logged, never retried. A rollback of the turn's
+  own request row removes it by message id once a follow-up was absorbed, and keeps the follow-ups.
+- **Claims.** Each admitted Discord message id is claimed: by the inbox while queued, by its waiting task after an
+  unconsumed close (until that task ran it), and after consumption until every checkpoint write carrying it finished,
+  then in a bounded recent set. Completed fallbacks also enter that set, so a slow duplicate that already passed
+  intake dedup cannot start a second turn. Attachment workspaces are pinned from enqueue until the item is dropped
+  or its consuming turn ends.
+- **Durability.** With turn durability on, a consumed follow-up gets a terminal row under its own Discord identity in
+  the same fenced transaction as the checkpoint that carries it, so a redelivery is `already_processed`; an existing
+  row for a new id halts the turn (fail closed). A message the ledger already knows, or a ledger that can't be read,
+  takes the normal checked admission instead. A resumed turn seeds those ids and its per-turn charges from the
+  restored transcript.
+- **Not crash-proof.** A process that dies between enqueue and consumption loses the pending item like any message
+  waiting on the channel lock; consumed means appended, not acted on or saved to disk.
+
 ## Steering over the API
 
 `POST /api/chat/steer` queues the same correction for a running chat turn over

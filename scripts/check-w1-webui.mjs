@@ -401,8 +401,8 @@ console.warn = quietWarn;
     assert.equal(nested.length, 0, `nested label remains: ${label.loc.source.slice(0, 100)}`);
   }
   const guildToggles = labels.filter(label => label.loc.source.includes('setGuildConfig'));
-  // Enabled, Require @mention, Respond to bots, Live updates.
-  assert.equal(guildToggles.length, 4);
+  // Enabled, Require @mention, Respond to bots, Live updates, Auto-steer, Everyone.
+  assert.equal(guildToggles.length, 6);
   for (const label of guildToggles) {
     assert.equal(descendants(label, node => node.tag === 'input').length, 1);
   }

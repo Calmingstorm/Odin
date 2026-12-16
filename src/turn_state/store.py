@@ -370,7 +370,13 @@ class TurnStateStore:
         return self._conn
 
     def _fenced_update(
-        self, lease: TurnLease, set_sql: str, params: list, *, bump_revision: bool = True
+        self,
+        lease: TurnLease,
+        set_sql: str,
+        params: list,
+        *,
+        bump_revision: bool = True,
+        absorbed: tuple[dict, ...] = (),
     ) -> None:
         """Run one UPDATE under the COMPLETE live fence: generation,
         expected revision, lease token, ACTIVE status, and unexpired lease
@@ -400,7 +406,19 @@ class TurnStateStore:
                      lease.key.message_id, lease.generation, expected_revision,
                      lease.token, TurnStatus.ACTIVE, time.time()],
                 )
-                conn.commit()
+                if absorbed and cur.rowcount == 1:
+                    # The UPDATE opened the transaction. Commit it with ALL
+                    # inserts, or roll back on any insert/commit failure before
+                    # another writer (even a heartbeat) can use this connection.
+                    with conn:
+                        conflict = self._insert_absorbed(conn, lease, absorbed)
+                        if conflict is not None:
+                            raise StaleTurnError(
+                                f"turn {lease.key}: message {conflict} already has its own "
+                                "durable owner; it cannot be absorbed"
+                            )
+                else:
+                    conn.commit()
                 if cur.rowcount == 1:
                     lease.revision = new_revision
         except sqlite3.Error as exc:
@@ -540,9 +558,16 @@ class TurnStateStore:
         *,
         progressed: bool,
         recovery_deadline_utc: float | None = None,
+        absorbed: tuple[dict, ...] = (),
     ) -> None:
         """Persist the turn payload (fenced). ``progressed`` advances
-        ``last_progress_at``; recovery waits and rewrites must pass False."""
+        ``last_progress_at``; recovery waits and rewrites must pass False.
+
+        ``absorbed``: auto-steered follow-ups this turn consumed. Each gets a
+        terminal row under its own Discord identity in the SAME transaction
+        as the checkpoint that carries it, so a later redelivery is
+        ``already_processed``. A key that already belongs to another owner
+        rolls the whole checkpoint back and raises ``StaleTurnError``."""
         # MAX() makes the renewal MONOTONIC in SQL (round-5 blocker #3,
         # PR #242): a delayed same-owner renewal computed earlier can commit
         # after a newer one — both pass the fence (same generation/token/
@@ -565,7 +590,58 @@ class TurnStateStore:
         if recovery_deadline_utc is not None:
             sets.append("recovery_deadline_utc=?")
             params.append(recovery_deadline_utc)
-        self._fenced_update(lease, ", ".join(sets), params)
+        if absorbed:
+            self._fenced_update(lease, ", ".join(sets), params, absorbed=absorbed)
+        else:
+            self._fenced_update(lease, ", ".join(sets), params)
+
+    def _insert_absorbed(
+        self, conn: sqlite3.Connection, lease: TurnLease, absorbed: tuple[dict, ...]
+    ) -> str | None:
+        """Insert absorbed rows inside the caller's open transaction. Returns
+        the first conflicting message id, or None.
+
+        Callers offer only follow-ups no checkpoint of theirs committed yet (a
+        resumed owner seeds its committed ids from the validated checkpoint),
+        so ANY existing row is another owner: never proof of parentage."""
+        now = time.time()
+        marker = json.dumps({"absorbed_into": lease.key.message_id})
+        for row in absorbed:
+            message_id = str(row["message_id"])
+            try:
+                conn.execute(
+                    "INSERT INTO turns (source, channel_id, message_id, turn_generation, "
+                    "revision, status, last_progress_at, created_at, guild_id, user_id, "
+                    "content_digest, code_version, schema_version, session_snapshot) "
+                    "VALUES (?,?,?,?,0,?,?,?,?,?,?,?,?,?)",
+                    [lease.key.source, lease.key.channel_id, message_id, "absorbed",
+                     TurnStatus.TERMINAL_COMPLETED, now, now, row.get("guild_id"),
+                     row.get("user_id"), row.get("content_digest"), row.get("code_version"),
+                     SCHEMA_VERSION, marker],
+                )
+            except sqlite3.IntegrityError:
+                return message_id
+        return None
+
+    def auto_steer_lookup_sync(self, key: TurnKey) -> str:
+        """``"absent"`` or ``"present"`` for one Discord message's identity.
+
+        Unlike ``turn_status_sync`` this never answers for a store it cannot
+        read: an unavailable store or a failed read raises, so auto-steer
+        routes the message to the normal checked admission instead.
+        """
+        conn = self._require()
+        try:
+            # The shared connection can see provisional rows of a batch
+            # that is still capable of rolling back.
+            with self._write_lock:
+                row = conn.execute(
+                    "SELECT 1 FROM turns WHERE source=? AND channel_id=? AND message_id=?",
+                    [key.source, key.channel_id, key.message_id],
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise TurnStateUnavailableError(f"turn-state read failed: {exc}") from exc
+        return "present" if row is not None else "absent"
 
     def heartbeat_sync(self, lease: TurnLease) -> None:
         """Extend the lease. Never advances last_progress_at, never bumps the

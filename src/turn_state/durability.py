@@ -37,6 +37,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from contextvars import copy_context
+from functools import partial
 from typing import Any
 
 from ..odin_log import get_logger
@@ -83,6 +85,12 @@ class TurnDurability:
         self.cancelled = False
         # One-shot remaining budget for a resumed generation (see resumed()).
         self._resume_budget: float | None = None
+        # Auto-steered follow-ups whose absorbed rows this handle committed
+        # (process-local; a resumed handle seeds them from its checkpoint).
+        self._absorbed_committed: set[str] = set()
+        # (dispatched, settled): the channel registry's claim-lifetime
+        # hooks for a Discord chat turn's absorbed follow-ups, or None.
+        self._absorption_hooks: tuple | None = None
         # Admission refusal disposition (review blocker #2, PR #242):
         # "already_processed" / "in_progress" / "resumable" /
         # "admission_error" — the loop must REFUSE fresh execution, never
@@ -262,6 +270,7 @@ class TurnDurability:
         progressed: bool,
         recovery_deadline_utc: float | None = None,
         extra: dict | None = None,
+        absorbed: tuple[dict, ...] = (),
     ) -> None:
         assert self._store is not None and self._lease is not None
         payload = snapshot_chat_turn(
@@ -275,7 +284,75 @@ class TurnDurability:
             payload,
             progressed=progressed,
             recovery_deadline_utc=recovery_deadline_utc,
+            **({"absorbed": absorbed} if absorbed else {}),
         )
+        if absorbed:
+            self._absorbed_committed.update(row["message_id"] for row in absorbed)
+
+    def bind_absorption(self, dispatched, settled) -> None:
+        """Report which absorbed ids each checkpoint write carries: when it
+        is submitted, and when the WORKER finishes (success or failure; a
+        cancelled await does not stop the thread)."""
+        self._absorption_hooks = (dispatched, settled)
+
+    async def _dispatch_checkpoint(self, st, **kwargs) -> None:
+        """Track the lifetime of the worker for each new absorbed batch."""
+        absorbed = self._absorbed_pending(st)
+        if not absorbed or self._absorption_hooks is None:
+            await asyncio.to_thread(self._checkpoint_sync, st, absorbed=absorbed, **kwargs)
+            return
+
+        # Cancelling to_thread can remove queued work before its finally
+        # ever runs. Shield the executor future, NOT the turn, so cancellation
+        # stays prompt but settlement follows the real write. As in to_thread,
+        # propagate the caller's ContextVars. A rejected submission owns no
+        # inflight claim; there is no yield between submission and registration.
+        dispatched, settled = self._absorption_hooks
+        ids = tuple(row["message_id"] for row in absorbed)
+        call = partial(self._checkpoint_sync, st, absorbed=absorbed, **kwargs)
+        worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, call)
+        dispatched(ids)
+
+        def finished(done: asyncio.Future) -> None:
+            settled(ids)
+            if not done.cancelled():
+                done.exception()  # observe late errors even if the turn was cancelled
+
+        worker.add_done_callback(finished)
+        await asyncio.shield(worker)
+
+    def seed_absorbed(self, messages) -> None:
+        """A resumed owner: every follow-up in the validated checkpoint was
+        committed atomically with it, so only new ones are offered again."""
+        for m in messages or ():
+            if isinstance(m, dict) and m.get("provenance") == "human_message":
+                message_id = str(m.get("discord_message_id") or "")
+                if message_id:
+                    self._absorbed_committed.add(message_id)
+
+    def _absorbed_pending(self, st) -> tuple[dict, ...]:
+        """Consumed auto-steered follow-ups (``human_message`` rows) whose
+        absorbed rows this handle has not committed yet, once each."""
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for m in getattr(st, "messages", None) or ():
+            if not isinstance(m, dict) or m.get("provenance") != "human_message":
+                continue
+            message_id = str(m.get("discord_message_id") or "")
+            if not message_id or message_id in seen or message_id in self._absorbed_committed:
+                continue
+            seen.add(message_id)
+            rows.append({
+                "message_id": message_id,
+                "user_id": str(m.get("user_id") or ""),
+                "content_digest": str(m.get("discord_content_digest") or ""),
+            })
+        if not rows:
+            return ()
+        guild = getattr(getattr(st, "message", None), "guild", None)
+        guild_id = str(getattr(guild, "id", "") or "")
+        version = _code_version()
+        return tuple({**row, "guild_id": guild_id, "code_version": version} for row in rows)
 
     # -- the invariant hooks -------------------------------------------
 
@@ -283,8 +360,7 @@ class TurnDurability:
         """Persist the absolute recovery deadline before the LLM call."""
         if not self.enabled:
             return
-        await asyncio.to_thread(
-            self._checkpoint_sync,
+        await self._dispatch_checkpoint(
             st,
             progressed=False,
             recovery_deadline_utc=time.time() + max(0.0, deadline_seconds),
@@ -304,7 +380,7 @@ class TurnDurability:
         """
         if not self.enabled:
             return
-        await asyncio.to_thread(self._checkpoint_sync, st, progressed=False)
+        await self._dispatch_checkpoint(st, progressed=False)
 
     async def on_llm_response(self, st, tool_calls: list) -> None:
         """WI-1: response transcript + PREPARED intents, before any effect.
@@ -317,7 +393,7 @@ class TurnDurability:
         if not self.enabled:
             return
         self.generation_seq += 1
-        await asyncio.to_thread(self._checkpoint_sync, st, progressed=True)
+        await self._dispatch_checkpoint(st, progressed=True)
         executable = [tc for tc in tool_calls if not getattr(tc, "parse_error", None)]
         if not executable:
             return
@@ -389,7 +465,7 @@ class TurnDurability:
         """WI-4: one fenced checkpoint after the batch + bookkeeping."""
         if not self.enabled:
             return
-        await asyncio.to_thread(self._checkpoint_sync, st, progressed=True)
+        await self._dispatch_checkpoint(st, progressed=True)
 
     async def on_guard_injection(self, st) -> None:
         """WI-5: consumed controls durable before the LLM retry.
@@ -400,7 +476,7 @@ class TurnDurability:
         """
         if not self.enabled:
             return
-        await asyncio.to_thread(self._checkpoint_sync, st, progressed=False)
+        await self._dispatch_checkpoint(st, progressed=False)
 
     # -- terminal transitions ------------------------------------------
 

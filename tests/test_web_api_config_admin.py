@@ -212,6 +212,8 @@ def _channel_config():
     cc.is_enabled.return_value = True
     cc.should_respond_to_bots.return_value = False
     cc.should_post_live_updates.return_value = False
+    cc.should_auto_steer.return_value = True
+    cc.should_auto_steer_everyone.return_value = False
     cc.set_guild_config.return_value = {"enabled": False}
     cc.set_channel_config.return_value = {"enabled": True}
     return cc
@@ -378,6 +380,12 @@ class TestDiscordConfig:
             assert body[0]["name"] == "Guild" and len(body[0]["channels"]) == 2
             assert body[0]["channels"][0]["effective"]["require_mention"] is True
             assert body[0]["channels"][0]["effective"]["live_updates"] is False
+            assert body[0]["channels"][0]["effective"]["auto_steer"] is True
+            assert body[0]["channels"][0]["effective"]["auto_steer_everyone"] is False
+            # Resolved with the live global default, per channel.
+            assert bot.channel_config.should_auto_steer.call_args.args[1:] == (
+                "21", bot.config.discord.auto_steer,
+            )
 
     @pytest.mark.asyncio
     async def test_members_deduped_sorted(self):
@@ -471,6 +479,40 @@ class TestDiscordIdentityLookup:
                     assert bad.status == 400
             bot.channel_config.set_guild_config.assert_called_once()
             bot.channel_config.set_channel_config.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_auto_steer_overrides_are_booleans_passed_through(self):
+        app, bot = _app(register_discord_config)
+        bot.channel_config = _channel_config()
+        async with TestClient(TestServer(app)) as c:
+            r = await c.put("/api/discord/guild/5/config", json={"auto_steer": True})
+            assert r.status == 200
+            assert bot.channel_config.set_guild_config.call_args.kwargs["auto_steer"] is True
+            r = await c.put("/api/discord/channel/9/config", json={"auto_steer": False})
+            assert r.status == 200
+            assert bot.channel_config.set_channel_config.call_args.kwargs["auto_steer"] is False
+            # Other switches pass through as before; auto_steer stays None.
+            r = await c.put("/api/discord/channel/9/config", json={"enabled": True})
+            assert bot.channel_config.set_channel_config.call_args.kwargs["auto_steer"] is None
+            for path in ("/api/discord/guild/5/config", "/api/discord/channel/9/config"):
+                for invalid in ("yes", None, 0, 1, [], {}):
+                    bad = await c.put(path, json={"auto_steer": invalid})
+                    assert bad.status == 400
+                    assert "auto_steer" in (await bad.json())["error"]
+                # A bad switch refuses the whole write, even beside a good one.
+                bad = await c.put(path, json={"live_updates": True, "auto_steer": "on"})
+                assert bad.status == 400
+            assert bot.channel_config.set_guild_config.call_count == 1
+            assert bot.channel_config.set_channel_config.call_count == 2
+            r = await c.put("/api/discord/channel/9/config", json={"auto_steer_everyone": True})
+            assert r.status == 200
+            kwargs = bot.channel_config.set_channel_config.call_args.kwargs
+            assert kwargs["auto_steer_everyone"] is True and kwargs["auto_steer"] is None
+            for invalid in ("yes", None, 1):
+                bad = await c.put(
+                    "/api/discord/guild/5/config", json={"auto_steer_everyone": invalid}
+                )
+                assert bad.status == 400
 
     @pytest.mark.asyncio
     async def test_update_config_persists_normalized_dropping_removed_keys(self, _active_config):

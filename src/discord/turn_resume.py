@@ -323,6 +323,11 @@ class TurnResumeManager:
         user = self._get_bot_user() if self._get_bot_user is not None else None
         return resume_candidate(raw, user)
 
+    def is_resume_command(self, raw: str) -> bool:
+        """Whether this raw message text is a resume command: the exact test
+        ``try_explicit_resume`` applies before anything else."""
+        return self.is_resume_trigger(self._resume_candidate(raw))
+
     @staticmethod
     def _unresolved_ops(row: dict) -> list[dict]:
         """Operations whose external outcome is not settled. Their presence

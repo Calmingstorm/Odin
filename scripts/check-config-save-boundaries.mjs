@@ -439,6 +439,9 @@ async function globalToggleLabels() {
   return [...toggles.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)].map(match => match[0]);
 }
 const isLiveUpdatesLabel = label => label.includes('Post live updates while working');
+const isAutoSteerLabel = label => label.includes('Steer follow-ups into a running turn');
+const isEveryoneLabel = label => label.includes('from everyone in the channel');
+const isLiveSwitchLabel = label => isLiveUpdatesLabel(label) || isAutoSteerLabel(label) || isEveryoneLabel(label);
 const disabledInput = /<input\b[^>]*\sdisabled(?=\s|>)/;
 const pendingGlobalPut = defer('PUT /api/config');
 liveUpdatesPage.globalDraft.value.live_updates = false;
@@ -446,7 +449,9 @@ const pendingGlobalSave = liveUpdatesPage.saveGlobalDefaults();
 try {
   const labels = await globalToggleLabels();
   assert.match(labels.find(isLiveUpdatesLabel) || '', disabledInput, 'live-updates switch accepts edits while the global save is pending');
-  for (const label of labels.filter(label => !isLiveUpdatesLabel(label))) assert.doesNotMatch(label, disabledInput);
+  assert.match(labels.find(isAutoSteerLabel) || '', disabledInput, 'auto-steer switch accepts edits while the global save is pending');
+  assert.match(labels.find(isEveryoneLabel) || '', disabledInput, 'everyone switch accepts edits while the global save is pending');
+  for (const label of labels.filter(label => !isLiveSwitchLabel(label))) assert.doesNotMatch(label, disabledInput);
 } finally {
   pendingGlobalPut.resolve();
   await pendingGlobalSave;
@@ -491,13 +496,170 @@ async function assertChannelLiveUpdates(globalEnabled) {
     const row = rows.find(row => row.includes(`>#${name}</td>`));
     assert.ok(row, `expanded channel #${name} did not render`);
     const switches = row.match(/<input\b[^>]*>/g);
-    assert.equal(switches?.length, 4, `expected four switches for #${name}`);
+    assert.equal(switches?.length, 6, `expected six switches for #${name}`);
     assert.equal(/\schecked(?=\s|>)/.test(switches[3]), expected, `wrong rendered live-updates state for #${name} (saved global: ${globalEnabled})`);
   }
 }
 await assertChannelLiveUpdates(false); // The unsaved draft is not used for inheritance.
 await liveUpdatesPage.saveGlobalDefaults();
 await assertChannelLiveUpdates(true);
+liveUpdatesGuilds = null;
+
+// Auto-steer: the same contract as live updates, and the two switches never
+// carry each other: a save sends only the live switch edited here.
+const autoSteerPage = DiscordConfigPage.setup();
+await autoSteerPage.fetchAll();
+assert.equal(autoSteerPage.globalDraft.value.auto_steer, false, 'a missing auto_steer did not show as off');
+autoSteerPage.globalDraft.value.require_mention = !autoSteerPage.globalDraft.value.require_mention;
+let steerSaveStart = requests.length;
+await autoSteerPage.saveGlobalDefaults();
+let steerSaves = requests.slice(steerSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(steerSaves.length, 1, 'global defaults save did not PUT /api/config');
+assert.equal('auto_steer' in steerSaves[0].body.discord, false, 'an unrelated global save sent auto_steer');
+assert.equal('live_updates' in steerSaves[0].body.discord, false, 'an unrelated global save sent live_updates');
+autoSteerPage.globalDraft.value.auto_steer = true;
+steerSaveStart = requests.length;
+await autoSteerPage.saveGlobalDefaults();
+steerSaves = requests.slice(steerSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(steerSaves[0]?.body.discord.auto_steer, true, 'a changed auto_steer toggle was not sent');
+assert.equal('live_updates' in steerSaves[0].body.discord, false, 'saving auto-steer sent the untouched live-updates switch');
+assert.equal(globalConfig.discord.auto_steer, true);
+
+// Another admin turns live updates off; editing auto-steer here must not
+// write the stale live-updates value back, and vice versa.
+globalConfig.discord.live_updates = !autoSteerPage.globalDraft.value.live_updates;
+autoSteerPage.globalDraft.value.auto_steer = false;
+await autoSteerPage.fetchAll();
+assert.equal(autoSteerPage.globalDraft.value.live_updates, globalConfig.discord.live_updates, 'Refresh kept a stale live-updates value beside an auto-steer edit');
+assert.equal(autoSteerPage.globalDraft.value.auto_steer, false, 'Refresh erased an explicit auto-steer edit');
+steerSaveStart = requests.length;
+await autoSteerPage.saveGlobalDefaults();
+steerSaves = requests.slice(steerSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(steerSaves[0]?.body.discord.auto_steer, false, 'the preserved auto-steer edit was not saved');
+assert.equal('live_updates' in steerSaves[0].body.discord, false, 'an auto-steer save wrote the other switch');
+
+autoSteerPage.globalDraft.value.channels.push('300');
+globalConfig.discord.auto_steer = true; // Another admin turns it on.
+await autoSteerPage.fetchAll();
+assert.equal(autoSteerPage.globalDraft.value.auto_steer, true, 'Refresh kept the stale value of the untouched auto-steer switch');
+steerSaveStart = requests.length;
+await autoSteerPage.saveGlobalDefaults();
+steerSaves = requests.slice(steerSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal('auto_steer' in steerSaves[0].body.discord, false, 'saving the refreshed draft would undo the other admin’s auto-steer change');
+assert.equal(globalConfig.discord.auto_steer, true);
+
+// Rendered inheritance: channel override > guild default > saved global.
+function steerChannel(name, config, inherited) {
+  return { id: name, name, config, effective: { enabled: true, auto_steer: config.auto_steer ?? inherited } };
+}
+liveUpdatesGuilds = [
+  { id: 'inherit', name: 'Inherits global', config: {}, channels: [
+    steerChannel('steer-global', {}, false),
+    steerChannel('steer-on', { auto_steer: true }, false),
+    steerChannel('steer-off', { auto_steer: false }, false),
+  ] },
+  { id: 'steer-guild-on', name: 'Guild steer on', config: { auto_steer: true }, channels: [
+    steerChannel('steer-guild-inherit', {}, true),
+    steerChannel('steer-off-in-on-guild', { auto_steer: false }, true),
+  ] },
+];
+globalConfig.discord.auto_steer = false;
+await autoSteerPage.fetchAll();
+for (const guild of liveUpdatesGuilds) autoSteerPage.toggleGuild(guild.id);
+autoSteerPage.globalDraft.value.auto_steer = true;
+async function assertChannelAutoSteer(globalEnabled) {
+  const html = await renderDiscordPage(autoSteerPage);
+  const rows = [...html.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)].map(match => match[0]);
+  for (const [name, expected] of Object.entries({
+    'steer-global': globalEnabled,
+    'steer-on': true,
+    'steer-off': false,
+    'steer-guild-inherit': true,
+    'steer-off-in-on-guild': false,
+  })) {
+    const row = rows.find(row => row.includes(`>#${name}</td>`));
+    assert.ok(row, `expanded channel #${name} did not render`);
+    const switches = row.match(/<input\b[^>]*>/g);
+    assert.equal(switches?.length, 6, `expected six switches for #${name}`);
+    assert.equal(/\schecked(?=\s|>)/.test(switches[4]), expected, `wrong rendered auto-steer state for #${name} (saved global: ${globalEnabled})`);
+  }
+}
+await assertChannelAutoSteer(false); // The unsaved draft is not used for inheritance.
+await autoSteerPage.saveGlobalDefaults();
+await assertChannelAutoSteer(true);
+liveUpdatesGuilds = null;
+
+// The "everyone" sub-switch: off by default, usable only while auto-steer is
+// on (global draft, server, channel), and sent only when edited, apart from
+// its parent.
+const everyonePage = DiscordConfigPage.setup();
+globalConfig.discord.auto_steer = false;
+delete globalConfig.discord.auto_steer_everyone;
+await everyonePage.fetchAll();
+assert.equal(everyonePage.globalDraft.value.auto_steer_everyone, false, 'a missing auto_steer_everyone did not show as off');
+let everyoneLabel = (await renderDiscordPage(everyonePage)).match(/<label\b[^>]*>(?:(?!<\/label>)[\s\S])*from everyone in the channel[\s\S]*?<\/label>/)?.[0] || '';
+assert.match(everyoneLabel, disabledInput, 'everyone switch is usable while auto-steer is off');
+everyonePage.globalDraft.value.auto_steer = true;
+everyoneLabel = (await renderDiscordPage(everyonePage)).match(/<label\b[^>]*>(?:(?!<\/label>)[\s\S])*from everyone in the channel[\s\S]*?<\/label>/)?.[0] || '';
+assert.doesNotMatch(everyoneLabel, disabledInput, 'everyone switch stays disabled once auto-steer is on');
+everyonePage.globalDraft.value.auto_steer_everyone = true;
+let everyoneSaveStart = requests.length;
+await everyonePage.saveGlobalDefaults();
+let everyoneSaves = requests.slice(everyoneSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal(everyoneSaves[0]?.body.discord.auto_steer_everyone, true, 'a changed everyone switch was not sent');
+assert.equal(everyoneSaves[0]?.body.discord.auto_steer, true, 'the parent switch edit was not sent beside it');
+assert.equal('live_updates' in everyoneSaves[0].body.discord, false, 'saving the everyone switch sent live updates');
+// Another admin turns the sub-switch off; an unrelated edit must not undo it.
+everyonePage.globalDraft.value.channels.push('400');
+globalConfig.discord.auto_steer_everyone = false;
+await everyonePage.fetchAll();
+assert.equal(everyonePage.globalDraft.value.auto_steer_everyone, false, 'Refresh kept the stale everyone value');
+everyoneSaveStart = requests.length;
+await everyonePage.saveGlobalDefaults();
+everyoneSaves = requests.slice(everyoneSaveStart).filter(request => request.method === 'PUT' && request.path === '/api/config');
+assert.equal('auto_steer_everyone' in everyoneSaves[0].body.discord, false, 'saving the refreshed draft would undo the other admin’s everyone change');
+
+// Rendered server and channel switches: inheritance, and disabled while the
+// row's own auto-steer is off.
+function everyoneChannel(name, config) {
+  return { id: name, name, config, effective: { enabled: true } };
+}
+liveUpdatesGuilds = [
+  { id: 'every-inherit', name: 'Everyone inherits', config: { auto_steer: true }, channels: [
+    everyoneChannel('every-global', {}),
+    everyoneChannel('every-on', { auto_steer_everyone: true }),
+    everyoneChannel('every-no-steer', { auto_steer: false, auto_steer_everyone: true }),
+  ] },
+  { id: 'every-guild', name: 'Everyone guild on', config: { auto_steer: true, auto_steer_everyone: true }, channels: [
+    everyoneChannel('every-guild-inherit', {}),
+    everyoneChannel('every-off', { auto_steer_everyone: false }),
+  ] },
+  { id: 'every-steer-off', name: 'Auto-steer off guild', config: { auto_steer: false }, channels: [] },
+];
+await everyonePage.fetchAll();
+for (const guild of liveUpdatesGuilds) everyonePage.toggleGuild(guild.id);
+const everyoneHtml = await renderDiscordPage(everyonePage);
+assert.match(everyoneHtml, />“Everyone” includes other Odin admins’ text messages in server channels\. Tools still run as the person who started the task/, 'the actor and eligible speakers must be visible, not just a tooltip');
+const everyoneRows = [...everyoneHtml.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)].map(match => match[0]);
+for (const [name, checked, disabled] of [
+  ['every-global', false, false],
+  ['every-on', true, false],
+  ['every-no-steer', true, true],
+  ['every-guild-inherit', true, false],
+  ['every-off', false, false],
+]) {
+  const row = everyoneRows.find(row => row.includes(`>#${name}</td>`));
+  assert.ok(row, `expanded channel #${name} did not render`);
+  const switches = row.match(/<input\b[^>]*>/g);
+  assert.equal(switches?.length, 6, `expected six switches for #${name}`);
+  assert.ok(switches[5].includes(`aria-label="Include other Odin admins’ text messages in #${name}"`));
+  assert.equal(/\schecked(?=\s|>)/.test(switches[5]), checked, `wrong everyone state for #${name}`);
+  assert.equal(/\sdisabled(?=\s|>)/.test(switches[5]), disabled, `wrong everyone availability for #${name}`);
+}
+const guildHeaders = [...everyoneHtml.matchAll(/<label class="flex items-center gap-2 text-xs text-gray-400"[^>]*>\s*Everyone[\s\S]*?<\/label>/g)].map(match => match[0]);
+assert.equal(guildHeaders.length, 3, 'every server header renders its Everyone switch');
+assert.doesNotMatch(guildHeaders[0], disabledInput, 'Everyone is disabled on a server with auto-steer on');
+assert.match(guildHeaders[2], disabledInput, 'Everyone is usable on a server with auto-steer off');
 liveUpdatesGuilds = null;
 
 guildRevision = 0;

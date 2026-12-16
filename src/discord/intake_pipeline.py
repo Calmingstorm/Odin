@@ -50,6 +50,7 @@ from ..llm.cache_session import (
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..sessions.manager import CHAT_RESPONSE_MAX_CHARS
+from . import auto_steer
 from .response_guards import combine_bot_messages, scrub_response_secrets
 from .typing_keeper import turn_typing
 
@@ -99,6 +100,20 @@ def _live_update_kwargs(tool_loop: Any, message: Any) -> dict[str, Any]:
     guild = getattr(message, "guild", None)
     guild_id = str(guild.id) if guild is not None else None
     return {"live_updates": True} if enabled(guild_id, str(message.channel.id)) else {}
+
+
+def history_row(message: Any, content: str) -> tuple[str, dict[str, Any]]:
+    """A person's message as the session stores it: the tagged text and the
+    add_message keywords (shared by a turn's own request and an auto-steered
+    follow-up)."""
+    # Prefix with display name so the LLM knows who's talking
+    display_name = message.author.display_name or message.author.name
+    is_dm = getattr(message.channel, "guild", None) is None
+    channel_name = (f"DM with {display_name}" if is_dm else getattr(message.channel, "name", None))
+    return f"[{display_name}]: {content}", {
+        "user_id": str(message.author.id), "message_id": str(message.id),
+        "channel_name": channel_name, "is_dm": is_dm,
+    }
 
 
 def with_current_media(
@@ -647,8 +662,30 @@ class MessagePipeline:
 
         # Acquire per-channel lock — messages queue naturally via the lock
         lock = self._channel_state.channel_locks.setdefault(channel_id, asyncio.Lock())
+        ticket = None
+        if lock.locked():
+            # Auto-steer: a requester's follow-up goes into their running
+            # turn. Off, or not eligible: None, and the message waits below.
+            offered = await self._offer_to_running_turn(
+                message, content, media_blocks, from_another_bot
+            )
+            if offered == "duplicate":
+                return
+            ticket = offered
+            # The current lock: cleanup may replace an idle channel's lock
+            # while the offer awaited (admission rechecked it synchronously).
+            lock = self._channel_state.channel_locks.setdefault(channel_id, asyncio.Lock())
 
-        async with lock:
+        async with self._channel_state.auto_claim_held(ticket), lock:
+            if ticket is not None and ticket.consumed:
+                # The running turn took it; never run it a second time. Not
+                # consumed (the turn ended first): it runs once, below.
+                return
+            if ticket is None and self._channel_state.auto_steer_claimed(str(message.id)):
+                # A copy may have passed intake dedup before another delivery
+                # claimed the id, then yielded for attachments, the ledger or
+                # this lock. Only the ticket holder may run a fallback.
+                return
             # Thread context inheritance: if this is a thread with no session yet,
             # seed it with the parent channel's summary so context carries over.
             # Must be inside the lock to prevent two concurrent messages from
@@ -692,14 +729,112 @@ class MessagePipeline:
             # request: history compaction, guest chat, the tool loop and a
             # skill hand-off reply all carry the channel's session ID.
             with bind_session(channel_session_id(channel_id)):
-                await self._run_inner(
-                    message,
-                    content,
-                    channel_id,
-                    media_blocks=media_blocks,
-                    from_another_bot=from_another_bot,
-                    reply_context=reply_context,
+                # Whether this invocation's turn absorbs an auto-steered
+                # follow-up decides how a rollback removes its request row.
+                absorption = auto_steer.ABSORPTION.set(
+                    auto_steer.Absorption(owner=asyncio.current_task())
                 )
+                try:
+                    await self._run_inner(
+                        message,
+                        content,
+                        channel_id,
+                        media_blocks=media_blocks,
+                        from_another_bot=from_another_bot,
+                        reply_context=reply_context,
+                    )
+                finally:
+                    auto_steer.ABSORPTION.reset(absorption)
+
+    async def _offer_to_running_turn(
+        self,
+        message: discord.Message,
+        content: str,
+        media_blocks: list[dict] | None,
+        from_another_bot: bool | None,
+    ) -> Any:
+        """Auto-steer (``discord.auto_steer``): offer a person's follow-up to
+        their running Discord chat turn.
+
+        Returns a MessageTicket, ``"duplicate"`` (another copy of this
+        Discord message is already claimed: drop this one) or None (today's
+        path). The live setting is read first; with it off nothing else runs.
+        """
+        enabled = getattr(self._tool_loop, "auto_steer_enabled_for", None)
+        if not callable(enabled):
+            return None
+        guild = getattr(message, "guild", None)
+        guild_id = str(guild.id) if guild is not None else None
+        channel_id = str(message.channel.id)
+        if not enabled(guild_id, channel_id):
+            return None
+        if (
+            from_another_bot
+            or getattr(message.author, "bot", None) is not False
+            or getattr(message, "webhook_id", None) is not None
+            or self._is_resume_command(message, media_blocks)
+        ):
+            return None
+        message_id = str(message.id)
+        if self._channel_state.auto_steer_claimed(message_id):
+            return "duplicate"
+        if not await self._tool_loop.auto_steer_admissible(message):
+            return None
+        # Everything again after the await, in one synchronous step with the
+        # admission: the turn, the setting and the lock may have changed.
+        lock = self._channel_state.channel_locks.get(channel_id)
+        if lock is None or not lock.locked() or not enabled(guild_id, channel_id):
+            return None
+        from ..turn_state.codec import compute_content_digest
+
+        tagged, row = history_row(message, content)
+        sessions = self._sessions
+
+        def record() -> None:
+            sessions.add_message(channel_id, "user", tagged, **row)
+
+        display_name = message.author.display_name or message.author.name
+        user_id = str(message.author.id)
+        # The "everyone" sub-setting widens admission from the requester to
+        # anyone who may /steer the turn on purpose (an admin), text only.
+        everyone_for = getattr(self._tool_loop, "auto_steer_everyone_for", None)
+        # The global sub-setting can be inherited by a guild, never by a DM.
+        everyone = bool(guild_id and callable(everyone_for) and everyone_for(guild_id, channel_id))
+        return self._channel_state.admit_message(
+            channel_id,
+            user_id=user_id,
+            message_id=message_id,
+            display_name=str(display_name),
+            text=content,
+            media_blocks=list(media_blocks or ()),
+            content_digest=compute_content_digest(getattr(message, "content", "") or ""),
+            workspace_ids=[message_id] if getattr(message, "attachments", None) else [],
+            record=record,
+            everyone=everyone,
+            sender_may_steer=everyone and bool(self._permissions.is_admin(user_id)),
+            has_attachments=bool(getattr(message, "attachments", None)),
+        )
+
+    def _is_resume_command(self, message: discord.Message, media_blocks: list[dict] | None) -> bool:
+        """The intake's own resume test: a bare ``resume``/``continue`` with a
+        resume manager and no media is a command, never a follow-up."""
+        if self._turn_resume is None or media_blocks:
+            return False
+        try:
+            return bool(self._turn_resume.is_resume_command(getattr(message, "content", "") or ""))
+        except Exception:
+            log.exception("Resume-command check failed; the message keeps its own turn")
+            return True
+
+    def _drop_request_row(self, channel_id: str, message: discord.Message) -> None:
+        """Roll back this invocation's own request row. After an absorbed
+        follow-up it is no longer the last row: remove it by its id and keep
+        the follow-ups. Otherwise exactly the old last-row removal."""
+        marker = auto_steer.ABSORPTION.get()
+        if marker is not None and marker.absorbed:
+            self._sessions.remove_user_message(channel_id, str(message.id))
+        else:
+            self._sessions.remove_last_message(channel_id, "user")
 
     async def _run_inner(
         self,
@@ -714,16 +849,9 @@ class MessagePipeline:
         from .tool_loop_helpers import _EMPTY_RESPONSE_FALLBACK
 
         user_id = str(message.author.id)
-        # Prefix with display name so the LLM knows who's talking
         display_name = message.author.display_name or message.author.name
-        tagged_content = f"[{display_name}]: {content}"
-        channel = message.channel
-        is_dm = getattr(channel, "guild", None) is None
-        channel_name = (f"DM with {display_name}" if is_dm else getattr(channel, "name", None))
-        self._sessions.add_message(
-            channel_id, "user", tagged_content, user_id=user_id,
-            message_id=str(message.id), channel_name=channel_name, is_dm=is_dm,
-        )
+        tagged_content, row = history_row(message, content)
+        self._sessions.add_message(channel_id, "user", tagged_content, **row)
 
         # Preserve result-scoped accounting before string scrubbing/fallbacks.
         # Transport failures are not accepted generations; partial replies are.
@@ -983,7 +1111,7 @@ class MessagePipeline:
                 else f"Something went wrong: {_err}"
             )
             await self._delivery.send_with_retry(message, scrub_response_secrets(reply))
-            self._sessions.remove_last_message(channel_id, "user")
+            self._drop_request_row(channel_id, message)
             return
         except asyncio.CancelledError:
             # CancelledError is a BaseException, so it bypasses the Exception
@@ -992,7 +1120,7 @@ class MessagePipeline:
             # (no awaits, which could re-raise mid-cancellation) and re-raise so
             # the cancellation still propagates.
             self._channel_state.pending_files.pop(channel_id, None)
-            self._sessions.remove_last_message(channel_id, "user")
+            self._drop_request_row(channel_id, message)
             raise
         except Exception as e:
             _err = format_user_facing_error(e)
@@ -1006,7 +1134,7 @@ class MessagePipeline:
             await self._delivery.send_with_retry(
                 message, scrub_response_secrets(user_facing_llm_failure(e))
             )
-            self._sessions.remove_last_message(channel_id, "user")
+            self._drop_request_row(channel_id, message)
             return
 
         await self._delivery.set_status(None, task_end=True)
