@@ -1032,6 +1032,17 @@ class ToolLoopRunner:
             return global_on
         return bool(resolve(guild_id, str(channel_id), global_on))
 
+    def auto_steer_everyone_for(self, guild_id: str | None, channel_id: str) -> bool:
+        """Auto-steer's "everyone" sub-setting for this channel right now: a
+        channel override, else the guild's, else ``discord.auto_steer_everyone``."""
+        global_on = bool(
+            getattr(getattr(self._get_config(), "discord", None), "auto_steer_everyone", False)
+        )
+        resolve = getattr(self._channel_config, "should_auto_steer_everyone", None)
+        if not callable(resolve):
+            return global_on
+        return bool(resolve(guild_id, str(channel_id), global_on))
+
     async def auto_steer_admissible(self, message) -> bool:
         """Whether the durable ledger lets this Discord message be absorbed.
 
@@ -1299,6 +1310,13 @@ class ToolLoopRunner:
             await st.durability.on_guard_injection(st)
         for iteration in range(st.iteration, st.chat_cap):
             st.iteration = iteration
+            if iteration + 1 >= st.chat_cap:
+                # Auto-steer: on the final generation another person's
+                # message would cost the requester the answer; it keeps its
+                # own turn instead (the requester's own still comes in).
+                inbox = getattr(st, "_steer_inbox", None)
+                if inbox is not None:
+                    inbox.last_generation = True
             if st._cancel.is_set():
                 return self._stopped(st, "iteration_start")
 
@@ -3812,6 +3830,10 @@ class ToolLoopRunner:
         Codex to handle the response instead of another tool-loop iteration.
         Returns ("done", <tuple with handoff=True>) or None."""
         tool_names_this_round = [b.name for b in tool_calls]
+        if auto_steer.has_other_speaker(st.messages):
+            # The handoff rebuilds from tagged history, which loses who said
+            # what; another person's message keeps the answer in this loop.
+            return None
         if self._llm_gateway.active_client and all(
             self._skill_manager.should_handoff_to_codex(n) is True for n in tool_names_this_round
         ):

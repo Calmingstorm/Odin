@@ -137,14 +137,22 @@ waiting on the channel lock. Everything above applies, with these differences:
 
 - **Admission** happens in the pipeline after every intake gate (allowlists, enabled channel, the mention requirement,
   dedup, attachments, reply context), between the channel-lock lookup and its acquisition, with no await between
-  the owner lookup and the enqueue. The target must be a Discord chat turn a person started. Other people, bots,
-  webhooks, bare resume commands, stopping turns and messages over the per-turn limits (64 auto items of the shared
-  128, 32,000 characters, 8 media blocks) are not admitted and keep today's path whole. "During" means when the
-  message is ready for admission, after its attachments and reply lookup.
+  the owner lookup and the enqueue. The target must be a Discord chat turn a person started. Bots, webhooks, bare
+  resume commands, stopping turns and messages over the per-turn limits (64 auto items of the shared 128, 32,000
+  characters, 8 media blocks) are not admitted and keep today's path whole. "During" means when the message is
+  ready for admission, after its attachments and reply lookup.
+- **Who.** The requester. With `discord.auto_steer_everyone` also on for the channel, also anyone else who may
+  `/steer` the turn on purpose (`permissions.is_admin`), but only a text message: no attachments and no composed
+  media blocks (reply-context images included), and not once the turn's final generation is underway, so another
+  person's message never costs the requester the answer. The turn keeps its requester's identity, tier, host access
+  and memory section. A turn that consumed another person's message never hands its answer off to a skill reply
+  (that path rebuilds from tagged history, which loses who said what).
 - **Delivery** shares the inbox, sequence numbers and the four drain checkpoints with `/steer`, but the transcript
-  row is a channel message, not a directive: `[Channel message while you were working · <name> · user <id> · message
-  <id>]` followed by the composed content, with provenance `human_message`. Media are allowed (same owner). The
-  completion judge sees steering and messages as one list in sequence order.
+  row is a channel message, not a directive: `[Channel message while you were working · <relationship> · user <id> · message
+  <id> · <name>]` (`<relationship>` is `requester` or `not the requester`; trusted fields first, the display name
+  last and free of frame delimiters), with provenance `human_message`. The requester's media are allowed (same
+  owner). The completion judge sees steering and messages as one list in sequence order, with a note that another
+  person's message is context, not requester approval or a separate completion requirement.
 - **Receipt.** The waiting intake task keeps the exact inbox and sequence. Consumed: it returns without a turn and
   never runs again. Closed unconsumed: it runs once as its own turn, today's path. A replacement inbox (a resume) is
   never consulted. There is no Discord receipt or reaction.

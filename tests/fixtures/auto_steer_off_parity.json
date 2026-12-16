@@ -1,6 +1,6 @@
 {
  "bot_message_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "106716f8239d0f9b4eaf66b3e1f700012ba0ee50dee0149e76783488028df219",
   "logs": "a1fc917b90e49a043f6a2506ad192a510e149340c0f55de8127d66917302fe75",
   "outcome": "c0e5e9aabae42506dbaf83f4d5947efe26c4a465b0b703a88e75348aab188bf2",
@@ -211,7 +211,7 @@
   ]
  },
  "dm_same_user_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "70d6e8220e33e128214485f5e26bcef548805cf01b72b0de84c8d043972b6146",
   "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
   "outcome": "1fb33da61d94a233639044372bbf693f254ac466c979280fca9d0320c7d6bbc0",
@@ -415,7 +415,7 @@
   ]
  },
  "idle_single_message": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "acc8353f3a70f213b93d3b5daef243eabac242a43d0b90769cb7ee2125e39937",
   "logs": "43d2397e0faf7d0d5264ae75a8582e8bfb891188cac4be5fcb38b14f035cc93c",
   "outcome": "250290493a71b610a138803f2c8808ca727f1f4ff992668c3d759b6034b8bb77",
@@ -562,7 +562,7 @@
   ]
  },
  "image_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "8a0477865625eca6e167d265caa17bb239f16460f955dc8244ba403b0b61c971",
   "logs": "30ae1b4a68b419ea0e5bbdc32972a6eb2c2b046c280b5a5e754a6505f6404e0d",
   "outcome": "9955a2ae5cd4a79833598f920bfbdfe142a62f8aee1f0c62e9baaf3f5b4b7e22",
@@ -766,7 +766,7 @@
   ]
  },
  "mention_required_ignored_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "acc8353f3a70f213b93d3b5daef243eabac242a43d0b90769cb7ee2125e39937",
   "logs": "43d2397e0faf7d0d5264ae75a8582e8bfb891188cac4be5fcb38b14f035cc93c",
   "outcome": "250290493a71b610a138803f2c8808ca727f1f4ff992668c3d759b6034b8bb77",
@@ -914,7 +914,7 @@
   ]
  },
  "mention_required_mentioned_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "70d6e8220e33e128214485f5e26bcef548805cf01b72b0de84c8d043972b6146",
   "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
   "outcome": "1fb33da61d94a233639044372bbf693f254ac466c979280fca9d0320c7d6bbc0",
@@ -1118,7 +1118,7 @@
   ]
  },
  "other_user_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "b6198ba2a74257098bb75e61e9a19061d8c67ff4993cd7298ae83268553ebfc6",
   "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
   "outcome": "1da2d704d3e96fe7038ceb95c748c84bead26d1556886233acbd0506753bd32b",
@@ -1322,7 +1322,7 @@
   ]
  },
  "resume_word_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "1fa9a20c424d45816a2b478e722a4109f8b37bb5ec21d32a2a2bf21f386cd3f6",
   "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
   "outcome": "c848052bb4140e5a05cdde5b57ba8da1da4765b21ad511361e95f28e7620a80c",
@@ -1526,7 +1526,7 @@
   ]
  },
  "same_user_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "70d6e8220e33e128214485f5e26bcef548805cf01b72b0de84c8d043972b6146",
   "logs": "23ade005dca93939488e16a4e3a16ffdc9e5cbd1117578de5a19c85afbc3ad56",
   "outcome": "1fb33da61d94a233639044372bbf693f254ac466c979280fca9d0320c7d6bbc0",
@@ -1730,7 +1730,7 @@
   ]
  },
  "steer_and_message_during_batch": {
-  "audit": "14e6516b49baf7cf785cae03680a61d2501dae80e8a470749eb0f35a3ce2ee20",
+  "audit": "cee8e485d22f2e81158f96bba95c00d29c1d32128fb36a0b0d843b3a0a7bb79c",
   "guards": "9972365e6c1e57a02949ac8a3fbf3d2463d4e48762086a11c34a73b330ff94f6",
   "logs": "c596cd0778fdafd2e3e9af73aa0bf5e2762b2faeb686dd0d2f252e738ecb12e7",
   "outcome": "426b669f89236595ba434c30b4285a794daae980e346d53da91b2733fb3c43e9",

@@ -17,10 +17,11 @@ _DEFAULT_ENTRY = {"enabled": True, "require_mention": None}
 # Settings a guild default or a channel override may set.
 _OVERRIDE_KEYS = (
     "enabled", "require_mention", "respond_to_bots", "live_updates", "auto_steer",
+    "auto_steer_everyone",
 )
 # Switches read live by running turns or arriving messages: a failed write
 # must leave them exactly as they were, even inside an existing entry.
-_LIVE_KEYS = ("live_updates", "auto_steer")
+_LIVE_KEYS = ("live_updates", "auto_steer", "auto_steer_everyone")
 
 
 class ChannelConfigManager:
@@ -132,6 +133,25 @@ class ChannelConfigManager:
         gd = self._guild_defaults.get(guild_id, {})
         if gd.get("auto_steer") is not None:
             return bool(gd["auto_steer"])
+        return global_default
+
+    def should_auto_steer_everyone(
+        self,
+        guild_id: str | None,
+        channel_id: str,
+        global_default: bool = False,
+    ) -> bool:
+        """Auto-steer's "everyone" sub-setting for this channel: channel
+        override > guild default > global. It matters only where auto-steer
+        itself is on (DMs have one person)."""
+        if not guild_id:
+            return global_default
+        ch = self._channel_overrides.get(channel_id, {})
+        if ch.get("auto_steer_everyone") is not None:
+            return bool(ch["auto_steer_everyone"])
+        gd = self._guild_defaults.get(guild_id, {})
+        if gd.get("auto_steer_everyone") is not None:
+            return bool(gd["auto_steer_everyone"])
         return global_default
 
     def _save_override(

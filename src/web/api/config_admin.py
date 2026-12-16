@@ -468,7 +468,7 @@ def _switch_error(data: dict) -> web.Response | None:
 
     The live switches take only true or false; inheriting is ``clear``.
     """
-    for key in ("live_updates", "auto_steer"):
+    for key in ("live_updates", "auto_steer", "auto_steer_everyone"):
         if key in data and not isinstance(data[key], bool):
             return web.json_response({"error": f"{key} must be true or false"}, status=400)
     return None
@@ -512,6 +512,11 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                     cid,
                     bot.config.discord.auto_steer,
                 )
+                effective_everyone = cc.should_auto_steer_everyone(
+                    gid,
+                    cid,
+                    bot.config.discord.auto_steer_everyone,
+                )
                 channels.append(
                     {
                         "id": cid,
@@ -524,6 +529,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                             "respond_to_bots": effective_bots,
                             "live_updates": effective_updates,
                             "auto_steer": effective_steer,
+                            "auto_steer_everyone": effective_everyone,
                         },
                     }
                 )
@@ -572,6 +578,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             respond_to_bots=data.get("respond_to_bots"),
             live_updates=data.get("live_updates"),
             auto_steer=data.get("auto_steer"),
+            auto_steer_everyone=data.get("auto_steer_everyone"),
         )
         return web.json_response({"guild_id": gid, "config": cfg})
 
@@ -591,6 +598,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             respond_to_bots=data.get("respond_to_bots"),
             live_updates=data.get("live_updates"),
             auto_steer=data.get("auto_steer"),
+            auto_steer_everyone=data.get("auto_steer_everyone"),
             clear=data.get("clear", False),
         )
         return web.json_response({"channel_id": cid, "config": cfg})

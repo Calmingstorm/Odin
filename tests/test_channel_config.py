@@ -53,6 +53,24 @@ class TestResolutionLadder:
         # Independent of live updates.
         assert mgr.should_post_live_updates("g1", "c1") is False
 
+    def test_auto_steer_everyone_ladder(self, mgr):
+        assert mgr.should_auto_steer_everyone("g1", "c1") is False
+        mgr.set_guild_config("g1", auto_steer_everyone=True)
+        assert mgr.should_auto_steer_everyone("g1", "c1") is True
+        mgr.set_channel_config("c1", auto_steer_everyone=False)
+        assert mgr.should_auto_steer_everyone("g1", "c1", global_default=True) is False
+        assert mgr.should_auto_steer_everyone(None, "c1", global_default=True) is True
+        assert mgr.should_auto_steer("g1", "c1") is False  # independent of its parent
+
+    def test_failed_write_cannot_publish_auto_steer_everyone(self, mgr, monkeypatch):
+        mgr.set_channel_config("c", auto_steer=True)
+        before = mgr.get_all()
+        monkeypatch.setattr(mgr, "_save", lambda: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            mgr.set_channel_config("c", auto_steer_everyone=True)
+        assert mgr.should_auto_steer_everyone("g", "c") is False
+        assert mgr.get_all() == before
+
     def test_no_guild_id_uses_global(self, mgr):
         # guild_id=None skips the guild layer entirely
         assert mgr.is_enabled(None, "c1", global_default=True) is True

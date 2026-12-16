@@ -15,6 +15,7 @@ discord:
   reply_context: true            # A reply sees the message it replies to
   live_updates: false            # Post short progress notes while a turn works
   auto_steer: false              # A requester's follow-up joins their running turn
+  auto_steer_everyone: false     # With auto_steer: other admins' text messages join too
 ```
 
 With `reply_context` on (the default), a person's Discord reply to an earlier message also gives Odin that
@@ -70,10 +71,16 @@ global setting) to let a person's follow-up reach their running turn instead of 
   answers it, uses it, or carries on. Your one reply covers both.
 - Every intake rule still comes first. With "Require @mention" on, a message that doesn't mention Odin is ignored as
   always: it is neither steered in nor queued.
-- Only the person whose turn is running is steered in. Anyone else's message waits and runs as its own turn with
-  their own permissions, as before (an admin can still use `/steer` on purpose). Bot and webhook messages, a bare
-  `resume`/`continue` command, and anything that would push the turn past 64 follow-ups, 32,000 characters or 8
-  images/clips keep today's path too, whole.
+- By default only the person whose turn is running is steered in. Anyone else's message waits and runs as its own
+  turn with their own permissions, as before (an admin can still use `/steer` on purpose). Bot and webhook messages,
+  a bare `resume`/`continue` command, and anything that would push the turn past 64 follow-ups, 32,000 characters or
+  8 images/clips keep today's path too, whole.
+- `auto_steer_everyone` (WebUI: "…from everyone in the channel", a server's "Everyone" switch, a channel's
+  "Everyone" column; it works only where auto-steer is on) widens this to other people in the channel who may
+  `/steer` the task: Odin admins (on an install whose default tier is admin, that is everyone). Their messages arrive
+  marked "not the requester", text only: a message with an attachment or image, or sent while the task is on its
+  last allowed step, keeps its own turn. The task still runs as the person who started it: their permissions,
+  hosts and memory. A non-admin's message always keeps its own turn.
 - A follow-up that arrives too late for the running turn (it ended, stopped or was suspended first) runs once as
   its own turn, as it would have without the setting. One the turn took in never runs a second time.
 - Each follow-up the turn took in is saved to the conversation history in order, between your request and the

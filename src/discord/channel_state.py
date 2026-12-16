@@ -148,6 +148,9 @@ class ChatTurnInbox:
     auto_media: int = 0
     #: Workspace pins of consumed follow-ups, released when steering closes.
     pins: list = field(default_factory=list, repr=False)
+    #: The turn's final generation is underway: other people's messages keep
+    #: their own turn so they cannot cost the requester the answer.
+    last_generation: bool = False
 
 
 class ChannelStateRegistry:
@@ -456,15 +459,22 @@ class ChannelStateRegistry:
         content_digest: str,
         workspace_ids: list[str],
         record: Callable[[], None],
+        everyone: bool = False,
+        sender_may_steer: bool = False,
+        has_attachments: bool = False,
     ) -> MessageTicket | Literal["duplicate"] | None:
-        """Offer a person's follow-up to their running Discord chat turn.
+        """Offer a person's follow-up to a running Discord chat turn.
 
         As with admit_steer, no await separates the owner lookup, the claim
         and the enqueue. ``None`` means the message takes today's path (its
         own turn after the lock); ``"duplicate"`` means a copy of this Discord
-        message is already claimed, so this copy is dropped. Only the turn's
-        own requester is admitted, and only into a Discord chat turn a person
-        started; the turn keeps its requester's identity and permissions.
+        message is already claimed, so this copy is dropped. Only a Discord
+        chat turn a person started is a target, and it keeps its requester's
+        identity and permissions. The requester's follow-ups are admitted;
+        with ``everyone`` (the auto-steer "everyone" sub-setting) so is a
+        text-only message from anyone who may /steer the turn on purpose
+        (``sender_may_steer``: an admin). Another person's attachments, media
+        or retained files never enter someone else's turn.
         """
         if self.auto_steer_claimed(message_id):
             return "duplicate"
@@ -474,7 +484,14 @@ class ChannelStateRegistry:
         inbox = self._steer_inboxes.get((channel_id, request_id))
         if inbox is None or not inbox.accepting or not inbox.auto_steer_target:
             return None
-        if user_id != inbox.requester_id:
+        requester = user_id == inbox.requester_id
+        if not requester and not (
+            everyone
+            and sender_may_steer
+            and not media_blocks
+            and not has_attachments
+            and not inbox.last_generation
+        ):
             return None
         if self._cancel_request_ids.get(channel_id) == request_id and self.is_cancelled(channel_id):
             return None
@@ -499,6 +516,7 @@ class ChannelStateRegistry:
             "kind": "message",
             "text": text,
             "user_id": user_id,
+            "requester": requester,
             "display_name": display_name,
             "message_id": message_id,
             "media_blocks": list(media_blocks),

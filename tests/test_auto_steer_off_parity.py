@@ -55,6 +55,21 @@ from tests.test_live_updates_off_parity import (
 )
 
 _GOLDEN = Path(__file__).parent / "fixtures" / "auto_steer_off_parity.json"
+
+
+def _untimed(value):
+    """Drop every ``*_ms`` timing field. A tool step here includes the second
+    message's arrival, so its measured time varies with machine load (the
+    shared volatile-key list predates two-message cases)."""
+    if isinstance(value, dict):
+        return {k: _untimed(v) for k, v in value.items() if not str(k).endswith("_ms")}
+    if isinstance(value, (list, tuple)):
+        return [_untimed(v) for v in value]
+    return value
+
+
+def _flat(value):
+    return _norm(_untimed(value))
 # Scheduling yields that no observer records (``_observe`` records
 # ``asyncio.sleep``; this reference is taken before any patch).
 _YIELD = asyncio.sleep
@@ -329,16 +344,18 @@ async def _run_case(name: str, setting: str, patch) -> dict:
         trajectories.extend(_read_jsonl(path))
     turn_rows = _db_rows("data/turn_state/turns.sqlite3", "turns", "operations")
     for key in ("guards", "scrubs", "reflection", "logs"):
-        effects[key] = _digest(_norm(effects[key]))
+        effects[key] = _digest(_flat(effects[key]))
     return {
         "requests": [hashlib.sha256(request).hexdigest() for request in fake.requests],
         "plain_requests": [hashlib.sha256(request).hexdigest() for request in fake.plain_requests],
-        "outcome": _digest(_norm(outcome)),
-        "sessions": _digest(_session_records()),
-        "trajectories": _digest(_norm(trajectories)),
-        "audit": _digest(_norm(_read_jsonl(Path("data/audit.jsonl")))),
-        "terminal_rows": _digest(turn_rows),
-        "usage": _db_rows(bot.usage_rollup.db_path, "turn_facts", "generation_facts"),
+        "outcome": _digest(_flat(outcome)),
+        "sessions": _digest(_untimed(_session_records())),
+        "trajectories": _digest(_flat(trajectories)),
+        "audit": _digest(_flat(_read_jsonl(Path("data/audit.jsonl")))),
+        "terminal_rows": _digest(_untimed(turn_rows)),
+        "usage": _untimed(
+            _db_rows(bot.usage_rollup.db_path, "turn_facts", "generation_facts")
+        ),
         **effects,
     }
 

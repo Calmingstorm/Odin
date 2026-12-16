@@ -289,3 +289,36 @@ async def test_resumed_turn_keeps_its_budgets(harness):
 
     assert "7404" not in h.absorbed()
     assert h.history()[-2:] == ["[aaron]: " + "y" * 20, "own turn"]
+
+
+async def test_everyone_follow_up_across_suspension_keeps_owners_apart(harness):
+    """B (another admin) is absorbed, A suspends, widening is switched off,
+    A resumes: B appears once, B's new message runs as B, and B cannot
+    resume A's work."""
+    h = harness
+    h.bot.config.discord.auto_steer_everyone = True
+    jess = FakeAuthor(id=23456, name="jess")
+    b_message = FakeMessage("B: which host?", author=jess, channel=h.channel, guild=h.guild,
+                            id=7502)
+    await h.suspend_after_absorbing(b_message)
+    assert h.history().count("[jess]: B: which host?") == 1
+
+    h.bot.config.discord.auto_steer_everyone = False
+    # B cannot resume A's suspended work.
+    heal_capacity(h, text_response("Jess's own turn."))
+    await h.bot.on_message(FakeMessage("resume", author=jess, channel=h.channel, guild=h.guild,
+                                       id=7503))
+    assert h.store.load_resumable_sync(h.key) is not None
+
+    heal_capacity(h, _batch("date", "resumed"), text_response(FINAL), text_response("For Jess."))
+    h.arrive_during_batch(FakeMessage("B: and now?", author=jess, channel=h.channel,
+                                      guild=h.guild, id=7505))
+    await h.bot.on_message(h.message("resume", 7504))
+    await h.settle_tasks()
+
+    history = h.history()
+    assert history.count("[jess]: B: which host?") == 1
+    assert "[jess]: B: and now?" in history  # ran as its own turn, after A finished
+    assert history[-1] == "For Jess."
+    assert set(h.absorbed()) == {"7502"}
+    assert h.store.turn_status_sync(h.key) == TurnStatus.TERMINAL_COMPLETED

@@ -789,9 +789,14 @@ class MessagePipeline:
             sessions.add_message(channel_id, "user", tagged, **row)
 
         display_name = message.author.display_name or message.author.name
+        user_id = str(message.author.id)
+        # The "everyone" sub-setting widens admission from the requester to
+        # anyone who may /steer the turn on purpose (an admin), text only.
+        everyone_for = getattr(self._tool_loop, "auto_steer_everyone_for", None)
+        everyone = bool(callable(everyone_for) and everyone_for(guild_id, channel_id))
         return self._channel_state.admit_message(
             channel_id,
-            user_id=str(message.author.id),
+            user_id=user_id,
             message_id=message_id,
             display_name=str(display_name),
             text=content,
@@ -799,6 +804,9 @@ class MessagePipeline:
             content_digest=compute_content_digest(getattr(message, "content", "") or ""),
             workspace_ids=[message_id] if getattr(message, "attachments", None) else [],
             record=record,
+            everyone=everyone,
+            sender_may_steer=everyone and bool(self._permissions.is_admin(user_id)),
+            has_attachments=bool(getattr(message, "attachments", None)),
         )
 
     def _is_resume_command(self, message: discord.Message, media_blocks: list[dict] | None) -> bool:

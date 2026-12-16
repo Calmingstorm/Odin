@@ -19,6 +19,12 @@ Each GitHub release body is the matching section of this file.
   to the conversation history in order and, with turn durability on, recorded under their own Discord message so a
   redelivered copy is refused. Turn it on in the WebUI's Discord page: Global defaults ("Steer follow-ups into a
   running turn"), a server's header row, or a channel's "Auto-steer" column; DMs use the global setting.
+- **Auto-steer for everyone (opt-in sub-setting).** With `discord.auto_steer_everyone` also on ("…from everyone in
+  the channel", or a server's or channel's "Everyone" switch), text messages from other people in the channel who
+  may `/steer` the task (Odin admins; on an install whose default tier is admin, everyone) go into the running turn
+  too, marked as not from the requester. The task still runs as the person who started it. A message from someone
+  else that carries an attachment or image, or arrives while the task is on its last allowed step, keeps its own
+  turn, and so does a non-admin's.
 
 Upgrade note: no configuration change is needed. The setting is off by default, and off means Odin behaves exactly as
 before.

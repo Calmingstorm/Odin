@@ -130,6 +130,9 @@ class DiscordConfig(BaseModel):
     # chat turn runs goes into that turn instead of waiting for it to end.
     # Off: Odin behaves exactly as without it.
     auto_steer: bool = False
+    # With auto_steer on: also steer in messages from anyone else in the
+    # channel who may /steer the turn (an admin). Off: the requester only.
+    auto_steer_everyone: bool = False
 
     @field_validator("token", mode="before")
     @classmethod

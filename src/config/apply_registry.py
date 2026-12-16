@@ -662,6 +662,14 @@ FIELDS: dict[str, FieldSpec] = {
         "each message arrives. Off (the default): Odin behaves exactly as "
         "without it.",
     ),
+    "discord.auto_steer_everyone": FieldSpec(
+        description="With auto-steer on, also steer in messages from anyone "
+        "else in the channel who may /steer the turn (an admin), text only; "
+        "the turn keeps its requester's permissions. The default for servers "
+        "and channels without their own setting on the Discord page. Read as "
+        "each message arrives. Off (the default): only the requester's "
+        "follow-ups are steered in.",
+    ),
     "llm_provider.active_provider": FieldSpec(
         description="Provider used for new primary requests.",
     ),
