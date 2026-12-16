@@ -407,16 +407,18 @@ class TurnStateStore:
                      lease.token, TurnStatus.ACTIVE, time.time()],
                 )
                 if absorbed and cur.rowcount == 1:
-                    # Auto-steer: the absorbed follow-ups commit with the
-                    # checkpoint that carries them, or not at all.
-                    conflict = self._insert_absorbed(conn, lease, absorbed)
-                    if conflict is not None:
-                        conn.rollback()
-                        raise StaleTurnError(
-                            f"turn {lease.key}: message {conflict} already has its own "
-                            "durable owner; it cannot be absorbed"
-                        )
-                conn.commit()
+                    # The UPDATE opened the transaction. Commit it with ALL
+                    # inserts, or roll back on any insert/commit failure before
+                    # another writer (even a heartbeat) can use this connection.
+                    with conn:
+                        conflict = self._insert_absorbed(conn, lease, absorbed)
+                        if conflict is not None:
+                            raise StaleTurnError(
+                                f"turn {lease.key}: message {conflict} already has its own "
+                                "durable owner; it cannot be absorbed"
+                            )
+                else:
+                    conn.commit()
                 if cur.rowcount == 1:
                     lease.revision = new_revision
         except sqlite3.Error as exc:
@@ -630,10 +632,13 @@ class TurnStateStore:
         """
         conn = self._require()
         try:
-            row = conn.execute(
-                "SELECT 1 FROM turns WHERE source=? AND channel_id=? AND message_id=?",
-                [key.source, key.channel_id, key.message_id],
-            ).fetchone()
+            # The shared connection can see provisional rows of a batch
+            # that is still capable of rolling back.
+            with self._write_lock:
+                row = conn.execute(
+                    "SELECT 1 FROM turns WHERE source=? AND channel_id=? AND message_id=?",
+                    [key.source, key.channel_id, key.message_id],
+                ).fetchone()
         except sqlite3.Error as exc:
             raise TurnStateUnavailableError(f"turn-state read failed: {exc}") from exc
         return "present" if row is not None else "absent"

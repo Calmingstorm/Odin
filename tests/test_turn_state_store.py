@@ -81,6 +81,51 @@ def _row(store, key=KEY, cols="status, revision, payload, last_progress_at"):
 
 
 class TestAdmissionAndCheckpoint:
+    def test_absorbed_batch_error_cannot_be_committed_by_a_heartbeat(self, store, monkeypatch):
+        import sqlite3
+        from contextlib import closing
+
+        from src.turn_state.store import TurnStateUnavailableError
+
+        parent = _admit(store)
+        other = _admit(store, TurnKey("discord", "c1", "other"))
+        before = _row(store)
+        insert = store._insert_absorbed
+
+        def fail_after_first(conn, lease, rows):
+            assert insert(conn, lease, rows[:1]) is None
+            raise sqlite3.OperationalError("second insert failed")
+
+        monkeypatch.setattr(store, "_insert_absorbed", fail_after_first)
+        with pytest.raises(TurnStateUnavailableError, match="second insert failed"):
+            store.checkpoint_sync(
+                parent, {"messages": ["b", "c"]}, progressed=True,
+                absorbed=({"message_id": "b"}, {"message_id": "c"}),
+            )
+        # Same connection, different owner. Its COMMIT must not publish a
+        # checkpoint without all the tombstones that resume will assume.
+        store.heartbeat_sync(other)
+        with closing(sqlite3.connect(store.db_path)) as reader:
+            assert reader.execute("SELECT message_id FROM turns ORDER BY 1").fetchall() == [
+                ("m1",), ("other",),
+            ]
+        assert _row(store) == before and parent.revision == 0
+        store.heartbeat_sync(parent)
+
+    def test_absorbed_conflict_rolls_back_the_entire_batch(self, store):
+        parent = _admit(store)
+        other = _admit(store, TurnKey("discord", "c1", "c"))
+        before = _row(store)
+        with pytest.raises(StaleTurnError, match="message c"):
+            store.checkpoint_sync(
+                parent, {"messages": ["b", "c"]}, progressed=False,
+                absorbed=({"message_id": "b"}, {"message_id": "c"}),
+            )
+        assert _row(store) == before and parent.revision == 0
+        assert store.auto_steer_lookup_sync(TurnKey("discord", "c1", "b")) == "absent"
+        store.heartbeat_sync(other)
+        store.heartbeat_sync(parent)
+
     def test_admit_and_checkpoint_roundtrip(self, store):
         lease = _admit(store)
         assert lease.revision == 0
