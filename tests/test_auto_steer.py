@@ -782,6 +782,48 @@ async def test_only_the_owner_task_marks_absorption():
         auto_steer.ABSORPTION.reset(token)
 
 
+async def test_cancelling_before_the_checkpoint_worker_starts_retires_the_claim(monkeypatch):
+    """A queued executor call can be cancelled without entering its body."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.turn_state.durability import TurnDurability
+
+    registry, inbox = _inbox_registry()
+    inbox.absorbs_durably = True
+    ticket = _admit(registry, "q")
+    item = inbox.inbox.get_nowait()
+    state = SimpleNamespace(messages=[auto_steer.transcript_row(item)])
+    inbox.last_consumed_sequence = ticket.sequence
+    auto_steer.consume(item)
+    handle = TurnDurability.disabled()
+    handle.bind_absorption(registry.absorption_dispatched, registry.absorption_settled)
+    monkeypatch.setattr(handle, "_checkpoint_sync", lambda *a, **kw: None)
+
+    loop = asyncio.get_running_loop()
+    submit = loop.run_in_executor
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        busy = submit(pool, release.wait, 5)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(loop, "run_in_executor", lambda _, *args: submit(pool, *args))
+                task = asyncio.create_task(handle._dispatch_checkpoint(state, progressed=False))
+                await asyncio.sleep(0)
+                assert registry._auto_claims["q"].inflight == 1
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                registry.close_steer_inbox("c", "r")
+        finally:
+            release.set()
+        await busy
+        await submit(pool, lambda: None)  # FIFO barrier after any checkpoint work
+        await asyncio.sleep(0)
+    assert not registry._auto_claims
+    assert "q" in registry._auto_recent
+
+
 async def test_claim_outlives_a_cancelled_turn_until_its_write_finishes(monkeypatch):
     """Cancelling the await does not stop the worker thread."""
     import threading

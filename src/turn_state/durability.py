@@ -37,6 +37,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from contextvars import copy_context
+from functools import partial
 from typing import Any
 
 from ..odin_log import get_logger
@@ -86,7 +88,7 @@ class TurnDurability:
         # Auto-steered follow-ups whose absorbed rows this handle committed
         # (process-local; a resumed handle seeds them from its checkpoint).
         self._absorbed_committed: set[str] = set()
-        # (loop, dispatched, settled): the channel registry's claim-lifetime
+        # (dispatched, settled): the channel registry's claim-lifetime
         # hooks for a Discord chat turn's absorbed follow-ups, or None.
         self._absorption_hooks: tuple | None = None
         # Admission refusal disposition (review blocker #2, PR #242):
@@ -268,63 +270,56 @@ class TurnDurability:
         progressed: bool,
         recovery_deadline_utc: float | None = None,
         extra: dict | None = None,
-        absorbed: tuple[dict, ...] | None = None,
+        absorbed: tuple[dict, ...] = (),
     ) -> None:
         assert self._store is not None and self._lease is not None
-        if absorbed is None:
-            absorbed = self._absorbed_pending(st)
-        try:
-            payload = snapshot_chat_turn(
-                st,
-                store_blob=self._store.store_blob_sync,
-                generation_seq=self.generation_seq,
-                extra=extra,
-            )
-            if absorbed:
-                # One fenced transaction: the checkpoint carrying the
-                # follow-ups and their absorbed rows commit together or not
-                # at all.
-                self._store.checkpoint_sync(
-                    self._lease,
-                    payload,
-                    progressed=progressed,
-                    recovery_deadline_utc=recovery_deadline_utc,
-                    absorbed=absorbed,
-                )
-                self._absorbed_committed.update(row["message_id"] for row in absorbed)
-            else:
-                self._store.checkpoint_sync(
-                    self._lease,
-                    payload,
-                    progressed=progressed,
-                    recovery_deadline_utc=recovery_deadline_utc,
-                )
-        finally:
-            if absorbed:
-                self._absorption_settled(absorbed)
+        payload = snapshot_chat_turn(
+            st,
+            store_blob=self._store.store_blob_sync,
+            generation_seq=self.generation_seq,
+            extra=extra,
+        )
+        self._store.checkpoint_sync(
+            self._lease,
+            payload,
+            progressed=progressed,
+            recovery_deadline_utc=recovery_deadline_utc,
+            **({"absorbed": absorbed} if absorbed else {}),
+        )
+        if absorbed:
+            self._absorbed_committed.update(row["message_id"] for row in absorbed)
 
     def bind_absorption(self, dispatched, settled) -> None:
-        """Report which absorbed ids each checkpoint write carries: before it
-        is dispatched, and when the WORKER finishes (success or failure; a
+        """Report which absorbed ids each checkpoint write carries: when it
+        is submitted, and when the WORKER finishes (success or failure; a
         cancelled await does not stop the thread)."""
-        self._absorption_hooks = (asyncio.get_running_loop(), dispatched, settled)
-
-    def _absorption_settled(self, absorbed: tuple[dict, ...]) -> None:
-        hooks = self._absorption_hooks
-        if hooks is None:
-            return
-        loop, _dispatched, settled = hooks
-        try:
-            loop.call_soon_threadsafe(settled, tuple(row["message_id"] for row in absorbed))
-        except RuntimeError:  # the loop is closed: the process is going away
-            pass
+        self._absorption_hooks = (dispatched, settled)
 
     async def _dispatch_checkpoint(self, st, **kwargs) -> None:
-        """Run ``_checkpoint_sync`` in a worker, announcing absorbed ids first."""
+        """Track the lifetime of the worker for each new absorbed batch."""
         absorbed = self._absorbed_pending(st)
-        if absorbed and self._absorption_hooks is not None:
-            self._absorption_hooks[1](tuple(row["message_id"] for row in absorbed))
-        await asyncio.to_thread(self._checkpoint_sync, st, absorbed=absorbed, **kwargs)
+        if not absorbed or self._absorption_hooks is None:
+            await asyncio.to_thread(self._checkpoint_sync, st, absorbed=absorbed, **kwargs)
+            return
+
+        # Cancelling to_thread can remove queued work before its finally
+        # ever runs. Shield the executor future, NOT the turn, so cancellation
+        # stays prompt but settlement follows the real write. As in to_thread,
+        # propagate the caller's ContextVars. A rejected submission owns no
+        # inflight claim; there is no yield between submission and registration.
+        dispatched, settled = self._absorption_hooks
+        ids = tuple(row["message_id"] for row in absorbed)
+        call = partial(self._checkpoint_sync, st, absorbed=absorbed, **kwargs)
+        worker = asyncio.get_running_loop().run_in_executor(None, copy_context().run, call)
+        dispatched(ids)
+
+        def finished(done: asyncio.Future) -> None:
+            settled(ids)
+            if not done.cancelled():
+                done.exception()  # observe late errors even if the turn was cancelled
+
+        worker.add_done_callback(finished)
+        await asyncio.shield(worker)
 
     def seed_absorbed(self, messages) -> None:
         """A resumed owner: every follow-up in the validated checkpoint was
