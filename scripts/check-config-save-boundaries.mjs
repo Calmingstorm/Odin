@@ -639,6 +639,7 @@ liveUpdatesGuilds = [
 await everyonePage.fetchAll();
 for (const guild of liveUpdatesGuilds) everyonePage.toggleGuild(guild.id);
 const everyoneHtml = await renderDiscordPage(everyonePage);
+assert.match(everyoneHtml, />“Everyone” includes other Odin admins’ text messages in server channels\. Tools still run as the person who started the task/, 'the actor and eligible speakers must be visible, not just a tooltip');
 const everyoneRows = [...everyoneHtml.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)].map(match => match[0]);
 for (const [name, checked, disabled] of [
   ['every-global', false, false],
@@ -651,6 +652,7 @@ for (const [name, checked, disabled] of [
   assert.ok(row, `expanded channel #${name} did not render`);
   const switches = row.match(/<input\b[^>]*>/g);
   assert.equal(switches?.length, 6, `expected six switches for #${name}`);
+  assert.ok(switches[5].includes(`aria-label="Include other Odin admins’ text messages in #${name}"`));
   assert.equal(/\schecked(?=\s|>)/.test(switches[5]), checked, `wrong everyone state for #${name}`);
   assert.equal(/\sdisabled(?=\s|>)/.test(switches[5]), disabled, `wrong everyone availability for #${name}`);
 }

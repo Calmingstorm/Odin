@@ -5021,6 +5021,7 @@ ${d.text}`:d.text).join(`
               …from everyone in the channel
             </label>
           </div>
+          <p class="mt-2 text-xs text-gray-400">“Everyone” includes other Odin admins’ text messages in server channels. Tools still run as the person who started the task, with that person’s host access.</p>
           <div class="discord-global-rows">
             <div v-for="editor in globalListEditors" :key="editor.key" class="discord-global-row">
               <div class="discord-global-row-label"><strong>{{ editor.label }}</strong>
@@ -5203,8 +5204,9 @@ ${d.text}`:d.text).join(`
                     </label>
                   </td>
                   <td class="text-center">
-                    <label class="toggle-switch">
+                    <label class="toggle-switch" title="Includes other Odin admins' text messages. Tools still run as the person who started the task.">
                       <input type="checkbox"
+                        :aria-label="'Include other Odin admins’ text messages in #' + ch.name"
                         :checked="channelAutoSteerEveryone(ch, guild)"
                         :disabled="mutationPending.has('channel:' + ch.id + ':auto_steer_everyone') || !channelAutoSteer(ch, guild)"
                         @change="setChannelConfig(ch.id, guild.id, 'auto_steer_everyone', $event.target.checked, $event)" />
