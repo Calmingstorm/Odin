@@ -168,7 +168,7 @@ ${d.text}`:d.text).join(`
   `},BD={components:{ToolOutput:du},setup(){const t=f([]),e=f([]),s=f({}),n=50;let a=0;const i=(v,g)=>{var x,S,k;return v[g]??((x=v.metadata)==null?void 0:x[g])??((S=v.audit_metadata)==null?void 0:S[g])??((k=v.turn)==null?void 0:k[g])},l=v=>i(v,"originating_turn_id")||i(v,"turn_id")||"";function r(v,g){if(v.channel!==String(i(g,"channel_id")||"")||v.callId!==(i(g,"call_id")||null))return!1;const x=l(g);if(x&&v.turnId!==String(x))return!1;const S=i(g,"loop_id");if(S&&v.loopId!==String(S))return!1;const k=i(g,"user_id")||g.actor;if(k&&v.actor&&v.actor!==String(k))return!1;for(const[T,O]of[["agentId","agent_id"],["iteration","iteration"]]){const L=i(g,O);if(L!=null&&String(v[T])!==String(L))return!1}const R=g.action||g.tool_name;return!R||v.tool===R}function o(){const v=t.value.filter(g=>g.status==="running");for(const g of v)g.elapsed=Date.now()-g.startTime,g.status="unknown",g.result="Live evidence interrupted. Current execution state is unknown; consult audit history.";e.value=[...v,...e.value].slice(0,n),t.value=t.value.filter(g=>g.status!=="unknown"),s.value={}}function c(v){var S,k,R,T,O,L,I,J,ne,se;const g=v.payload||v,x=g.type||v.type;if(!(["loop_tool_start","loop_tool"].includes(x)&&!(i(g,"agent_id")||i(g,"loop_id")))&&!(["loop_tool_start","loop_tool"].includes(x)&&!(g.call_id||(S=g.metadata)!=null&&S.call_id))){if(x==="tool_start"||x==="loop_tool_start"){const j=g.call_id||((k=g.metadata)==null?void 0:k.call_id)||null,X=g.agent_id||((R=g.metadata)==null?void 0:R.agent_id)||"",F={callId:j,agentId:X,agentLabel:g.agent_label||((T=g.metadata)==null?void 0:T.agent_label)||"",toolInput:g.tool_input,id:JSON.stringify([String(i(g,"channel_id")||""),X,i(g,"loop_id")||"",l(g),i(g,"iteration")??0,j,g.action,++a]),turnId:String(l(g)),loopId:String(i(g,"loop_id")||""),tool:g.action,actor:String(i(g,"user_id")||g.actor||""),channel:String(i(g,"channel_id")||""),iteration:g.iteration??((O=g.metadata)==null?void 0:O.iteration)??0,startTime:Date.now(),elapsed:0,status:"running",output:"",result:""};t.value.unshift(F);return}if(x==="tool_end"||x==="loop_tool"){const j=g.call_id||((L=g.metadata)==null?void 0:L.call_id)||null,X=g.agent_id||((I=g.metadata)==null?void 0:I.agent_id)||"";let F=-1;if(j){const z=t.value.filter(ye=>r(ye,g)&&ye.status==="running");z.length===1&&(F=t.value.indexOf(z[0]))}if(F<0&&!j){const z=t.value.filter(ye=>!ye.callId&&ye.tool===g.action&&ye.channel===String(i(g,"channel_id")||"")&&ye.agentId===X&&ye.status==="running");z.length===1&&(F=t.value.indexOf(z[0]))}if(F>=0){const z=t.value[F],ye={...s.value};delete ye[z.id],s.value=ye,z.status=g.error||(J=g.metadata)!=null&&J.error||["error","failed","cancelled","denied","outcome_unknown"].includes(g.status||((ne=g.metadata)==null?void 0:ne.status))?"error":"success",z.elapsed=g.execution_time_ms??g.duration_ms??((se=g.metadata)==null?void 0:se.elapsed_ms)??Date.now()-z.startTime,z.result=g.result_summary??g.detail??"",z.fadingOut=!0,setTimeout(()=>{const $=t.value.indexOf(z);$>=0&&t.value.splice($,1),e.value.unshift(z),e.value.length>n&&e.value.pop()},5e3)}return}if(x==="tool_stream"){const j=t.value.filter(F=>r(F,g)&&F.status==="running");if(j.length>1)return;const X=j.length===1?j[0].id:JSON.stringify(["stream",i(g,"channel_id")||"",i(g,"agent_id")||"",i(g,"loop_id")||"",l(g),i(g,"iteration")??"",i(g,"call_id")||g.tool_name||""]);if(g.finished){const F={...s.value};delete F[X],s.value=F}else{const z=((s.value[X]||"")+(g.chunk||"")).split(`
 `);s.value={...s.value,[X]:z.slice(-30).join(`
 `)}}return}}}let u=null;function d(){const v=Date.now();t.value.forEach(g=>{g.status==="running"&&(g.elapsed=v-g.startTime)})}let p=!1,B=null;function h(){p||(p=!0,B=bt.onState(_),bt.on("events",c),u||(u=setInterval(d,500)))}function C(){p&&(p=!1,o(),B==null||B(),B=null,bt.off("events",c),u&&(clearInterval(u),u=null))}Ct(h),ks(h),Bs(C),Pt(C);function _(v){v!=="connected"&&o()}function E(v){return v<1e3?`${v}ms`:`${(v/1e3).toFixed(1)}s`}function b(v){return v==="running"?"clock":v==="success"?"success":v==="error"?"error":"info"}return{activeTasks:t,recentHistory:e,streamOutput:s,formatMs:E,statusIcon:b}},template:`
-    <div class="p-6 page-fade-in space-y-6">
+    <div class="p-6 page-fade-in space-y-6 phone-wrap">
       <h2 class="text-xl font-bold text-white flex items-center gap-2">
         <odin-icon name="target" :size="22" /> Execution Viewer
       </h2>
@@ -185,15 +185,15 @@ ${d.text}`:d.text).join(`
                ? (task.status === 'error' ? 'border border-red-500/40' : 'border border-green-500/40')
                : 'border border-blue-500/30'"
              :style="task.fadingOut ? 'opacity: 0; transition: opacity 4.5s ease-out;' : ''">
-          <div class="flex items-center justify-between mb-2">
-            <div class="flex items-center gap-2">
+          <div class="flex items-center justify-between mb-2 max-sm:gap-2">
+            <div class="flex items-center gap-2 max-sm:flex-wrap">
               <span v-if="task.fadingOut" :class="task.status === 'error' ? 'text-red-400' : 'text-green-400'"><odin-icon :name="statusIcon(task.status)" :size="17" /></span>
               <span v-else class="animate-pulse text-blue-400"><odin-icon name="clock" :size="17" /></span>
               <span class="text-white font-mono text-sm font-bold">{{ task.tool }}</span>
               <span class="text-gray-500 text-xs">iter {{ task.iteration }}</span>
               <span v-if="task.agentId" class="text-gray-400 text-xs">agent {{ task.agentLabel || task.agentId }}</span>
             </div>
-            <span :class="task.fadingOut ? 'text-gray-400' : 'text-blue-400'" class="font-mono text-sm">{{ formatMs(task.elapsed) }}</span>
+            <span :class="task.fadingOut ? 'text-gray-400' : 'text-blue-400'" class="font-mono text-sm max-sm:shrink-0">{{ formatMs(task.elapsed) }}</span>
           </div>
           <!-- Streaming output for this tool -->
           <details v-if="task.toolInput"><summary class="text-xs text-gray-400">Arguments</summary><tool-output :value="task.toolInput" label="Tool arguments" /></details>
@@ -226,7 +226,7 @@ ${d.text}`:d.text).join(`
         <div v-for="task in recentHistory" :key="task.id"
              class="flex flex-wrap items-center gap-3 py-2 border-b border-gray-700/50 last:border-0">
           <span class="text-lg"><odin-icon :name="statusIcon(task.status)" :size="17" /></span>
-          <span class="text-white font-mono text-sm flex-1">{{ task.tool }}</span>
+          <span class="text-white font-mono text-sm flex-1 max-sm:basis-auto">{{ task.tool }}</span>
           <span v-if="task.agentId" class="text-gray-400 text-xs">agent {{ task.agentLabel || task.agentId }}</span>
           <span class="text-gray-500 font-mono text-xs whitespace-nowrap">{{ formatMs(task.elapsed) }}</span>
           <details v-if="task.toolInput" class="w-full"><summary class="text-xs text-gray-400">Arguments</summary><tool-output :value="task.toolInput" label="Recent tool arguments" /></details>
@@ -800,7 +800,7 @@ ${d.text}`:d.text).join(`
         </div>
         <div class="flex items-center gap-3">
           <label class="flex items-center gap-2 text-xs text-gray-400 cursor-pointer">
-            <span class="toggle-switch" style="width:28px; height:16px;">
+            <span class="toggle-switch process-auto-refresh">
               <input type="checkbox" v-model="autoRefresh" />
               <span class="toggle-slider" style="border-radius:8px;">
                 <span style="width:10px; height:10px; left:3px; bottom:3px;"></span>
@@ -1541,9 +1541,9 @@ ${d.text}`:d.text).join(`
             <span>{{ preset.name }}</span>
           </button>
         </div>
-        <div class="flex gap-2 items-center mt-2">
+        <div class="flex gap-2 items-center mt-2 max-sm:flex-wrap">
           <!-- Search -->
-          <input v-model="searchQuery" type="text" class="hm-input flex-1"
+          <input v-model="searchQuery" type="text" class="hm-input flex-1 max-sm:basis-full"
                  placeholder="Search channels, users..." style="min-width: 140px; max-width: 300px;" />
           <!-- Sort -->
           <select v-model="sortBy" class="hm-select">
@@ -1557,7 +1557,7 @@ ${d.text}`:d.text).join(`
           </button>
         </div>
         <!-- Custom preset save -->
-        <div v-if="hasActiveFilters && activePreset === 'all'" class="mt-2 flex items-center gap-2">
+        <div v-if="hasActiveFilters && activePreset === 'all'" class="mt-2 flex items-center gap-2 max-sm:flex-wrap">
           <button @click="showSavePreset = !showSavePreset" class="btn btn-ghost text-xs">
             Save as preset
           </button>
@@ -1595,10 +1595,10 @@ ${d.text}`:d.text).join(`
                    placeholder="Search message content..."
                    @keyup.enter="runFtsSearch" />
           </div>
-          <input v-model="ftsChannelId" type="text" class="hm-input text-xs"
-                 placeholder="Channel ID (optional)" style="max-width: 160px;" />
-          <input v-model="ftsUserId" type="text" class="hm-input text-xs"
-                 placeholder="User ID (optional)" style="max-width: 140px;" />
+          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[160px]"
+                 placeholder="Channel ID (optional)" />
+          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[140px]"
+                 placeholder="User ID (optional)" />
           <button @click="runFtsSearch" class="btn btn-primary text-xs" :disabled="ftsSearching || !ftsQuery.trim()">
             {{ ftsSearching ? 'Searching...' : 'Search' }}
           </button>
@@ -1675,7 +1675,7 @@ ${d.text}`:d.text).join(`
                class="session-card hm-card"
                :class="{ 'flash-new': s._updated, 'session-selected': selected.has(s.channel_id) }">
             <!-- Header row -->
-            <div class="flex items-center gap-3 cursor-pointer" role="button" tabindex="0"
+            <div class="flex items-center gap-3 cursor-pointer max-sm:flex-wrap" role="button" tabindex="0"
                  :aria-expanded="expandedId === s.channel_id" @click="toggleSession(s.channel_id)"
                  @keydown.enter.self="toggleSession(s.channel_id)"
                  @keydown.space.self.prevent="toggleSession(s.channel_id)">
@@ -1697,7 +1697,7 @@ ${d.text}`:d.text).join(`
                   <span v-if="s.last_user_id"> · <discord-identity :user-id="s.last_user_id" /></span>
                 </div>
               </div>
-              <div class="flex items-center gap-1" @click.stop>
+              <div class="flex items-center gap-1 max-sm:w-full max-sm:justify-end" @click.stop>
                 <span class="sess-expand-icon" aria-hidden="true">
                   <odin-icon :name="expandedId === s.channel_id ? 'chevronUp' : 'chevronDown'" :size="14" />
                 </span>
@@ -1966,7 +1966,7 @@ ${d.text}`:d.text).join(`
 
       <!-- Single trace detail (from message ID lookup) -->
       <div v-if="singleTrace" class="mb-4">
-        <div class="flex items-center gap-2 mb-2">
+        <div class="flex items-center gap-2 mb-2 max-sm:flex-wrap phone-wrap">
           <span class="text-sm font-medium text-gray-300">Trace for message {{ singleTrace.message_id }}</span>
           <button @click="singleTrace = null" class="btn btn-ghost text-xs">Back to list</button>
         </div>
@@ -2025,11 +2025,11 @@ ${d.text}`:d.text).join(`
               <div v-for="(it, idx) in singleTrace.iterations" :key="idx"
                    class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
                 <!-- Iteration header -->
-                <div class="flex items-center justify-between cursor-pointer" role="button" tabindex="0"
+                <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
                      @click="toggleIteration('single', idx)" @keydown.enter="toggleIteration('single', idx)"
                      @keydown.space.prevent="toggleIteration('single', idx)">
                   <div class="flex items-center gap-2">
-                    <span class="text-xs font-mono font-semibold text-gray-400">#{{ it.iteration + 1 }}</span>
+                    <span class="text-xs font-mono font-semibold text-gray-400 max-sm:shrink-0">#{{ it.iteration + 1 }}</span>
                     <div class="flex gap-1 flex-wrap">
                       <span v-for="tc in it.tool_calls" :key="tc.name"
                             class="px-1.5 py-0.5 rounded text-xs font-mono bg-blue-900/40 text-blue-300">
@@ -2212,11 +2212,11 @@ ${d.text}`:d.text).join(`
                 <div class="space-y-2">
                   <div v-for="(it, idx) in entries[expandedIdx].iterations" :key="idx"
                        class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
-                    <div class="flex items-center justify-between cursor-pointer" role="button" tabindex="0"
+                    <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
                          @click.stop="toggleIteration('list', idx)" @keydown.enter.stop="toggleIteration('list', idx)"
                          @keydown.space.prevent.stop="toggleIteration('list', idx)">
                       <div class="flex items-center gap-2">
-                        <span class="text-xs font-mono font-semibold text-gray-400">#{{ it.iteration + 1 }}</span>
+                        <span class="text-xs font-mono font-semibold text-gray-400 max-sm:shrink-0">#{{ it.iteration + 1 }}</span>
                         <div class="flex gap-1 flex-wrap">
                           <span v-for="tc in it.tool_calls" :key="tc.name"
                                 class="px-1.5 py-0.5 rounded text-xs font-mono bg-blue-900/40 text-blue-300">
@@ -3154,7 +3154,7 @@ ${d.text}`:d.text).join(`
       <div v-if="searchResults" class="mb-6">
         <div class="text-sm font-medium text-gray-400 mb-2">
           Search Results <span class="badge badge-info">{{ searchResults.length }}</span>
-          <span class="text-gray-500 text-xs ml-2">for "{{ lastQuery }}"</span>
+          <span class="text-gray-500 text-xs ml-2 phone-wrap">for "{{ lastQuery }}"</span>
         </div>
         <div v-if="searchError" class="hm-card border-red-900">
           <p class="text-red-400 text-sm">Search error: {{ searchError }}</p>
@@ -3545,7 +3545,7 @@ ${d.text}`:d.text).join(`
 
       <div v-else class="space-y-2">
         <!-- Filter -->
-        <div class="flex gap-2 mb-3">
+        <div class="flex gap-2 mb-3 max-sm:flex-wrap">
           <button v-for="cat in categories" :key="cat"
                   @click="filterCat = filterCat === cat ? null : cat"
                   :class="['btn text-xs', filterCat === cat ? 'btn-primary' : 'btn-ghost']">
@@ -3554,10 +3554,10 @@ ${d.text}`:d.text).join(`
         </div>
 
         <!-- Entries -->
-        <div v-for="entry in filtered" :key="entry.key" class="hm-card">
+        <div v-for="entry in filtered" :key="entry.key" class="hm-card learned-entry">
           <div class="flex items-start justify-between gap-4">
             <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2 mb-1">
+              <div class="flex items-center gap-2 mb-1 max-sm:flex-wrap">
                 <span class="font-mono text-sm text-white">{{ entry.key }}</span>
                 <span :class="catBadge(entry.category)" class="badge text-xs">{{ entry.category }}</span>
                 <span v-if="entry.user_id && entry.user_id !== 'global'" class="text-xs text-gray-500">
@@ -3787,7 +3787,7 @@ ${d.text}`:d.text).join(`
         </div>
 
         <!-- Section tabs -->
-        <div class="flex gap-2 mb-4">
+        <div class="flex gap-2 mb-4 max-sm:flex-wrap">
           <button v-for="t in tabs" :key="t.key"
                   @click="activeTab = t.key"
                   class="btn text-xs"
@@ -4118,7 +4118,7 @@ ${d.text}`:d.text).join(`
                       :class="useRegex ? 'btn-primary' : 'btn-ghost'"
                       title="Toggle regex filtering">.*</button>
             </div>
-            <div v-if="regexError" class="text-red-400 text-xs mt-0.5">{{ regexError }}</div>
+            <div v-if="regexError" class="text-red-400 text-xs mt-0.5 phone-wrap">{{ regexError }}</div>
             <div v-if="useRegex" class="text-gray-500 text-xs mt-0.5">Linear-time RE2 syntax. Lookaround and backreferences are not supported.</div>
           </div>
 
@@ -4328,7 +4328,7 @@ ${d.text}`:d.text).join(`
         </div>
 
         <!-- Search error -->
-        <div v-if="searchError" class="bg-red-900/30 border border-red-800 rounded p-3 mb-3 text-sm text-red-300">
+        <div v-if="searchError" class="bg-red-900/30 border border-red-800 rounded p-3 mb-3 text-sm text-red-300 phone-wrap">
           {{ searchError }}
         </div>
 
@@ -5058,7 +5058,7 @@ ${d.text}`:d.text).join(`
 
         <div v-for="guild in guilds" :key="guild.id" class="hm-card">
           <!-- Guild header -->
-          <div class="flex items-center justify-between mb-3">
+          <div class="discord-guild-header flex items-center justify-between mb-3">
             <div class="flex items-center gap-3">
               <img v-if="guild.icon_url" :src="guild.icon_url + '?size=32'" class="w-8 h-8 rounded-full" />
               <div v-else class="w-8 h-8 rounded-full bg-gray-700 flex items-center justify-center text-xs text-gray-400">
@@ -5069,7 +5069,7 @@ ${d.text}`:d.text).join(`
                 <span class="text-gray-500 text-xs ml-2">{{ guild.member_count }} members</span>
               </div>
             </div>
-            <div class="flex items-center gap-4">
+            <div class="discord-guild-controls flex items-center gap-4">
               <label class="flex items-center gap-2 text-xs text-gray-400">
                 Enabled
                 <span class="toggle-switch">
@@ -5842,7 +5842,7 @@ ${d.text}`:d.text).join(`
                 <div>
                   <strong class="text-xs text-gray-400">Selected order</strong>
                   <div v-for="ref in effectiveAllowlist" :key="'selected:' + ref" class="mt-2 border border-gray-800 rounded p-2">
-                    <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center justify-between gap-2 max-sm:flex-col max-sm:items-start">
                       <span class="font-mono text-xs text-gray-300 break-all">{{ ref }}</span>
                       <div class="flex gap-1">
                         <button type="button" class="btn btn-ghost text-xs" :disabled="!canMoveAllowlist(ref, -1)" @click="moveAgentAutoAllowlist(ref, -1)">Up</button>
@@ -7576,7 +7576,7 @@ Please report this to https://github.com/markedjs/marked.`,t){const n="<p>An err
           {{ showSavePreset ? 'Cancel' : 'Save as preset...' }}
         </button>
         <span v-if="saved" class="text-green-400 text-sm">Applied successfully</span>
-        <span v-if="error" class="text-red-400 text-sm">{{ error }}</span>
+        <span v-if="error" class="text-red-400 text-sm phone-wrap">{{ error }}</span>
       </div>
 
       <!-- Save as preset form -->

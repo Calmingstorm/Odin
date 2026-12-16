@@ -60,9 +60,9 @@ export default {
             <span>{{ preset.name }}</span>
           </button>
         </div>
-        <div class="flex gap-2 items-center mt-2">
+        <div class="flex gap-2 items-center mt-2 max-sm:flex-wrap">
           <!-- Search -->
-          <input v-model="searchQuery" type="text" class="hm-input flex-1"
+          <input v-model="searchQuery" type="text" class="hm-input flex-1 max-sm:basis-full"
                  placeholder="Search channels, users..." style="min-width: 140px; max-width: 300px;" />
           <!-- Sort -->
           <select v-model="sortBy" class="hm-select">
@@ -76,7 +76,7 @@ export default {
           </button>
         </div>
         <!-- Custom preset save -->
-        <div v-if="hasActiveFilters && activePreset === 'all'" class="mt-2 flex items-center gap-2">
+        <div v-if="hasActiveFilters && activePreset === 'all'" class="mt-2 flex items-center gap-2 max-sm:flex-wrap">
           <button @click="showSavePreset = !showSavePreset" class="btn btn-ghost text-xs">
             Save as preset
           </button>
@@ -114,10 +114,10 @@ export default {
                    placeholder="Search message content..."
                    @keyup.enter="runFtsSearch" />
           </div>
-          <input v-model="ftsChannelId" type="text" class="hm-input text-xs"
-                 placeholder="Channel ID (optional)" style="max-width: 160px;" />
-          <input v-model="ftsUserId" type="text" class="hm-input text-xs"
-                 placeholder="User ID (optional)" style="max-width: 140px;" />
+          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[160px]"
+                 placeholder="Channel ID (optional)" />
+          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[140px]"
+                 placeholder="User ID (optional)" />
           <button @click="runFtsSearch" class="btn btn-primary text-xs" :disabled="ftsSearching || !ftsQuery.trim()">
             {{ ftsSearching ? 'Searching...' : 'Search' }}
           </button>
@@ -194,7 +194,7 @@ export default {
                class="session-card hm-card"
                :class="{ 'flash-new': s._updated, 'session-selected': selected.has(s.channel_id) }">
             <!-- Header row -->
-            <div class="flex items-center gap-3 cursor-pointer" role="button" tabindex="0"
+            <div class="flex items-center gap-3 cursor-pointer max-sm:flex-wrap" role="button" tabindex="0"
                  :aria-expanded="expandedId === s.channel_id" @click="toggleSession(s.channel_id)"
                  @keydown.enter.self="toggleSession(s.channel_id)"
                  @keydown.space.self.prevent="toggleSession(s.channel_id)">
@@ -216,7 +216,7 @@ export default {
                   <span v-if="s.last_user_id"> · <discord-identity :user-id="s.last_user_id" /></span>
                 </div>
               </div>
-              <div class="flex items-center gap-1" @click.stop>
+              <div class="flex items-center gap-1 max-sm:w-full max-sm:justify-end" @click.stop>
                 <span class="sess-expand-icon" aria-hidden="true">
                   <odin-icon :name="expandedId === s.channel_id ? 'chevronUp' : 'chevronDown'" :size="14" />
                 </span>

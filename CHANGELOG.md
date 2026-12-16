@@ -4,6 +4,27 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.36.1] - 2026-12-16
+
+### Fixed
+- **Discord:** a server's six switches and Show channels pushed the page sideways on a phone and cut off Global
+  defaults. On a phone, or in a window narrower than about 1,100 pixels, they now sit in a grid below the server name,
+  and the channel table scrolls inside its own panel.
+- **Sessions and Capabilities:** long names, user IDs and status labels could push actions off screen or clip them
+  inside a card. Search, sorting, filters and actions now wrap, so you can read each entry and reach its controls.
+- **Resources and Usage:** the last Resources tab could fall off a phone screen, and large token totals could lose
+  their last digit. Tabs and totals now fit.
+- **Logs and Operations:** on a phone, timeline labels were cut off and the Processes auto-refresh switch was too
+  small for its slider. The timeline now scrolls inside its panel, and log controls, loop details and trace rows are
+  easier to tap. Long commands, goals and errors now wrap in Live, Agents, Loops, Processes and Schedules. Long
+  paths and tool names also fit in Audit and Traces.
+- **Settings:** long model names no longer get squeezed between the allowlist buttons, and small controls in Config,
+  Host Access, API Tokens, MCP Servers and LLM Config are easier to tap on a phone. Long links and text now wrap in
+  Setup and the Personality preview. Long IDs, commands and errors no longer push Dashboard, Health, Hosts,
+  Internals, Turn State, Computer or Update sideways.
+
+Upgrade note: no configuration change is needed. On a wide screen the WebUI looks exactly as before.
+
 ## [4.36.0] - 2026-12-15
 
 ### Added

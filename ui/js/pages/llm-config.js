@@ -230,7 +230,7 @@ export default {
                 <div>
                   <strong class="text-xs text-gray-400">Selected order</strong>
                   <div v-for="ref in effectiveAllowlist" :key="'selected:' + ref" class="mt-2 border border-gray-800 rounded p-2">
-                    <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center justify-between gap-2 max-sm:flex-col max-sm:items-start">
                       <span class="font-mono text-xs text-gray-300 break-all">{{ ref }}</span>
                       <div class="flex gap-1">
                         <button type="button" class="btn btn-ghost text-xs" :disabled="!canMoveAllowlist(ref, -1)" @click="moveAgentAutoAllowlist(ref, -1)">Up</button>

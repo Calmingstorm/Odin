@@ -209,7 +209,7 @@ export default {
           {{ showSavePreset ? 'Cancel' : 'Save as preset...' }}
         </button>
         <span v-if="saved" class="text-green-400 text-sm">Applied successfully</span>
-        <span v-if="error" class="text-red-400 text-sm">{{ error }}</span>
+        <span v-if="error" class="text-red-400 text-sm phone-wrap">{{ error }}</span>
       </div>
 
       <!-- Save as preset form -->

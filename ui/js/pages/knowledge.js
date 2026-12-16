@@ -66,7 +66,7 @@ export default {
       <div v-if="searchResults" class="mb-6">
         <div class="text-sm font-medium text-gray-400 mb-2">
           Search Results <span class="badge badge-info">{{ searchResults.length }}</span>
-          <span class="text-gray-500 text-xs ml-2">for "{{ lastQuery }}"</span>
+          <span class="text-gray-500 text-xs ml-2 phone-wrap">for "{{ lastQuery }}"</span>
         </div>
         <div v-if="searchError" class="hm-card border-red-900">
           <p class="text-red-400 text-sm">Search error: {{ searchError }}</p>
