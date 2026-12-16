@@ -16,9 +16,12 @@ Each GitHub release body is the matching section of this file.
   their last digit. Tabs and totals now fit.
 - **Logs and Operations:** on a phone, timeline labels were cut off and the Processes auto-refresh switch was too
   small for its slider. The timeline now scrolls inside its panel, and log controls, loop details and trace rows are
-  easier to tap.
+  easier to tap. Long commands, goals and errors now wrap in Live, Agents, Loops, Processes and Schedules. Long
+  paths and tool names also fit in Audit and Traces.
 - **Settings:** long model names no longer get squeezed between the allowlist buttons, and small controls in Config,
-  Host Access, API Tokens, MCP Servers and LLM Config are easier to tap on a phone.
+  Host Access, API Tokens, MCP Servers and LLM Config are easier to tap on a phone. Long links and text now wrap in
+  Setup and the Personality preview. Long IDs, commands and errors no longer push Dashboard, Health, Hosts,
+  Internals, Turn State, Computer or Update sideways.
 
 Upgrade note: no configuration change is needed. On a wide screen the WebUI looks exactly as before.
 

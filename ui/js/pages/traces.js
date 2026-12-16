@@ -138,7 +138,7 @@ export default {
 
       <!-- Single trace detail (from message ID lookup) -->
       <div v-if="singleTrace" class="mb-4">
-        <div class="flex items-center gap-2 mb-2">
+        <div class="flex items-center gap-2 mb-2 max-sm:flex-wrap phone-wrap">
           <span class="text-sm font-medium text-gray-300">Trace for message {{ singleTrace.message_id }}</span>
           <button @click="singleTrace = null" class="btn btn-ghost text-xs">Back to list</button>
         </div>
@@ -201,7 +201,7 @@ export default {
                      @click="toggleIteration('single', idx)" @keydown.enter="toggleIteration('single', idx)"
                      @keydown.space.prevent="toggleIteration('single', idx)">
                   <div class="flex items-center gap-2">
-                    <span class="text-xs font-mono font-semibold text-gray-400">#{{ it.iteration + 1 }}</span>
+                    <span class="text-xs font-mono font-semibold text-gray-400 max-sm:shrink-0">#{{ it.iteration + 1 }}</span>
                     <div class="flex gap-1 flex-wrap">
                       <span v-for="tc in it.tool_calls" :key="tc.name"
                             class="px-1.5 py-0.5 rounded text-xs font-mono bg-blue-900/40 text-blue-300">
@@ -388,7 +388,7 @@ export default {
                          @click.stop="toggleIteration('list', idx)" @keydown.enter.stop="toggleIteration('list', idx)"
                          @keydown.space.prevent.stop="toggleIteration('list', idx)">
                       <div class="flex items-center gap-2">
-                        <span class="text-xs font-mono font-semibold text-gray-400">#{{ it.iteration + 1 }}</span>
+                        <span class="text-xs font-mono font-semibold text-gray-400 max-sm:shrink-0">#{{ it.iteration + 1 }}</span>
                         <div class="flex gap-1 flex-wrap">
                           <span v-for="tc in it.tool_calls" :key="tc.name"
                                 class="px-1.5 py-0.5 rounded text-xs font-mono bg-blue-900/40 text-blue-300">

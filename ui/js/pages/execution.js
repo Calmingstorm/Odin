@@ -218,7 +218,7 @@ export default {
   },
 
   template: `
-    <div class="p-6 page-fade-in space-y-6">
+    <div class="p-6 page-fade-in space-y-6 phone-wrap">
       <h2 class="text-xl font-bold text-white flex items-center gap-2">
         <odin-icon name="target" :size="22" /> Execution Viewer
       </h2>
@@ -235,15 +235,15 @@ export default {
                ? (task.status === 'error' ? 'border border-red-500/40' : 'border border-green-500/40')
                : 'border border-blue-500/30'"
              :style="task.fadingOut ? 'opacity: 0; transition: opacity 4.5s ease-out;' : ''">
-          <div class="flex items-center justify-between mb-2">
-            <div class="flex items-center gap-2">
+          <div class="flex items-center justify-between mb-2 max-sm:gap-2">
+            <div class="flex items-center gap-2 max-sm:flex-wrap">
               <span v-if="task.fadingOut" :class="task.status === 'error' ? 'text-red-400' : 'text-green-400'"><odin-icon :name="statusIcon(task.status)" :size="17" /></span>
               <span v-else class="animate-pulse text-blue-400"><odin-icon name="clock" :size="17" /></span>
               <span class="text-white font-mono text-sm font-bold">{{ task.tool }}</span>
               <span class="text-gray-500 text-xs">iter {{ task.iteration }}</span>
               <span v-if="task.agentId" class="text-gray-400 text-xs">agent {{ task.agentLabel || task.agentId }}</span>
             </div>
-            <span :class="task.fadingOut ? 'text-gray-400' : 'text-blue-400'" class="font-mono text-sm">{{ formatMs(task.elapsed) }}</span>
+            <span :class="task.fadingOut ? 'text-gray-400' : 'text-blue-400'" class="font-mono text-sm max-sm:shrink-0">{{ formatMs(task.elapsed) }}</span>
           </div>
           <!-- Streaming output for this tool -->
           <details v-if="task.toolInput"><summary class="text-xs text-gray-400">Arguments</summary><tool-output :value="task.toolInput" label="Tool arguments" /></details>
@@ -276,7 +276,7 @@ export default {
         <div v-for="task in recentHistory" :key="task.id"
              class="flex flex-wrap items-center gap-3 py-2 border-b border-gray-700/50 last:border-0">
           <span class="text-lg"><odin-icon :name="statusIcon(task.status)" :size="17" /></span>
-          <span class="text-white font-mono text-sm flex-1">{{ task.tool }}</span>
+          <span class="text-white font-mono text-sm flex-1 max-sm:basis-auto">{{ task.tool }}</span>
           <span v-if="task.agentId" class="text-gray-400 text-xs">agent {{ task.agentLabel || task.agentId }}</span>
           <span class="text-gray-500 font-mono text-xs whitespace-nowrap">{{ formatMs(task.elapsed) }}</span>
           <details v-if="task.toolInput" class="w-full"><summary class="text-xs text-gray-400">Arguments</summary><tool-output :value="task.toolInput" label="Recent tool arguments" /></details>
