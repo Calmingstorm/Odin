@@ -197,7 +197,7 @@ export default {
               <div v-for="(it, idx) in singleTrace.iterations" :key="idx"
                    class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
                 <!-- Iteration header -->
-                <div class="flex items-center justify-between cursor-pointer" role="button" tabindex="0"
+                <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
                      @click="toggleIteration('single', idx)" @keydown.enter="toggleIteration('single', idx)"
                      @keydown.space.prevent="toggleIteration('single', idx)">
                   <div class="flex items-center gap-2">
@@ -384,7 +384,7 @@ export default {
                 <div class="space-y-2">
                   <div v-for="(it, idx) in entries[expandedIdx].iterations" :key="idx"
                        class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
-                    <div class="flex items-center justify-between cursor-pointer" role="button" tabindex="0"
+                    <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
                          @click.stop="toggleIteration('list', idx)" @keydown.enter.stop="toggleIteration('list', idx)"
                          @keydown.space.prevent.stop="toggleIteration('list', idx)">
                       <div class="flex items-center gap-2">

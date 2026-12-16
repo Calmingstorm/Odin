@@ -800,7 +800,7 @@ ${d.text}`:d.text).join(`
         </div>
         <div class="flex items-center gap-3">
           <label class="flex items-center gap-2 text-xs text-gray-400 cursor-pointer">
-            <span class="toggle-switch" style="width:28px; height:16px;">
+            <span class="toggle-switch process-auto-refresh">
               <input type="checkbox" v-model="autoRefresh" />
               <span class="toggle-slider" style="border-radius:8px;">
                 <span style="width:10px; height:10px; left:3px; bottom:3px;"></span>
@@ -1541,9 +1541,9 @@ ${d.text}`:d.text).join(`
             <span>{{ preset.name }}</span>
           </button>
         </div>
-        <div class="flex gap-2 items-center mt-2">
+        <div class="flex gap-2 items-center mt-2 max-sm:flex-wrap">
           <!-- Search -->
-          <input v-model="searchQuery" type="text" class="hm-input flex-1"
+          <input v-model="searchQuery" type="text" class="hm-input flex-1 max-sm:basis-full"
                  placeholder="Search channels, users..." style="min-width: 140px; max-width: 300px;" />
           <!-- Sort -->
           <select v-model="sortBy" class="hm-select">
@@ -1557,7 +1557,7 @@ ${d.text}`:d.text).join(`
           </button>
         </div>
         <!-- Custom preset save -->
-        <div v-if="hasActiveFilters && activePreset === 'all'" class="mt-2 flex items-center gap-2">
+        <div v-if="hasActiveFilters && activePreset === 'all'" class="mt-2 flex items-center gap-2 max-sm:flex-wrap">
           <button @click="showSavePreset = !showSavePreset" class="btn btn-ghost text-xs">
             Save as preset
           </button>
@@ -1595,10 +1595,10 @@ ${d.text}`:d.text).join(`
                    placeholder="Search message content..."
                    @keyup.enter="runFtsSearch" />
           </div>
-          <input v-model="ftsChannelId" type="text" class="hm-input text-xs"
-                 placeholder="Channel ID (optional)" style="max-width: 160px;" />
-          <input v-model="ftsUserId" type="text" class="hm-input text-xs"
-                 placeholder="User ID (optional)" style="max-width: 140px;" />
+          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[160px]"
+                 placeholder="Channel ID (optional)" />
+          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[140px]"
+                 placeholder="User ID (optional)" />
           <button @click="runFtsSearch" class="btn btn-primary text-xs" :disabled="ftsSearching || !ftsQuery.trim()">
             {{ ftsSearching ? 'Searching...' : 'Search' }}
           </button>
@@ -1675,7 +1675,7 @@ ${d.text}`:d.text).join(`
                class="session-card hm-card"
                :class="{ 'flash-new': s._updated, 'session-selected': selected.has(s.channel_id) }">
             <!-- Header row -->
-            <div class="flex items-center gap-3 cursor-pointer" role="button" tabindex="0"
+            <div class="flex items-center gap-3 cursor-pointer max-sm:flex-wrap" role="button" tabindex="0"
                  :aria-expanded="expandedId === s.channel_id" @click="toggleSession(s.channel_id)"
                  @keydown.enter.self="toggleSession(s.channel_id)"
                  @keydown.space.self.prevent="toggleSession(s.channel_id)">
@@ -1697,7 +1697,7 @@ ${d.text}`:d.text).join(`
                   <span v-if="s.last_user_id"> · <discord-identity :user-id="s.last_user_id" /></span>
                 </div>
               </div>
-              <div class="flex items-center gap-1" @click.stop>
+              <div class="flex items-center gap-1 max-sm:w-full max-sm:justify-end" @click.stop>
                 <span class="sess-expand-icon" aria-hidden="true">
                   <odin-icon :name="expandedId === s.channel_id ? 'chevronUp' : 'chevronDown'" :size="14" />
                 </span>
@@ -2025,7 +2025,7 @@ ${d.text}`:d.text).join(`
               <div v-for="(it, idx) in singleTrace.iterations" :key="idx"
                    class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
                 <!-- Iteration header -->
-                <div class="flex items-center justify-between cursor-pointer" role="button" tabindex="0"
+                <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
                      @click="toggleIteration('single', idx)" @keydown.enter="toggleIteration('single', idx)"
                      @keydown.space.prevent="toggleIteration('single', idx)">
                   <div class="flex items-center gap-2">
@@ -2212,7 +2212,7 @@ ${d.text}`:d.text).join(`
                 <div class="space-y-2">
                   <div v-for="(it, idx) in entries[expandedIdx].iterations" :key="idx"
                        class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
-                    <div class="flex items-center justify-between cursor-pointer" role="button" tabindex="0"
+                    <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
                          @click.stop="toggleIteration('list', idx)" @keydown.enter.stop="toggleIteration('list', idx)"
                          @keydown.space.prevent.stop="toggleIteration('list', idx)">
                       <div class="flex items-center gap-2">
@@ -3545,7 +3545,7 @@ ${d.text}`:d.text).join(`
 
       <div v-else class="space-y-2">
         <!-- Filter -->
-        <div class="flex gap-2 mb-3">
+        <div class="flex gap-2 mb-3 max-sm:flex-wrap">
           <button v-for="cat in categories" :key="cat"
                   @click="filterCat = filterCat === cat ? null : cat"
                   :class="['btn text-xs', filterCat === cat ? 'btn-primary' : 'btn-ghost']">
@@ -3554,10 +3554,10 @@ ${d.text}`:d.text).join(`
         </div>
 
         <!-- Entries -->
-        <div v-for="entry in filtered" :key="entry.key" class="hm-card">
+        <div v-for="entry in filtered" :key="entry.key" class="hm-card learned-entry">
           <div class="flex items-start justify-between gap-4">
             <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2 mb-1">
+              <div class="flex items-center gap-2 mb-1 max-sm:flex-wrap">
                 <span class="font-mono text-sm text-white">{{ entry.key }}</span>
                 <span :class="catBadge(entry.category)" class="badge text-xs">{{ entry.category }}</span>
                 <span v-if="entry.user_id && entry.user_id !== 'global'" class="text-xs text-gray-500">
@@ -3787,7 +3787,7 @@ ${d.text}`:d.text).join(`
         </div>
 
         <!-- Section tabs -->
-        <div class="flex gap-2 mb-4">
+        <div class="flex gap-2 mb-4 max-sm:flex-wrap">
           <button v-for="t in tabs" :key="t.key"
                   @click="activeTab = t.key"
                   class="btn text-xs"
@@ -5058,7 +5058,7 @@ ${d.text}`:d.text).join(`
 
         <div v-for="guild in guilds" :key="guild.id" class="hm-card">
           <!-- Guild header -->
-          <div class="flex items-center justify-between mb-3">
+          <div class="discord-guild-header flex items-center justify-between mb-3">
             <div class="flex items-center gap-3">
               <img v-if="guild.icon_url" :src="guild.icon_url + '?size=32'" class="w-8 h-8 rounded-full" />
               <div v-else class="w-8 h-8 rounded-full bg-gray-700 flex items-center justify-center text-xs text-gray-400">
@@ -5069,7 +5069,7 @@ ${d.text}`:d.text).join(`
                 <span class="text-gray-500 text-xs ml-2">{{ guild.member_count }} members</span>
               </div>
             </div>
-            <div class="flex items-center gap-4">
+            <div class="discord-guild-controls flex items-center gap-4">
               <label class="flex items-center gap-2 text-xs text-gray-400">
                 Enabled
                 <span class="toggle-switch">
@@ -5842,7 +5842,7 @@ ${d.text}`:d.text).join(`
                 <div>
                   <strong class="text-xs text-gray-400">Selected order</strong>
                   <div v-for="ref in effectiveAllowlist" :key="'selected:' + ref" class="mt-2 border border-gray-800 rounded p-2">
-                    <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center justify-between gap-2 max-sm:flex-col max-sm:items-start">
                       <span class="font-mono text-xs text-gray-300 break-all">{{ ref }}</span>
                       <div class="flex gap-1">
                         <button type="button" class="btn btn-ghost text-xs" :disabled="!canMoveAllowlist(ref, -1)" @click="moveAgentAutoAllowlist(ref, -1)">Up</button>

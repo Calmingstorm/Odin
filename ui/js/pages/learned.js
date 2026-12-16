@@ -60,7 +60,7 @@ export default {
 
       <div v-else class="space-y-2">
         <!-- Filter -->
-        <div class="flex gap-2 mb-3">
+        <div class="flex gap-2 mb-3 max-sm:flex-wrap">
           <button v-for="cat in categories" :key="cat"
                   @click="filterCat = filterCat === cat ? null : cat"
                   :class="['btn text-xs', filterCat === cat ? 'btn-primary' : 'btn-ghost']">
@@ -69,10 +69,10 @@ export default {
         </div>
 
         <!-- Entries -->
-        <div v-for="entry in filtered" :key="entry.key" class="hm-card">
+        <div v-for="entry in filtered" :key="entry.key" class="hm-card learned-entry">
           <div class="flex items-start justify-between gap-4">
             <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2 mb-1">
+              <div class="flex items-center gap-2 mb-1 max-sm:flex-wrap">
                 <span class="font-mono text-sm text-white">{{ entry.key }}</span>
                 <span :class="catBadge(entry.category)" class="badge text-xs">{{ entry.category }}</span>
                 <span v-if="entry.user_id && entry.user_id !== 'global'" class="text-xs text-gray-500">

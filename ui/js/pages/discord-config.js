@@ -137,7 +137,7 @@ export default {
 
         <div v-for="guild in guilds" :key="guild.id" class="hm-card">
           <!-- Guild header -->
-          <div class="flex items-center justify-between mb-3">
+          <div class="discord-guild-header flex items-center justify-between mb-3">
             <div class="flex items-center gap-3">
               <img v-if="guild.icon_url" :src="guild.icon_url + '?size=32'" class="w-8 h-8 rounded-full" />
               <div v-else class="w-8 h-8 rounded-full bg-gray-700 flex items-center justify-center text-xs text-gray-400">
@@ -148,7 +148,7 @@ export default {
                 <span class="text-gray-500 text-xs ml-2">{{ guild.member_count }} members</span>
               </div>
             </div>
-            <div class="flex items-center gap-4">
+            <div class="discord-guild-controls flex items-center gap-4">
               <label class="flex items-center gap-2 text-xs text-gray-400">
                 Enabled
                 <span class="toggle-switch">

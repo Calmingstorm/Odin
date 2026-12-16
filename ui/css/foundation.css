@@ -344,4 +344,60 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
   .hm-card { padding: .85rem; }
   .hm-table th, .hm-table td { padding-inline: 9px; }
   .modal-content { padding: 18px; }
+
+  /* A card can clip its own controls even when the page fits. Give the
+     identifier room to break and let complete action groups move down. */
+  .tl-tool-header, .sk-card-title-row, .kb-tree-header, .mem-tree-entry-header {
+    flex-wrap: wrap;
+    row-gap: .5rem;
+  }
+  .tl-tool-name, .tl-tool-desc, .sk-card-name, .kb-tree-name, .mem-tree-key,
+  .session-card, .learned-entry, .modal-content { overflow-wrap: anywhere; }
+  .tl-tool-header .tl-state-badge { margin-left: 0; white-space: normal; }
+  .kb-tree-name, .mem-tree-key { flex: 1 1 70%; }
+  .kb-tree-actions, .mem-tree-entry-actions { flex-wrap: wrap; flex-shrink: 1; }
+  .session-card .inline-flex, .learned-entry .inline-flex { max-width: 100%; flex-wrap: wrap; }
+  .session-checkbox, .memory-checkbox { width: 24px; height: 24px; flex: none; }
+  .stat-card.text-center .text-2xl { font-size: 1.125rem; overflow-wrap: anywhere; }
+
+  .discord-global-row-label { align-items: baseline; }
+  .discord-help { min-width: 0; flex: 1; }
+  .discord-help p { position: static; width: 100%; margin-top: .5rem; }
+  .discord-help summary, .cfgc-chip button, .sk-code-copy { width: 28px; height: 28px; flex: none; }
+  .cfgc-group-apply-details summary, .loop-context-details summary,
+  .config-center-page input[type="password"], .mcp-configured-secrets button,
+  .hm-table td button:not(.btn, .row-expander) { min-height: 32px; min-width: 32px; }
+  .mcp-configured-secrets button { font-size: .75rem; }
+  .host-access-table select { min-height: 36px; }
+
+  .logs-timeline-chart { height: auto; overflow-x: auto; align-items: flex-start; }
+  .logs-timeline-bar-wrap { min-width: 4rem; }
+  .logs-timeline-label { font-size: .65rem; }
+  .output-event-row button { line-height: 28px; min-width: 24px; }
+}
+
+@media (max-width: 600px) {
+  .output-event-row:has(.output-compact-warning) {
+    display: grid;
+    grid-template-columns: minmax(0, auto) minmax(2ch, 1fr);
+  }
+  .output-event-row .output-compact-warning { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+  .output-event-row:has(.output-compact-warning) .output-event-heading { max-width: 100%; }
+}
+
+@media (min-width: 769px) {
+  .process-auto-refresh { width: 28px; height: 16px; }
+}
+
+/* Six switches plus the disclosure need more than a tablet's content lane. */
+@media (max-width: 1100px) {
+  .discord-guild-header { flex-direction: column; align-items: stretch; gap: 1rem; }
+  .discord-guild-header > :first-child { overflow-wrap: anywhere; }
+  .discord-guild-header .rounded-full { flex: none; }
+  .discord-guild-controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: .5rem 1.5rem;
+  }
+  .discord-guild-controls label { justify-content: space-between; min-height: 36px; }
 }

@@ -69,7 +69,7 @@ export default {
         </div>
 
         <!-- Section tabs -->
-        <div class="flex gap-2 mb-4">
+        <div class="flex gap-2 mb-4 max-sm:flex-wrap">
           <button v-for="t in tabs" :key="t.key"
                   @click="activeTab = t.key"
                   class="btn text-xs"
