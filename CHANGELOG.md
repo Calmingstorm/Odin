@@ -12,7 +12,7 @@ Each GitHub release body is the matching section of this file.
   checkpoint, like `/steer`, instead of waiting to run as its own turn afterwards. It reaches him as a channel message
   that names you, not as an order, so he can answer it, use it or carry on, and one reply covers both. The intake
   rules still come first: with "Require @mention" on, a message that doesn't mention Odin is ignored as always.
-  Only the person whose turn is running is steered in; anyone else's message waits for its own turn with their own
+  By default only the person whose turn is running is steered in; other messages wait for their own turn with their own
   permissions, as before. Bot and webhook messages, a bare `resume`/`continue`, and follow-ups past the per-turn
   limits (64 messages, 32,000 characters, 8 images or clips) keep their own turn. A follow-up that arrives after the
   turn's last checkpoint still runs once as its own turn; one the turn took in never runs twice. Follow-ups are saved
@@ -21,7 +21,7 @@ Each GitHub release body is the matching section of this file.
   running turn"), a server's header row, or a channel's "Auto-steer" column; DMs use the global setting.
 - **Auto-steer for everyone (opt-in sub-setting).** With `discord.auto_steer_everyone` also on ("…from everyone in
   the channel", or a server's or channel's "Everyone" switch), text messages from other people in the channel who
-  may `/steer` the task (Odin admins; on an install whose default tier is admin, everyone) go into the running turn
+  may `/steer` the task (Odin admins, including those assigned that tier by default) go into the running turn
   too, marked as not from the requester. The task still runs as the person who started it. A message from someone
   else that carries an attachment or image, or arrives while the task is on its last allowed step, keeps its own
   turn, and so does a non-admin's.

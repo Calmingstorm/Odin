@@ -141,16 +141,17 @@ waiting on the channel lock. Everything above applies, with these differences:
   resume commands, stopping turns and messages over the per-turn limits (64 auto items of the shared 128, 32,000
   characters, 8 media blocks) are not admitted and keep today's path whole. "During" means when the message is
   ready for admission, after its attachments and reply lookup.
-- **Who.** The requester. With `discord.auto_steer_everyone` also on for the channel, also anyone else who may
-  `/steer` the turn on purpose (`permissions.is_admin`), but only a text message: no attachments and no composed
-  media blocks (reply-context images included), and not once the turn's final generation is underway, so another
-  person's message never costs the requester the answer. The turn keeps its requester's identity, tier, host access
+- **Who.** The requester. With `discord.auto_steer_everyone` also on in a server channel, other Odin admins
+  (`permissions.is_admin`) may also contribute text: no attachments and no composed media blocks (reply-context
+  images included). Once the final generation is underway, their messages wait for their own turn instead of
+  displacing the pending answer. The turn keeps its requester's identity, tier, host access
   and memory section. A turn that consumed another person's message never hands its answer off to a skill reply
   (that path rebuilds from tagged history, which loses who said what).
 - **Delivery** shares the inbox, sequence numbers and the four drain checkpoints with `/steer`, but the transcript
-  row is a channel message, not a directive: `[Channel message while you were working · <relationship> · user <id> · message
-  <id> · <name>]` (`<relationship>` is `requester` or `not the requester`; trusted fields first, the display name
-  last and free of frame delimiters), with provenance `human_message`. The requester's media are allowed (same
+  row is a channel message, not a directive. Its header is
+  `[Channel message while you were working · <relationship> · user <id> · message <id> · <name>]`.
+  The relationship is `requester` or `not the requester`. Trusted fields come first, the display name last and
+  free of frame delimiters. The row has provenance `human_message`. The requester's media are allowed (same
   owner). The completion judge sees steering and messages as one list in sequence order, with a note that another
   person's message is context, not requester approval or a separate completion requirement.
 - **Receipt.** The waiting intake task keeps the exact inbox and sequence. Consumed: it returns without a turn and

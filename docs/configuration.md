@@ -77,10 +77,10 @@ global setting) to let a person's follow-up reach their running turn instead of 
   8 images/clips keep today's path too, whole.
 - `auto_steer_everyone` (WebUI: "…from everyone in the channel", a server's "Everyone" switch, a channel's
   "Everyone" column; it works only where auto-steer is on) widens this to other people in the channel who may
-  `/steer` the task: Odin admins (on an install whose default tier is admin, that is everyone). Their messages arrive
+  `/steer` the task: Odin admins, including those assigned that tier by default. Their messages arrive
   marked "not the requester", text only: a message with an attachment or image, or sent while the task is on its
   last allowed step, keeps its own turn. The task still runs as the person who started it: their permissions,
-  hosts and memory. A non-admin's message always keeps its own turn.
+  hosts and memory. Other non-admins' messages keep their own turns. DMs stay requester-only.
 - A follow-up that arrives too late for the running turn (it ended, stopped or was suspended first) runs once as
   its own turn, as it would have without the setting. One the turn took in never runs a second time.
 - Each follow-up the turn took in is saved to the conversation history in order, between your request and the
