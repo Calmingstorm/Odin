@@ -235,6 +235,7 @@ async def test_cancelled_explicit_resume_removes_only_the_resume_row(harness):
         await h.bot.on_message(h.message("resume", 7203))
     await h.settle_tasks()
 
+    assert h.bot.delivery.active_tasks == 0
     history = h.history()
     assert "[aaron]: resume" not in history  # R rolled back by its own id
     assert history.count("[aaron]: D: and the weekday") == 1  # D kept

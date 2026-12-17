@@ -146,6 +146,45 @@ class TestPersistence:
         assert history_of(bot, str(msg.channel.id)) == []
         assert str(msg.channel.id) not in bot.channel_state.pending_files
 
+    @pytest.mark.parametrize("other_work", [False, True])
+    async def test_cancel_running_handler_balances_presence(self, other_work):
+        bot, fake = build()
+        bot.delivery.change_presence = AsyncMock()
+        if other_work:
+            await bot.delivery.set_status("Working...", task_start=True)
+        started = asyncio.Event()
+
+        async def blocked_model(**kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        fake.chat_with_tools = blocked_model
+        msg = FakeMessage("interrupted")
+        handler = asyncio.create_task(bot.pipeline.run(msg, msg.content))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert bot.delivery.active_tasks == 1 + int(other_work)
+            bot.delivery.change_presence.reset_mock()
+        finally:
+            handler.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await handler
+
+        assert bot.delivery.active_tasks == int(other_work)
+        bot.delivery.change_presence.assert_not_called()
+        assert history_of(bot, str(msg.channel.id)) == []
+        assert not msg.reply_texts
+
+    async def test_cancel_before_task_start_preserves_another_handlers_presence(self):
+        bot, _ = build()
+        bot.delivery.change_presence = AsyncMock()
+        await bot.delivery.set_status("Working...", task_start=True)
+        bot.sessions.get_task_history = AsyncMock(side_effect=asyncio.CancelledError())
+        msg = FakeMessage("interrupted")
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(bot.pipeline.run(msg, msg.content))
+        assert bot.delivery.active_tasks == 1
+
     async def test_reflection_receives_popped_op_details(self):
         bot, fake = build(
             [

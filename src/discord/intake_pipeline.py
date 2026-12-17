@@ -1131,6 +1131,7 @@ class MessagePipeline:
             # orphaned in history (no assistant reply). Clean up synchronously
             # (no awaits, which could re-raise mid-cancellation) and re-raise so
             # the cancellation still propagates.
+            self._delivery.end_presence_task(only_if_started=True)
             self._channel_state.pending_files.pop(channel_id, None)
             self._drop_request_row(channel_id, message)
             raise
