@@ -454,7 +454,7 @@ class ScheduledEventHandlers:
                         workflow_ok = False
                         break
             condition = step.get("condition")
-            step_desc = step.get("description", tool_name)
+            step_desc = str(step.get("description") or tool_name)
 
             # Evaluate condition against previous step's output
             if condition:
@@ -526,18 +526,19 @@ class ScheduledEventHandlers:
                     mcp_uncertain_outcome(result) or result.uncertain_outcome
                 ):
                     kind = "MCP step" if mcp_uncertain_outcome(result) else "step"
-                    stopped = (
-                        f"**Step {i + 1}** (`{step_desc[:200]}`): OUTCOME UNKNOWN. Workflow "
-                        "stopped: this step may have taken effect, so it is not replayed. "
-                        "Check its result before running the workflow again."
-                    )
-                    results.append(
-                        f"**Step {i + 1}** (`{step_desc}`): OUTCOME UNKNOWN\n```\n"
-                        f"{str(result)[:1600]}\n```"
-                    )
-                    results.append(stopped)
                     try:
-                        # Best effort: the run stays unreplayable even if this fails.
+                        # Best effort, all of it: building or posting the report can
+                        # never make this run replayable.
+                        stopped = (
+                            f"**Step {i + 1}** (`{step_desc[:200]}`): OUTCOME UNKNOWN. "
+                            "Workflow stopped: this step may have taken effect, so it is not "
+                            "replayed. Check its result before running the workflow again."
+                        )
+                        results.append(
+                            f"**Step {i + 1}** (`{step_desc}`): OUTCOME UNKNOWN\n```\n"
+                            f"{str(result)[:1600]}\n```"
+                        )
+                        results.append(stopped)
                         await channel.send(scrub_response_secrets(_summary(stopped)))
                     except Exception:
                         log.warning("Failed to post the unknown-outcome workflow report")

@@ -29,9 +29,10 @@ commits are part of this release, with follow-up fixes on top.
   `error` instead of `fail` (#803).
 - `parse_time` honors `UTC±H`, `UTC±HH:MM`, `GMT±…` and bare `±HH:MM` offsets, reads "tomorrow" in that zone, and
   rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
-  "Pacific"), a misspelled IANA name and two zones in one expression, instead of quietly using the bot's timezone.
-  In front of a zone it uses, UTC or GMT, an IANA name, an abbreviation in capitals ("CEST", "PT"; not time words
-  such as "FRI" or "HOURS") or an "in …" clause other than a day part with its clock is refused, not dropped.
+  "Pacific"), a misspelled IANA name and two zones it recognizes in one expression, instead of quietly using the
+  bot's timezone.
+  In front of a UTC offset only the words of a time expression may stand: a place, a zone abbreviation or a second
+  offset there is refused, not dropped.
   Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
   from #831).
 - `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,

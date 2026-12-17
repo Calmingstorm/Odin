@@ -97,6 +97,27 @@ async def test_an_unknown_outcome_survives_a_long_report(bot_and_channel):
     assert "OUTCOME UNKNOWN" in report and "not replayed" in report
 
 
+@pytest.mark.parametrize("on_failure", ["abort", "continue"])
+async def test_a_null_description_cannot_make_an_unknown_outcome_replayable(
+    bot_and_channel, on_failure,
+):
+    # Third re-review of PR #850: an optional field must not decide a second submission.
+    bot, channel = bot_and_channel
+    bot.tool_executor.execute = AsyncMock(side_effect=[
+        ToolResult(output="Filled `#q` and submitted it, but the page could not be read",
+                   ok=False, tool_name="browser_fill", uncertain_outcome=True),
+        ToolResult(output="never runs", tool_name="run_command"),
+    ])
+    sched = _workflow("browser_fill", {
+        "url": "https://example.com/form", "selector": "#q", "value": "x", "submit": True})
+    sched["steps"][0].update(description=None, on_failure=on_failure)
+    with pytest.raises(NonRetryableScheduleError, match="step browser_fill has an unknown"):
+        await bot.scheduled_events._on_scheduled_task(sched)
+    assert bot.tool_executor.execute.await_count == 1
+    [report] = channel.sent_texts
+    assert "(`browser_fill`): OUTCOME UNKNOWN" in report
+
+
 async def test_an_unknown_outcome_stays_unreplayable_when_its_report_cannot_post(
     bot_and_channel,
 ):
