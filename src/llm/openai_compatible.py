@@ -16,13 +16,35 @@ from .backoff import DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES,
 from .circuit_breaker import CircuitBreaker, breaker_call
 from .client_lifecycle import leased_call
 from .context_budget import canonical_compatible_model, compatible_request_output_tokens
-from .errors import LLMContextLengthError, LLMRateLimitError, LLMRequestError, LLMTransportError
+from .errors import (
+    LLMContextLengthError,
+    LLMIncompleteResponseError,
+    LLMRateLimitError,
+    LLMRequestError,
+    LLMTransportError,
+    is_refusal_code,
+)
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
 from .provider import LLMProvider
 from .tool_history import parse_tool_arguments
 from .types import ChatText, LLMResponse, ToolCall
 
 log = get_logger("openai_compatible")
+
+
+def _refusal_code(error: object) -> str | None:
+    """The provider's content-refusal code in an error object, if it gave one.
+
+    OpenAI-style errors put it in ``code`` (``content_policy_violation``); some
+    endpoints use ``type``. Anything else is not evidence of a refusal.
+    """
+    if not isinstance(error, dict):
+        return None
+    for key in ("code", "type"):
+        value = error.get(key)
+        if is_refusal_code(value):
+            return value.lower()
+    return None
 
 _DEEPSEEK_CONTEXT_LIMIT_RE = re.compile(
     r"^This model's maximum context length is (?P<limit>[1-9][0-9]*) tokens\."
@@ -652,11 +674,13 @@ class OpenAICompatibleClient(LLMProvider):
                     )
                     if exc_cls is LLMTransportError:
                         self.breaker.record_failure()
+                    refused = _refusal_code(error) if exc_cls is LLMRequestError else None
                     raise exc_cls(
                         f"{self.provider_name} {resp.status}: {text}",
                         provider=self.provider_name,
                         model=self.model,
                         routing_funnel=routing_funnel,
+                        **({"code": refused} if refused else {}),
                     )
             except (TimeoutError, aiohttp.ClientError) as e:
                 last_error = e
@@ -758,6 +782,18 @@ class OpenAICompatibleClient(LLMProvider):
                             data_value[1:] if data_value.startswith(" ") else data_value
                         )
                 if event_name in {"error", "response.failed"}:
+                    try:
+                        failed = json.loads("\n".join(data_lines))
+                    except (TypeError, ValueError):
+                        failed = None
+                    refused = _refusal_code(
+                        failed.get("error", failed) if isinstance(failed, dict) else None
+                    )
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} refused the request ({refused})",
+                            provider=self.provider_name, model=self.model, code=refused,
+                        )
                     chars, args = counts()
                     raise CompatibleStreamError(
                         "terminal provider error event in SSE stream",
@@ -783,6 +819,12 @@ class OpenAICompatibleClient(LLMProvider):
                     error = event.get("error") if isinstance(event, dict) else None
                     raw_code = error.get("code") if isinstance(error, dict) else None
                     code = raw_code if isinstance(raw_code, str) else None
+                    refused = _refusal_code(error)
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} refused the request ({refused})",
+                            provider=self.provider_name, model=self.model, code=refused,
+                        )
                     if code in {"context_length_exceeded", "max_context_length_exceeded"}:
                         raise LLMContextLengthError(
                             f"{self.provider_name} context length exceeded in SSE stream",
@@ -1100,6 +1142,27 @@ class OpenAICompatibleClient(LLMProvider):
                 )
             )
 
+        provider = "openai_compatible" if legacy_seam else self.provider_name
+        model = None if legacy_seam else self.model
+        if not text.strip() and not tool_calls:
+            refusal = message.get("refusal")
+            if isinstance(refusal, str) and refusal.strip():
+                raise LLMRequestError(
+                    f"{provider} returned only a refusal",
+                    provider=provider, model=model, code="refusal",
+                )
+            if finish_reason == "content_filter":
+                raise LLMRequestError(
+                    f"{provider} output was stopped by the content filter",
+                    provider=provider, model=model, code="content_filter",
+                )
+        elif finish_reason == "content_filter":
+            # Output that the filter cut off is not a finished reply, and calls in it
+            # may be incomplete: keep the text, run nothing (as the Codex client does).
+            raise LLMIncompleteResponseError(
+                f"{provider} output was stopped by the content filter",
+                partial_text=text, provider=provider, model=model, code="output_truncated",
+            )
         stop_reason = "tool_use" if finish_reason == "tool_calls" or tool_calls else "end_turn"
 
         usage = data.get("usage", {})
