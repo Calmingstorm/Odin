@@ -888,6 +888,26 @@ class TestBrowserRequestGuard:
             await mgr._install_request_guard(context)
 
 
+@pytest.mark.asyncio
+async def test_read_table_keeps_pipes_and_line_breaks_inside_cells():
+    from src.tools.browser import handle_browser_read_table
+
+    manager = MagicMock(allowed_urls=None)
+    page = manager.new_page.return_value.__aenter__.return_value
+    page.title.return_value = "Results"
+    page.evaluate.side_effect = [
+        [["A|B", "Notes"], [r"1\|2", "line one\r\nline two\nline three"]],
+        1,
+    ]
+    with patch("src.tools.browser._validate_url"):
+        result = await handle_browser_read_table(manager, {"url": "https://example.com/"})
+    assert result.splitlines()[-3:] == [
+        r"| A\|B | Notes |",
+        "| --- | --- |",
+        r"| 1\\\|2 | line one line two line three |",
+    ]
+
+
 class TestBrowserCallIsolation:
     """Browser interaction descriptions must reflect per-call context isolation."""
 
