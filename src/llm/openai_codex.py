@@ -892,13 +892,16 @@ _CALL_ARGUMENT_EVENTS = frozenset({
 
 def _snapshot_agrees_with_stream(
     output: list, position_kind: dict[int, str], position_item: dict[int, str],
-    item_positions: dict[str, int],
+    item_positions: dict[str, int], item_kinds: dict[str, str] | None = None,
 ) -> bool:
     """The final output list agrees with every position and provider item the stream
     claimed (#829): each provider id names one listed item, at the position it streamed
     at; a position keeps the provider id it streamed with; and a call is listed where a
     call streamed, never where another item did. Positions the stream never named are
-    the list's own (snapshot-only items keep their legacy acceptance)."""
+    the list's own (snapshot-only items keep their legacy acceptance). A provider id
+    keeps the kind it streamed as. The list may leave out items or ids the stream
+    already delivered (streamed calls must still be listed, see _streamed_calls_match);
+    only a contradiction settles nothing."""
     seen: set[str] = set()
     for index, item in enumerate(output):
         if not isinstance(item, dict):
@@ -912,6 +915,9 @@ def _snapshot_agrees_with_stream(
         if not isinstance(item_id, str) or item_id in seen:
             return False
         seen.add(item_id)
+        listed_kind = "call" if item.get("type") == "function_call" else "other"
+        if item_kinds and item_kinds.get(item_id, listed_kind) != listed_kind:
+            return False
         if item_positions.get(item_id, index) != index:
             return False
         if position_item.get(index, item_id) != item_id:
@@ -2132,6 +2138,7 @@ class CodexChatClient(ClientLifecycle):
         position_kind: dict[int, str] = {}
         position_item: dict[int, str] = {}
         item_positions: dict[str, int] = {}
+        item_kinds: dict[str, str] = {}  # a provider id names one kind of item, indexed or not
         event_types_seen: list[str] = []
         adapter = _request_tool_adapter.get()
         resolution_seen = False
@@ -2160,15 +2167,17 @@ class CodexChatClient(ClientLifecycle):
             """Whether this frame's position and provider id agree with everything the
             stream named before, recording them. A call that opened without a provider
             id learns it from its first frame that has one."""
-            if idx is None:
-                return True
-            if position_kind.setdefault(idx, kind) != kind:
+            if idx is not None and position_kind.setdefault(idx, kind) != kind:
                 return False  # a call where another item is, or the reverse
             if item_id is None:
                 return True
             if not _usable_item_id(item_id):
                 return False
             assert isinstance(item_id, str)
+            if item_kinds.setdefault(item_id, kind) != kind:
+                return False  # a call's provider id on another kind of frame, or the reverse
+            if idx is None:
+                return True
             if item_positions.setdefault(item_id, idx) != idx:
                 return False  # one provider item at two positions
             if position_item.setdefault(idx, item_id) != item_id:
@@ -2293,7 +2302,8 @@ class CodexChatClient(ClientLifecycle):
             frame_index = _call_index(event)
             frame_item = event.get("item")
             if (
-                frame_index is not None
+                (frame_index is not None or event.get("item_id") is not None
+                 or (isinstance(frame_item, dict) and frame_item.get("id") is not None))
                 and event_type not in _CALL_ARGUMENT_EVENTS
                 and not (isinstance(frame_item, dict)
                          and frame_item.get("type") == "function_call")
@@ -2560,7 +2570,7 @@ class CodexChatClient(ClientLifecycle):
                     else "a final output list that disagrees with the streamed items"
                     if not _snapshot_agrees_with_stream(
                         response_obj.get("output", []), position_kind, position_item,
-                        item_positions,
+                        item_positions, item_kinds,
                     )
                     else "calls that disagree with the final output"
                     if not _streamed_calls_match(response_obj, streamed)

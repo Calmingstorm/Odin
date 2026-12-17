@@ -236,6 +236,57 @@ async def test_reasoning_message_and_call_at_their_own_positions_still_run():
     assert [call.id for call in result.tool_calls] == ["a"]
 
 
+@pytest.mark.parametrize("frame", [
+    {"type": "response.output_text.delta", "item_id": "fc_a", "delta": "x"},
+    {"type": "response.content_part.added", "item_id": "fc_a",
+     "part": {"type": "output_text", "text": ""}},
+    {"type": "response.reasoning_summary_text.delta", "item_id": "fc_a", "delta": "x"},
+    {"type": "response.refusal.delta", "item_id": "fc_a", "delta": ""},
+])
+@pytest.mark.parametrize("before_call", [True, False])
+async def test_an_unindexed_frame_naming_a_calls_id_runs_nothing(frame, before_call):
+    call = [opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a")]
+    events = [frame, *call] if before_call else [*call, frame]
+    with pytest.raises(CodexStreamError) as caught:
+        await read([*events, {"type": "response.completed", "response": {}}])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_a_snapshot_call_reusing_an_unindexed_messages_id_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            {"type": "response.output_item.done",
+             "item": {"type": "message", "id": "fc_a", "content": []}},
+            final(("a", "fc_a")),
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_a_final_list_may_leave_out_a_streamed_message():
+    # Streamed calls must be listed; items the stream already delivered need not be.
+    result = await read([
+        opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+        {"type": "response.output_item.added", "output_index": 1,
+         "item": {"type": "message", "id": "msg_1", "content": []}},
+        {"type": "response.output_text.delta", "output_index": 1, "delta": "Done."},
+        {"type": "response.output_item.done", "output_index": 1,
+         "item": {"type": "message", "id": "msg_1", "content": []}},
+        final(("a", "fc_a")),
+    ])
+    assert [call.id for call in result.tool_calls] == ["a"] and result.text == "Done."
+
+
+async def test_a_final_list_may_leave_out_a_calls_id():
+    result = await read([
+        opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+        {"type": "response.completed", "response": {"status": "completed", "output": [
+            {"type": "function_call", "call_id": "a", "name": "run_command",
+             "arguments": ARGS},
+        ]}},
+    ])
+    assert [call.id for call in result.tool_calls] == ["a"]
+
+
 def test_an_explicit_null_response_status_is_not_a_settled_empty_final():
     assert _completed_payload_allows_empty_final({"output": []}) is True
     assert _completed_payload_allows_empty_final({"status": "completed", "output": []}) is True

@@ -833,11 +833,12 @@ class OpenAICompatibleClient(LLMProvider):
                         discarded_tool_argument_chars=args,
                     ) from exc
                 if (
-                    isinstance(event, dict) and event.get("type") in ("error", "response.failed")
-                    and "error" not in event
+                    isinstance(event, dict) and "error" not in event
+                    and not isinstance(event.get("choices"), list)
                 ):
-                    # A flat or Responses-style error object: final when it is a refusal;
-                    # otherwise the stream is read on as before.
+                    # Not a completion chunk: an error object in any shape (flat, typed or
+                    # not, or a Responses-style response.error) ends the stream when it is a
+                    # refusal, wherever it arrives; otherwise the stream is read on as before.
                     refused = _refusal_code(_error_object(event))
                     if refused:
                         raise LLMRequestError(

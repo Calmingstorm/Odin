@@ -194,6 +194,27 @@ async def test_a_responses_style_failed_event_with_a_refusal_is_final():
     assert len(sent) == 1 and client.breaker.state == "closed"
 
 
+@pytest.mark.parametrize("payload", [
+    {"type": "invalid_request_error", "code": "content_policy_violation", "message": "No"},
+    {"code": "content_policy_violation", "message": "No"},
+    {"response": {"error": {"code": "content_policy_violation", "message": "No"}}},
+])
+@pytest.mark.parametrize("after_a_call", [False, True])
+async def test_an_unnamed_refusal_payload_is_final_wherever_it_arrives(payload, after_a_call):
+    events = []
+    if after_a_call:
+        events = [
+            event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+                "name": "run_command", "arguments": "{}"}}]}),
+            event(finish="tool_calls"),
+        ]
+    client, sent = _client([Response(sse([*events, payload]))] * 2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert is_content_refusal(caught.value)
+    assert len(sent) == 1 and client.breaker.state == "closed"
+
+
 async def test_a_plain_text_reply_is_unchanged():
     stream = [event({"content": "hello"}), event(finish="stop")]
     client, _ = _client([Response(sse(stream))])
