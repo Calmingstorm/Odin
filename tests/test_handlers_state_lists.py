@@ -149,6 +149,67 @@ class TestListItemMatching:
         assert "Ambiguous" in summary and "Oat milk" in summary and "Milk chocolate" in summary
 
 
+class TestListBatchResolution:
+    """Follow-ups to PR #827 from the Odin and Claude reviews."""
+
+    def _seed(self, tmp_path, items):
+        st, _ = _make(tmp_path)
+        st._save_lists({"l": {"owner": "shared", "items": [
+            {"name": name, "done": done} for name, done in items]}})
+        return st
+
+    async def _run(self, st, action, names):
+        return await st._handle_manage_list(
+            {"action": action, "list_name": "l", "items": names}, user_id="u1")
+
+    def _left(self, st):
+        return [(i["name"], i["done"]) for i in st._load_lists()["l"]["items"]]
+
+    async def test_ambiguity_note_marks_candidates_removed_by_the_same_request(self, tmp_path):
+        st = self._seed(tmp_path, [("Milk", False), ("Milk chocolate", False)])
+        out = await self._run(st, "remove", ["Milk", "mi"])
+        assert "Removed from 'l': Milk" in out
+        assert "'mi' matches Milk chocolate (Milk already removed by this request)" in out
+        assert self._left(st) == [("Milk chocolate", False)]
+
+    async def test_partial_name_whose_candidates_were_all_removed_is_not_ambiguous(self, tmp_path):
+        st = self._seed(tmp_path, [("Oat milk", False), ("Milk chocolate", False)])
+        out = await self._run(st, "remove", ["Oat milk", "Milk chocolate", "milk"])
+        assert not isinstance(out, ToolFailure) and "Ambiguous" not in out
+        assert self._left(st) == []
+
+    @pytest.mark.parametrize("action, items, expected", [
+        ("mark_done", [("Oat milk", True), ("Milk chocolate", False)],
+         [("Oat milk", True), ("Milk chocolate", True)]),
+        ("mark_undone", [("Oat milk", True), ("Milk chocolate", False)],
+         [("Oat milk", False), ("Milk chocolate", False)]),
+    ])
+    async def test_partial_name_with_one_item_left_to_change_changes_it(
+            self, tmp_path, action, items, expected):
+        st = self._seed(tmp_path, items)
+        out = await self._run(st, action, ["milk"])
+        assert not isinstance(out, ToolFailure)
+        assert self._left(st) == expected
+
+    async def test_unchanged_names_are_reported_in_request_order(self, tmp_path):
+        st = self._seed(tmp_path, [("Milk", True)])
+        out = await self._run(st, "mark_done", ["Milk", "Ghost", "ilk"])
+        assert "Not found or already done: Milk, Ghost, ilk" in out
+
+    async def test_names_compare_case_folded(self, tmp_path):
+        st = self._seed(tmp_path, [("Straße", False), ("Hauptstrasse", False)])
+        await self._run(st, "remove", ["STRASSE"])
+        assert self._left(st) == [("Hauptstrasse", False)]
+
+    async def test_items_sharing_an_exact_name_act_as_one(self, tmp_path):
+        # Duplicates can come from the old grocery-list migration.
+        st = self._seed(tmp_path, [("Milk", False), ("Milk", False), ("Bread", False)])
+        await self._run(st, "mark_done", ["milk"])
+        assert self._left(st) == [("Milk", True), ("Milk", True), ("Bread", False)]
+        await self._run(st, "remove", ["Milk"])
+        assert self._left(st) == [("Bread", False)]
+
+
 class TestManageListEdges:
     async def _add(self, st, name="l", items=("real",), user="u1"):
         return await st._handle_manage_list(

@@ -12,6 +12,7 @@ consumer (its two monkeypatch test sites are re-pointed, declared).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from ...async_utils import to_thread_settled
@@ -24,29 +25,40 @@ from .deps import HandlerBase, HandlerDeps
 MEMORY_MAX_KEYS_PER_SECTION = 200
 
 
+def _list_key(name: str) -> str:
+    """How list item names compare: trimmed and case-folded."""
+    return name.strip().casefold()
+
+
 def _resolve_list_items(
-    items: list[dict], names: list[str]
-) -> tuple[dict[int, str], list[str], list[str]]:
-    """Resolve the batch before any removal or check of an item's done state."""
-    labels = [item["name"].lower() for item in items]
-    targets: dict[int, str] = {}
-    missing, ambiguous = [], []
+    items: list[dict], names: list[str], eligible: Callable[[dict], bool] | None = None
+) -> list[tuple[str, str, list[int]]]:
+    """Resolve every requested name against the list as it stands before the change.
+
+    Returns one ``(name, kind, indices)`` per requested name, in request order, where
+    kind is ``found``, ``missing`` or ``ambiguous``. An exact (case-insensitive) name
+    wins, and items sharing that exact name count as one. Otherwise a partial name
+    must identify one item; with ``eligible``, one item the action can change.
+    """
+    keys = [_list_key(item["name"]) for item in items]
+    outcomes: list[tuple[str, str, list[int]]] = []
     for raw in names:
         name = raw.strip()
         if not name:
             continue
-        query = name.lower()
-        matches = [i for i, label in enumerate(labels) if label == query]
+        query = _list_key(name)
+        matches = [i for i, key in enumerate(keys) if key == query]
         if not matches:
-            matches = [i for i, label in enumerate(labels) if query in label]
-        if len(matches) == 1:
-            targets.setdefault(matches[0], name)
-        elif matches:
-            choices = ", ".join(items[i]["name"] for i in matches)
-            ambiguous.append(f"Ambiguous item '{name}' matches {choices}. Use the exact name.")
-        else:
-            missing.append(name)
-    return targets, missing, ambiguous
+            matches = [i for i, key in enumerate(keys) if query in key]
+            if len(matches) > 1 and eligible is not None:
+                usable = [i for i in matches if eligible(items[i])]
+                if len(usable) == 1:
+                    matches = usable
+            if len(matches) > 1:
+                outcomes.append((name, "ambiguous", matches))
+                continue
+        outcomes.append((name, "found" if matches else "missing", matches))
+    return outcomes
 
 
 class StateTools(HandlerBase):
@@ -342,7 +354,7 @@ class StateTools(HandlerBase):
                     name = name.strip()
                     if not name:
                         continue
-                    if any(i["name"].lower() == name.lower() for i in lst["items"]):
+                    if any(_list_key(i["name"]) == _list_key(name) for i in lst["items"]):
                         already.append(name)
                         continue
                     lst["items"].append(
@@ -373,11 +385,28 @@ class StateTools(HandlerBase):
                     return f"No items specified to mark as {state}."
 
                 items = lst["items"]
-                targets, not_found, ambiguous = _resolve_list_items(items, raw_items)
                 parts = []
+                notes: list[str] = []
                 if action == "remove":
-                    changed = [items[i]["name"] for i in targets]
-                    for i in sorted(targets, reverse=True):
+                    outcomes = _resolve_list_items(items, raw_items)
+                    taken: list[int] = []
+                    for _name, kind, indices in outcomes:
+                        if kind == "found":
+                            taken.extend(i for i in indices if i not in taken)
+                    not_found = [name for name, kind, _ in outcomes if kind == "missing"]
+                    for name, kind, indices in outcomes:
+                        if kind != "ambiguous":
+                            continue
+                        left = [items[i]["name"] for i in indices if i not in taken]
+                        if not left:
+                            continue  # every candidate is already removed by this request
+                        note = f"Ambiguous item '{name}' matches {', '.join(left)}"
+                        gone = [items[i]["name"] for i in indices if i in taken]
+                        if gone:
+                            note += f" ({', '.join(gone)} already removed by this request)"
+                        notes.append(note + ". Use the exact name.")
+                    changed = [items[i]["name"] for i in taken]
+                    for i in sorted(taken, reverse=True):
                         items.pop(i)
                     if changed:
                         parts.append(f"Removed from '{list_name}': {', '.join(changed)}")
@@ -385,28 +414,50 @@ class StateTools(HandlerBase):
                         parts.append(f"Not found: {', '.join(not_found)}")
                 else:
                     done = action == "mark_done"
-                    changed = []
-                    for i, name in targets.items():
-                        if bool(items[i].get("done")) == done:
-                            not_found.append(name)
+                    outcomes = _resolve_list_items(
+                        items, raw_items, eligible=lambda item: bool(item.get("done")) != done
+                    )
+                    changed, skipped = [], []
+                    settled: dict[int, bool] = {}  # index -> changed by this request
+                    for name, kind, indices in outcomes:
+                        if kind == "missing":
+                            skipped.append(name)
                             continue
-                        items[i]["done"] = done
-                        changed.append(items[i]["name"])
+                        if kind == "ambiguous":
+                            choices = ", ".join(items[i]["name"] for i in indices)
+                            notes.append(
+                                f"Ambiguous item '{name}' matches {choices}. Use the exact name."
+                            )
+                            continue
+                        fresh = [i for i in indices if i not in settled]
+                        if not fresh:
+                            # The same item again: report it like its first mention.
+                            if not any(settled[i] for i in indices):
+                                skipped.append(name)
+                            continue
+                        flips = [i for i in fresh if bool(items[i].get("done")) != done]
+                        for i in fresh:
+                            settled[i] = i in flips
+                        if not flips:
+                            skipped.append(name)
+                        for i in flips:
+                            items[i]["done"] = done
+                            changed.append(items[i]["name"])
                     if changed:
                         state = "done" if done else "undone"
                         parts.append(f"Marked {state}: {', '.join(changed)}")
-                    if not_found:
+                    if skipped:
                         reason = "already done" if done else "not done"
-                        parts.append(f"Not found or {reason}: {', '.join(not_found)}")
+                        parts.append(f"Not found or {reason}: {', '.join(skipped)}")
                 if changed:
                     await to_thread_settled(self._save_lists, lists)
-                parts.extend(ambiguous)
+                parts.extend(notes)
                 if action == "remove" and not items:
                     parts.append(f"\nThe '{list_name}' list is now empty.")
                 else:
                     parts.append(f"\n{self._format_list(list_name, lst)}")
                 result = "\n".join(parts)
-                return ToolFailure(result) if ambiguous and not changed else result
+                return ToolFailure(result) if notes and not changed else result
 
             return f"Unknown action: {action}"
 
