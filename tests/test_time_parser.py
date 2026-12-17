@@ -261,6 +261,14 @@ class TestExplicitTimezone:
         with pytest.raises(ValueError, match="Unrecognized timezone 'Pacific"):
             parse_time(expression, NOW)
 
+    def test_a_misspelled_iana_zone_before_an_offset_is_rejected(self):
+        with pytest.raises(ValueError, match="Unknown timezone: Europe/Londen"):
+            parse_time("tomorrow at 9am in Europe/Londen UTC+2", NOW)
+
+    def test_in_before_an_offset_ignores_case(self):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time("tomorrow at noon In +02:00", now) == "2026-03-19T12:00:00+02:00"
+
     def test_in_before_a_zone_alias_with_time(self):
         now = datetime(2026, 3, 18, 1, tzinfo=UTC)
         assert parse_time("tomorrow at noon in ET time", now) == "2026-03-18T12:00:00-04:00"
@@ -274,6 +282,7 @@ class TestExplicitTimezone:
         "tomorrow at 9am in UTC+2 ET time", "tomorrow at 9am UTC+2 ET",
         "tomorrow at 9am EST America/New_York", "tomorrow at 9am PST UTC+02:00",
         "tomorrow at 9am UTC+2 in ET time", "tomorrow at 9am ET in +02:00",
+        "tomorrow at 9am ET IN +02:00",
     ])
     def test_two_explicit_zones_are_rejected(self, expression):
         with pytest.raises(ValueError, match="Conflicting timezones"):

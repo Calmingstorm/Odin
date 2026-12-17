@@ -109,7 +109,7 @@ _FOREIGN_EASTERN_PREFIX = re.compile(r"(?:^|\s)(?:australian|australia|aus|aussi
 # UTC or GMT offsets: UTC+2, UTC+02, UTC+0530, UTC+5:30, UTC +05:30.
 _UTC_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?(?:utc|gmt)\s?([+-])\s?(\S*)$", re.IGNORECASE)
 # An ISO-style offset with no zone name: "tomorrow at 9am +02:00".
-_BARE_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?([+-])(\d{2}:\d{2})$")
+_BARE_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?([+-])(\d{2}:\d{2})$", re.IGNORECASE)
 _OFFSET_VALUE = re.compile(r"(\d{1,2})(?::([0-5]\d))?|(\d{2})([0-5]\d)")
 # A trailing "<word> time" names a zone ("Pacific Time", "India Standard Time")
 # unless the word says something else: a duration ("in 2 hours time"), the bot's
@@ -289,6 +289,13 @@ def _single_zone(rest: str, zone: tzinfo) -> tuple[str, tzinfo]:
     """The text before a recognized zone, refusing a second zone in front of it:
     a recognized one, or a zone phrase this parser rejects ("Pacific Time")."""
     rest = rest.strip()
+    iana = _IANA_ZONE_SUFFIX.search(rest)
+    if iana:
+        # An IANA-shaped name fails closed even when it is misspelled.
+        try:
+            ZoneInfo(iana.group(1))
+        except (KeyError, ValueError) as exc:
+            raise ValueError(f"Unknown timezone: {iana.group(1)}") from exc
     if _ends_with_recognized_zone(rest):
         raise ValueError("Conflicting timezones; give only one")
     match = _WORD_TIME_SUFFIX.search(rest)
