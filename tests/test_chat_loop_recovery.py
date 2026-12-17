@@ -376,7 +376,13 @@ class TestLoopRescue:
         assert kind == "ok"
         assert calls["n"] == 2
         assert st._char_latch is not None
-        assert [r["trigger"] for r in st.context_recoveries] == ["overflow"]
+        # #826: the first rung's target exceeds this payload, so it would come back
+        # unchanged; it is recorded and skipped, and the next rung's shrunk payload
+        # is the one resent.
+        assert [r["trigger"] for r in st.context_recoveries] == ["overflow", "overflow"]
+        assert [r.get("unchanged") for r in st.context_recoveries] == [True, None]
+        shrunk = st.context_recoveries[1]
+        assert shrunk["compressed_chars"] < shrunk["original_chars"]
         # The current autonomous prompt survived verbatim.
         assert st.messages[-1] == prompt[0]
 
@@ -704,7 +710,11 @@ class TestChatProtectedEnvelopeOverflow:
         )
         kind, _val = await _runner(gw)._call_llm(st)
         assert kind == "done"
-        assert len(gw.calls) == 2
+        # #826: the first rung fits the payload unchanged, so the same request is not
+        # sent again; the next rung cannot fit the protected envelope and the turn
+        # fails honestly after the one rejected call.
+        assert len(gw.calls) == 1
+        assert st._trajectory.context_recoveries[0]["unchanged"] is True
         assert st._trajectory.context_recoveries[-1]["fits"] is False
 
 
@@ -1559,7 +1569,9 @@ class TestEntryPointCensus:
         assert out == "loop done"
         assert calls["n"] == 2
         trajectory = saved[0][0]
-        assert [r["trigger"] for r in trajectory.context_recoveries] == ["overflow"]
+        # #826: an unchanged first rung is skipped, never resent.
+        assert [r["trigger"] for r in trajectory.context_recoveries] == ["overflow", "overflow"]
+        assert [r.get("unchanged") for r in trajectory.context_recoveries] == [True, None]
 
 
 async def _async_identity(value):

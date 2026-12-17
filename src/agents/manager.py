@@ -2674,13 +2674,14 @@ async def _call_llm_with_recovery(
                 # text, and only when none can do images go. Without images
                 # the ladder behaves exactly as before.
                 has_images = image_retention.has_images(agent.messages)
-                if has_images:
-                    chars_now = estimate_message_chars(agent.messages)
-                    while (
-                        emergency_passes < len(active_ladder)
-                        and chars_now <= active_ladder[emergency_passes]
-                    ):
-                        emergency_passes += 1
+                # A rung the payload already fits would return it unchanged, and
+                # resending the same request only collects the same rejection.
+                chars_now = estimate_message_chars(agent.messages)
+                while (
+                    emergency_passes < len(active_ladder)
+                    and chars_now <= active_ladder[emergency_passes]
+                ):
+                    emergency_passes += 1
                 if emergency_passes < len(active_ladder):
                     target = active_ladder[emergency_passes]
                     emergency_passes += 1
