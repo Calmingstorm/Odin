@@ -186,3 +186,13 @@ async def test_scheduled_condition_error_survives_long_summary(tmp_path):
     assert not await h._run_scheduled_workflow(channel, {"steps": steps})
     assert "full output unavailable" in channel.sent_texts[-1].lower()
     assert len(channel.sent_texts[-1]) < 2000
+
+
+def test_an_executor_without_authorized_retrieval_reads_no_complete_text():
+    # Embedded executors have no get_tool_output path: the text is incomplete, not "".
+    from src.tools.output_delivery import DeliveredOutput
+    from src.tools.runtime_delivery import complete_output_text
+
+    preview = DeliveredOutput("head ... tail")
+    preview.retained_text_id = "retained-1"
+    assert complete_output_text(SimpleNamespace(), preview, user_id="4242") is None

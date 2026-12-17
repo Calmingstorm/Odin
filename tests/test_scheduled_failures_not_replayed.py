@@ -108,3 +108,15 @@ async def test_a_failed_check_is_replayed_only_when_it_was_before(
         await bot.scheduled_events._on_scheduled_task(sched)
     assert isinstance(caught.value, NonRetryableScheduleError) is not replayed
     assert channel.sent_texts[0].startswith("**Scheduled check failed:**")
+
+
+async def test_a_failure_not_replayed_stays_so_when_its_report_cannot_be_posted(
+    bot_and_channel,
+):
+    bot, channel = bot_and_channel
+    bot.tool_executor.execute = AsyncMock(
+        return_value=ToolResult(output=REFUSED, ok=False, tool_name="web_search"),
+    )
+    channel.send = AsyncMock(side_effect=RuntimeError("discord unavailable"))
+    with pytest.raises(NonRetryableScheduleError, match="posting the results also failed"):
+        await bot.scheduled_events._on_scheduled_task(_workflow("web_search", {"query": "q"}))
