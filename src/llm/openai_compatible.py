@@ -32,6 +32,19 @@ from .types import ChatText, LLMResponse, ToolCall
 log = get_logger("openai_compatible")
 
 
+def _error_object(body: object) -> dict:
+    """The error object in an error body or event, in the shapes endpoints use:
+    ``{"error": {...}}``, a Responses-style ``{"response": {"error": {...}}}``, or a flat
+    object carrying its own ``code`` / ``type`` / ``message``."""
+    if not isinstance(body, dict):
+        return {}
+    nested = body.get("response")
+    for candidate in (body.get("error"), nested.get("error") if isinstance(nested, dict) else None):
+        if isinstance(candidate, dict):
+            return candidate
+    return body
+
+
 def _refusal_code(error: object) -> str | None:
     """The provider's content-refusal code in an error object, if it gave one.
 
@@ -555,8 +568,7 @@ class OpenAICompatibleClient(LLMProvider):
                         error_body = json.loads(raw_text)
                     except (TypeError, ValueError):
                         error_body = None
-                    raw_error = error_body.get("error") if isinstance(error_body, dict) else None
-                    error: dict = raw_error if isinstance(raw_error, dict) else {}
+                    error: dict = _error_object(error_body)
                     raw_code = error.get("code")
                     error_code = raw_code if isinstance(raw_code, str) else None
                     raw_message = error.get("message")
@@ -794,9 +806,7 @@ class OpenAICompatibleClient(LLMProvider):
                         failed = json.loads("\n".join(data_lines))
                     except (TypeError, ValueError):
                         failed = None
-                    refused = _refusal_code(
-                        failed.get("error", failed) if isinstance(failed, dict) else None
-                    )
+                    refused = _refusal_code(_error_object(failed))
                     if refused:
                         raise LLMRequestError(
                             f"{self.provider_name} refused the request ({refused})",
@@ -823,12 +833,12 @@ class OpenAICompatibleClient(LLMProvider):
                         discarded_tool_argument_chars=args,
                     ) from exc
                 if (
-                    isinstance(event, dict) and event.get("type") == "error"
+                    isinstance(event, dict) and event.get("type") in ("error", "response.failed")
                     and "error" not in event
                 ):
-                    # A flat error object: final when it is a refusal; otherwise the
-                    # stream is read on as before.
-                    refused = _refusal_code(event)
+                    # A flat or Responses-style error object: final when it is a refusal;
+                    # otherwise the stream is read on as before.
+                    refused = _refusal_code(_error_object(event))
                     if refused:
                         raise LLMRequestError(
                             f"{self.provider_name} refused the request ({refused})",

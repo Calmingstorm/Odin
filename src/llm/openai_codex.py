@@ -790,9 +790,7 @@ def _item_frame_ok(event: dict, item: dict) -> bool:
     return True
 
 
-def _streamed_calls_match(
-    response: dict, streamed: dict, item_positions: dict[str, int] | None = None,
-) -> bool:
+def _streamed_calls_match(response: dict, streamed: dict) -> bool:
     """When the completion lists its output, it must account for every call
     that streamed: each at its position with the same id, name and arguments
     (byte for byte, as they are replayed). The list itself has one position,
@@ -813,8 +811,6 @@ def _streamed_calls_match(
             return False  # a listed call states its arguments
         if call_id in snapshot or index in positions or (item_id is not None and item_id in items):
             return False
-        if item_id is not None and item_positions and item_positions.get(item_id, index) != index:
-            return False  # a provider item listed at another position than it streamed
         snapshot[call_id] = (index, item.get("name"), item.get("arguments"))
         positions.add(index)
         if item_id is not None:
@@ -887,6 +883,40 @@ def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bo
             "Codex output was stopped by the content filter",
             provider="codex", model=model, code="content_filter",
         )
+
+
+_CALL_ARGUMENT_EVENTS = frozenset({
+    "response.function_call_arguments.delta", "response.function_call_arguments.done",
+})
+
+
+def _snapshot_agrees_with_stream(
+    output: list, position_kind: dict[int, str], position_item: dict[int, str],
+    item_positions: dict[str, int],
+) -> bool:
+    """The final output list agrees with every position and provider item the stream
+    claimed (#829): each provider id names one listed item, at the position it streamed
+    at; a position keeps the provider id it streamed with; and a call is listed where a
+    call streamed, never where another item did. Positions the stream never named are
+    the list's own (snapshot-only items keep their legacy acceptance)."""
+    seen: set[str] = set()
+    for index, item in enumerate(output):
+        if not isinstance(item, dict):
+            continue  # other checks reject a malformed list
+        kind = position_kind.get(index)
+        if kind is not None and (kind == "call") != (item.get("type") == "function_call"):
+            return False
+        item_id = item.get("id")
+        if item_id is None:
+            continue
+        if not isinstance(item_id, str) or item_id in seen:
+            return False
+        seen.add(item_id)
+        if item_positions.get(item_id, index) != index:
+            return False
+        if position_item.get(index, item_id) != item_id:
+            return False
+    return True
 
 
 def _completed_payload_allows_empty_final(response_obj: object) -> bool:
@@ -2096,10 +2126,12 @@ class CodexChatClient(ClientLifecycle):
         # Track in-progress function calls by output_index
         pending_calls: dict[int, dict] = {}  # {index: {"call_id": ..., "name": ..., "args": ""}}
         call_indices: dict[str, int] = {}
-        # Each provider item id names one output position for the whole stream,
-        # and a call's position holds nothing else (#829).
+        # Every frame that names an output position or a provider item claims it (#829):
+        # a position holds one kind of item ("call" or "other") and at most one provider
+        # id, and a provider id names one position, both ways, for the whole stream.
+        position_kind: dict[int, str] = {}
+        position_item: dict[int, str] = {}
         item_positions: dict[str, int] = {}
-        other_positions: set[int] = set()  # positions of non-call items
         event_types_seen: list[str] = []
         adapter = _request_tool_adapter.get()
         resolution_seen = False
@@ -2123,16 +2155,24 @@ class CodexChatClient(ClientLifecycle):
                 return None
             return evidence[0] if evidence else _NO_COPY
 
-        def bind_item(item_id: object, idx: int, call_info: dict | None = None) -> bool:
-            """Whether a supplied provider item id fits position ``idx``. A call
-            that opened without an id learns it from its first frame that has one."""
+        def claim(idx: int | None, kind: str, item_id: object = None,
+                  call_info: dict | None = None) -> bool:
+            """Whether this frame's position and provider id agree with everything the
+            stream named before, recording them. A call that opened without a provider
+            id learns it from its first frame that has one."""
+            if idx is None:
+                return True
+            if position_kind.setdefault(idx, kind) != kind:
+                return False  # a call where another item is, or the reverse
             if item_id is None:
                 return True
             if not _usable_item_id(item_id):
                 return False
             assert isinstance(item_id, str)
             if item_positions.setdefault(item_id, idx) != idx:
-                return False  # the same provider item at another position
+                return False  # one provider item at two positions
+            if position_item.setdefault(idx, item_id) != item_id:
+                return False  # one position under two provider items
             if call_info is not None:
                 if call_info["item_id"] is None:
                     call_info["item_id"] = item_id
@@ -2247,18 +2287,23 @@ class CodexChatClient(ClientLifecycle):
             ):
                 emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
 
-            # Text and content-part frames belong to a message: never at a call's
-            # position, and a call may not open at theirs later.
-            if event_type in (
-                "response.output_text.delta", "response.output_text.done",
-                "response.content_part.added", "response.content_part.done",
+            # Every frame that names a position belongs to that output item: text,
+            # content parts, reasoning, refusals and non-call items claim it as
+            # "other" (call frames claim theirs in their own branches below).
+            frame_index = _call_index(event)
+            frame_item = event.get("item")
+            if (
+                frame_index is not None
+                and event_type not in _CALL_ARGUMENT_EVENTS
+                and not (isinstance(frame_item, dict)
+                         and frame_item.get("type") == "function_call")
+                and not claim(
+                    frame_index, "other",
+                    frame_item.get("id") if isinstance(frame_item, dict)
+                    else event.get("item_id"),
+                )
             ):
-                text_index = _call_index(event)
-                if text_index is not None:
-                    if text_index in positions_used:
-                        damaged = True
-                    else:
-                        other_positions.add(text_index)
+                damaged = True
 
             # A text event must carry its text as a string: a missing or
             # non-string value is malformed, whatever it normalizes to.
@@ -2292,18 +2337,13 @@ class CodexChatClient(ClientLifecycle):
                 if item.get("type") != "function_call":
                     if not _item_frame_ok(event, item):
                         malformed_frames += 1  # never proof of silence, never of effects
-                    elif (other := _call_index(event)) is not None:
-                        if other in positions_used or not bind_item(item.get("id"), other):
-                            damaged = True  # another item where a call is, or a reused id
-                            continue
-                        other_positions.add(other)
                     continue
                 idx = _call_index(event)
                 if (
                     idx is None or not _call_identity_ok(item)
                     or (item.get("id") is not None and not _usable_item_id(item["id"]))
                     or idx in positions_used or item["call_id"] in call_indices
-                    or idx in other_positions or not bind_item(item.get("id"), idx)
+                    or not claim(idx, "call", item.get("id"))
                 ):
                     damaged = True  # an unusable, reused or repeated call identity
                     continue
@@ -2332,7 +2372,7 @@ class CodexChatClient(ClientLifecycle):
                 if (
                     call_info is None or idx is None or not isinstance(delta, str)
                     or not _same_item(event, call_info)
-                    or not bind_item(event.get("item_id"), idx, call_info)
+                    or not claim(idx, "call", event.get("item_id"), call_info)
                     or call_info["closed"] or call_info["call_id"] in raw_arguments
                 ):
                     # A gap, a stray fragment, or one after the arguments
@@ -2358,7 +2398,7 @@ class CodexChatClient(ClientLifecycle):
                 ) or not _same_item(event, call_info) or any(
                     key in event and event[key] != call_info[field]
                     for key, field in (("call_id", "call_id"), ("name", "name"))
-                ) or not bind_item(event.get("item_id"), idx, call_info):
+                ) or not claim(idx, "call", event.get("item_id"), call_info):
                     damaged = True
                     continue
                 if call_info["item_done"]:
@@ -2385,11 +2425,6 @@ class CodexChatClient(ClientLifecycle):
                 if item.get("type") != "function_call":
                     if not _item_frame_ok(event, item):
                         malformed_frames += 1  # never proof of silence, never of effects
-                    elif (other := _call_index(event)) is not None:
-                        if other in positions_used or not bind_item(item.get("id"), other):
-                            damaged = True  # a message or other item where a call is
-                        else:
-                            other_positions.add(other)
                     continue
                 idx = _call_index(event)
                 pending = pending_calls.get(idx) if idx is not None else None
@@ -2400,7 +2435,7 @@ class CodexChatClient(ClientLifecycle):
                         not _usable_item_id(item["id"])
                         or (pending["item_id"] is not None and item["id"] != pending["item_id"])
                     )
-                ) or not bind_item(item.get("id"), idx, pending):
+                ) or not claim(idx, "call", item.get("id"), pending):
                     damaged = True  # an orphan, repeated or mismatched done item
                     continue
                 call_info = pending
@@ -2522,14 +2557,13 @@ class CodexChatClient(ClientLifecycle):
                     and any(not rec["closed"] for rec in pending_calls.values())
                     else "an unsettled output shape"
                     if not _completion_settles_calls(response_obj)
-                    else "a call where another item streamed"
-                    if any(
-                        isinstance(item, dict) and item.get("type") == "function_call"
-                        and index in other_positions
-                        for index, item in enumerate(response_obj.get("output", []))
+                    else "a final output list that disagrees with the streamed items"
+                    if not _snapshot_agrees_with_stream(
+                        response_obj.get("output", []), position_kind, position_item,
+                        item_positions,
                     )
                     else "calls that disagree with the final output"
-                    if not _streamed_calls_match(response_obj, streamed, item_positions)
+                    if not _streamed_calls_match(response_obj, streamed)
                     else None
                 )
                 if rejected is not None:

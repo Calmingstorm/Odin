@@ -174,6 +174,26 @@ async def test_a_real_streaming_rejection_is_still_reported():
     assert caught.value.code == "streaming_not_supported"
 
 
+@pytest.mark.parametrize("status", [400, 429])
+async def test_a_flat_http_refusal_object_is_final(status):
+    body = {"type": "invalid_request_error", "code": "content_policy_violation", "message": "No"}
+    client, sent = _client([ErrorResponse(status, body)] * 3, retries=2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert caught.value.code == "content_policy_violation"
+    assert len(sent) == 1 and client.breaker.state == "closed"
+
+
+async def test_a_responses_style_failed_event_with_a_refusal_is_final():
+    failed = {"response": {"error": {"code": "content_policy_violation", "message": "No"}}}
+    wire = b"event: response.failed\r\ndata: " + json.dumps(failed).encode() + b"\r\n\r\n"
+    client, sent = _client([Response(wire)] * 2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert is_content_refusal(caught.value)
+    assert len(sent) == 1 and client.breaker.state == "closed"
+
+
 async def test_a_plain_text_reply_is_unchanged():
     stream = [event({"content": "hello"}), event(finish="stop")]
     client, _ = _client([Response(sse(stream))])

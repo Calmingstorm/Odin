@@ -163,6 +163,79 @@ async def test_a_message_and_calls_at_their_own_positions_still_run():
     assert [call.id for call in result.tool_calls] == ["a"] and result.text == "Running it."
 
 
+async def test_a_final_list_that_renames_a_streamed_item_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+                    final(("a", "fc_new"))])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_a_final_list_that_renames_an_id_learned_after_opening_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a"),
+            {"type": "response.function_call_arguments.delta", "output_index": 0,
+             "item_id": "fc_a", "delta": ARGS},
+            finished(0), final(("a", "fc_new")),
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_a_final_list_giving_one_id_to_a_call_and_a_message_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.completed", "response": {"status": "completed", "output": [
+                {"type": "function_call", "id": "fc_a", "call_id": "a", "name": "run_command",
+                 "arguments": ARGS},
+                {"type": "message", "id": "fc_a", "content": []},
+            ]}},
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+@pytest.mark.parametrize("frame", [
+    {"type": "response.output_text.delta", "output_index": 0, "item_id": "fc_b", "delta": "x"},
+    {"type": "response.content_part.added", "output_index": 0, "item_id": "fc_b",
+     "part": {"type": "output_text", "text": ""}},
+])
+async def test_a_frame_using_another_items_provider_id_runs_nothing(frame):
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(1, "b", "fc_b"), finished(1), done_item(1, "b", "fc_b"),
+            frame, {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_reasoning_at_a_calls_position_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.reasoning_summary_text.delta", "output_index": 0, "delta": "x"},
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_reasoning_message_and_call_at_their_own_positions_still_run():
+    result = await read([
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {"type": "reasoning", "id": "rs_1"}},
+        {"type": "response.reasoning_summary_text.delta", "output_index": 0,
+         "item_id": "rs_1", "delta": "thinking"},
+        {"type": "response.output_item.done", "output_index": 0,
+         "item": {"type": "reasoning", "id": "rs_1"}},
+        opened(1, "a", "fc_a"), finished(1, item_id="fc_a"), done_item(1, "a", "fc_a"),
+        {"type": "response.completed", "response": {"status": "completed", "output": [
+            {"type": "reasoning", "id": "rs_1"},
+            {"type": "function_call", "id": "fc_a", "call_id": "a", "name": "run_command",
+             "arguments": ARGS},
+        ]}},
+    ])
+    assert [call.id for call in result.tool_calls] == ["a"]
+
+
 def test_an_explicit_null_response_status_is_not_a_settled_empty_final():
     assert _completed_payload_allows_empty_final({"output": []}) is True
     assert _completed_payload_allows_empty_final({"status": "completed", "output": []}) is True
