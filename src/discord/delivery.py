@@ -405,7 +405,7 @@ class ResponseDelivery:
                             "Plain channel message sent: msg_id=%s", sent.id if sent else "None"
                         )
                         return sent
-                    if as_reply and attempt == 0:
+                    if as_reply:
                         reference_codes = _reply_reference_error_codes(error)
                         if reference_codes:
                             log.warning(
@@ -413,13 +413,10 @@ class ResponseDelivery:
                                 "missing message, so no plain-send fallback is made",
                                 ", ".join(reference_codes),
                             )
-                    if attempt < SEND_MAX_RETRIES - 1:
-                        log.warning("Discord send failed (attempt %d): %s", attempt + 1, error)
-                        await asyncio.sleep(1 + attempt)
-                    else:
-                        log.error(
-                            "Discord send failed after %d retries: %s", SEND_MAX_RETRIES, error
-                        )
+                    # discord.py already handles its own HTTP retries. A server
+                    # error can reach us even when the message was created.
+                    log.error("Discord HTTP send failed; not retrying: %s", error)
+                    return None
                 except aiohttp.ClientConnectorError as error:
                     if attempt < SEND_MAX_RETRIES - 1:
                         log.warning(
