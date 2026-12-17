@@ -10,8 +10,12 @@ from src.config import persistence, schema
 from src.notifications.outbound_webhooks import OutboundWebhookDispatcher
 from src.web.api.agents_loops import register_agents
 from src.web.api.config_admin import register_discord_config, register_personality
-from src.web.api.integrations import register_outbound_webhooks
-from src.web.api.llm_admin import register_provider_config
+from src.web.api.integrations import register_mcp_servers, register_outbound_webhooks
+from src.web.api.llm_admin import (
+    register_ollama_admin,
+    register_openai_compatible_admin,
+    register_provider_config,
+)
 from tests.test_web_api_config_admin import _app
 from tests.test_web_api_llm_admin import _gw
 
@@ -35,6 +39,73 @@ def config_path(tmp_path, monkeypatch):
 def _preview(path):
     raw = schema._substitute_config_env_vars(path.read_text())
     return schema.Config.model_validate(yaml.safe_load(raw), context={"startup": True})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("register, method, route, payload, error", [
+    (register_discord_config, "PUT", "/api/config",
+     {"timezone": "${ODIN_828_ABSENT}"}, "Unset environment variable"),
+    (register_discord_config, "PUT", "/api/config",
+     {"logging": {"level": "${ODIN_828_LEVEL}"}}, "Invalid substituted config"),
+    # Even a resolvable placeholder must not rename a mapping key.
+    (register_discord_config, "PUT", "/api/config",
+     {"tools": {"tool_timeouts": {"${ODIN_828_ABSENT:-example}": 60}}},
+     "Unset environment variable"),
+    (register_personality, "PUT", "/api/personality",
+     {"custom_name": "${ODIN_828_ABSENT}"}, "Unset environment variable"),
+    (register_personality, "POST", "/api/personality/presets",
+     {"name": "local", "identity": "${ODIN_828_ABSENT}"}, "Invalid preset"),
+    (register_agents, "PUT", "/api/agents/model",
+     {"model": "${ODIN_828_ABSENT}"}, "Invalid substituted policy"),
+    (register_mcp_servers, "POST", "/api/mcp/servers",
+     {"name": "local", "command": "example", "env_set": {"KEY": "${ODIN_828_ABSENT}"}},
+     "Invalid substituted server config"),
+    (register_ollama_admin, "POST", "/api/ollama/model",
+     {"model": "${ODIN_828_ABSENT}"}, "Unset environment variable"),
+    (register_openai_compatible_admin, "POST", "/api/openai-compatible/model",
+     {"model": "${ODIN_828_ABSENT}"}, "Unset environment variable"),
+])
+async def test_invalid_substitution_rejects_save(
+    config_path, monkeypatch, register, method, route, payload, error
+):
+    monkeypatch.setenv("ODIN_828_LEVEL", "private-invalid-level")
+    app, bot = _app(register)
+    bot.config = _preview(config_path)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.request(method, route, json=payload)
+        assert response.status == 400, await response.text()
+        assert await response.json() == {"error": error}
+    assert config_path.read_text() == MINIMAL
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
+async def test_deduplicated_allowlist_cannot_drop_nested_placeholder(config_path):
+    app, bot = _app(register_agents)
+    bot.config = _preview(config_path)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.put("/api/agents/model", json={
+            "auto_model_allowlist": ["gpt-5.6-sol", {"model": "${ODIN_828_ABSENT:-gpt-5.6-sol}"}],
+        })
+        assert response.status == 400, await response.text()
+        assert await response.json() == {"error": "Invalid substituted policy"}
+    assert config_path.read_text() == MINIMAL
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
+async def test_deduplicated_literal_allowlist_saves_only_validated_entries(config_path):
+    app, bot = _app(register_agents)
+    bot.config = _preview(config_path)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.put("/api/agents/model", json={
+            "auto_model_allowlist": ["gpt-5.6-sol", {"model": "gpt-5.6-sol"}],
+        })
+        assert response.status == 200, await response.text()
+        assert (await response.json())["auto_model_allowlist"] == ["gpt-5.6-sol"]
+    stored = yaml.safe_load(config_path.read_text())["agents"]
+    assert stored["auto_model_allowlist"] == ["gpt-5.6-sol"]
+    assert bot.config == _preview(config_path)
 
 
 @pytest.mark.asyncio
@@ -180,6 +251,51 @@ async def test_webhook_dispatcher_and_config_adopt_known_values(config_path, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/agents/model", "/api/config"])
+async def test_renamed_hint_key_preserves_placeholder(config_path, monkeypatch, route):
+    monkeypatch.setenv("PR_NAME", "private-fixture-hint")
+    app, bot = _app(register_agents, register_discord_config)
+    bot.config = _preview(config_path)
+    policy = {"model_selection_hints": {"compat: deepseek-v4-flash": "${PR_NAME}"}}
+    async with TestClient(TestServer(app)) as client:
+        payload = {"agents": policy} if route == "/api/config" else policy
+        response = await client.put(route, json=payload)
+        assert response.status == 200, await response.text()
+    text = config_path.read_text()
+    assert "private-fixture-hint" not in text
+    assert yaml.safe_load(text)["agents"]["model_selection_hints"] == {
+        "compat:deepseek-v4-flash": "${PR_NAME}",
+    }
+    assert bot.config.agents.model_selection_hints == {
+        "compat:deepseek-v4-flash": "private-fixture-hint",
+    }
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/openai-compatible/config", "/api/config"])
+async def test_renamed_pin_key_preserves_placeholder(config_path, monkeypatch, route):
+    monkeypatch.setenv("PR_PIN", "private-fixture-pin")
+    app, bot = _app(register_provider_config, register_discord_config)
+    bot.config = _preview(config_path)
+    _gw(bot)
+    endpoint = {"openrouter": {"model_pins": {" vendor/model ": "${PR_PIN}"}}}
+    async with TestClient(TestServer(app)) as client:
+        payload = {"openai_compatible": endpoint} if route == "/api/config" else endpoint
+        response = await client.put(route, json=payload)
+        assert response.status == 200, await response.text()
+    text = config_path.read_text()
+    assert "private-fixture-pin" not in text
+    assert yaml.safe_load(text)["openai_compatible"]["openrouter"]["model_pins"] == {
+        "vendor/model": "${PR_PIN}",
+    }
+    assert bot.config.openai_compatible.openrouter.model_pins == {
+        "vendor/model": "private-fixture-pin",
+    }
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
 async def test_agent_and_codex_models_use_known_substitution(config_path, monkeypatch):
     monkeypatch.setenv("ODIN_828_MODEL", "gpt-5.6-sol")
     app, bot = _app(register_provider_config, register_agents)
@@ -250,6 +366,80 @@ def test_active_config_must_still_resolve_existing_references(config_path):
     with pytest.raises(persistence.ConfigPersistError):
         persistence.patch_config_paths([(("logging", "level"), "DEBUG")])
     assert config_path.read_text() == original
+
+
+def test_offline_save_cannot_reaffirm_unset_placeholder(config_path):
+    # Offline edits tolerate an unresolved sibling, but not a submitted value.
+    original = MINIMAL + 'timezone: "${ODIN_828_ABSENT}"\n'
+    config_path.write_text(original)
+    with pytest.raises(persistence.ConfigPersistError, match="unset environment variable"):
+        persistence.patch_config_paths([
+            (("logging", "level"), "DEBUG"),
+            (("timezone",), "${ODIN_828_ABSENT}"),
+        ], path=config_path)
+    assert config_path.read_text() == original
+
+
+def test_deleted_hint_must_not_return_from_retired_model(config_path):
+    # Startup migrates the old hint only when the explicit successor is absent.
+    successor = schema.RETIRED_MODEL_SUCCESSOR
+    original = MINIMAL + (
+        "agents:\n  model_selection_hints:\n"
+        f"    gpt-5.5: legacy hint\n    {successor}: current hint\n"
+    )
+    config_path.write_text(original)
+    path = ("agents", "model_selection_hints", successor)
+    with pytest.raises(persistence.ConfigPersistError) as error:
+        persistence.patch_config_paths([(path, persistence.DELETE_CONFIG_PATH)])
+    assert str(error.value) == (
+        f"refusing to save: agents.model_selection_hints.{successor} would return at the next start"
+    )
+    assert config_path.read_text() == original
+
+
+def test_unchanged_webhook_name_must_still_read_back_as_a_string(config_path):
+    # The writer sees the submitted string, but startup reads unquoted off as False.
+    original = MINIMAL + (
+        "outbound_webhooks:\n  targets:\n    - id: office\n"
+        "      url: https://example.invalid/hook\n      name: off\n"
+    )
+    config_path.write_text(original)
+    with pytest.raises(persistence.ConfigPersistError) as error:
+        persistence.patch_webhook_targets(
+            [{"id": "office", "name": "off"}], changed_fields={"office": {"name"}},
+        )
+    assert str(error.value) == (
+        "refusing to save: a new value would not load back as saved "
+        "(outbound_webhooks.targets.0.name)"
+    )
+    assert config_path.read_text() == original
+
+
+def test_budget_edit_skips_retired_spelling_and_updates_existing_alias(config_path):
+    original = MINIMAL + (
+        "openai_codex:\n  context_budget_overrides:\n"
+        "    gpt-5.5: 270001 # legacy\n    codex-auto-review: 500000\n"
+    )
+    config_path.write_text(original)
+    persistence.patch_config_paths([
+        (("openai_codex", "context_budget_overrides", "gpt-5.6-luna"), 600_000),
+    ])
+    assert config_path.read_text() == original.replace("500000", "600000")
+
+
+def test_repair_unreadable_config_does_not_skip_ambiguous_number(config_path):
+    # The unset variable prevents checking whether startup reads 010 as 10.
+    # When repairing the same file, the writer must not leave YAML 1.1 octal behind.
+    config_path.write_text(MINIMAL + 'timezone: "${ODIN_828_ABSENT}"\n'
+                           "outbound_webhooks:\n  rate_limit_seconds: 010\n")
+    persistence.patch_config_paths([
+        (("timezone",), "Europe/Oslo"),
+        (("outbound_webhooks", "rate_limit_seconds"), 10.0),
+    ])
+    restarted = _preview(config_path)
+    assert restarted.timezone == "Europe/Oslo"
+    assert restarted.outbound_webhooks.rate_limit_seconds == 10.0
+    assert restarted.discord.token == "fixture"
 
 
 @pytest.mark.asyncio
