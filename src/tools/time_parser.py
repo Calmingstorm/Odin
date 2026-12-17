@@ -7,7 +7,8 @@ to ISO datetime strings. Used as a helper for the LLM when scheduling reminders.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 _default_tz = ZoneInfo("UTC")
@@ -104,31 +105,120 @@ _IANA_ZONE_SUFFIX = re.compile(
 _NAMED_ZONE_SUFFIX = re.compile(
     r"\s+(?:in\s+)?(new\s+york|eastern)(?:\s+time)?$", re.IGNORECASE
 )
+# "Eastern" names New York only on its own: "Australian Eastern Time" is another zone.
+_FOREIGN_EASTERN_PREFIX = re.compile(r"(?:^|\s)(?:australian|australia|aus|aussie)$", re.IGNORECASE)
+# UTC or GMT offsets: UTC+2, UTC+02, UTC+0530, UTC+5:30, UTC +05:30.
+_UTC_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?(?:utc|gmt)\s?([+-])\s?(\S*)$", re.IGNORECASE)
+# An ISO-style offset with no zone name: "tomorrow at 9am +02:00".
+_BARE_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?([+-])(\d{2}:\d{2})$", re.IGNORECASE)
+_OFFSET_VALUE = re.compile(r"(\d{1,2})(?::([0-5]\d))?|(\d{2})([0-5]\d)")
+# A trailing "<word> time" names a zone ("Pacific Time", "India Standard Time")
+# unless the word says something else: a duration ("in 2 hours time"), the bot's
+# own zone ("local time") or no zone at all ("the same time", "on time").
+_WORD_TIME_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]+)\s+time$", re.IGNORECASE)
+_NOT_ZONE_TIME_WORDS = frozenset(UNIT_SECONDS) | {
+    "local", "my", "your", "our", "their", "his", "her", "server", "bot", "same",
+    "this", "that", "the", "on", "in", "at", "any", "some", "due", "what",
+    "lunch", "dinner", "breakfast", "tea", "bed", "nap", "free", "spare",
+}
+# Words that name a zone in lowercase "<word> time" tails; a capitalized word
+# ("Tokyo time", "India Standard Time") counts as a zone name on its own.
+_ZONE_NAME_WORDS = frozenset({
+    "pacific", "mountain", "central", "atlantic", "alaska", "alaskan", "hawaii", "hawaiian",
+    "aleutian", "newfoundland", "arizona", "standard", "daylight", "summer", "winter",
+    "european", "greenwich", "universal", "coordinated", "british", "irish", "western",
+    "india", "indian", "china", "chinese", "japan", "japanese", "korea", "korean",
+    "australian", "zulu",
+})
+# US region names used alone as a zone: "9am Pacific".
+_BARE_REGION_SUFFIX = re.compile(
+    r"\s+(?:in\s+)?(pacific|mountain|central|atlantic|alaska|alaskan|hawaii|hawaiian)$",
+    re.IGNORECASE,
+)
+_ZONE_PHRASE_STOP_WORDS = frozenset(DAY_NAMES) | {
+    "in", "at", "on", "by", "today", "tomorrow", "tonight", "noon", "midnight",
+    "morning", "afternoon", "evening", "night", "next", "this", "am", "pm",
+}
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
+# Before a zone suffix this release adds (a UTC offset, "<alias> time"), the time is
+# parsed strictly: text the clock grammar leaves unused is refused instead of being
+# tolerated as prose, so a place, a zone or a second offset there is never dropped.
+_STRICT_LEFTOVER: ContextVar[bool] = ContextVar("time_parser_strict_leftover", default=False)
+# Words that may trail a time without naming anything: "in 2 hours time", "at the same
+# time", "2 hours from now".
+_HARMLESS_LEFTOVER = re.compile(
+    r"[\s,.;]*(?:(?:time|from|now|at|the|same)\b[\s,.;]*)*", re.IGNORECASE
+)
+# Strict mode: between a day and its "at" clock only a day part may stand ("Friday
+# evening at 9pm"), never other words, and every capture runs across line breaks. The
+# day part keeps its meaning: it is read with the clock, never dropped.
+_STRICT_AT_CLOCK = re.compile(
+    r"[\s,]*(?:((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening))[\s,]+)?at\s+(.+)",
+    re.DOTALL,
+)
 
 
-def _extract_explicit_timezone(expression: str) -> tuple[str, ZoneInfo | None]:
+def _clock_flags() -> int:
+    """Strict mode reads a clock capture to the end, across line breaks."""
+    return re.DOTALL if _STRICT_LEFTOVER.get() else 0
+
+
+def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None, bool]:
     """Remove a recognized trailing zone, rejecting explicit but unsafe zones."""
     text = expression.strip()
     match = _IANA_ZONE_SUFFIX.search(text)
     if match:
         zone_name = match.group(1)
         try:
-            zone = ZoneInfo(zone_name)
+            iana_zone = ZoneInfo(zone_name)
         except (KeyError, ValueError) as exc:
             raise ValueError(f"Unknown timezone: {zone_name}") from exc
-        return text[: match.start()].strip(), zone
+        return _single_zone(text[: match.start()], iana_zone)
 
     match = _NAMED_ZONE_SUFFIX.search(text)
     if match:
-        return text[: match.start()].strip(), ZoneInfo("America/New_York")
+        before = text[: match.start()]
+        if match.group(1).lower() == "eastern" and _FOREIGN_EASTERN_PREFIX.search(before):
+            raise ValueError(
+                f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
+                "such as Australia/Sydney"
+            )
+        return _single_zone(before, ZoneInfo("America/New_York"))
+
+    match = _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text)
+    if match:
+        return _single_zone(text[: match.start()], _utc_offset(*match.groups()), strict=True)
+
+    match = _WORD_TIME_SUFFIX.search(text)
+    if match:
+        word = match.group(1).lower()
+        if word in _ZONE_ALIASES:
+            return _single_zone(
+                text[: match.start()], ZoneInfo(_ZONE_ALIASES[word]), strict=True
+            )
+        if word in _AMBIGUOUS_ZONE_ABBREVIATIONS:
+            raise ValueError(
+                f"Timezone abbreviation '{match.group(1)}' is ambiguous or unsupported; "
+                "use an IANA zone such as America/New_York"
+            )
+        if _names_a_zone(match.group(1)):
+            raise ValueError(
+                f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
+                "such as America/Los_Angeles"
+            )
+
+    if _BARE_REGION_SUFFIX.search(text):
+        raise ValueError(
+            f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
+            "such as America/Los_Angeles"
+        )
 
     match = _ABBREVIATION_SUFFIX.search(text)
     if match:
         abbreviation = match.group(1).lower()
         if abbreviation in _ZONE_ALIASES:
-            return text[: match.start()].strip(), ZoneInfo(_ZONE_ALIASES[abbreviation])
+            return _single_zone(text[: match.start()], ZoneInfo(_ZONE_ALIASES[abbreviation]))
         # Only uppercase source tokens are presumed to be explicit abbreviations;
         # ordinary prose tails retain the parser's historical behavior.
         # AM/PM are clock markers in every case, not timezone abbreviations.
@@ -158,20 +248,97 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, ZoneInfo | None]:
             and text[day_prefix.end():].lower().startswith("in the ")
             and _BARE_CLOCK_TAIL.fullmatch(daypart_clock[1]) is not None
         ):
-            return text, None
+            return text, None, False
     # Preserve the established clock-then-daypart composition as well.
     if re.search(
         r"\s+in\s+the\s+(?:morning|afternoon|evening|night)"
         + _BARE_CLOCK_TAIL.pattern + r"$", text, re.IGNORECASE
     ):
-        return text, None
+        return text, None, False
     match = _EXPLICIT_ZONE_PHRASE.search(text)
     if match:
         raise ValueError(
             f"Unrecognized timezone '{match.group(1).strip()}'; use an IANA zone "
             "such as America/New_York"
         )
-    return text, None
+    return text, None, False
+
+
+def _utc_offset(sign: str, value: str) -> timezone:
+    """A fixed offset from 'H', 'HH', 'HHMM', 'H:MM' or 'HH:MM' (under 24 hours)."""
+    match = _OFFSET_VALUE.fullmatch(value)
+    if match is None or int(match.group(1) or match.group(3)) > 23:
+        raise ValueError("Invalid timezone offset; use UTC+HH:MM or UTC-HH:MM")
+    hours = int(match.group(1) or match.group(3))
+    minutes = int(match.group(2) or match.group(4) or 0)
+    delta = timedelta(hours=hours, minutes=minutes)
+    return timezone(-delta if sign == "-" else delta)
+
+
+def _ends_with_recognized_zone(text: str) -> bool:
+    """True when the text still ends with an explicit zone this parser knows.
+
+    Only recognition, never rejection: ordinary clock, day and duration words
+    (and uppercase tokens such as FRI) are not zones here.
+    """
+    if _IANA_ZONE_SUFFIX.search(text):
+        return True  # _single_zone has already refused an unknown IANA name.
+    if _NAMED_ZONE_SUFFIX.search(text):
+        return True
+    if _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text):
+        return True
+    for pattern in (_WORD_TIME_SUFFIX, _ABBREVIATION_SUFFIX):
+        match = pattern.search(text)
+        if match:
+            word = match.group(1).lower()
+            if word in _ZONE_ALIASES or word in _AMBIGUOUS_ZONE_ABBREVIATIONS:
+                return True
+    return False
+
+
+def _names_a_zone(word: str) -> bool:
+    """Whether the word before a trailing "time" names a zone ("Pacific Time")."""
+    lowered = word.lower()
+    return lowered not in _NOT_ZONE_TIME_WORDS and (
+        word[0].isupper() or lowered in _ZONE_NAME_WORDS
+    )
+
+
+def _single_zone(
+    rest: str, zone: tzinfo, *, strict: bool = False,
+) -> tuple[str, tzinfo, bool]:
+    """The text before a recognized zone, refusing a second zone in front of it:
+    a recognized one, or a zone phrase this parser rejects ("Pacific Time").
+
+    ``strict`` marks a suffix this release adds; parse_time then reads the time in
+    front of it strictly (see _STRICT_LEFTOVER)."""
+    rest = rest.strip()
+    iana = _IANA_ZONE_SUFFIX.search(rest)
+    if iana:
+        # An IANA-shaped name fails closed even when it is misspelled.
+        try:
+            ZoneInfo(iana.group(1))
+        except (KeyError, ValueError) as exc:
+            raise ValueError(f"Unknown timezone: {iana.group(1)}") from exc
+    if _ends_with_recognized_zone(rest):
+        raise ValueError("Conflicting timezones; give only one")
+    match = _WORD_TIME_SUFFIX.search(rest)
+    if (match and _names_a_zone(match.group(1))) or _BARE_REGION_SUFFIX.search(rest):
+        raise ValueError(
+            f"Unrecognized timezone '{_zone_phrase(rest)}'; use an IANA zone "
+            "such as America/Los_Angeles"
+        )
+    return rest, zone, strict
+
+
+def _zone_phrase(text: str) -> str:
+    """The trailing words that name a zone, for error messages."""
+    words: list[str] = []
+    for word in reversed(text.split()):
+        if not word.isalpha() or word.lower() in _ZONE_PHRASE_STOP_WORDS:
+            break
+        words.append(word)
+    return " ".join(reversed(words))
 
 
 def _split_time_of_day(text: str) -> tuple[tuple[int, int], str] | None:
@@ -276,6 +443,12 @@ def _reject_unused(rest: str, expression: str) -> None:
             f"'{rest.strip(' ,')}'. Try formats like: 'in 1 hour 30 minutes', "
             "'tomorrow at 9am', 'next Monday at 3pm', 'at 5pm tomorrow'"
         )
+    if _STRICT_LEFTOVER.get() and not _HARMLESS_LEFTOVER.fullmatch(rest):
+        raise ValueError(
+            f"Cannot parse time expression: '{expression}' — '{rest.strip(' ,')}' is not "
+            "part of the time. With a UTC offset or '<zone> time', give only the time and "
+            "that one timezone, such as 'tomorrow at 9am UTC+2'"
+        )
 
 
 def _clock_then_day(now: datetime, hit, expression: str) -> datetime:
@@ -306,11 +479,22 @@ def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
     lead = re.match(r"\s+(?:at\s+)?", rest)
     hit = _split_time_of_day(rest[lead.end() :]) if lead else None
     if hit is None:
-        found = re.search(r"at\s+(.+)", rest)
-        if found:
-            hit = _split_time_of_day(found.group(1))
+        clock_text = None
+        if _STRICT_LEFTOVER.get():
+            strict = _STRICT_AT_CLOCK.match(rest)
+            if strict:
+                part = strict.group(1)
+                if part and not part.startswith(("this", "in")):
+                    part = f"in the {part}"  # the clock grammar's own day-part form
+                clock_text = f"{part} at {strict.group(2)}" if part else strict.group(2)
+        else:
+            found = re.search(r"at\s+(.+)", rest)
+            if found:
+                clock_text = found.group(1)
+        if clock_text is not None:
+            hit = _split_time_of_day(clock_text)
             if hit is None:
-                raise ValueError(f"Cannot parse time: {found.group(1)}")
+                raise ValueError(f"Cannot parse time: {clock_text}")
     if hit is None:
         _reject_unused(rest, expression)
         return 9, 0
@@ -328,7 +512,15 @@ def _next_weekday(now: datetime, target_weekday: int) -> datetime:
 
 def parse_time(expression: str, now: datetime | None = None) -> str:
     """Parse a natural language time expression into an ISO datetime string."""
-    expression, explicit_tz = _extract_explicit_timezone(expression)
+    expression, explicit_tz, strict = _extract_explicit_timezone(expression)
+    token = _STRICT_LEFTOVER.set(strict)
+    try:
+        return _parse_in_zone(expression, now, explicit_tz)
+    finally:
+        _STRICT_LEFTOVER.reset(token)
+
+
+def _parse_in_zone(expression: str, now: datetime | None, explicit_tz: tzinfo | None) -> str:
     tz = explicit_tz or _default_tz
     if now is None:
         now = datetime.now(tz)
@@ -402,7 +594,7 @@ def parse_time(expression: str, now: datetime | None = None) -> str:
     if m and m.group(1) in DAY_NAMES:
         target_day = _next_weekday(now, DAY_NAMES[m.group(1)])
         rest = text[m.end() :]
-        at = re.match(r"\s+at\s+(.+)", rest)
+        at = re.match(r"\s+at\s+(.+)", rest, _clock_flags())
         if at:
             hit = _split_time_of_day(at.group(1))
             if hit is None:
@@ -419,7 +611,7 @@ def parse_time(expression: str, now: datetime | None = None) -> str:
         hour, minute = _time_after_day(text[len(first_word) :], expression)
         return _at_clock(target_day, hour, minute).isoformat()
 
-    m = re.match(r"at\s+(.+)", text)
+    m = re.match(r"at\s+(.+)", text, _clock_flags())
     if m:
         hit = _split_time_of_day(m.group(1))
         if hit is None:

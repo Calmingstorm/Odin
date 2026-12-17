@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..config.schema import CODEX_MODEL_INPUT_BUDGETS
 from ..llm.context_budget import compatible_model_profile
+from .agent_tool_policy import model_reasoning_dialect
 
 _SEED = json.loads(Path(__file__).with_name("model_hints_seed.json").read_text())
 CATALOGUE_AS_OF = str(_SEED["as_of"])
@@ -115,7 +116,10 @@ def _fact_text(config, model_ref: str, latency_ms: int | None) -> str:
         compat = getattr(config, "openai_compatible", None)
         dialect = getattr(compat, "reasoning_dialect", None)
         if dialect and dialect != "none":
-            current = getattr(getattr(config, "agents", None), "thinking_mode", None)
+            # A saved thinking switch survives endpoint changes. It is never an effort.
+            current = None
+            if model_reasoning_dialect(config, model_ref) == "thinking":
+                current = getattr(getattr(config, "agents", None), "thinking_mode", None)
             facts.append(f"reasoning control {dialect} ({current or 'configured default'})")
     elif ":" not in model_ref:
         budget = CODEX_MODEL_INPUT_BUDGETS.get(model_ref)
@@ -143,11 +147,13 @@ def render_spawn_model_guidance(
         profile = _profile(config, model)
         _key, entry, name_fallback = _catalogue_lookup(model, config)
         hint = authored.get(model)
-        operator_authored = bool(hint)
         authority = "operator hint"
         if not hint and profile is not None:
             hint = getattr(profile, "selection_hint", None)
             authority = "profile operator hint"
+        # Provider-specific copy (including Codex effort restrictions) is
+        # authoritative only on a scoped match, below both operator sources.
+        scoped_copy = entry if not hint and not name_fallback else {}
         if not hint:
             hint = entry.get("hint") or entry.get("hint_derived")
             authority = (
@@ -166,22 +172,11 @@ def render_spawn_model_guidance(
         # configured profile facts.  Facts are not a selection recommendation,
         # so make the missing operator guidance explicit rather than silently
         # presenting those facts as one.
-        if (
-            not entry
-            and parts
-            and not operator_authored
-            and not getattr(profile, "selection_hint", None)
-        ):
+        if not hint and not scoped_copy and parts:
             parts.append("add an operator hint")
         fallback = "; ".join(parts) if parts else "facts only; add an operator hint"
-        clause_lines.append(
-            f"{model}: "
-            f"{fallback if operator_authored else entry.get('clause_hint') or fallback}"
-        )
-        property_lines.append(
-            f"{model}: "
-            f"{fallback if operator_authored else entry.get('property_hint') or fallback}"
-        )
+        clause_lines.append(f"{model}: {scoped_copy.get('clause_hint') or fallback}")
+        property_lines.append(f"{model}: {scoped_copy.get('property_hint') or fallback}")
     clause_listing = " | ".join(clause_lines)
     property_listing = " | ".join(property_lines)
     clause = (

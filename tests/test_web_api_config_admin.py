@@ -817,6 +817,7 @@ class TestQuickActions:
         app, bot = _app(register_quick_actions)
         bot.api_token_manager = None  # no auth configured → dev mode allows
         bot.sessions.clear_all.return_value = 4
+        bot.sessions.wait_for_reply_cleanup = AsyncMock()
         async with TestClient(TestServer(app)) as c:
             r = await c.post("/api/sessions/clear-all")
             assert r.status == 200 and (await r.json())["count"] == 4

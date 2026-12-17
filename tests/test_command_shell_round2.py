@@ -319,7 +319,7 @@ def test_command_timeout_truthful_and_noncommand_legacy_verdict():
                            reason="timeout", returncode=-15)
     check = Check(type="command", target="printf harmless", timeout_seconds=2)
     assert _evaluate(check, 1, output) == (
-        "fail", "timed out after 2s",
+        "error", "timed out after 2s",
     )
     check = Check(type="http", target="http://fixture.invalid", timeout_seconds=2)
     assert _evaluate(check, 1, output) == _evaluate(check, 1, str(output))

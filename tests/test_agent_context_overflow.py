@@ -233,6 +233,31 @@ class TestOverflowRecovery:
         assert agent.error == "request too large for the model"  # provider-free label
         assert [r["attempt"] for r in agent.context_recoveries] == [1, 2]
 
+    async def test_a_rung_the_payload_already_fits_is_recorded_and_not_resent(self):
+        # #826: under the first rung but over the second (no images). The first rung
+        # would return the same request, so it is recorded as unchanged and skipped.
+        mid = _messages(40, 10_000)  # about 401K characters
+        assert _RUNG_AGGRESSIVE < estimate_message_chars(mid) <= _RUNG_PRIMARY
+
+        async def script(n, messages):
+            if n == 1:
+                messages.clear()
+                messages.extend(copy.deepcopy(mid))
+                raise _overflow_error()
+            return {"text": "DONE: ok", "tool_calls": [], "stop_reason": "end_turn"}
+
+        h = _Harness(script)
+        mgr = AgentManager()
+        agent_id = h.spawn(mgr)
+        await _run_to_terminal(mgr, agent_id)
+        agent = mgr._agents[agent_id]
+        assert agent.state.name in ("COMPLETED", "READY"), agent.error
+        assert len(h.calls) == 2
+        assert estimate_message_chars(h.calls[1]) <= _RUNG_AGGRESSIVE
+        assert [(r["attempt"], r.get("unchanged")) for r in agent.context_recoveries] == [
+            (1, True), (2, None),
+        ]
+
     async def test_latch_compacts_before_send_without_an_error(self):
         big = _messages(40, 30_000)
         grow = _messages(35, 30_000)  # over the latch after recovery

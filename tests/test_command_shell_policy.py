@@ -214,7 +214,7 @@ def test_truthful_wording_workflow_consumers_and_untrusted_stdout():
     from src.tools.post_validation import Check, _evaluate
 
     assert _evaluate(Check(type="command", target="printf harmless"), 0,
-                     CommandOutput("", shell="bash", reason="timeout", returncode=0))[0] == "fail"
+                     CommandOutput("", shell="bash", reason="timeout", returncode=0))[0] == "error"
 
 
 # Group 7. Classification only, NO subprocess calls or execution fixtures.

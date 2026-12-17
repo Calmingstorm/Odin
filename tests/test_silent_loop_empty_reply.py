@@ -332,8 +332,8 @@ async def test_compatible_settled_empty_stream_is_accepted_only_with_the_opt_in(
 
 
 @pytest.mark.parametrize("stream", [
-    [event({"refusal": "I can't help with that."}), event(finish="stop")],
-    [event({"content": ""}), event(finish="content_filter")],
+    # A refusal-only reply and a filtered empty finish are refusals since #825
+    # (tests/test_compatible_refusals.py); the rest stay empty replies.
     [event({"content": ""}), event(finish="tool_calls")],
     # Review F2: what normalization would erase must still count.
     [event({"content": [{"type": "text", "text": "[ALERT] disk full"}]}), event(finish="stop")],
@@ -343,7 +343,7 @@ async def test_compatible_settled_empty_stream_is_accepted_only_with_the_opt_in(
     [{"choices": [{"index": 0, "delta": "not an object", "finish_reason": None}]},
      event(finish="stop")],
 ])
-async def test_compatible_streamed_refusals_and_other_finishes_stay_errors(stream):
+async def test_compatible_malformed_and_other_finishes_stay_empty_reply_errors(stream):
     for allow in (False, True):
         client = _compat(sse(stream))
         with pytest.raises(LLMRequestError) as caught:
@@ -370,10 +370,21 @@ async def test_compatible_streamed_refusal_survives_normalization():
     assert data["choices"][0]["message"]["refusal"] == "No."
 
 
+@pytest.mark.parametrize("choice, code", [
+    ({"finish_reason": "stop", "message": {"content": "", "refusal": "I can't."}}, "refusal"),
+    ({"finish_reason": "content_filter", "message": {"content": ""}}, "content_filter"),
+])
+def test_compatible_parser_reports_refusal_finishes_as_refusals(choice, code):
+    # #825: neither is an empty reply worth retrying.
+    client = OpenAICompatibleClient("key", "requested", provider_name="compat")
+    for allow in (False, True):
+        with pytest.raises(LLMRequestError) as caught:
+            client._parse_response({"choices": [choice]}, allow_empty_reply=allow)
+        assert caught.value.code == code
+
+
 @pytest.mark.parametrize("choice", [
-    {"finish_reason": "stop", "message": {"content": "", "refusal": "I can't."}},
     {"finish_reason": "stop", "message": {"content": None, "refusal": {"x": 1}}},
-    {"finish_reason": "content_filter", "message": {"content": ""}},
     {"message": {"content": ""}},  # a missing finish reason is not a stop
     {"finish_reason": None, "message": {"content": ""}},
     {"finish_reason": "stop", "message": {"content": [{"type": "text", "text": ""}]}},

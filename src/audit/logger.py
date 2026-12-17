@@ -202,7 +202,22 @@ def _cap_tool_input(tool_input: dict, cap: int) -> dict | str:
         return "<unserializable tool_input>"
     if len(blob) <= cap:
         return tool_input
-    return _audit_preview(blob, cap)
+    # Reserve space for exact, already scrubbed filter keys, even when they
+    # follow a long patch. The execution's own tool_name stays on the record.
+    # Never truncate an identifier into a different valid name.
+    keys: dict[str, str] = {}
+    if isinstance(tool_input, dict):
+        for key in ("host", "tool_name"):
+            value = tool_input.get(key)
+            if not isinstance(value, str) or not value or len(value) > cap:
+                continue
+            # Adding a field to a nonempty object costs its JSON key/value
+            # plus a comma and space, exactly the size of its one-field object.
+            cost = len(json.dumps({key: value}))
+            if cap - cost >= len(json.dumps({"audit_clipped": True})):
+                keys[key] = value
+                cap -= cost
+    return {**_audit_preview(blob, cap), **keys}
 
 
 class AuditLogger:

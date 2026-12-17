@@ -21,8 +21,11 @@ from pydantic import TypeAdapter, ValidationError
 
 from ...config.persistence import (
     config_transaction,
+    keep_placeholders,
     patch_config_paths,
     persist_config_paths_locked,
+    preserve_submitted,
+    resolve_submitted,
 )
 from ...config.schema import (
     AGENT_SETTING_AUTO,
@@ -636,7 +639,9 @@ def register_llm_provider(routes: web.RouteTableDef, bot) -> None:
         from ...llm.model_ref import parse_model_ref
 
         try:
-            parsed = parse_model_ref(model_ref, allow_auto=False)
+            parsed = parse_model_ref(
+                resolve_submitted(model_ref) if body.get("model") else model_ref, allow_auto=False
+            )
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         if parsed.provider.value != provider:
@@ -644,6 +649,7 @@ def register_llm_provider(routes: web.RouteTableDef, bot) -> None:
                 {"error": "model provider does not match provider"}, status=400
             )
         model_ref = parsed.render()
+        stored_ref = keep_placeholders(body.get("model"), model_ref)
 
         # Mutation AND persistence happen under ONE provider_lock ownership:
         # switch_provider runs the SYNC persist on an executor future inside
@@ -660,7 +666,7 @@ def register_llm_provider(routes: web.RouteTableDef, bot) -> None:
                 provider,
                 persist=lambda: patch_config_paths(
                     [
-                        (("llm_provider", "model"), model_ref),
+                        (("llm_provider", "model"), stored_ref),
                         (("llm_provider", "active_provider"), provider),
                     ]
                 ),
@@ -679,10 +685,11 @@ def register_llm_provider(routes: web.RouteTableDef, bot) -> None:
             body = await request.json()
             from ...llm.model_ref import parse_model_ref
 
-            parsed = parse_model_ref(body.get("model"), allow_auto=False)
+            parsed = parse_model_ref(resolve_submitted(body.get("model")), allow_auto=False)
             if not parsed.is_concrete:
                 raise ValueError("model must be a concrete model reference")
             model_ref = parsed.render()
+            stored_ref = keep_placeholders(body.get("model"), model_ref)
             provider = parsed.provider.value
             if provider not in ("codex", "ollama", "compat"):
                 raise ValueError("model provider must be codex, ollama, or compat")
@@ -699,7 +706,7 @@ def register_llm_provider(routes: web.RouteTableDef, bot) -> None:
                 provider,
                 persist=lambda: patch_config_paths(
                     [
-                        (("llm_provider", "model"), model_ref),
+                        (("llm_provider", "model"), stored_ref),
                         (("llm_provider", "active_provider"), provider),
                     ]
                 ),
@@ -928,6 +935,8 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
             # interleave between reading bot.config and rebinding it.
             async with config_transaction(), lock:
                 cfg = bot.config.openai_codex
+                source = {"openai_codex": body}
+                body = resolve_submitted(body)
                 # Validate BEFORE any mutation — Literal does not validate
                 # direct assignment, and a rejected request must leave config,
                 # persisted YAML, and the live client untouched.
@@ -1020,7 +1029,7 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                     return advanced
                 adv_persist, adv_ops, adv_reload = advanced
                 changes = _provider_changes("openai_codex", desired, body)
-                changes = changes + adv_persist
+                changes = preserve_submitted(changes + adv_persist, source)
                 persist_response, was_cancelled = await _persist_or_response(changes, "Codex")
                 if persist_response is not None:
                     return persist_response
@@ -1111,7 +1120,8 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
     @routes.put("/api/llm/auxiliary/config")
     async def llm_auxiliary_config(request: web.Request) -> web.Response:
         try:
-            body = await request.json()
+            source = await request.json()
+            body = resolve_submitted(source)
             if "enabled" in body:
                 body["enabled"] = TypeAdapter(bool).validate_python(body["enabled"])
         except Exception:
@@ -1141,8 +1151,10 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                 plan=plan,
                 persist=lambda: patch_config_paths(
                     [
-                        (("openai_codex", "auxiliary", "enabled"), desired["enabled"]),
-                        (("openai_codex", "auxiliary", "model"), desired["model"]),
+                        (("openai_codex", "auxiliary", "enabled"),
+                         keep_placeholders(source.get("enabled"), desired["enabled"])),
+                        (("openai_codex", "auxiliary", "model"),
+                         keep_placeholders(source.get("model"), desired["model"])),
                     ]
                 ),
             )
@@ -1179,6 +1191,8 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
             # interleave between reading bot.config and rebinding it.
             async with config_transaction(), lock:
                 cfg = bot.config.ollama
+                source = {"ollama": body}
+                body = resolve_submitted(body)
                 desired = {
                     "enabled": bool(body["enabled"]) if "enabled" in body else cfg.enabled,
                     "base_url": (
@@ -1205,6 +1219,7 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                     ),
                 }
                 changes = _provider_changes("ollama", desired, body)
+                changes = preserve_submitted(changes, source)
                 persist_response, was_cancelled = await _persist_or_response(changes, "Ollama")
                 if persist_response is not None:
                     return persist_response
@@ -1279,6 +1294,8 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
             # interleave between reading bot.config and rebinding it.
             async with config_transaction(), lock:
                 cfg = bot.config.openai_compatible
+                source = {"openai_compatible": body}
+                body = resolve_submitted(body)
                 desired = {
                     "enabled": bool(body["enabled"]) if "enabled" in body else cfg.enabled,
                     "api_key": str(body["api_key"]) if "api_key" in body else cfg.api_key,
@@ -1307,17 +1324,8 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                         else cfg.stream_stall_timeout_seconds
                     ),
                     "preset": body["preset"] if body.get("preset") is not None else cfg.preset,
-                    "reasoning_effort": body.get("reasoning_effort", cfg.reasoning_effort),
                     "thinking_mode": body.get("thinking_mode", cfg.thinking_mode),
-                    "model_profiles": (
-                        type(cfg)
-                        .model_validate(
-                            {**cfg.model_dump(), "model_profiles": body["model_profiles"]}
-                        )
-                        .model_profiles
-                        if "model_profiles" in body
-                        else cfg.model_profiles
-                    ),
+                    "model_profiles": body.get("model_profiles", cfg.model_profiles),
                     "context_utilization": (
                         _parse_int(
                             body["context_utilization"],
@@ -1334,22 +1342,43 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                         else cfg.openrouter
                     ),
                 }
-                changes = _provider_changes("openai_compatible", desired, body)
-                # Validate before persistence, including nullable UI fields.
-                type(cfg).model_validate({**cfg.model_dump(), **desired})
-                changes = [
-                    (
-                        path,
-                        (
-                            {name: profile.model_dump() for name, profile in value.items()}
-                            if path[-1] == "model_profiles"
-                            else value.model_dump()
-                            if path[-1] == "openrouter"
-                            else value
-                        ),
-                    )
-                    for path, value in changes
-                ]
+                # Assigning even the default marks the field as explicitly
+                # configured. Leave the direct preset alone on unrelated saves.
+                if "reasoning_effort" in body:
+                    desired["reasoning_effort"] = body["reasoning_effort"]
+                # Older Basic clients sent only the URL. Infer only exact
+                # catalogue endpoints on a change, never rewrite custom URLs.
+                if body.get("preset") is None and desired["base_url"].rstrip("/") != cfg.base_url:
+                    from ...llm.compatible_presets import HOSTED_PROVIDER_PRESETS
+
+                    for name, preset in HOSTED_PROVIDER_PRESETS.items():
+                        if preset["base_url"] == desired["base_url"].rstrip("/"):
+                            desired["preset"] = name
+                            break
+                # A preset switch must not inherit the previous endpoint's
+                # dialect (notably OpenRouter's URL-derived override). Keep an
+                # explicit operator override on edits within the same preset.
+                if desired["preset"] != cfg.preset:
+                    desired["reasoning_dialect"] = None
+                try:
+                    endpoint = type(cfg).model_validate({**cfg.model_dump(), **desired})
+                    # Validate the agent policy against the normalized endpoint.
+                    # Keep unrelated, already-loaded sections as models, including
+                    # legacy startup-compatible numeric values. Root validators
+                    # mutate their input, so never share these objects with live.
+                    merged = dict(bot.config.model_copy(deep=True))
+                    merged["openai_compatible"] = endpoint
+                    type(bot.config).model_validate(merged)
+                except ValidationError as exc:
+                    # Root validation inputs include credentials.
+                    return web.json_response({"error": exc.errors()[0]["msg"]}, status=400)
+                fields = [key for key in desired if key in body and key != "reasoning_dialect"]
+                for key in ("preset", "reasoning_dialect"):
+                    if key not in fields and getattr(endpoint, key) != getattr(cfg, key):
+                        fields.append(key)
+                desired = {key: getattr(endpoint, key) for key in fields}
+                changes = _provider_changes("openai_compatible", endpoint.model_dump(), desired)
+                changes = preserve_submitted(changes, source)
                 persist_response, was_cancelled = await _persist_or_response(
                     changes, "OpenAI-compatible"
                 )
@@ -1357,6 +1386,7 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                     return persist_response
                 if changes:
                     prior = {key: getattr(cfg, key) for key in desired}
+                    effort_was_unset = "reasoning_effort" not in cfg.model_fields_set
                     prior_client = _compatible_client(bot)
                     _set_fields(cfg, desired)
                     try:
@@ -1365,6 +1395,13 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                             raise RuntimeError(reload_result["reason"])
                     except BaseException:
                         _set_fields(cfg, prior)
+                        if effort_was_unset and "reasoning_effort" in prior:
+                            from ...config.persistence import DELETE_CONFIG_PATH
+
+                            # Restore omission in memory and on disk, not a
+                            # newly explicit medium after a failed probe.
+                            cfg.model_fields_set.discard("reasoning_effort")
+                            prior["reasoning_effort"] = DELETE_CONFIG_PATH
                         bot.llm_gateway.compatible_client = prior_client
                         rollback_exc, rollback_cancelled = await persist_config_paths_locked(
                             [
@@ -1382,7 +1419,6 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                                     ),
                                 )
                                 for key, value in prior.items()
-                                if key in body
                             ]
                         )
                         if rollback_exc is not None:
@@ -1723,7 +1759,10 @@ def register_ollama_admin(routes: web.RouteTableDef, bot) -> None:
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
 
-        model = body.get("model", "").strip()
+        try:
+            model = resolve_submitted(body.get("model", "")).strip()
+        except ValueError:
+            return web.json_response({"error": "Unset environment variable"}, status=400)
         if not model:
             return web.json_response({"error": "model is required"}, status=400)
 
@@ -1754,7 +1793,7 @@ def register_ollama_admin(routes: web.RouteTableDef, bot) -> None:
                     )
 
             persist_exc, was_cancelled = await persist_config_paths_locked(
-                [(("ollama", "model"), model)]
+                [(("ollama", "model"), keep_placeholders(body["model"], model))]
             )
             if persist_exc is not None:
                 if was_cancelled:
@@ -2075,7 +2114,10 @@ def register_openai_compatible_admin(routes: web.RouteTableDef, bot) -> None:
             body = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON body"}, status=400)
-        model = str(body.get("model", "")).strip()
+        try:
+            model = resolve_submitted(str(body.get("model", ""))).strip()
+        except ValueError:
+            return web.json_response({"error": "Unset environment variable"}, status=400)
         if not model:
             return web.json_response({"error": "model is required"}, status=400)
         lock = getattr(getattr(bot, "llm_gateway", None), "provider_lock", None)
@@ -2099,7 +2141,7 @@ def register_openai_compatible_admin(routes: web.RouteTableDef, bot) -> None:
                     status=400,
                 )
             persist_exc, was_cancelled = await persist_config_paths_locked(
-                [(("openai_compatible", "model"), model)]
+                [(("openai_compatible", "model"), keep_placeholders(body["model"], model))]
             )
             if persist_exc is not None:
                 if was_cancelled:

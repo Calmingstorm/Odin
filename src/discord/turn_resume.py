@@ -156,7 +156,9 @@ class TurnResumeManager:
         # monotonic advance-check anchor (round-4 blocker #3, PR #242).
         suspend_rev = self._session_revision(key.channel_id)
         existing = self._waiters.pop(key, None)
-        if existing is not None:
+        # A waiter that re-suspended its own turn still has to record and
+        # deliver this pause even though its successor now owns the key.
+        if existing is not None and existing is not asyncio.current_task():
             existing.cancel()
         task = asyncio.get_running_loop().create_task(
             self._auto_resume_waiter(key, generation, suspend_rev),
@@ -280,15 +282,25 @@ class TurnResumeManager:
             # Scrubbed once, before both consumers, as the intake path does: the
             # reply is delivered and (for a tool-using turn) stored whole.
             text = scrub_response_secrets(text) if text else text
-            self._append_session(key.channel_id, text, is_error, tools_used)
+            self._append_session(
+                key.channel_id, text, is_error, tools_used,
+                suspended=getattr(getattr(st, "durability", None), "suspended", False),
+            )
             if not already_sent and message is not None:
+                # Only the final send belongs to the transport. Polling and
+                # preserved work must not be cancelled by a live reattach.
+                track = getattr(self._channel_state, "track_delivery_task", None)
+                if track is not None and not track(asyncio.current_task()):
+                    self._channel_state.pending_files.pop(key.channel_id, None)
+                    return
                 try:
                     await self._delivery.send_chunked(message, text)
                 except Exception:
                     log.exception("Auto-resume delivery failed")
 
     def _append_session(
-        self, channel_id: str, text: str, is_error: bool, tools_used: list
+        self, channel_id: str, text: str, is_error: bool, tools_used: list,
+        *, suspended: bool = False,
     ) -> None:
         """Minimal mirror of the intake post-turn session bookkeeping (the
         auto path runs outside the intake pipeline; reflection and
@@ -297,7 +309,12 @@ class TurnResumeManager:
             # Same rule as the intake path (#768): a reply from a tool-using
             # turn is stored whole; only a no-tool reply keeps the cap.
             body = (text or "") if tools_used else (text or "")[:_SESSION_RESPONSE_CAP]
-            if is_error:
+            if suspended:
+                # A preserved turn also returns is_error, but it hasn't ended.
+                from .intake_pipeline import preserved_turn_marker
+
+                body = preserved_turn_marker(tools_used, self)
+            elif is_error:
                 body = (
                     "[Resumed request ended with an error"
                     + (f" after tools ({', '.join(tools_used[:5])})" if tools_used else "")

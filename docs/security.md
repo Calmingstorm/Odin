@@ -136,8 +136,9 @@ through the same processing as a Discord message's attachments, under the same `
   A full store refuses new uploads. It never deletes a staged file that hasn't expired.
 - Staged files live in `data/web-uploads/`: the directory is 0700, the files are 0600, and the server chooses
   their names (a client's filename is only a label).
-- A question's files are deleted once processed, and unused ones after 24 hours. After a restart, files a question
-  had claimed are deleted, never used again.
+- A question's files are deleted once processed. Unused files become eligible for deletion after 24 hours.
+  Odin removes them on the next upload or claim, not on a timer. When the upload store first loads after a
+  restart, it deletes files claimed before the restart rather than reusing them.
 - A claim that can't be recorded (a storage error) refuses the question. Its files go back to staged, to send
   again, or are deleted if even that can't be recorded. An upload request that ends without returning its file's
   id (a deadline, a malformed or extra part, a dropped connection) keeps nothing.

@@ -152,6 +152,9 @@ async def test_browser_sources_preserve_middle(monkeypatch, tmp_path, mode):
         output = await handler(manager, {"url": "https://example.com", "expression": "fixture"})
     if mode == "evaluate":
         assert json.loads(output) == {"evidence": full}
+    elif mode == "table":
+        # A markdown table cell holds one line: its line breaks become spaces (#806).
+        assert " ".join(full.splitlines()) in output
     else:
         assert full in output
     assert "truncated" not in output

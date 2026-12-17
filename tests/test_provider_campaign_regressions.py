@@ -208,6 +208,123 @@ async def test_codex_direct_model_override_reaches_request():
     assert client._stream_request.call_args.args[0]["model"] == "gpt-6.1-sol"
 
 
+def _compatible_primary(preset, **settings):
+    model = "deepseek-v4-flash" if preset == "deepseek" else "vendor/model"
+    if preset == "openrouter":
+        settings["base_url"] = "https://openrouter.ai/api/v1"
+    cfg = config(
+        llm_provider={"model": f"compat:{model}"},
+        openai_compatible={"enabled": True, "model": model, "preset": preset, **settings},
+    )
+    endpoint = cfg.openai_compatible
+    client = OpenAICompatibleClient(
+        "fixture", model="client-default", base_url=endpoint.base_url, provider_name="compat",
+        reasoning_dialect=LLMGateway._compatible_reasoning_dialect(endpoint),
+    )
+    client._request_with_retry = AsyncMock(return_value={
+        "choices": [{"message": {"content": "complete"}, "finish_reason": "stop"}],
+    })
+    return gateway(cfg, compatible_client=client), client._request_with_retry
+
+
+def _reasoning_fields(body):
+    fields = {"thinking", "reasoning", "reasoning_effort", "enable_thinking", "thinking_mode"}
+    return {key: value for key, value in body.items() if key in fields}
+
+
+@pytest.mark.parametrize(("preset", "settings", "expected"), [
+    ("deepseek", {"reasoning_effort": "none"}, {"thinking": {"type": "disabled"}}),
+    ("deepseek", {"thinking_mode": "enabled"}, {"thinking": {"type": "enabled"}}),
+    ("zai", {"reasoning_effort": "high"}, {"thinking": {"type": "enabled"}}),
+    ("qwen", {"reasoning_effort": "low"}, {"enable_thinking": False, "thinking_mode": "fast"}),
+    ("openai", {"reasoning_effort": "medium"}, {"reasoning_effort": "medium"}),
+    ("openrouter", {"reasoning_effort": "high"},
+     {"reasoning": {"enabled": True, "effort": "high"}}),
+    ("custom", {"reasoning_dialect": "none", "reasoning_effort": "high"}, {}),
+])
+async def test_direct_compatible_reasoning_matches_tool_request(preset, settings, expected):
+    gw, request = _compatible_primary(preset, **settings)
+    direct = await gw.chat([], "guest", max_tokens=73)
+    serving = gw.capture_serving_identity()
+    tool = await gw.call_with_tools(
+        messages=[], system="regular", tools=[], serving_identity=serving,
+        reasoning_effort=serving.reasoning_effort,
+    )
+    guest_body, tool_body = [call.args[0] for call in request.await_args_list]
+    assert guest_body["model"] == tool_body["model"] == serving.model
+    assert guest_body["max_tokens"] == 73 and "tools" not in guest_body
+    assert _reasoning_fields(tool_body) == expected
+    assert _reasoning_fields(guest_body) == expected
+    assert direct.provenance_reasoning_effort == tool.provenance_reasoning_effort
+
+
+@pytest.mark.parametrize(("preset", "expected"), [
+    ("deepseek", {"thinking": {"type": "adaptive"}}),
+    ("qwen", {"enable_thinking": True, "thinking_mode": "auto"}),
+    ("openai", {}),
+    ("openrouter", {"reasoning": {"enabled": True}}),
+])
+async def test_direct_compatible_reasoning_keeps_unconfigured_preset_defaults(preset, expected):
+    gw, request = _compatible_primary(preset)
+    result = await gw.chat([], "guest")
+    assert _reasoning_fields(request.await_args.args[0]) == expected
+    assert result.provenance_reasoning_effort is None
+
+
+@pytest.mark.parametrize("path", ["/api/config", "/api/openai-compatible/config"])
+async def test_direct_compatible_reasoning_stays_unset_across_unrelated_saves(monkeypatch, path):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from src.web.api.config_admin import register_discord_config
+    from src.web.api.llm_admin import register_provider_config
+    from tests.test_web_api_llm_admin import _app, _gw
+
+    gw, request = _compatible_primary("openai")
+    app, bot = _app(register_discord_config, register_provider_config)
+    _gw(bot)
+    bot.config = gw.get_config()
+    gw.get_config = lambda: bot.config
+    for module in ("config_admin", "llm_admin"):
+        monkeypatch.setattr(
+            f"src.web.api.{module}.persist_config_paths_locked",
+            AsyncMock(return_value=(None, False)),
+        )
+    async with TestClient(TestServer(app)) as client:
+        unrelated = {"timezone": "UTC"} if path == "/api/config" else {"max_tokens": 2048}
+        assert (await client.put(path, json=unrelated)).status == 200
+        await gw.chat([], "guest")
+        assert _reasoning_fields(request.await_args.args[0]) == {}
+        effort = {"reasoning_effort": "medium"}
+        update = {"openai_compatible": effort} if path == "/api/config" else effort
+        assert (await client.put(path, json=update)).status == 200
+        await gw.chat([], "guest")
+        assert _reasoning_fields(request.await_args.args[0]) == effort
+
+
+async def test_direct_compatible_reasoning_rollback_restores_omission(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from src.config import schema
+    from src.web.api.llm_admin import register_provider_config
+    from tests.test_web_api_llm_admin import _app, _gw
+
+    path = tmp_path / "config.yml"
+    path.write_text("discord:\n  token: fixture\nopenai_compatible:\n  preset: openai\n")
+    monkeypatch.setattr(schema, "_ACTIVE_CONFIG_PATH", path)
+    gw, request = _compatible_primary("openai")
+    app, bot = _app(register_provider_config)
+    bot.config = gw.get_config()
+    _gw(bot).reload_openai_compatible_inner.side_effect = RuntimeError("failed probe")
+    async with TestClient(TestServer(app)) as client:
+        response = await client.put(
+            "/api/openai-compatible/config", json={"reasoning_effort": "low"}
+        )
+        assert response.status == 500
+    await gw.chat([], "guest")
+    assert _reasoning_fields(request.await_args.args[0]) == {}
+    assert "reasoning_effort" not in path.read_text()
+
+
 async def test_one_token_aux_probe_accepts_length_without_relaxing_chat():
     client = OpenAICompatibleClient("fixture", model="chosen")
     client._request_with_retry = AsyncMock(

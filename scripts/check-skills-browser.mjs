@@ -48,6 +48,7 @@ try {
   await page.coverage.startJSCoverage({ resetOnNavigation: false });
   const errors = [], calls = [], heldReads = [], heldWrites = [];
   let skills = structuredClone(fixtures), holdRead = false, holdWrite = false, denyWrite = false;
+  let refusedSave = '';
   const respond = (route, body, status = 200) => route.fulfill({status, contentType: 'application/json', body: JSON.stringify(body)});
   page.on('pageerror', e => errors.push(e.message));
   await page.route('**/api/**', async route => {
@@ -59,6 +60,7 @@ try {
     }
     const [, , , name, action] = path.split('/');
     const write = async () => {
+      if (refusedSave) return respond(route, {result: refusedSave}, 400);
       if (denyWrite) return respond(route, {error: 'fixture refused'}, 500);
       if (method === 'DELETE') skills = skills.filter(s => s.name !== name);
       else if (method === 'PUT') skills.find(s => s.name === name).code = request.postDataJSON().code;
@@ -97,6 +99,23 @@ try {
   assert.equal(calls.filter(c => c.path.startsWith('/api/skills/broken')).length, 0);
   assert.doesNotMatch(await failed.innerText(), /Loaded:/);
   assert.equal(await card('failed_with_code').getByRole('button', {name: 'View code for failed_with_code'}).count(), 1);
+
+  // #809: the manager's refusal is in result, not error. Preserve the draft.
+  for (const create of [true, false]) {
+    refusedSave = create ? "Skill 'active' already exists. Use edit_skill to modify it." : "Skill 'active' not found.";
+    await page.evaluate(async create => {
+      if (create) { view.showCreate(); view.editName = 'active'; }
+      else view.editSkill(view.skills.find(s => s.name === 'active'));
+      view.editCode = 'unsaved draft';
+      await view.saveSkill();
+    }, create);
+    assert.equal(await page.evaluate(() => view.editError), refusedSave);
+    assert.equal(await page.evaluate(() => view.editSuccess), null);
+    assert.equal(await page.locator('.sk-editor-header').isVisible(), true);
+    assert.equal(await page.locator('textarea').inputValue(), 'unsaved draft');
+    await page.evaluate(() => view.cancelEdit());
+  }
+  refusedSave = '';
 
   // Disabled programmatic test is fenced as well as the DOM control.
   const testsBefore = calls.filter(c => c.path.endsWith('/test')).length;

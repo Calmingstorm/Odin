@@ -16,13 +16,48 @@ from .backoff import DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES,
 from .circuit_breaker import CircuitBreaker, breaker_call
 from .client_lifecycle import leased_call
 from .context_budget import canonical_compatible_model, compatible_request_output_tokens
-from .errors import LLMContextLengthError, LLMRateLimitError, LLMRequestError, LLMTransportError
+from .errors import (
+    LLMContextLengthError,
+    LLMIncompleteResponseError,
+    LLMRateLimitError,
+    LLMRequestError,
+    LLMTransportError,
+    is_refusal_code,
+)
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
 from .provider import LLMProvider
 from .tool_history import parse_tool_arguments
 from .types import ChatText, LLMResponse, ToolCall
 
 log = get_logger("openai_compatible")
+
+
+def _error_object(body: object) -> dict:
+    """The error object in an error body or event, in the shapes endpoints use:
+    ``{"error": {...}}``, a Responses-style ``{"response": {"error": {...}}}``, or a flat
+    object carrying its own ``code`` / ``type`` / ``message``."""
+    if not isinstance(body, dict):
+        return {}
+    nested = body.get("response")
+    for candidate in (body.get("error"), nested.get("error") if isinstance(nested, dict) else None):
+        if isinstance(candidate, dict):
+            return candidate
+    return body
+
+
+def _refusal_code(error: object) -> str | None:
+    """The provider's content-refusal code in an error object, if it gave one.
+
+    OpenAI-style errors put it in ``code`` (``content_policy_violation``); some
+    endpoints use ``type``. Anything else is not evidence of a refusal.
+    """
+    if not isinstance(error, dict):
+        return None
+    for key in ("code", "type"):
+        value = error.get(key)
+        if isinstance(value, str) and is_refusal_code(value):
+            return value.lower()
+    return None
 
 _DEEPSEEK_CONTEXT_LIMIT_RE = re.compile(
     r"^This model's maximum context length is (?P<limit>[1-9][0-9]*) tokens\."
@@ -533,8 +568,7 @@ class OpenAICompatibleClient(LLMProvider):
                         error_body = json.loads(raw_text)
                     except (TypeError, ValueError):
                         error_body = None
-                    raw_error = error_body.get("error") if isinstance(error_body, dict) else None
-                    error: dict = raw_error if isinstance(raw_error, dict) else {}
+                    error: dict = _error_object(error_body)
                     raw_code = error.get("code")
                     error_code = raw_code if isinstance(raw_code, str) else None
                     raw_message = error.get("message")
@@ -549,9 +583,19 @@ class OpenAICompatibleClient(LLMProvider):
                     )
                     text = safe_error(raw_text)
 
-                    if resp.status in {400, 422} and any(
-                        marker in error_message.lower()
-                        for marker in ("stream", "include_usage")
+                    refused = (
+                        _refusal_code(error) if resp.status not in (500, 502, 503, 504) else None
+                    )
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} {resp.status}: {text}",
+                            provider=self.provider_name,
+                            model=self.model,
+                            routing_funnel=routing_funnel,
+                            code=refused,
+                        )
+                    if resp.status in {400, 422} and re.search(
+                        r"\bstream|include_usage", error_message, re.IGNORECASE
                     ):
                         raise LLMRequestError(
                             f"{self.provider_name} endpoint rejected required SSE streaming "
@@ -758,6 +802,16 @@ class OpenAICompatibleClient(LLMProvider):
                             data_value[1:] if data_value.startswith(" ") else data_value
                         )
                 if event_name in {"error", "response.failed"}:
+                    try:
+                        failed = json.loads("\n".join(data_lines))
+                    except (TypeError, ValueError):
+                        failed = None
+                    refused = _refusal_code(_error_object(failed))
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} refused the request ({refused})",
+                            provider=self.provider_name, model=self.model, code=refused,
+                        )
                     chars, args = counts()
                     raise CompatibleStreamError(
                         "terminal provider error event in SSE stream",
@@ -778,11 +832,38 @@ class OpenAICompatibleClient(LLMProvider):
                         discarded_text_chars=chars,
                         discarded_tool_argument_chars=args,
                     ) from exc
+                found = _error_object(event) if isinstance(event, dict) else {}
+                if (
+                    isinstance(event, dict) and not isinstance(event.get("error"), dict)
+                    and (
+                        found is not event  # a nested response.error
+                        or event.get("type") in ("error", "response.failed")
+                        or not isinstance(event.get("choices"), list)  # not a completion chunk
+                    )
+                ):
+                    # An error object in any shape (flat, typed or not, or a Responses-style
+                    # response.error) ends the stream when it is a refusal, wherever it
+                    # arrives; otherwise the stream is read on as before. A plain completion
+                    # chunk (choices, possibly empty, and usage) is never read as one.
+                    refused = _refusal_code(found)
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} refused the request ({refused})",
+                            provider=self.provider_name, model=self.model, code=refused,
+                        )
                 if not isinstance(event, dict) or "error" in event:
                     chars, args = counts()
                     error = event.get("error") if isinstance(event, dict) else None
+                    if error is None:
+                        error = found  # a null error field: classify by what the event names
                     raw_code = error.get("code") if isinstance(error, dict) else None
                     code = raw_code if isinstance(raw_code, str) else None
+                    refused = _refusal_code(error)
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} refused the request ({refused})",
+                            provider=self.provider_name, model=self.model, code=refused,
+                        )
                     if code in {"context_length_exceeded", "max_context_length_exceeded"}:
                         raise LLMContextLengthError(
                             f"{self.provider_name} context length exceeded in SSE stream",
@@ -927,6 +1008,8 @@ class OpenAICompatibleClient(LLMProvider):
         system: str,
         max_tokens: int | None = None,
         model: str | None = None,
+        *,
+        reasoning_effort: str | None = None,
     ) -> str:
         body = {
             "model": self.model
@@ -940,12 +1023,12 @@ class OpenAICompatibleClient(LLMProvider):
         temperature = self._resolve_temperature(None)
         if temperature is not None:
             body["temperature"] = temperature
-        self._apply_reasoning(body, None)
+        self._apply_reasoning(body, reasoning_effort)
         self._apply_openrouter_routing(body, has_tools=False)
         provider = self.provider_name
         resolved_model = str(body["model"])
-        raw_effort = body.get("reasoning_effort")
-        effort = raw_effort if isinstance(raw_effort, str) else None
+        # Some dialects serialize the native choice inside a nested object.
+        effort = reasoning_effort if self.reasoning_dialect != "none" else None
         started = time.monotonic()
         data = await self._request_with_retry(body)
         parsed = self._parse_response(data)
@@ -965,7 +1048,13 @@ class OpenAICompatibleClient(LLMProvider):
             upstream if isinstance(upstream, str) and upstream else None
         )
         parsed.provenance_upstream_provider = self._last_upstream_provider
-        return ChatText.from_response(parsed, model=parsed.provenance_model)
+        result = ChatText.from_response(parsed, model=parsed.provenance_model)
+        if parsed.stop_reason == "incomplete":
+            raise LLMIncompleteResponseError(
+                f"{provider} output was stopped by the content filter", partial_text=result,
+                provider=provider, model=parsed.provenance_model, code="output_truncated",
+            )
+        return result
 
     @leased_call
     async def chat_with_tools(
@@ -1100,7 +1189,28 @@ class OpenAICompatibleClient(LLMProvider):
                 )
             )
 
+        provider = "openai_compatible" if legacy_seam else self.provider_name
+        model = None if legacy_seam else self.model
+        refusal = message.get("refusal")
+        if not text.strip() and not tool_calls and isinstance(refusal, str) and refusal.strip():
+            raise LLMRequestError(
+                f"{provider} returned only a refusal",
+                provider=provider, model=model, code="refusal",
+            )
+        if finish_reason == "content_filter" and not text.strip():
+            # Nothing the user can read survived the filter (calls in a filtered
+            # reply never run): a refusal, as the Codex client treats it.
+            raise LLMRequestError(
+                f"{provider} output was stopped by the content filter",
+                provider=provider, model=model, code="content_filter",
+            )
         stop_reason = "tool_use" if finish_reason == "tool_calls" or tool_calls else "end_turn"
+        if finish_reason == "content_filter":
+            # Text the filter cut off is not a finished reply, and calls in it may be
+            # incomplete: keep the text and its accounting, run nothing (the Codex
+            # client's "incomplete" reply, which chat, loops and agents handle).
+            tool_calls = []
+            stop_reason = "incomplete"
 
         usage = data.get("usage", {})
         raw_input = usage.get("prompt_tokens") if isinstance(usage, dict) else None

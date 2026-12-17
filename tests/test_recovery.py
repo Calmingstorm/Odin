@@ -34,6 +34,21 @@ from src.tools.recovery import (
 # ====================================================================
 
 class TestClassifyError:
+    @pytest.mark.parametrize("status", [202, 403, 429, 500, 503])
+    def test_search_status_does_not_trigger_recovery(self, status):
+        text = (
+            "Error: the search engine refused this search with a bot check "
+            "(HTTP status 202). Do not retry immediately."
+            if status == 202 else f"Error: web search failed (HTTP status {status})."
+        )
+        assert classify_error(text) is None
+
+    def test_search_transient_connection_uses_existing_retry(self):
+        from src.tools.recovery import decide_recovery_action
+
+        category = classify_error("Error: web search network failure: Connection refused")
+        assert decide_recovery_action(tool_name="web_search", category=category).action == "retry"
+
     def test_ssh_connection_refused(self):
         result = "Command failed (exit 255):\nConnection refused"
         assert classify_error(result) == RecoveryCategory.SSH_TRANSIENT

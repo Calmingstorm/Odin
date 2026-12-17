@@ -15,6 +15,7 @@ from aiohttp import web
 from ...odin_log import get_logger
 from ...permissions.host_access import HostAccessManager
 from ...permissions.manager import PermissionManager
+from ...tools.execution_outcome import ToolFailure
 from ...tools.output_authorization import request_tool_scope, web_output_scope
 from ..api_common import (
     _MAX_CODE_LEN,
@@ -70,10 +71,9 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         result = bot.skill_manager.create_skill(name, code)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
-        is_error = "error" in result.lower() or "failed" in result.lower()
         return web.json_response(
             {"result": result},
-            status=400 if is_error else 201,
+            status=400 if isinstance(result, ToolFailure) else 201,
         )
 
     @routes.put("/api/skills/{name}")
@@ -92,10 +92,9 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         result = bot.skill_manager.edit_skill(name, code)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
-        is_error = "error" in result.lower() or "failed" in result.lower()
         return web.json_response(
             {"result": result},
-            status=400 if is_error else 200,
+            status=400 if isinstance(result, ToolFailure) else 200,
         )
 
     @routes.post("/api/skills/{name}/test")
@@ -141,10 +140,9 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
             result = bot.skill_manager.delete_failed_skill(name)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
-        is_error = "error" in result.lower() or "not found" in result.lower()
         return web.json_response(
             {"result": result},
-            status=404 if is_error else 200,
+            status=404 if isinstance(result, ToolFailure) else 200,
         )
 
     @routes.get("/api/skills/{name}")
@@ -174,7 +172,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     async def enable_skill(request: web.Request) -> web.Response:
         name = request.match_info["name"]
         result = bot.skill_manager.enable_skill(name)
-        if "not found" in result.lower():
+        if isinstance(result, ToolFailure):
             return web.json_response({"result": result}, status=404)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
@@ -184,7 +182,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     async def disable_skill_api(request: web.Request) -> web.Response:
         name = request.match_info["name"]
         result = bot.skill_manager.disable_skill(name)
-        if "not found" in result.lower():
+        if isinstance(result, ToolFailure):
             return web.json_response({"result": result}, status=404)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None

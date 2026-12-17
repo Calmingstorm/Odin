@@ -126,6 +126,8 @@ globalThis.fetch = async (path, options = {}) => {
   }
 
   if (method === 'POST' && path === '/api/context/windows/clear') return response({ cleared: 1 });
+  if (path === '/api/personality/presets' && method === 'POST') return response({});
+  if (path === '/api/personality') return response({ presets: personalityPresets });
   if (path === '/api/llm/status') return response(llmState);
   if (path === '/api/context/windows') return response(contextWindowsState);
   if (path === '/api/codex/status') return response({ configured: true, accounts: [] });
@@ -180,6 +182,30 @@ const originalWarn = console.warn;
 console.warn = message => {
   if (!String(message).includes('no active component instance')) originalWarn(message);
 };
+
+const personalityPresets = {
+  odin: { name: 'Odin', identity: 'Default identity', voice: 'Default voice' },
+  other: { name: 'Other', identity: 'Other identity', voice: 'Other voice' },
+};
+const { default: PersonalityPage } = await import('../ui/js/pages/personality.js');
+const personality = PersonalityPage.setup();
+personality.presets.value = personalityPresets;
+for (const [preset, identity, voice] of [
+  ['custom', '', 'My voice'], ['custom', 'My identity', ''], ['custom', '', ''], ['other', '', ''],
+]) {
+  personality.preset.value = preset;
+  personality.customIdentity.value = identity;
+  personality.customVoice.value = voice;
+  personality.newPresetName.value = 'Copy';
+  if (preset === 'custom' && !identity) assert.match(personality.previewIdentity.value, /will use Odin default/);
+  await personality.saveAsPreset();
+  assert.equal(personality.error.value, null);
+  const fallback = personalityPresets[preset === 'custom' ? 'odin' : preset];
+  assert.deepEqual(requests.at(-2), {
+    method: 'POST', path: '/api/personality/presets',
+    body: { name: 'Copy', display_name: fallback.name, identity: identity || fallback.identity, voice: voice || fallback.voice },
+  });
+}
 
 const { default: LLMConfigPage } = await import('../ui/js/pages/llm-config.js');
 assert.match(
@@ -257,10 +283,13 @@ const providerCases = [
   {
     name: 'openai-compatible',
     draft: () => { llm.compatibleForm.value.stream_stall_timeout_seconds = 666; },
-    changeBasic: () => { llm.compatibleForm.value.model = 'deepseek-v4-pro'; },
+    changeBasic: () => {
+      llm.compatibleForm.value.model = 'deepseek-v4-pro';
+      llm.compatibleForm.value.preset = 'deepseek';
+    },
     save: llm.saveCompatibleConfig,
     saveAdvanced: llm.saveCompatibleAdvancedConfig,
-    advancedKeys: ['request_timeout_seconds', 'stream_stall_timeout_seconds', 'preset', 'model_profiles', 'context_utilization', 'openrouter'],
+    advancedKeys: ['request_timeout_seconds', 'stream_stall_timeout_seconds', 'model_profiles', 'context_utilization', 'openrouter'],
     serverAdvanced: () => llmState.openai_compatible.stream_stall_timeout_seconds,
     draftAdvanced: () => llm.compatibleForm.value.stream_stall_timeout_seconds,
     oldValue: 300,
@@ -280,6 +309,10 @@ for (const testCase of providerCases) {
     request.method === 'PUT' && request.path === configPath
   );
   assert.ok(put, `${testCase.name} basic save did not issue its PUT`);
+  if (testCase.name === 'openai-compatible') {
+    assert.equal(put.body.preset, 'deepseek', 'preset must travel with the endpoint URL');
+    assert.equal(put.body.base_url, llm.compatibleForm.value.base_url);
+  }
   for (const key of testCase.advancedKeys) {
     assert.equal(key in put.body, false, `${testCase.name} basic save leaked Advanced key ${key}`);
   }

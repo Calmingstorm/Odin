@@ -72,6 +72,28 @@ def _server_body(**overrides) -> dict:
 
 
 class TestAddPersistsAndConnects:
+    async def test_placeholder_patch_survives_restart_and_reaches_manager(
+        self, harness, monkeypatch
+    ):
+        from src.config.schema import _substitute_config_env_vars
+
+        client, bot, path = harness
+        monkeypatch.setenv("ODIN_828_ENV", "fixture-private")
+        response = await client.post("/api/mcp/servers", json=_server_body(
+            enabled=False, env_set={"LABEL": "${ODIN_828_ENV}"},
+        ))
+        assert response.status == 201
+        assert bot.mcp_manager.desired_servers()["fake"]["env"]["LABEL"] == "fixture-private"
+        response = await client.put("/api/mcp/servers/fake", json={
+            "headers_set": {"Authorization": "Bearer ${ODIN_828_ENV}"},
+        })
+        assert response.status == 201
+        text = path.read_text()
+        assert text.count("${ODIN_828_ENV}") == 2 and "fixture-private" not in text
+        saved = yaml.safe_load(_substitute_config_env_vars(text))["mcp"]["servers"]
+        assert bot.config.mcp.servers["fake"].model_dump() == saved["fake"]
+        assert bot.mcp_manager.desired_servers() == saved
+
     async def test_add_round_trip(self, harness):
         client, bot, config_path = harness
         response = await client.post("/api/mcp/servers", json=_server_body())
@@ -244,7 +266,9 @@ class TestPrePersistValidation:
 
 
 class TestLeafPersistence:
-    async def test_unrelated_round_trips_preserve_header_and_env_placeholders(self, harness):
+    async def test_unrelated_round_trips_preserve_header_and_env_placeholders(
+        self, harness, monkeypatch
+    ):
         client, bot, config_path = harness
         header_secret = "opaque-header-value-not-pattern-shaped"
         env_secret = "opaque-env-value-not-pattern-shaped"
@@ -259,6 +283,8 @@ class TestLeafPersistence:
 
         # Simulate the real startup shape: disk retains placeholders while the
         # live config/manager hold their resolved values.
+        monkeypatch.setenv("MCP_HEADER_AUTH", header_secret)
+        monkeypatch.setenv("MCP_ENV_TOKEN", env_secret)
         text = config_path.read_text(encoding="utf-8")
         text = text.replace(header_secret, "${MCP_HEADER_AUTH}")
         text = text.replace(env_secret, "${MCP_ENV_TOKEN}")

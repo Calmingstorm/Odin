@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
@@ -1751,6 +1752,17 @@ class Config(BaseModel):
     llm_recovery: LLMRecoveryConfig = LLMRecoveryConfig()
     turn_state: TurnStateConfig = TurnStateConfig()
 
+    def model_dump_for_update(self) -> dict[str, Any]:
+        """Prepare a live config revalidation without opting into explicit effort.
+
+        Ordinary dumps include the schema default. Feeding that back through
+        validation would make an unrelated save change direct chat requests.
+        """
+        values = self.model_dump()
+        if "reasoning_effort" not in self.openai_compatible.model_fields_set:
+            values["openai_compatible"].pop("reasoning_effort", None)
+        return values
+
     @model_validator(mode="before")
     @classmethod
     def _adapt_legacy_agent_model(cls, data):
@@ -1882,7 +1894,7 @@ class Config(BaseModel):
 _ENV_PLACEHOLDER = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
 
 
-def _substitute_env_vars(text: str) -> str:
+def _substitute_env_vars(text: str, *, staged_env: Mapping[str, str] | None = None) -> str:
     """Replace ${VAR} and ${VAR:-default} patterns with environment variable values.
 
     ${VAR} — required, raises ValueError if not set.
@@ -1892,7 +1904,7 @@ def _substitute_env_vars(text: str) -> str:
     def replacer(match: re.Match) -> str:
         var_name = match.group(1)
         default = match.group(2)  # None when no :- syntax used
-        value = os.environ.get(var_name)
+        value = (staged_env or {}).get(var_name, os.environ.get(var_name))
         if value is None:
             if default is not None:
                 return default
@@ -1902,7 +1914,7 @@ def _substitute_env_vars(text: str) -> str:
     return _ENV_PLACEHOLDER.sub(replacer, text)
 
 
-def _substitute_config_env_vars(text: str) -> str:
+def _substitute_config_env_vars(text: str, *, staged_env: Mapping[str, str] | None = None) -> str:
     """Substitute placeholders across a whole YAML configuration document.
 
     The rules are ``_substitute_env_vars``'s, except that an unset required
@@ -1914,7 +1926,8 @@ def _substitute_config_env_vars(text: str) -> str:
     unset: dict[str, re.Match] = {}
 
     def replacer(match: re.Match) -> str:
-        value = os.environ.get(match.group(1))
+        name = match.group(1)
+        value = (staged_env or {}).get(name, os.environ.get(name))
         if value is not None:
             return value
         if match.group(2) is not None:

@@ -14,8 +14,8 @@ Generate the admin token during setup, or configure a strong private `web.api_to
 ## Debian or Ubuntu package
 
 ```bash
-curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.36.1_amd64.deb
-sudo apt install ./odin_4.36.1_amd64.deb
+curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.37.0_amd64.deb
+sudo apt install ./odin_4.37.0_amd64.deb
 ```
 
 The package installs a dedicated `odin` system user, a Python virtual environment with dependencies, configuration files, and a systemd service. A fresh install starts a restricted loopback bootstrap service so setup happens in the WebUI. Upgrades preserve configuration and restart Odin only when it was already running.
@@ -85,7 +85,9 @@ grant a container privileged access just to enable audio.
 
 ## Upgrading
 
-Package installs upgrade through `apt` with the next release's package; configuration and data are preserved and the service restarts only if it was running. Git checkouts can use the WebUI's **System → Update** page, which fetches tags, fast-forwards `master`, reinstalls dependencies when needed, and restarts in place.
+Package installs upgrade through `apt` with the next release's package; configuration and data are preserved and the service restarts only if it was running.
+
+The WebUI update check requires the GitHub CLI (`gh`) on the `PATH` of the account running Odin. Authenticate `gh` for that account so it can run `gh api`. Git checkouts can apply updates from **System → Update**, which fetches tags, fast-forwards `master`, reinstalls dependencies when needed, and restarts in place.
 
 **Listener behavior changes in this branch:** an existing installation with no
 usable Web/API credential is restricted to loopback, even if its saved

@@ -480,9 +480,21 @@ class MessageIntake:
                             from_another_bot=True,
                         )
 
-            self._channel_state.bot_msg_tasks[buf_key] = asyncio.create_task(
-                _flush_bot_buffer(buf_key, message)
-            )
+            # The debounce index stops owning this task as soon as it wakes.
+            # Retirement must still find it throughout attachments and delivery.
+            task = asyncio.create_task(_flush_bot_buffer(buf_key, message))
+            self._channel_state.bot_msg_tasks[buf_key] = task
+
+            def discard_unflushed(done: asyncio.Task) -> None:
+                # A superseded timer must leave the new timer's parts alone.
+                if self._channel_state.bot_msg_tasks.get(buf_key) is done:
+                    self._channel_state.bot_msg_tasks.pop(buf_key)
+                    self._channel_state.bot_msg_buffer.pop(buf_key, None)
+
+            task.add_done_callback(discard_unflushed)
+            track = self._channel_state.track_delivery_task
+            if track is not None and not track(task, buffered=True):
+                task.cancel()
             return
 
         content = message.content
@@ -1119,6 +1131,7 @@ class MessagePipeline:
             # orphaned in history (no assistant reply). Clean up synchronously
             # (no awaits, which could re-raise mid-cancellation) and re-raise so
             # the cancellation still propagates.
+            self._delivery.end_presence_task(only_if_started=True)
             self._channel_state.pending_files.pop(channel_id, None)
             self._drop_request_row(channel_id, message)
             raise

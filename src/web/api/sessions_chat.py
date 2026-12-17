@@ -22,6 +22,7 @@ from ...credential_redaction import check_for_secrets
 from ...odin_log import get_logger
 from ...search.errors import InvalidSearchQuery
 from ...sessions.manager import SessionManager
+from ...sessions.reply_files import owns_reply_channel
 from ..api_common import (
     _SESSION_ID_RE,
     _safe_filename,
@@ -742,8 +743,15 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
             return web.json_response({"error": "access denied"}, status=403)
         return None
 
+    def _file_owner(request: web.Request, channel_id: str) -> str | None:
+        # Session administrators can inspect other conversations, not receive
+        # their files. Anonymous development mode has no authenticated owner.
+        owner = getattr(getattr(request, "_api_identity", None), "user_id", None)
+        return owner if owns_reply_channel(owner, channel_id) else None
+
     @routes.get("/api/sessions/{channel_id}")
     async def get_session(request: web.Request) -> web.Response:
+        """Read a session, including file descriptors on the owner's web replies."""
         cid = request.match_info["channel_id"]
         denied = _check_session_access(request, cid)
         if denied:
@@ -751,6 +759,12 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
         session = bot.sessions.get(cid)
         if not session:
             return web.json_response({"error": "session not found"}, status=404)
+        owner = _file_owner(request, cid)
+        files = {}
+        if owner and getattr(session, "source", None) == "web":
+            files = await asyncio.to_thread(bot.sessions.reply_files.descriptors, owner, cid)
+            if bot.sessions.get(cid) is not session:
+                return web.json_response({"error": "session not found"}, status=404)
         messages = [
             {
                 "role": m.role,
@@ -759,6 +773,8 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
                 "user_id": m.user_id,
                 # A web chat's own id for the message (Discord: its message id).
                 "message_id": m.message_id,
+                **({"files": files[m.message_id]}
+                   if m.role == "assistant" and m.message_id in files else {}),
             }
             for m in session.messages
         ]
@@ -776,6 +792,29 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
             "estimated_tokens": session.estimated_tokens,
             "token_budget": bot.sessions.token_budget,
         })
+
+    @routes.get("/api/sessions/{channel_id}/files/{file_id}")
+    async def get_reply_file(request: web.Request) -> web.Response:
+        """Download a stored web reply file by file_id (chat owner only, including admins)."""
+        cid = request.match_info["channel_id"]
+        owner = _file_owner(request, cid)
+        if not owner:
+            return web.json_response({"error": "access denied"}, status=403)
+        session = bot.sessions.get(cid)
+        if session and getattr(session, "source", None) == "web":
+            row = await asyncio.to_thread(bot.sessions.reply_files.read, owner, cid,
+                                          request.match_info["file_id"])
+            # A reset, pruning or compaction can remove a reply during the read.
+            if row and bot.sessions.get(cid) is session:
+                reply, filename, data = row
+                if any(m.role == "assistant" and m.message_id == reply for m in session.messages):
+                    return web.Response(body=data, headers={
+                        "Content-Type": "application/octet-stream",
+                        "Content-Disposition": f'attachment; filename="{_safe_filename(filename)}"',
+                        "Cache-Control": "private, no-store",
+                        "X-Content-Type-Options": "nosniff",
+                    })
+        return web.json_response({"error": "file not found"}, status=404)
 
     @routes.get("/api/sessions/{channel_id}/export")
     async def export_session(request: web.Request) -> web.Response:
@@ -850,6 +889,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
         if not bot.sessions.exists(cid):
             return web.json_response({"error": "session not found"}, status=404)
         bot.sessions.reset(cid)
+        await bot.sessions.wait_for_reply_cleanup()
         return web.json_response({"status": "cleared"})
 
     @routes.post("/api/sessions/clear-bulk")
@@ -867,6 +907,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
                 {"error": "channel_ids must be a non-empty list"}, status=400
             )
         cleared = bot.sessions.reset_many(channel_ids)
+        await bot.sessions.wait_for_reply_cleanup()
         return web.json_response({"status": "cleared", "count": cleared})
 
 

@@ -83,11 +83,13 @@ export default {
       savingPreset.value = true;
       error.value = null;
       try {
+        // Named presets are used verbatim, unlike blank custom fields.
+        const defaults = presets.value.odin;
         await api.post('/api/personality/presets', {
           name,
           display_name: previewName.value,
-          identity: previewIdentity.value,
-          voice: previewVoice.value,
+          identity: isCustom.value ? customIdentity.value || defaults.identity : previewIdentity.value,
+          voice: isCustom.value ? customVoice.value || defaults.voice : previewVoice.value,
         });
         showSavePreset.value = false;
         newPresetName.value = '';

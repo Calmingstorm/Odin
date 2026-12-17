@@ -195,7 +195,8 @@ def _preflight_backend(grant, steps):
     # availability remains checked immediately before input by each guardian.
     for step in steps:
         if grant.platform == "wayland" and (
-            step["expect"] != {"type": "visual_change"} or len(step.get("text", "")) > 256
+            step["expect"]["type"] not in {"visual_change", "region_changed"}
+            or len(step.get("text", "")) > 256
         ):
             raise ComputerError("sequence_backend_limit")
         if any(127 <= ord(c) <= 159 for c in step.get("text", "")):

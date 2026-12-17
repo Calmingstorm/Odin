@@ -517,10 +517,19 @@ def register_memory_notes(routes: web.RouteTableDef, bot) -> None:
 
 
 def register_learned_context(routes: web.RouteTableDef, bot) -> None:
-    """Learned context (reflector) (verbatim from the monolith)."""
-    # ------------------------------------------------------------------
-    # Learned context (reflector)
-    # ------------------------------------------------------------------
+    """Learned context (reflector)."""
+    from ...learning.reflector import AmbiguousLearnedEntryError
+
+    def owner_selector(request: web.Request) -> dict[str, str | None]:
+        users = request.query.getall("user_id", [])
+        shared = request.query.getall("shared", [])
+        if not users and not shared:
+            return {}
+        if not users and shared == ["1"]:
+            return {"user_id": None}
+        if not shared and len(users) == 1:
+            return {"user_id": users[0]}
+        raise ValueError("specify one user_id or shared=1")
 
     @routes.get("/api/learned")
     async def list_learned(_request: web.Request) -> web.Response:
@@ -530,13 +539,23 @@ def register_learned_context(routes: web.RouteTableDef, bot) -> None:
 
     @routes.delete("/api/learned/{key}")
     async def delete_learned(request: web.Request) -> web.Response:
+        """Delete one entry; query user_id or shared=1 is required for nonunique keys."""
         key = request.match_info["key"]
-        if await bot.reflector.delete_entry_async(key):
+        try:
+            owner = owner_selector(request)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        try:
+            deleted = await bot.reflector.delete_entry_async(key, **owner)
+        except AmbiguousLearnedEntryError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        if deleted:
             return web.json_response({"status": "deleted", "key": key})
         return web.json_response({"error": "entry not found"}, status=404)
 
     @routes.put("/api/learned/{key}")
     async def update_learned(request: web.Request) -> web.Response:
+        """Update one entry; query user_id or shared=1 is required for nonunique keys."""
         key = request.match_info["key"]
         try:
             data = await request.json()
@@ -557,9 +576,16 @@ def register_learned_context(routes: web.RouteTableDef, bot) -> None:
             return web.json_response({"error": "content must be a string"}, status=400)
         if "category" in data and not isinstance(category, str):
             return web.json_response({"error": "category must be a string"}, status=400)
-        updated = await bot.reflector.update_entry_async(
-            key, content=content, category=category
-        )
+        try:
+            owner = owner_selector(request)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        try:
+            updated = await bot.reflector.update_entry_async(
+                key, content=content, category=category, **owner
+            )
+        except AmbiguousLearnedEntryError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
         if updated:
             return web.json_response(updated)
         return web.json_response({"error": "entry not found"}, status=404)

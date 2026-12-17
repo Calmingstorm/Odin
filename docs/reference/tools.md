@@ -229,7 +229,7 @@ No input properties.
 
 **Core:** Yes
 
-<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Converts natural language time to ISO datetime (e.g. &#x27;in 2 hours&#x27;, &#x27;tomorrow at 9am&#x27;, &#x27;next Friday at 3pm&#x27;). Uses bot timezone unless the expression ends in a recognized timezone. IANA zones (for example, America/New_York), EST/ET, and New York time are supported; ambiguous or unknown explicit zones are rejected. For schedule_task&#x27;s run_at parameter.</pre>
+<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Converts natural language time to ISO datetime (e.g. &#x27;in 2 hours&#x27;, &#x27;tomorrow at 9am&#x27;, &#x27;next Friday at 3pm&#x27;). Uses bot timezone unless the expression ends in a recognized timezone. IANA zones (for example, America/New_York), UTC offsets (UTC+02:00), EST/ET, and New York time are supported; ambiguous or unknown explicit zones are rejected. For schedule_task&#x27;s run_at parameter.</pre>
 
 <p v-pre><small>[affordances: cost=free risk=none latency=instant]</small></p>
 
@@ -273,7 +273,7 @@ Source: [`src/tools/defs/memory_skills.py`](https://github.com/Calmingstorm/Odin
 
 **Core:** Yes
 
-<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Searches audit log of tool executions, one result per call: &#x27;[date] tool_name by user (approved or denied, Nms, outcome)&#x27;. Filterable by tool, user, host, keyword, date, status, errors, duration.</pre>
+<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Searches audit log of tool executions, one result per call: &#x27;[date] tool_name by user (approved or denied, Nms, outcome)&#x27;. Matching events such as web actions and schedule triggers appear separately. Filterable by tool, user, host, keyword, date, status, errors, duration.</pre>
 
 <p v-pre><small>[affordances: cost=low risk=none latency=fast]</small></p>
 
@@ -287,7 +287,7 @@ Source: [`src/tools/defs/memory_skills.py`](https://github.com/Calmingstorm/Odin
 | <code>status</code> | string | No | Filter by outcome: succeeded, failed, denied, cancelled, outcome&#95;unknown or started (&#x27;error&#x27; and &#x27;success&#x27; also work) |
 | <code>has&#95;error</code> | boolean | No | If true, only return entries with non-empty error fields |
 | <code>min&#95;duration&#95;ms</code> | integer | No | Only return entries that took at least this many milliseconds |
-| <code>limit</code> | integer | No | Max calls returned (default 20) |
+| <code>limit</code> | integer | No | Max calls returned (default 20), plus up to that many matching events encountered while searching for the calls |
 
 ### create_skill
 

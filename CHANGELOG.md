@@ -4,6 +4,98 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.37.0] - 2026-12-17
+
+Every open bug report fixed in one release (33 issues), built by Claude and Odin together and cross-reviewed,
+including three community pull requests. Thank you to @mikeyerke (#831) and @baoxiaohanly-cmd (#824, #827): their
+commits are part of this release, with follow-up fixes on top.
+
+### Changed
+- **More failed calls now count as failures.** A refused or failed `web_search` (the search engine's bot check,
+  another HTTP error, a network failure), a failed browser click, fill, submit or script, a refused skill create,
+  edit, delete, enable or disable, an unsuccessful skill status or export, and a failed background knowledge import
+  (bad items included) settle as failed calls: audit, the recent-actions line and `on_failure: abort` see them
+  (#764, #808, #809). The model reads the same text, with the usual error prefix; a bot-check refusal says an
+  immediate retry will not help. A form submit whose Enter press fails, or a click or submit whose page cannot be
+  read afterwards, is recorded as an unknown outcome, since it may have acted. A refused search is not retried,
+  while a search whose connection drops may now be retried once automatically; browser and skill actions never are.
+  Upgrade notes: a `delegate_task` or scheduled workflow step that fails this way now stops the run unless the step
+  says `on_failure: continue` (delegated tasks cannot run browser actions at all). A schedule's retries do not
+  replay a run stopped by such a failure; the schedule runs again at its next regular time. A run stopped by any
+  other step's failure is replayed whole, as before. A workflow step with an unknown outcome always stops the run,
+  even with `on_failure: continue`, is never replayed, and is reported in the channel when it can be.
+- `validate_action`: a command check whose command never produced a result (a full bulkhead, a lost SSH
+  connection, SSH's own exit 255) or timed out reports `error`, never `pass`; a timed-out command check reports
+  `error` instead of `fail` (#803).
+- `parse_time` honors `UTC±H`, `UTC±HH:MM`, `GMT±…` and bare `±HH:MM` offsets, reads "tomorrow" in that zone, and
+  rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
+  "Pacific"), a misspelled IANA name and two zones it recognizes in one expression, instead of quietly using the
+  bot's timezone.
+  In front of a UTC offset or an alias with "time" ("ET time", "UTC time") the time is read strictly: anything the
+  time grammar does not use there (a place, a zone, a second offset) is refused, not dropped.
+  Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
+  from #831).
+- `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,
+  or one item still left to change; otherwise the reply lists the candidates and that name changes nothing (other
+  names in the same request still apply) (#805, from #827).
+- `search_audit` lists web actions and schedule events separately from tool calls, with their recorded outcome
+  (#819).
+- Learned page and `PUT`/`DELETE /api/learned/{key}`: an entry is selected by key and owner (`?user_id=` or
+  `?shared=1`); a key-only request matching several entries returns HTTP 409 and changes nothing (#817).
+- Discord delivery no longer resends a reply after an HTTP error: discord.py has already retried it, and the
+  message may exist. Connection failures and the deleted-reply fallback are unchanged (#838).
+
+### Added
+- **WebUI chat reply files survive a refresh**, another tab or a new sign-in: files a reply carried (post_file,
+  generated files and images, screenshots) are kept with the stored reply and fetched by the chat's owner only
+  (`GET /api/sessions/{channel_id}/files/{file_id}`). Limits: 25 MiB a file, 16 files or 100 MiB a reply, 256 MiB
+  an owner, 1 GiB and 4,096 files in all (the files stored first go first); cleared with the chat. File bytes never
+  enter the model's history (#740).
+
+### Fixed
+- Files in web chats: `post_file`, `generate_file`, `generate_image` and `browser_screenshot` refuse instead of
+  reporting "Posted" when the chat can no longer receive files; an image generated for such a chat is reported as
+  generated but not delivered, without a prompt to regenerate (#736).
+- Page text from `fetch_url`: a page that leaves out `</head>` no longer comes back empty, table cells are
+  separated (`1 234`, not `1234`), and `browser_read_table` escapes pipes and line breaks inside cells (#806, from
+  #824).
+- Workflows and scheduled checks read a previous step's complete output, not its shortened preview: conditions
+  match lines in long output (an unavailable output is an error, not a false branch), and a multi-page report
+  larger than the preview posts (#782, #815).
+- Scheduler: Reset failures no longer runs a spent one-time schedule again (#814), and a one-time slot that passed
+  while paused stays inert after resume whatever the schedule ran before (#818).
+- OpenAI-compatible endpoints: a content refusal ends the turn at once with the usual refusal sentence when the
+  reply is only a refusal, or when an error object or error event names it (flat or Responses-style); output the
+  content filter cut off is shown as an incomplete reply and its calls are not run (#825).
+- Context rescue: a rung that would resend the same request is skipped, and a turn can still resume after it
+  (#826).
+- Codex tool-call streams whose items contradict each other (a provider id at two positions or on two kinds of
+  item, a message at a call's position, a final list that renames or moves a streamed item, a batch with an
+  unfinished call and no final list) run nothing and are retried (#829).
+- Agent settings: changing the agent model no longer applies another model's thinking mode, a dormant Auto-list
+  effort, or a routing default instead of the configured effort (#813); a custom endpoint's own selection hint is
+  shown instead of unconfirmed Codex text, and OpenRouter models no longer list a thinking setting (#798).
+- Guest chat on a compatible primary model honors the configured reasoning choice (#785).
+- LLM settings: switching a compatible endpoint's preset or URL is validated with the whole configuration before
+  it is saved, so it cannot leave a config that fails at the next start (#811).
+- Config saves: a save is checked the way the next start will load it (placeholder substitution, YAML parsing and
+  the whole configuration's validation) and refused if it would fail or load differently; a
+  `${VAR}` placeholder stays on disk while its substituted value takes effect at once. Removing an entry from a
+  default map, an override written under a model alias, MCP server and webhook edits and the staged Discord setup
+  are covered (#828).
+- Discord: an auto-resumed turn that pauses again posts and stores the second notice (#848); a live Discord
+  reattach first cancels and finishes in-flight auto-resume deliveries and buffered bot traffic, and a cancelled
+  turn releases its presence slot (#839).
+- WebUI: Personality → Save as preset stores the real default text, not the preview placeholder (#810); OpenRouter
+  Quick-add curated keeps existing provider pins (#812); a refused skill save keeps the editor open with the reason
+  (#809).
+- Computer use: Wayland sequences accept `region_changed` (#789); a drag's region check keeps its verdict and a
+  satisfied check continues the sequence (#820).
+- `list_loops` marks a shortened goal with "…", cut at a word boundary where it can (#842).
+- Debian: running `odin-server` by hand uses the same setup record as the systemd unit (#788).
+- Docs: two config examples that failed validation, and statements about model/effort validation, upload expiry,
+  computer sequences and the GitHub CLI prerequisite of the update check, now match the code (#822).
+
 ## [4.36.1] - 2026-12-16
 
 ### Fixed

@@ -199,6 +199,9 @@ class ChannelStateRegistry:
         # Key: (channel_id, author_id) → original messages (including attachments)
         self.bot_msg_buffer: dict[tuple[str, str], list[discord.Message]] = {}
         self.bot_msg_tasks: dict[tuple[str, str], asyncio.Task] = {}
+        # Installed with the gateway supervisor. A false result fences a
+        # delivery that would start after its attachment began closing.
+        self.track_delivery_task: Callable[..., bool] | None = None
         self.bot_msg_buffer_delay = bot_msg_buffer_delay  # seconds to wait for more
         self.bot_msg_buffer_max = bot_msg_buffer_max  # max messages per bot+channel
         # Recent tool executions for conversational context (system prompt)

@@ -149,7 +149,7 @@ class OnboardingCoordinator:
                 raise InitializationRecoveryRequiredError(state.detail or "state needs recovery")
 
             async with config_transaction():
-                current = bot.config.model_dump()
+                current = bot.config.model_dump_for_update()
                 updates: dict[str, Any] = config_updates.copy() if config_updates else {}
                 for key in updates:
                     if key not in {"timezone", "tools", "browser"}:
@@ -219,6 +219,10 @@ class OnboardingCoordinator:
                             patch_config_paths(
                                 changes,
                                 path=self.initialization_store.binding.config_path,
+                                staged_env=(
+                                    {"DISCORD_TOKEN": discord_token}
+                                    if discord_token is not None else None
+                                ),
                             )
                             config_committed = True
                         if discord_token is not None:

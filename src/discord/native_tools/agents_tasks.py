@@ -25,13 +25,14 @@ from ...agents.image_retention import check_request_size
 from ...agents.manager import AGENT_BLOCKED_TOOLS, filter_agent_tools
 from ...agents.reports import ReportEndpoint, ReportTarget, admit_report
 from ...async_utils import fire_and_forget
-from ...config.model_defaults import DEFAULT_AGENT_MODEL
 from ...llm.cache_session import with_new_session
 from ...llm.recovery import generate_with_recovery, preflight_incompatible_effort
 from ...llm.tool_history import normalize_tool_calls
 from ...odin_log import get_logger
 from ...tools.defs.agents import SPAWN_NEUTRAL_REASONING_OPTIONS
 from ...tools.execution_outcome import ToolFailure
+from ...tools.goal_preview import RECEIPT_GOAL_PREVIEW_CHARS as RECEIPT_GOAL_PREVIEW_CHARS
+from ...tools.goal_preview import _receipt_goal_preview
 from ...tools.media_result import MediaRejection, NativeMedia, classify_native_media
 from ...tools.nested_payload import ValidatedNestedPayload
 from ...tools.result_validator import ToolResult
@@ -64,25 +65,6 @@ log = get_logger("discord")
 
 # How long kill_agent waits to report on the killed agents' jobs.
 KILL_JOB_REPORT_SECONDS = 10.0
-
-# How much of a goal a spawn or loop receipt shows.
-RECEIPT_GOAL_PREVIEW_CHARS = 100
-
-
-def _receipt_goal_preview(goal: str, limit: int = RECEIPT_GOAL_PREVIEW_CHARS) -> str:
-    """The goal as a receipt shows it: whole when it fits, otherwise cut and marked.
-
-    Prefer the last space, newline or tab in the second half of the preview.
-    Otherwise keep exactly `limit` characters before the ellipsis. The agent or
-    loop itself always gets the whole goal.
-    """
-    if len(goal) <= limit:
-        return goal
-    cut = goal[:limit]
-    boundary = max(cut.rfind(" "), cut.rfind("\n"), cut.rfind("\t"))
-    if boundary >= limit // 2:
-        cut = cut[:boundary].rstrip()
-    return cut + "\u2026"
 
 
 def _outliving_channel(channel: Any) -> Any:
@@ -257,12 +239,17 @@ def _parse_spawn_overrides(inp, *, model_mode="auto", effort_mode="auto", thinki
 
 
 def _entry_native_reasoning(config: object, model: str | None) -> tuple[str | None, str | None]:
-    """Resolve a selected allowlist entry's native default, including legacy entries."""
-    from ...tools.agent_tool_policy import agent_allowlist_entry, model_reasoning_dialect
+    """Resolve native defaults for the active model policy, not dormant Auto entries."""
+    from ...tools.agent_tool_policy import (
+        agent_allowlist_entry,
+        agent_axis_modes,
+        model_reasoning_dialect,
+    )
 
     if not model:
         return None, None
-    entry = agent_allowlist_entry(config, model)
+    model_mode, effort_mode = agent_axis_modes(config)
+    entry = agent_allowlist_entry(config, model) if model_mode == "auto" else None
     if entry is not None and not isinstance(entry, str):
         effort = getattr(entry, "reasoning_effort", None)
         thinking = getattr(entry, "thinking_mode", None)
@@ -273,7 +260,9 @@ def _entry_native_reasoning(config: object, model: str | None) -> tuple[str | No
         if effort is not None or thinking is not None:
             return effort, thinking
     dialect = model_reasoning_dialect(config, model)
-    if dialect == "codex":
+    if dialect == "codex" or (
+        dialect == "effort" and model_mode != "auto" and effort_mode == "fixed"
+    ):
         value = getattr(getattr(config, "openai_codex", None), "agent_reasoning_effort", None)
         return (None if value == "auto" else value), None
     if dialect == "thinking":
@@ -1211,35 +1200,25 @@ class AgentTaskTools:
 
         from ...tools.agent_tool_policy import (
             agent_axis_modes,
-            configured_agent_model,
             effective_agent_model_choices,
             mixed_agent_reasoning,
+            model_reasoning_dialect,
         )
 
-        _model_mode, _effort_mode = agent_axis_modes(self._get_config())
-        neutral_policy = _model_mode == "auto" and mixed_agent_reasoning(
-            self._get_config(), effective_agent_model_choices(self._get_config())
-        )
-        from ...tools.agent_tool_policy import model_reasoning_dialect
-
+        spawn_config = self._get_config()
+        _model_mode, _effort_mode = agent_axis_modes(spawn_config)
         native_choices = (
-            effective_agent_model_choices(self._get_config()) if _model_mode == "auto" else []
+            effective_agent_model_choices(spawn_config) if _model_mode == "auto" else []
         )
-        # The fallback branch below always yields a non-empty string at
-        # runtime (``getattr(...)`` may widen to ``Any`` for mypy, but the
-        # named default ``DEFAULT_AGENT_MODEL`` plus the typed ``model: str`` on
-        # the provider config keep the value a real ``str``); annotate the
-        # list so the ``model_reasoning_dialect`` consumer below sees a
-        # clean ``str`` rather than ``Any | None``.
-        if not native_choices and _model_mode != "auto":
-            native_choices = [configured_agent_model(self._get_config()) or DEFAULT_AGENT_MODEL]
+        neutral_policy = _model_mode == "auto" and mixed_agent_reasoning(
+            spawn_config, native_choices
+        )
+        # Only an Auto catalogue delegates compatible per-entry choices.
         if native_choices and all(
-            model_reasoning_dialect(self._get_config(), item) == "effort" for item in native_choices
+            model_reasoning_dialect(spawn_config, item) == "effort" for item in native_choices
         ):
             _effort_mode = "auto"
-        configured_thinking = getattr(
-            getattr(self._get_config(), "agents", None), "thinking_mode", None
-        )
+        configured_thinking = getattr(getattr(spawn_config, "agents", None), "thinking_mode", None)
         model_override, effort_override, thinking_override, neutral_override, ovr_err = (
             _parse_spawn_reasoning_overrides(
                 inp,
@@ -1252,19 +1231,18 @@ class AgentTaskTools:
         if ovr_err:
             return ToolFailure(f"Error: {ovr_err}")
         if scheduled and _model_mode == "auto" and "model" not in inp:
-            choices = effective_agent_model_choices(self._get_config())
+            choices = native_choices
             # Legacy stored steps did not carry a model. Resolve deterministically
             # within CURRENT eligibility, never inherit an unlisted main model.
-            main = _gateway_serving_for_config(self._llm_gateway, self._get_config())
+            main = _gateway_serving_for_config(self._llm_gateway, spawn_config)
             main_model = getattr(main, "model", None)
             provider = getattr(main, "provider", "codex")
             main_ref = main_model if provider == "codex" else f"{provider}:{main_model}"
             model_override = main_ref if main_ref in choices else next(iter(choices), None)
-        choice_err = _model_choice_error(self._get_config(), model_override)
+        choice_err = _model_choice_error(spawn_config, model_override)
         if choice_err:
             return ToolFailure(f"Error: {choice_err}")
 
-        spawn_config = self._get_config()
         selected_serving = _gateway_serving_for_config(
             self._llm_gateway, spawn_config, model_override
         )
@@ -1282,7 +1260,6 @@ class AgentTaskTools:
             else f"{selected_provider}:{selected_model}"
         )
         from ...tools.agent_tool_policy import (
-            model_reasoning_dialect,
             resolve_neutral_reasoning,
             supported_native_efforts,
         )
@@ -1303,7 +1280,11 @@ class AgentTaskTools:
                     effort_override = default_effort
                 if thinking_override is None:
                     thinking_override = default_thinking
-                if thinking_override is None and configured_thinking not in (None, "auto"):
+                if (
+                    selected_dialect == "thinking"
+                    and thinking_override is None
+                    and configured_thinking not in (None, "auto")
+                ):
                     thinking_override = configured_thinking
             if effort_override is not None and selected_dialect not in {"codex", "effort"}:
                 return ToolFailure("Error: reasoning_effort is not supported by the selected model")
@@ -1329,7 +1310,8 @@ class AgentTaskTools:
             effective_thinking = "adaptive"
         if effective_thinking is not None:
             if (
-                getattr(selected_serving, "provider", None) != "compat"
+                selected_dialect != "thinking"
+                or getattr(selected_serving, "provider", None) != "compat"
                 or not getattr(selected_serving, "model", None)
                 or not _compatible_supports_thinking_mode(
                     spawn_config, getattr(selected_serving, "model", None)
@@ -1665,6 +1647,7 @@ class AgentTaskTools:
         parts = [f"**Agent: {label}** ({status})", f"Runtime: {runtime}s, Iterations: {iterations}"]
         if tools_used:
             parts.append(f"Tools: {', '.join(tools_used[:15])}")
+        result_index = len(parts)
         if result_text:
             if len(result_text) > 1500:
                 result_text = result_text[:1500] + "..."
@@ -1678,7 +1661,13 @@ class AgentTaskTools:
             "result": r.get("result", ""),
             "empty_result": not r.get("result"),
         }
-        return "\n".join(parts), raw
+        preview = "\n".join(parts)
+        if result_text != raw["result"]:
+            from ...llm.secret_scrubber import scrub_output_secrets
+
+            parts[result_index] = f"Result:\n{raw['result']}"
+            raw["condition_text"] = scrub_output_secrets("\n".join(parts))
+        return preview, raw
 
     def _handle_report_to_parent(self, inp: dict) -> ToolResult:
         """Queue an interim report for whoever actually spawned this agent.

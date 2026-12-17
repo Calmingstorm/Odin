@@ -28,12 +28,14 @@ the sequence; neither process absence nor a later observation permits replay.
 - All step structure, finite durations and mapped coordinates are checked before
   any step is sent. Runtime-dependent native keymap support, exact native window
   bounds and device readiness are still checked by each backend before its input.
-- A step proceeds only while its original binding and original pointer-start
-  neighborhood still match. Attached X11 keyboard steps retain exact native
-  source/focus binding without requiring unrelated pixels to stay unchanged.
-  Other keyboard paths require the original raster or the same focused native
-  field. Earlier raster changes never authorize a new field, dialog or target.
-  Strokes whose start neighborhood overlaps a previous stroke may still yield.
+- Each step must keep its original target binding. A stroke can start over
+  earlier paint: its start pixels need not match, but the native press-time
+  hit test still applies. Other pointer actions must match the neighborhood
+  of their starting point in the original view, adjusted for the plan's own ink.
+  Attached X11 keyboard steps retain exact native source/focus binding without
+  requiring unrelated pixels to stay unchanged. Other keyboard paths require
+  the original raster or the same focused native field. Earlier raster changes
+  never authorize a new field, dialog or target.
 - Native `replace_field` is accepted inside a sequence. Each original handle is
   reconciled to exactly one fresh node with identical native identity, root,
   ancestry and metadata, including text, focus, role and bounds. Unrelated raster
@@ -44,11 +46,13 @@ the sequence; neither process absence nor a later observation permits replay.
   report `executed` with adoption unproven, so the sequence stops before another
   step. Explicit application commit and fresh evidence are required; there is no
   implicit Enter, default-button activation or automatic continuation.
-- Each input result must have verified postconditions before another step runs,
-  except a completely dispatched/released stroke with independently measured
-  distributed path evidence can continue to an unchanged original next anchor.
-  These batches still require final visual review. Raster change proves raster
-  change, and pointer position proves pointer position, not semantic completion.
+- A step normally needs a verified result before the next step runs. Two
+  exceptions allow continuation after full dispatch and confirmed release on
+  the same target with a `visual_change` expectation: a stroke even without
+  measurable ink, and a `key` no-op that leaves the image unchanged (for
+  example, Home at the start of a line). The no-op exception does not cover
+  typing or pointer actions. Both exceptions require final visual review and
+  leave the next step's target checks in force. Neither proves task completion.
 - X11 sequence captures disable the ordinary capture path's brief focus-settling
   retry. Any sampled changed binding interrupts rather than waiting for it to
   return. Native in-action focus/geometry/release guards remain unchanged. This is
@@ -56,9 +60,12 @@ the sequence; neither process absence nor a later observation permits replay.
 
 ## Receipts, interruption and recovery
 
-The store reserves all IDs and the entire step budget in one transaction before
-input. Each step has its own durable receipt. The aggregate receipt hydrates the
-individual records even after restart; replay never continues a partial plan.
+The store reserves the plan and step IDs in one transaction before input. It
+charges the session's action budget just before each step is dispatched, not
+for the whole plan up front. If the budget runs out, earlier steps may already
+have run; the remaining steps are not sent or charged. Each step has its own
+durable receipt. The aggregate receipt includes the individual records even
+after restart; replay never continues a partial plan.
 Remaining undispatched steps are settled as known no-input receipts on a handled
 interruption. A controller crash leaves pending receipts unknown, not retryable.
 

@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, TypeVar
 
 from ..odin_log import get_logger
+from .execution_outcome import ToolFailure
 from .result_capture import capture_active
 
 if TYPE_CHECKING:
@@ -566,6 +567,16 @@ async def handle_browser_read_page(
     return f"**{title}** ({final_url})\n\n{text}"
 
 
+def _markdown_table_cell(cell: str) -> str:
+    """One markdown table cell: line breaks become spaces and pipes are escaped.
+
+    A backslash run right before a pipe is doubled so it stays literal; other
+    backslashes are left as written (escaping them would change code spans).
+    """
+    text = re.sub(r"[\r\n]+", " ", cell)
+    return re.sub(r"(\\*)\|", lambda m: m.group(1) * 2 + "\\|", text)
+
+
 async def handle_browser_read_table(
     manager: BrowserManager,
     inp: dict,
@@ -612,7 +623,7 @@ async def handle_browser_read_table(
     # Format as markdown table
     lines = []
     for i, row in enumerate(table_data):
-        line = "| " + " | ".join(str(cell) for cell in row) + " |"
+        line = "| " + " | ".join(_markdown_table_cell(str(cell)) for cell in row) + " |"
         lines.append(line)
         if i == 0:
             # Add header separator
@@ -645,12 +656,19 @@ async def handle_browser_click(
         try:
             await page.click(selector, timeout=wait_timeout_ms)
         except Exception as e:
-            return f"Failed to click `{selector}`: {e}"
+            return ToolFailure(f"Failed to click `{selector}`: {e}")
 
-        # Wait for any navigation or rendering after click
-        await page.wait_for_timeout(1000)
-        new_url = page.url
-        title = await page.title()
+        try:
+            # Wait for any navigation or rendering after click
+            await page.wait_for_timeout(1000)
+            new_url = page.url
+            title = await page.title()
+        except Exception as e:
+            # The click was made: what it did is unknown, so it is never replayed.
+            return ToolFailure(
+                f"Clicked `{selector}`, but the page could not be read afterwards: {e}",
+                uncertain_outcome=True,
+            )
 
     return f"Clicked `{selector}`. Page is now: **{title}** ({new_url})"
 
@@ -674,17 +692,31 @@ async def handle_browser_fill(
         try:
             await page.fill(selector, value, timeout=wait_timeout_ms)
         except Exception as e:
-            return f"Failed to fill `{selector}`: {e}"
+            return ToolFailure(f"Failed to fill `{selector}`: {e}")
 
         if submit:
             try:
                 await page.press(selector, "Enter", timeout=wait_timeout_ms)
-                await page.wait_for_timeout(2000)
             except Exception as e:
-                return f"Filled `{selector}` but submit failed: {e}"
-
-        title = await page.title()
-        new_url = page.url
+                # Enter may have reached the page before the error.
+                return ToolFailure(
+                    f"Filled `{selector}`, but submitting it may have failed: {e}",
+                    uncertain_outcome=True,
+                )
+            try:
+                await page.wait_for_timeout(2000)
+                title = await page.title()
+                new_url = page.url
+            except Exception as e:
+                # The form was submitted: what it did is unknown, so it is never replayed.
+                return ToolFailure(
+                    f"Filled `{selector}` and submitted it, but the page could not be read "
+                    f"afterwards: {e}",
+                    uncertain_outcome=True,
+                )
+        else:
+            title = await page.title()
+            new_url = page.url
 
     result = f"Filled `{selector}` with value. Page: **{title}** ({new_url})"
     if submit:
@@ -711,7 +743,7 @@ async def handle_browser_evaluate(
         try:
             result = await page.evaluate(expression)
         except Exception as e:
-            return f"JavaScript evaluation failed: {e}"
+            return ToolFailure(f"JavaScript evaluation failed: {e}")
 
     # Convert result to string
     if isinstance(result, (dict, list)):

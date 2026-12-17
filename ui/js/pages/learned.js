@@ -69,7 +69,7 @@ export default {
         </div>
 
         <!-- Entries -->
-        <div v-for="entry in filtered" :key="entry.key" class="hm-card learned-entry">
+        <div v-for="entry in filtered" :key="entryUrl(entry)" class="hm-card learned-entry">
           <div class="flex items-start justify-between gap-4">
             <div class="flex-1 min-w-0">
               <div class="flex items-center gap-2 mb-1 max-sm:flex-wrap">
@@ -79,10 +79,10 @@ export default {
                   user: <discord-identity :user-id="entry.user_id" />
                 </span>
               </div>
-              <div v-if="editing === entry.key" class="mt-2">
+              <div v-if="editing === entryUrl(entry)" class="mt-2">
                 <textarea v-model="editContent" class="hm-input font-mono text-xs w-full" rows="3" :aria-label="'Edit learned entry ' + entry.key"></textarea>
                 <div class="flex gap-2 mt-2">
-                  <button @click="saveEdit(entry.key)" class="btn btn-primary text-xs">Save</button>
+                  <button @click="saveEdit(entry)" class="btn btn-primary text-xs">Save</button>
                   <button @click="editing = null" class="btn btn-ghost text-xs">Cancel</button>
                 </div>
               </div>
@@ -94,7 +94,7 @@ export default {
             </div>
             <div class="flex gap-1 shrink-0">
               <button @click="startEdit(entry)" class="icon-btn" title="Edit" aria-label="Edit entry"><odin-icon name="edit" :size="16" /></button>
-              <button @click="deleteEntry(entry.key)" class="icon-btn icon-btn-danger" title="Delete" aria-label="Delete entry"><odin-icon name="trash" :size="16" /></button>
+              <button @click="deleteEntry(entry)" class="icon-btn icon-btn-danger" title="Delete" aria-label="Delete entry"><odin-icon name="trash" :size="16" /></button>
             </div>
           </div>
         </div>
@@ -138,14 +138,19 @@ export default {
       return 'badge-info';
     }
 
+    function entryUrl(entry) {
+      const owner = entry.user_id == null ? 'shared=1' : `user_id=${encodeURIComponent(entry.user_id)}`;
+      return `/api/learned/${encodeURIComponent(entry.key)}?${owner}`;
+    }
+
     function startEdit(entry) {
-      editing.value = entry.key;
+      editing.value = entryUrl(entry);
       editContent.value = entry.content;
     }
 
-    async function saveEdit(key) {
+    async function saveEdit(entry) {
       try {
-        await api.put('/api/learned/' + encodeURIComponent(key), { content: editContent.value });
+        await api.put(entryUrl(entry), { content: editContent.value });
         editing.value = null;
         toast.success('Entry updated');
         await fetchEntries();
@@ -154,16 +159,16 @@ export default {
       }
     }
 
-    async function deleteEntry(key) {
+    async function deleteEntry(entry) {
       const ok = await confirmDialog({
         title: 'Delete learned entry',
-        message: `Delete "${key}"? Odin will no longer apply this learned context.`,
+        message: `Delete "${entry.key}" (${entry.user_id == null ? 'shared' : 'user: ' + entry.user_id})? Odin will no longer apply this learned context.`,
         confirmLabel: 'Delete',
         danger: true,
       });
       if (!ok) return;
       try {
-        await api.del('/api/learned/' + encodeURIComponent(key));
+        await api.del(entryUrl(entry));
         toast.success('Entry deleted');
         await fetchEntries();
       } catch (e) {
@@ -226,7 +231,7 @@ export default {
       entries, meta, loading, error, filterCat, editing, editContent,
       categories, catCounts, filtered,
       learningEnabled, configReady, configError, savingConfig,
-      catBadge, formatTs, startEdit, saveEdit, deleteEntry, fetchEntries,
+      catBadge, formatTs, entryUrl, startEdit, saveEdit, deleteEntry, fetchEntries,
       fetchLearningConfig, setLearningEnabled,
     };
   },

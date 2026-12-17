@@ -550,6 +550,30 @@ async def test_the_command_tools_opt_in(transport, tool, tool_input):
         assert """trap 'rm -f "$TMPF"' EXIT""" in transport[0]["command"]
 
 
+@pytest.mark.parametrize("mode", ["connect-refused", "timeout", "nonzero"])
+async def test_remote_command_validation_needs_a_settled_exit(
+    fake_ssh, tmp_path, monkeypatch, mode,
+):
+    command = "echo 'Command timed out after 1 seconds'; exit 7"
+    if mode == "connect-refused":
+        plan = tmp_path / "plan"
+        plan.write_text("connect-refused\nconnect-refused\n")
+        monkeypatch.setenv("ODIN_FAKE_SSH_PLAN", str(plan))
+    elif mode == "timeout":
+        command = "sleep 5"
+    checks = [{"host": "remote", "type": "command", "target": command, "timeout_seconds": 1,
+               "compare": compare, "expected": "ERROR"}
+              for compare in ("exit_nonzero", "not_contains")]
+    result = await _executor().execute("validate_action", {
+        "format": "json", "checks": checks, "max_parallel": 1,
+    })
+    report = json.loads(result.output)
+    assert len(fake_ssh.calls) == 2
+    expected = "pass" if mode == "nonzero" else "error"
+    assert [c["status"] for c in report["checks"]] == [expected, expected]
+    assert report["verdict"] == expected
+
+
 async def test_every_validation_probe_opts_in(transport):
     checks = [
         {"type": "command", "target": "true", "host": "remote"},

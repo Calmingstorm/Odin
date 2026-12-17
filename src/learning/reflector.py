@@ -168,6 +168,14 @@ def _default_confidence(category: str) -> str:
     return "high" if category in ("correction", "preference") else "medium"
 
 
+class AmbiguousLearnedEntryError(ValueError):
+    """The requested selector matches more than one stored lesson."""
+
+
+# Omitted means a legacy key-only lookup. Explicit None selects a shared lesson.
+_ANY_OWNER = object()
+
+
 class ConversationReflector:
     """Reviews conversations after they end and extracts reusable insights."""
 
@@ -417,7 +425,18 @@ class ConversationReflector:
             "version": data.get("version", 1),
         }
 
-    def delete_entry(self, key: str) -> bool:
+    def _entry_index(self, entries: list[dict], key: str, user_id: object) -> int | None:
+        match = None
+        for index, entry in enumerate(entries):
+            entry_key, owner = self._entry_identity(entry)
+            if entry_key != key or (user_id is not _ANY_OWNER and owner != user_id):
+                continue
+            if match is not None:
+                raise AmbiguousLearnedEntryError("entry is ambiguous; specify a unique key and owner")
+            match = index
+        return match
+
+    def delete_entry(self, key: str, *, user_id: object = _ANY_OWNER) -> bool:
         """Synchronous delete. Prefer delete_entry_async from async callers —
         without the lock a delete racing an in-flight reflection is undone when
         the reflection writes back its pre-delete snapshot."""
@@ -429,22 +448,25 @@ class ConversationReflector:
             log.error("Refusing to delete from learned.json (corrupt; backup preserved): %s", exc)
             return False
         entries = data.get("entries", [])
-        before = len(entries)
-        data["entries"] = [e for e in entries if e.get("key") != key]
-        if len(data["entries"]) < before:
-            self._save(data)
-            return True
-        return False
+        index = self._entry_index(entries, key, user_id)
+        if index is None:
+            return False
+        del entries[index]
+        self._save(data)
+        return True
 
-    async def delete_entry_async(self, key: str) -> bool:
+    async def delete_entry_async(self, key: str, *, user_id: object = _ANY_OWNER) -> bool:
         """Delete an entry under the reflection lock, so it can't be resurrected
         by a concurrent reflection/consolidation writing a stale snapshot."""
         async with self._lock:
-            result = await to_thread_settled(self.delete_entry, key)
+            result = await to_thread_settled(self.delete_entry, key, user_id=user_id)
         self.invalidate_cache()
         return result
 
-    def update_entry(self, key: str, content: str | None = None, category: str | None = None) -> dict | None:
+    def update_entry(
+        self, key: str, content: str | None = None, category: str | None = None,
+        *, user_id: object = _ANY_OWNER,
+    ) -> dict | None:
         """Synchronous update. Prefer update_entry_async from async callers."""
         from ..json_store import StoreCorruptError
 
@@ -460,31 +482,34 @@ class ConversationReflector:
         except StoreCorruptError as exc:
             log.error("Refusing to update learned.json (corrupt; backup preserved): %s", exc)
             return None
-        for e in data.get("entries", []):
-            if e.get("key") == key:
-                if content is not None:
-                    e["content"] = content
-                if category is not None:
-                    e["category"] = category
-                e["updated_at"] = datetime.now(UTC).isoformat()
-                # Enforce the full schema on the RESULT before persisting, so no
-                # caller (e.g. the update API) can write a document the read path
-                # would then reject and degrade the whole corpus over.
-                try:
-                    self._validate_learned_shape(data)
-                except StoreCorruptError:
-                    log.warning("Refusing learned update for %r — result malformed", key)
-                    return None
-                self._save(data)
-                return e
-        return None
+        entries = data.get("entries", [])
+        index = self._entry_index(entries, key, user_id)
+        if index is None:
+            return None
+        entry = entries[index]
+        if content is not None:
+            entry["content"] = content
+        if category is not None:
+            entry["category"] = category
+        entry["updated_at"] = datetime.now(UTC).isoformat()
+        # Enforce the full schema on the RESULT before persisting, so no
+        # caller (e.g. the update API) can write a document the read path
+        # would then reject and degrade the whole corpus over.
+        try:
+            self._validate_learned_shape(data)
+        except StoreCorruptError:
+            log.warning("Refusing learned update for %r — result malformed", key)
+            return None
+        self._save(data)
+        return entry
 
     async def update_entry_async(
         self, key: str, content: str | None = None, category: str | None = None,
+        *, user_id: object = _ANY_OWNER,
     ) -> dict | None:
         """Update an entry under the reflection lock (see delete_entry_async)."""
         async with self._lock:
-            result = await to_thread_settled(self.update_entry, key, content, category)
+            result = await to_thread_settled(self.update_entry, key, content, category, user_id=user_id)
         self.invalidate_cache()
         return result
 
