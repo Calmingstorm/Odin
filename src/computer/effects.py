@@ -493,8 +493,10 @@ def stroke_effect(result, action, before, after, *, binding_matches,
 
 
 def _stroke_path_evidence(action, before, after, binding_matches, execution, target_matches):
+    # Keep fixed reason assignments visible to the audit vocabulary scanner.
     if not binding_matches or before is None or after is None:
-        return None, "stroke_evidence_binding_unavailable"
+        reason = "stroke_evidence_binding_unavailable"
+        return None, reason
     from PIL import Image, ImageChops, ImageDraw
 
     try:
@@ -513,7 +515,8 @@ def _stroke_path_evidence(action, before, after, binding_matches, execution, tar
                     for p in points
                 )
             ):
-                return None, "stroke_evidence_geometry_unavailable"
+                reason = "stroke_evidence_geometry_unavailable"
+                return None, reason
             # Fixed narrow delivered-pixel corridor is evidence, not a guessed
             # brush width. Count every RGB difference, including red-only edits.
             channels = ImageChops.difference(old.convert("RGB"), new.convert("RGB")).split()
@@ -600,10 +603,14 @@ def _stroke_path_evidence(action, before, after, binding_matches, execution, tar
                 "ink_radius_delivered_pixels": radius,
                 "near_changed_pixels": near_changed,
             }
-            return evidence, ("requested_mark_requires_visual_inspection" if path_changed
-                              else "no_requested_path_raster_change")
+            reason = (
+                "requested_mark_requires_visual_inspection" if path_changed
+                else "no_requested_path_raster_change"
+            )
+            return evidence, reason
     except (OSError, ValueError):
-        return None, "stroke_evidence_pixels_unavailable"
+        reason = "stroke_evidence_pixels_unavailable"
+        return None, reason
 
 
 def region_effect(result, expected, before, after, *, binding_matches):
