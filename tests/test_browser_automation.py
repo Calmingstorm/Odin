@@ -908,6 +908,18 @@ async def test_read_table_keeps_pipes_and_line_breaks_inside_cells():
     ]
 
 
+@pytest.mark.parametrize("cell, expected", [
+    ("C:\\tmp", "C:\\tmp"),
+    ("`C:\\tmp`", "`C:\\tmp`"),
+    ("a|b", "a\\|b"),
+    ("x\\|y", "x\\\\\\|y"),
+])
+def test_table_cells_escape_pipes_and_leave_other_backslashes(cell, expected):
+    from src.tools.browser import _markdown_table_cell
+
+    assert _markdown_table_cell(cell) == expected
+
+
 class TestBrowserCallIsolation:
     """Browser interaction descriptions must reflect per-call context isolation."""
 

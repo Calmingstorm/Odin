@@ -567,8 +567,13 @@ async def handle_browser_read_page(
 
 
 def _markdown_table_cell(cell: str) -> str:
+    """One markdown table cell: line breaks become spaces and pipes are escaped.
+
+    A backslash run right before a pipe is doubled so it stays literal; other
+    backslashes are left as written (escaping them would change code spans).
+    """
     text = re.sub(r"[\r\n]+", " ", cell)
-    return text.replace("\\", "\\\\").replace("|", "\\|")
+    return re.sub(r"(\\*)\|", lambda m: m.group(1) * 2 + "\\|", text)
 
 
 async def handle_browser_read_table(
