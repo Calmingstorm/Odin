@@ -119,6 +119,7 @@ def resolve_startup_context(
     *,
     env_file: str | Path | None = None,
     initialization_state: str | Path | None = None,
+    debian_state_default: Sequence[str] | None = None,
 ) -> StartupContext:
     """Resolve supported inputs once, independently of later CWD changes."""
     # The canonical path binds persistence/setup identity. Keep the lexical
@@ -129,6 +130,16 @@ def resolve_startup_context(
     launch = Path(config_path).expanduser().absolute()
     config = launch.resolve()
     env = _absolute(env_file) if env_file is not None else default_environment_path(config)
+    if initialization_state is None and debian_state_default is not None:
+        # Match the same canonical path used for the installation binding, not
+        # the inode (config saves replace it) or the app's launch alias.
+        package_config, package_state = debian_state_default
+        try:
+            if config == Path(package_config).resolve():
+                initialization_state = package_state
+        except (OSError, RuntimeError):
+            # A broken package symlink must not prevent a custom config loading.
+            pass
     state = (_absolute(initialization_state) if initialization_state is not None
              else default_initialization_state_path(config))
     return StartupContext(config, env, state, launch)
@@ -144,6 +155,7 @@ def parse_startup_arguments(argv: Sequence[str] | None = None) -> argparse.Names
     parser.add_argument(
         "--initialization-state", default=os.environ.get("ODIN_INITIALIZATION_STATE")
     )
+    parser.add_argument("--debian-state-default", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument(
         "--provision-fresh-initialization", action="store_true", help=argparse.SUPPRESS
     )

@@ -2,4 +2,7 @@
 set -eu
 cd /opt/odin
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/opt/odin/.cache/ms-playwright}"
-exec /opt/odin/.venv/bin/python -m src "$@"
+# Only the packaged config shares the unit's setup record. Let startup match
+# the resolved config after parsing all user arguments, including overrides.
+exec /opt/odin/.venv/bin/python -m src \
+    --debian-state-default /etc/odin/config.yml /var/lib/odin/initialization/state.json "$@"

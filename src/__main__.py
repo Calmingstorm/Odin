@@ -497,7 +497,8 @@ def main() -> None:
 
     args = parse_startup_arguments()
     context = resolve_startup_context(
-        args.config, env_file=args.env_file, initialization_state=args.initialization_state
+        args.config, env_file=args.env_file, initialization_state=args.initialization_state,
+        debian_state_default=args.debian_state_default,
     )
     if not context.config_path.exists():
         print(f"Config file not found: {context.config_path}")
