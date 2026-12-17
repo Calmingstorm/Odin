@@ -16,9 +16,10 @@ const server = await createServer({
 const html = `<!doctype html><html><body><div id="app"></div><script type="module">
 import {createApp,h,ref,nextTick} from 'vue';
 import Learned from '/ui/js/pages/learned.js';
+import {ConfirmHost} from '/ui/js/confirm.js';
 import {api} from '/ui/js/api.js';
 api.setToken('admin-fixture');
-const view=ref(null);createApp({render:()=>h(Learned,{ref:view})}).component('odin-icon',{template:'<span></span>'}).mount('#app');
+const view=ref(null);createApp({render:()=>[h(Learned,{ref:view}),h(ConfirmHost)]}).component('odin-icon',{template:'<span></span>'}).directive('modal-focus',{}).mount('#app');
 await nextTick();window.view=view.value;window.ready=true;</script></body></html>`;
 server.middlewares.use(async (req, res, next) => {
   if (req.url !== '/__learning_toggle_test__.html') return next();
@@ -34,12 +35,21 @@ try {
   browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage();
   const writes = [], errors = [];
+  const mutations = [];
+  const entries = [
+    { key: 'format', category: 'fact', content: 'shared' },
+    { key: 'format', category: 'fact', content: 'personal', user_id: 'B & C' },
+  ];
   let enabled = true, denyConfig = false, forceReadback = null;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     assert.equal(request.headers().authorization, 'Bearer admin-fixture');
-    if (path === '/api/learned') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ entries: [], count: 0 }) });
+    if (path === '/api/learned') return route.fulfill({ json: { entries, count: entries.length } });
+    if (path === '/api/learned/format') {
+      mutations.push([request.method(), Object.fromEntries(new URL(request.url()).searchParams), request.postDataJSON()]);
+      return route.fulfill({ json: {} });
+    }
     if (path !== '/api/config') throw new Error(`Unexpected request ${path}`);
     if (denyConfig) return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'admin access required' }) });
     if (request.method() === 'PUT') {
@@ -51,6 +61,19 @@ try {
   });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__learning_toggle_test__.html`);
   await page.waitForFunction(() => window.ready && view.configReady && !view.loading);
+  const rows = page.locator('.learned-entry');
+  await rows.nth(1).getByLabel('Edit entry').click();
+  assert.equal(await rows.locator('textarea').count(), 1, 'only the selected owner should be editing');
+  await rows.nth(1).locator('textarea').fill('long');
+  await rows.nth(1).getByText('Save').click();
+  await page.waitForFunction(() => !view.editing && !view.loading);
+  await rows.first().getByLabel('Delete entry').click();
+  const deleted = page.waitForResponse(r => r.request().method() === 'DELETE');
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+  await deleted;
+  assert.deepEqual(mutations, [
+    ['PUT', { user_id: 'B & C' }, { content: 'long' }], ['DELETE', { shared: '1' }, null],
+  ]);
   const toggle = page.getByRole('checkbox', { name: 'Automatic learning' });
   assert.equal(await toggle.isChecked(), true);
   await toggle.click();

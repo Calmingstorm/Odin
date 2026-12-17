@@ -231,9 +231,9 @@ This describes the normal authenticated deployment. With no configured tokens (i
 | GET | /api/freshness/stats | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/observability.py#L471) | Yes | — |
 | GET | /api/freshness/recent | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/observability.py#L478) | Yes | — |
 | GET | /api/validation/stats | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/observability.py#L493) | Yes | — |
-| GET | /api/learned | [src.web.api.knowledge&#95;mem](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/knowledge_mem.py#L525) | Yes | — |
-| DELETE | /api/learned/&#123;key&#125; | [src.web.api.knowledge&#95;mem](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/knowledge_mem.py#L531) | Yes | — |
-| PUT | /api/learned/&#123;key&#125; | [src.web.api.knowledge&#95;mem](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/knowledge_mem.py#L538) | Yes | — |
+| GET | /api/learned | [src.web.api.knowledge&#95;mem](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/knowledge_mem.py#L534) | Yes | — |
+| DELETE | /api/learned/&#123;key&#125; | [src.web.api.knowledge&#95;mem](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/knowledge_mem.py#L540) | Yes | Delete one entry; query user&#95;id or shared=1 is required for nonunique keys. |
+| PUT | /api/learned/&#123;key&#125; | [src.web.api.knowledge&#95;mem](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/knowledge_mem.py#L556) | Yes | Update one entry; query user&#95;id or shared=1 is required for nonunique keys. |
 | GET | /api/affordances | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/observability.py#L507) | Yes | — |
 | GET | /api/compression/stats | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/observability.py#L519) | Yes | — |
 | GET | /api/startup/diagnostics | [src.web.api.config&#95;admin](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/config_admin.py#L1254) | Yes | — |
