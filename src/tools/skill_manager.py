@@ -837,14 +837,14 @@ class SkillManager:
         """Write a new skill file and hot-load it."""
         error = self._validate_name(name)
         if error:
-            return error
+            return ToolFailure(error)
 
         if name in self._skills:
             return ToolFailure(f"Skill '{name}' already exists. Use edit_skill to modify it.")
 
         path = self.skills_dir / f"{name}.py"
         if any(loaded.file_path == path for loaded in self._skills.values()):
-            return (
+            return ToolFailure(
                 f"'{path.name}' holds another loaded skill. Use edit_skill on that skill instead."
             )
         # A same-name file that failed to load is not in _skills, and only the
@@ -856,16 +856,16 @@ class SkillManager:
             try:
                 previous = path.read_bytes()
             except OSError as e:
-                return f"Failed to read the existing skill file: {e}"
+                return ToolFailure(f"Failed to read the existing skill file: {e}")
         try:
             path.write_text(code)
         except Exception as e:
-            return f"Failed to write skill file: {e}"
+            return ToolFailure(f"Failed to write skill file: {e}")
 
         skill = self._load_skill(path)
         if not skill:
             restored = self._restore_rejected_candidate(path, previous, previous_error)
-            return (
+            return ToolFailure(
                 "Skill file written but failed to load. Check syntax and required "
                 "exports (SKILL_DEFINITION dict + async execute function)." + restored
             )
@@ -875,7 +875,7 @@ class SkillManager:
             # to an unrelated working skill; unload only the candidate module.
             sys.modules.pop(skill.module_name, None)
             restored = self._restore_rejected_candidate(path, previous, previous_error)
-            return (
+            return ToolFailure(
                 f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
                 f"('{name}'). They must be identical." + restored
             )
@@ -912,7 +912,7 @@ class SkillManager:
         try:
             path.write_text(code)
         except Exception as e:
-            return f"Failed to write skill file: {e}"
+            return ToolFailure(f"Failed to write skill file: {e}")
 
         previous_skill = self._skills[name]
         previous_module = sys.modules.get(previous_skill.module_name)
@@ -920,14 +920,14 @@ class SkillManager:
         if not skill:
             # Restore old code
             path.write_text(old_code)
-            return "New code failed to load. Reverted to previous version."
+            return ToolFailure("New code failed to load. Reverted to previous version.")
 
         if skill.name != name:
             # Name mismatch — revert to old code
             path.write_text(old_code)
             if previous_module is not None:
                 sys.modules[previous_skill.module_name] = previous_module
-            return (
+            return ToolFailure(
                 f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
                 f"('{name}'). They must be identical. Reverted to previous version."
             )

@@ -309,8 +309,9 @@ export default {
       },
       onError: (e, { uid }) => {
         if (!active) return;
-        mutationErrors.set(uid, e.message || 'unknown error');
-        toast.error(`Failed to update skill: ${e.message || 'unknown error'}`);
+        const reason = e.data?.result || e.message || 'unknown error';
+        mutationErrors.set(uid, reason);
+        toast.error(`Failed to update skill: ${reason}`);
       },
     });
 
@@ -521,9 +522,9 @@ export default {
           editSuccess.value = 'Skill updated successfully';
         }
         await fetchSkills();
-        setTimeout(() => { editing.value = false; }, 800);
+        setTimeout(() => { if (editSuccess.value) editing.value = false; }, 800);
       } catch (e) {
-        editError.value = e.message;
+        editError.value = e.data?.result || e.message;
       } finally {
         saving.value = false;
       }

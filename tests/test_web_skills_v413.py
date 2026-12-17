@@ -72,6 +72,42 @@ def test_missing_failed_module_and_idempotent_toggles(tmp_path):
     assert not is_tool_failure(manager.disable_skill("demo"))
 
 
+@pytest.mark.parametrize("name", ["error_report", "failed_jobs"])
+async def test_save_success_is_not_decided_by_skill_name(tmp_path, name):
+    bot = bot_for(tmp_path)
+    async with TestClient(TestServer(app_for(bot))) as client:
+        created = await client.post("/api/skills", json={"name": name, "code": code(name)})
+        assert created.status == 201
+        edited = await client.put(f"/api/skills/{name}", json={"code": code(name, "updated")})
+        assert edited.status == 200
+        path = bot.skill_manager._skills[name].file_path
+        assert path.read_text() == code(name, "updated").strip()
+
+
+@pytest.mark.parametrize("method, name, source, reason", [
+    ("POST", "demo", code(), "already exists"),
+    ("PUT", "missing", code(), "not found"),
+    ("POST", "run_command", code(), "conflicts"),
+    ("POST", "new", code("other"), "doesn't match"),
+    ("PUT", "demo", code("other"), "doesn't match"),
+    ("POST", "new", "bad syntax", "failed to load"),
+    ("PUT", "demo", "bad syntax", "failed to load"),
+])
+async def test_refused_skill_save_keeps_reason_and_existing_source(
+    tmp_path, method, name, source, reason,
+):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    async with TestClient(TestServer(app_for(bot))) as client:
+        path = "/api/skills" if method == "POST" else f"/api/skills/{name}"
+        response = await client.request(method, path, json={"name": name, "code": source})
+        assert response.status == 400
+        assert reason in (await response.json())["result"]
+        assert set(manager._skills) == {"demo"}
+        assert manager._skills["demo"].file_path.read_text() == code()
+
+
 async def test_disabled_edit_test_and_reload_keep_prompt_catalog_exclusion(tmp_path):
     bot = bot_for(tmp_path)
     manager = bot.skill_manager
