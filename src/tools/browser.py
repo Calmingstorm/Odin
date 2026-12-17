@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, TypeVar
 
 from ..odin_log import get_logger
+from .execution_outcome import ToolFailure
 from .result_capture import capture_active
 
 if TYPE_CHECKING:
@@ -655,7 +656,7 @@ async def handle_browser_click(
         try:
             await page.click(selector, timeout=wait_timeout_ms)
         except Exception as e:
-            return f"Failed to click `{selector}`: {e}"
+            return ToolFailure(f"Failed to click `{selector}`: {e}")
 
         # Wait for any navigation or rendering after click
         await page.wait_for_timeout(1000)
@@ -684,14 +685,14 @@ async def handle_browser_fill(
         try:
             await page.fill(selector, value, timeout=wait_timeout_ms)
         except Exception as e:
-            return f"Failed to fill `{selector}`: {e}"
+            return ToolFailure(f"Failed to fill `{selector}`: {e}")
 
         if submit:
             try:
                 await page.press(selector, "Enter", timeout=wait_timeout_ms)
                 await page.wait_for_timeout(2000)
             except Exception as e:
-                return f"Filled `{selector}` but submit failed: {e}"
+                return ToolFailure(f"Filled `{selector}` but submit failed: {e}")
 
         title = await page.title()
         new_url = page.url
@@ -721,7 +722,7 @@ async def handle_browser_evaluate(
         try:
             result = await page.evaluate(expression)
         except Exception as e:
-            return f"JavaScript evaluation failed: {e}"
+            return ToolFailure(f"JavaScript evaluation failed: {e}")
 
     # Convert result to string
     if isinstance(result, (dict, list)):
