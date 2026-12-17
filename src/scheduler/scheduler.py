@@ -1279,14 +1279,14 @@ class Scheduler:
                 target["next_run"] = _cron_next_run(target["cron"], target.get("timezone"))
 
             elif resumed and target.get("one_time"):
-                # A never-run instant elapsed while paused is spent. If the
-                # schedule ran and failed, its retry timestamp is authoritative
-                # instead, so the reason must not claim it never ran.
+                # last_run survives timing changes. Only an actual retry
+                # supersedes the current slot; a terminal failure has neither
+                # a retry nor a next_run to quarantine.
                 run_at_value = target.get("run_at")
                 parsed_run_at = self._parse_persisted_time(run_at_value)
                 now_naive = datetime.now(UTC).replace(tzinfo=None)
-                if target.get("last_run"):
-                    retry_value = target.get("retry_at")
+                retry_value = target.get("retry_at")
+                if target.get("last_run") and retry_value:
                     parsed_retry = self._parse_persisted_time(retry_value)
                     if parsed_retry is not None and now_naive >= parsed_retry:
                         self._quarantine_schedule(target, (
@@ -1294,7 +1294,10 @@ class Scheduler:
                             f"{retry_value!r} passed while paused; set a new run_at "
                             "to re-arm it"
                         ))
-                elif parsed_run_at is not None and now_naive >= parsed_run_at:
+                elif (
+                    target.get("next_run") and parsed_run_at is not None
+                    and now_naive >= parsed_run_at
+                ):
                     self._quarantine_schedule(target, (
                         f"One-time schedule was not run because run_at {run_at_value!r} "
                         "passed while it was paused; set a new run_at to re-arm it"

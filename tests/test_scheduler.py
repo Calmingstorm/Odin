@@ -1386,6 +1386,48 @@ class TestSchedulerPause:
         await s._tick()
         cb.assert_not_awaited()
 
+    async def test_expired_paused_slot_after_prior_run_stays_inert(self, tmp_path, monkeypatch):
+        s = _make_scheduler(tmp_path)
+        cb = AsyncMock()
+        s._callback = cb
+        sched = await s.add("converted", "reminder", "chan1", cron="0 9 * * *")
+        await s.run_now(sched["id"])
+        last_run = s.list_all()[0]["last_run"]
+        now = datetime.now(UTC)
+        slot = (now + timedelta(hours=1)).isoformat()
+        await s.update(sched["id"], run_at=slot, paused=True)
+
+        class Later(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return (now + timedelta(hours=2)).astimezone(tz)
+
+        monkeypatch.setattr("src.scheduler.scheduler.datetime", Later)
+        resumed = await s.update(sched["id"], paused=False)
+        await s._tick()
+        cb.assert_awaited_once()
+        assert resumed["last_run"] == last_run
+        assert resumed["paused"] is True
+        assert "passed while it was paused" in resumed["inert_reason"]
+        assert _make_scheduler(tmp_path).list_all()[0]["inert_reason"] == resumed["inert_reason"]
+        rearmed = await s.update(sched["id"], run_at=(now + timedelta(hours=3)).isoformat())
+        assert not rearmed["paused"] and "inert_reason" not in rearmed
+
+    async def test_resuming_failed_one_time_slot_respects_future_retry(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        s._callback = AsyncMock(side_effect=RuntimeError("failed"))
+        sched = await s.add(
+            "retry", "reminder", "chan1", max_retries=1, retry_backoff_seconds=3600,
+            run_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        )
+        await s._tick()
+        paused = await s.update(sched["id"], paused=True)
+        resumed = await s.update(sched["id"], paused=False)
+        assert resumed["retry_at"] == paused["retry_at"]
+        assert not resumed["paused"] and "inert_reason" not in resumed
+        await s._tick()
+        s._callback.assert_awaited_once()
+
     async def test_expired_one_time_retry_does_not_tick_during_manual_run(self, tmp_path):
         s = _make_scheduler(tmp_path)
         started = asyncio.Event()
