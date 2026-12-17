@@ -660,7 +660,7 @@ async def _execute_tool_captured(
     if tool_name == "bulk_ingest_knowledge" and knowledge_store:
         items = tool_input.get("items")
         if not items or not isinstance(items, list):
-            return "items (array) is required."
+            return ToolFailure("items (array) is required.")
         from ..knowledge.importer import BulkImporter
 
         importer = BulkImporter(knowledge_store, embedder)

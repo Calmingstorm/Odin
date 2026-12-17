@@ -72,6 +72,29 @@ async def run(task, executor):
 
 
 class TestStructuredFailureVisibility:
+    async def test_invalid_bulk_import_items_preserve_validation_text(self):
+        result = await _execute_tool_captured(
+            "bulk_ingest_knowledge", {}, _FakeExecutor([]), _FakeSkillManager(),
+            MagicMock(), None, "tester",
+        )
+        assert result == "items (array) is required."
+        assert isinstance(result, ToolFailure)
+
+    async def test_invalid_bulk_import_items_abort_before_next_step(self):
+        store = MagicMock()
+        task = make_task([
+            {"tool_name": "bulk_ingest_knowledge", "on_failure": "abort",
+             "tool_input": {"items": "not a list"}},
+            {"tool_name": "list_knowledge"},
+        ])
+        await run_background_task(
+            task, _FakeExecutor([]), _FakeSkillManager(), knowledge_store=store,
+        )
+        assert task.status == "failed"
+        assert [step.status for step in task.results] == ["error", "skipped"]
+        assert "items (array) is required." in task.results[0].output
+        store.list_sources.assert_not_called()
+
     async def test_failed_bulk_import_is_typed_without_changing_batch_text(self, tmp_path):
         result = await _execute_tool_captured(
             "bulk_ingest_knowledge",
