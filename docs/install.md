@@ -85,7 +85,9 @@ grant a container privileged access just to enable audio.
 
 ## Upgrading
 
-Package installs upgrade through `apt` with the next release's package; configuration and data are preserved and the service restarts only if it was running. Git checkouts can use the WebUI's **System → Update** page, which fetches tags, fast-forwards `master`, reinstalls dependencies when needed, and restarts in place.
+Package installs upgrade through `apt` with the next release's package; configuration and data are preserved and the service restarts only if it was running.
+
+The WebUI update check requires the GitHub CLI (`gh`) on the `PATH` of the account running Odin. Authenticate `gh` for that account so it can run `gh api`. Git checkouts can apply updates from **System → Update**, which fetches tags, fast-forwards `master`, reinstalls dependencies when needed, and restarts in place.
 
 **Listener behavior changes in this branch:** an existing installation with no
 usable Web/API credential is restricted to loopback, even if its saved
