@@ -16,6 +16,7 @@ import io
 import os
 import time
 from collections.abc import Callable
+from weakref import WeakSet
 
 import aiohttp
 
@@ -302,7 +303,18 @@ class ResponseDelivery:
         self.channel_state = channel_state
         self.change_presence = change_presence
         self.active_tasks: int = 0
+        self._presence_owners: WeakSet[asyncio.Task] = WeakSet()
         self.last_status_update: float = 0.0
+
+    def end_presence_task(self, *, only_if_started: bool = False) -> None:
+        """Release a slot synchronously, without touching the gateway."""
+        owner = asyncio.current_task()
+        if owner is not None and owner in self._presence_owners:
+            self._presence_owners.discard(owner)
+        elif only_if_started:
+            # Guest chat and history loading can be cancelled before a start.
+            return
+        self.active_tasks = max(0, self.active_tasks - 1)
 
     async def set_status(
         self, text: str | None = None, task_start: bool = False, task_end: bool = False
@@ -310,8 +322,10 @@ class ResponseDelivery:
         """Set Discord presence. Tracks active task count to avoid clearing while work remains."""
         if task_start:
             self.active_tasks += 1
+            if (owner := asyncio.current_task()) is not None:
+                self._presence_owners.add(owner)
         if task_end:
-            self.active_tasks = max(0, self.active_tasks - 1)
+            self.end_presence_task()
         now = time.monotonic()
         is_finish = task_end and self.active_tasks == 0
         if not is_finish and now - self.last_status_update < self.STATUS_DEBOUNCE:
@@ -405,7 +419,7 @@ class ResponseDelivery:
                             "Plain channel message sent: msg_id=%s", sent.id if sent else "None"
                         )
                         return sent
-                    if as_reply and attempt == 0:
+                    if as_reply:
                         reference_codes = _reply_reference_error_codes(error)
                         if reference_codes:
                             log.warning(
@@ -413,13 +427,10 @@ class ResponseDelivery:
                                 "missing message, so no plain-send fallback is made",
                                 ", ".join(reference_codes),
                             )
-                    if attempt < SEND_MAX_RETRIES - 1:
-                        log.warning("Discord send failed (attempt %d): %s", attempt + 1, error)
-                        await asyncio.sleep(1 + attempt)
-                    else:
-                        log.error(
-                            "Discord send failed after %d retries: %s", SEND_MAX_RETRIES, error
-                        )
+                    # discord.py already handles its own HTTP retries. A server
+                    # error can reach us even when the message was created.
+                    log.error("Discord HTTP send failed; not retrying: %s", error)
+                    return None
                 except aiohttp.ClientConnectorError as error:
                     if attempt < SEND_MAX_RETRIES - 1:
                         log.warning(

@@ -473,29 +473,54 @@ class TestSendWithRetry:
     async def test_an_unrecognised_reference_refusal_is_named_once_in_the_log(
         self, bot, monkeypatch
     ):
-        from unittest.mock import Mock
+        from unittest.mock import AsyncMock, Mock
 
         from src.discord import delivery
 
-        async def no_sleep(_seconds):
-            return None
-
-        monkeypatch.setattr("asyncio.sleep", no_sleep)
+        sleep = AsyncMock()
+        monkeypatch.setattr("asyncio.sleep", sleep)
         warning = Mock()
         monkeypatch.setattr(delivery.log, "warning", warning)
         msg = FakeMessage("q")
-        msg.reply_error = self._http_error(
+        error = self._http_error(
             code=50035,
             errors={"message_reference": {"_errors": [
                 {"code": "REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE", "message": "no"},
             ]}},
         )
+        msg.reply = AsyncMock(side_effect=error)
 
-        await bot.delivery.send_with_retry(msg, "must not broadcast")
+        assert await bot.delivery.send_with_retry(msg, "must not broadcast") is None
+        msg.reply.assert_awaited_once()
+        sleep.assert_not_awaited()
+        assert msg.channel.sent_texts == []
 
         named = [call for call in warning.call_args_list
                  if "REPLIES_CANNOT_REPLY_TO_SYSTEM_MESSAGE" in str(call)]
-        assert len(named) == 1  # three attempts, one line naming the code
+        assert len(named) == 1
+
+    @pytest.mark.parametrize("as_reply", [True, False])
+    @pytest.mark.parametrize("status", [403, 502])
+    async def test_http_failure_is_final_after_discord_py_returns(
+        self, bot, monkeypatch, as_reply, status
+    ):
+        from unittest.mock import AsyncMock
+
+        msg = FakeMessage("q")
+        error_type = discord.Forbidden if status == 403 else discord.DiscordServerError
+        error = error_type(SimpleNamespace(status=status, reason="test"), "refused")
+        send = AsyncMock(side_effect=error)
+        sleep = AsyncMock()
+        monkeypatch.setattr("asyncio.sleep", sleep)
+        if as_reply:
+            msg.reply = send
+        else:
+            msg.channel.send = send
+
+        assert await bot.delivery.send_with_retry(msg, "only once", as_reply=as_reply) is None
+        send.assert_awaited_once()
+        sleep.assert_not_awaited()
+        assert msg.all_delivered_texts() == []
 
     @pytest.mark.parametrize("gone", ["top_level_10008", "structured_50035"])
     @pytest.mark.parametrize("attachment_kind", ["path", "buffer"])
