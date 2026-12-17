@@ -251,6 +251,51 @@ async def test_webhook_dispatcher_and_config_adopt_known_values(config_path, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/agents/model", "/api/config"])
+async def test_renamed_hint_key_preserves_placeholder(config_path, monkeypatch, route):
+    monkeypatch.setenv("PR_NAME", "private-fixture-hint")
+    app, bot = _app(register_agents, register_discord_config)
+    bot.config = _preview(config_path)
+    policy = {"model_selection_hints": {"compat: deepseek-v4-flash": "${PR_NAME}"}}
+    async with TestClient(TestServer(app)) as client:
+        payload = {"agents": policy} if route == "/api/config" else policy
+        response = await client.put(route, json=payload)
+        assert response.status == 200, await response.text()
+    text = config_path.read_text()
+    assert "private-fixture-hint" not in text
+    assert yaml.safe_load(text)["agents"]["model_selection_hints"] == {
+        "compat:deepseek-v4-flash": "${PR_NAME}",
+    }
+    assert bot.config.agents.model_selection_hints == {
+        "compat:deepseek-v4-flash": "private-fixture-hint",
+    }
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/openai-compatible/config", "/api/config"])
+async def test_renamed_pin_key_preserves_placeholder(config_path, monkeypatch, route):
+    monkeypatch.setenv("PR_PIN", "private-fixture-pin")
+    app, bot = _app(register_provider_config, register_discord_config)
+    bot.config = _preview(config_path)
+    _gw(bot)
+    endpoint = {"openrouter": {"model_pins": {" vendor/model ": "${PR_PIN}"}}}
+    async with TestClient(TestServer(app)) as client:
+        payload = {"openai_compatible": endpoint} if route == "/api/config" else endpoint
+        response = await client.put(route, json=payload)
+        assert response.status == 200, await response.text()
+    text = config_path.read_text()
+    assert "private-fixture-pin" not in text
+    assert yaml.safe_load(text)["openai_compatible"]["openrouter"]["model_pins"] == {
+        "vendor/model": "${PR_PIN}",
+    }
+    assert bot.config.openai_compatible.openrouter.model_pins == {
+        "vendor/model": "private-fixture-pin",
+    }
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
 async def test_agent_and_codex_models_use_known_substitution(config_path, monkeypatch):
     monkeypatch.setenv("ODIN_828_MODEL", "gpt-5.6-sol")
     app, bot = _app(register_provider_config, register_agents)

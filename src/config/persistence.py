@@ -483,8 +483,41 @@ def keep_placeholders(source: Any, validated: Any) -> Any:
     return validated
 
 
+def _canonical_template_source(source: Mapping) -> dict:
+    """Align raw templates with the keys used by the validated string maps.
+
+    Generic saves emit individual canonical paths; dedicated routes emit the
+    whole map or its parent. Align the request before either lookup, without
+    guessing by resolved value or changing the request itself.
+    """
+    def hint_key(key: str) -> str | None:
+        from ..llm.model_ref import parse_model_ref
+
+        return parse_model_ref(key, allow_auto=False).render()
+
+    aligned = dict(source)
+    for path, normalize in (
+        (("agents", "model_selection_hints"), hint_key),
+        (("openai_compatible", "openrouter", "model_pins"), str.strip),
+    ):
+        entries = _lookup(source, path)
+        if not isinstance(entries, dict) or not any(
+            isinstance(v, str) and _has_placeholder(v) for v in entries.values()
+        ):
+            continue
+        node = aligned
+        for segment in path[:-1]:
+            node[segment] = dict(node[segment])
+            node = node[segment]
+        # Only values can supply a template. Tombstones are not model names
+        # to validate and must not shadow a replacement under another spelling.
+        node[path[-1]] = {normalize(k): v for k, v in entries.items() if isinstance(v, str)}
+    return aligned
+
+
 def preserve_submitted(changes: list, source: Mapping) -> list:
     """Pair validated leaves with the corresponding unexpanded request values."""
+    source = _canonical_template_source(source)
     result = []
     for change in changes:
         path, value = change[:2]
