@@ -1684,8 +1684,8 @@ class TestCompatibleSpawnEligibility:
         assert "37,500 tokens" in result
         tools._agent_manager.spawn.assert_not_called()
 
-    async def test_thinking_mode_rejects_codex_and_unsupported_compatible_models(self):
-        codex_cfg = self._config(model="gpt-5.6-sol", thinking="enabled")
+    async def test_explicit_thinking_mode_rejects_codex_and_unsupported_compatible_models(self):
+        codex_cfg = self._config(model="gpt-5.6-sol")
         codex_gateway = _fake_gateway(
             SimpleNamespace(model="gpt-5.6-sol", reasoning_effort="medium")
         )
@@ -1698,14 +1698,14 @@ class TestCompatibleSpawnEligibility:
         )
         codex_tools = _tools(get_config=lambda: codex_cfg, llm_gateway=codex_gateway)
         codex_result = await codex_tools._handle_spawn_agent(
-            _message(), {"label": "codex", "goal": "invalid thinking axis"}
+            _message(), {"label": "codex", "goal": "invalid axis", "thinking_mode": "enabled"}
         )
 
-        compat_cfg = self._config(thinking="adaptive", supports_thinking=False)
+        compat_cfg = self._config(supports_thinking=False)
         compat_gateway, _ = self._gateway()
         compat_tools = _tools(get_config=lambda: compat_cfg, llm_gateway=compat_gateway)
         compat_result = await compat_tools._handle_spawn_agent(
-            _message(), {"label": "compat", "goal": "unsupported thinking field"}
+            _message(), {"label": "compat", "goal": "invalid axis", "thinking_mode": "adaptive"}
         )
 
         assert "thinking_mode is not supported" in codex_result
