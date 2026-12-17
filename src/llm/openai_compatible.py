@@ -45,17 +45,6 @@ def _error_object(body: object) -> dict:
     return body
 
 
-def _names_failure(event: dict) -> bool:
-    """Whether a data event with ``"error": null`` is anything but a plain chunk.
-
-    Some gateways send ``"error": null`` on ordinary chunks, and that alone is not an
-    error. Only a plain chunk gets that reading: an event that also carries a type,
-    code, status or response of its own (a refusal type such as
-    ``content_policy_violation``, a failed status) is read as before, as a failure.
-    """
-    return any(event.get(key) is not None for key in ("type", "code", "status", "response"))
-
-
 def _refusal_code(error: object) -> str | None:
     """The provider's content-refusal code in an error object, if it gave one.
 
@@ -862,13 +851,11 @@ class OpenAICompatibleClient(LLMProvider):
                             f"{self.provider_name} refused the request ({refused})",
                             provider=self.provider_name, model=self.model, code=refused,
                         )
-                if not isinstance(event, dict) or event.get("error") is not None or (
-                    "error" in event and _names_failure(event)
-                ):
+                if not isinstance(event, dict) or "error" in event:
                     chars, args = counts()
                     error = event.get("error") if isinstance(event, dict) else None
                     if error is None:
-                        error = found  # marked as a failure outside its null error field
+                        error = found  # a null error field: classify by what the event names
                     raw_code = error.get("code") if isinstance(error, dict) else None
                     code = raw_code if isinstance(raw_code, str) else None
                     refused = _refusal_code(error)
