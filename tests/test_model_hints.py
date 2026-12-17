@@ -2,7 +2,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.config.schema import AgentsConfig, OpenAICompatibleConfig, OpenAICompatibleModelProfile
+from src.config.schema import (
+    AgentsConfig,
+    Config,
+    OpenAICompatibleConfig,
+    OpenAICompatibleModelProfile,
+)
+from src.discord.tool_catalog import ToolCatalog
 from src.tools import get_tool_definitions
 from src.tools.agent_tool_policy import apply_agent_axis_policy
 from src.tools.model_hints import MODEL_HINT_CATALOGUE, seed_entry
@@ -63,6 +69,52 @@ def test_profile_facts_and_fresh_usage_p50_are_rendered():
         "(configured default); measured p50 321 ms"
         in description
     )
+
+
+@pytest.mark.parametrize(
+    "dialect, saved, expected",
+    [
+        ("openrouter_reasoning", "enabled", "configured default"),
+        ("openai_reasoning_effort", "disabled", "configured default"),
+        ("qwen_reasoning_effort", "adaptive", "configured default"),
+        ("thinking_type", "enabled", "enabled"),
+        ("glm_thinking", "disabled", "disabled"),
+        ("qwen_legacy", "adaptive", "adaptive"),
+    ],
+)
+def test_served_reasoning_facts_scope_saved_thinking_to_the_model(dialect, saved, expected):
+    # The OpenRouter URL alone sets the effort dialect during normal config validation.
+    endpoint = (
+        {"base_url": "https://openrouter.ai/api/v1"}
+        if dialect == "openrouter_reasoning"
+        else {"preset": "custom", "reasoning_dialect": dialect}
+    )
+    config = Config.model_validate({
+        "discord": {"token": "test"},
+        "agents": {
+            "model": "auto", "thinking_mode": saved,
+            "auto_model_allowlist": ["compat:vendor/model"],
+        },
+        "openai_compatible": {
+            **endpoint, "enabled": True, "model": "vendor/model",
+            "model_profiles": {"vendor/model": {
+                "total_window_tokens": 200_000, "max_output_tokens": 16_000,
+                # A native thinking flag cannot override an effort-only wire dialect.
+                "supports_thinking_mode": dialect != "openrouter_reasoning",
+                "supports_reasoning": True,
+            }},
+        },
+    })
+    catalog = ToolCatalog(
+        get_config=lambda: config, skill_manager=SimpleNamespace(get_tool_definitions=list)
+    )
+    tool = next(t for t in catalog.merged_definitions() if t["name"] == "spawn_agent")
+    props = tool["input_schema"]["properties"]
+    assert props["model"]["enum"] == ["compat:vendor/model"]
+    assert ("reasoning_effort" in props) == (expected == "configured default")
+    for text in (tool["description"], props["model"]["description"]):
+        assert f"reasoning control {dialect} ({expected})" in text
+    assert config.agents.thinking_mode == saved
 
 
 @pytest.mark.parametrize("model", ["compat:deepseek-flash", "compat:deepseek-v4-flash"])

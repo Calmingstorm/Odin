@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..config.schema import CODEX_MODEL_INPUT_BUDGETS
 from ..llm.context_budget import compatible_model_profile
+from .agent_tool_policy import model_reasoning_dialect
 
 _SEED = json.loads(Path(__file__).with_name("model_hints_seed.json").read_text())
 CATALOGUE_AS_OF = str(_SEED["as_of"])
@@ -115,7 +116,10 @@ def _fact_text(config, model_ref: str, latency_ms: int | None) -> str:
         compat = getattr(config, "openai_compatible", None)
         dialect = getattr(compat, "reasoning_dialect", None)
         if dialect and dialect != "none":
-            current = getattr(getattr(config, "agents", None), "thinking_mode", None)
+            # A saved thinking switch survives endpoint changes. It is never an effort.
+            current = None
+            if model_reasoning_dialect(config, model_ref) == "thinking":
+                current = getattr(getattr(config, "agents", None), "thinking_mode", None)
             facts.append(f"reasoning control {dialect} ({current or 'configured default'})")
     elif ":" not in model_ref:
         budget = CODEX_MODEL_INPUT_BUDGETS.get(model_ref)
