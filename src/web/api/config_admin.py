@@ -998,6 +998,7 @@ def register_quick_actions(routes: web.RouteTableDef, bot) -> None:
         if denied:
             return denied
         count = bot.sessions.clear_all()
+        await bot.sessions.wait_for_reply_cleanup()
         return web.json_response({"status": "cleared", "count": count})
 
     @routes.post("/api/reload")

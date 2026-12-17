@@ -59,9 +59,9 @@ function extractImageUrls(text) {
 // A WebSocket chat turn outlives this page: the socket and the server turn
 // keep going when the user opens another page. Leaving Chat mid-turn and
 // coming back must still show the turn as running, and then its answer.
-// The page also holds, by each reply's stored id, what the stored history
-// lacks: a reply's files and tools, and the error a stored error marker
-// stands for. All of it belongs to the sign-in that made it: a sign-out, an
+// The page also holds the live reply's inline files, tools and error by its
+// stored id, avoiding a second fetch of files already shown. These copies
+// belong to the sign-in that made them: a sign-out, an
 // expiry or another sign-in starts over (a sign-in has one chat).
 let kept = null;
 
@@ -146,7 +146,82 @@ function newMessageId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+// Files restored from history have descriptors, not data URLs. Fetch with
+// the API client's Authorization header and keep previews local to the row.
+const StoredReplyFile = {
+  props: ['file', 'channel'],
+  template: `
+    <div ref="row">
+      <img v-if="preview" :src="preview" :alt="file.filename" @error="dropPreview"
+           @click="openPreview" style="max-width: 100%; border-radius: 6px; border: 1px solid var(--hm-border); cursor: pointer;" />
+      <button v-else type="button" class="btn btn-ghost" @click="download" :disabled="busy">
+        <odin-icon name="attachment" :size="15" /> {{ file.filename }} ({{ (file.size / 1024).toFixed(1) }} KB)
+      </button>
+    </div>`,
+  setup(props) {
+    const row = ref(null);
+    const preview = ref('');
+    const busy = ref(false);
+    const owner = api.token;
+    let disposed = false;
+    let observer;
+    const current = () => !disposed && owner === api.token;
+    const path = `/api/sessions/${encodeURIComponent(props.channel)}/files/${encodeURIComponent(props.file.file_id)}`;
+
+    function dropPreview() {
+      if (preview.value) URL.revokeObjectURL(preview.value);
+      preview.value = '';
+    }
+
+    async function fetchFile(asPreview) {
+      if (!current() || busy.value) return;
+      busy.value = true;
+      try {
+        const blob = await api.getBlob(path);
+        if (!current()) return;
+        if (asPreview) {
+          preview.value = URL.createObjectURL(blob.slice(0, blob.size, props.file.content_type));
+        } else {
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(blob);
+          link.download = props.file.filename;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }
+      } catch {
+        // A failed preview leaves the button available for a manual retry.
+        if (current() && !asPreview) toast.error('Could not download this reply file.');
+      } finally {
+        busy.value = false;
+      }
+    }
+
+    onMounted(() => {
+      // Never navigate to an active document (notably SVG) in a same-origin blob.
+      if (!PREVIEW_TYPES.has(props.file.content_type)) return;
+      observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return;
+        observer.disconnect();
+        fetchFile(true);
+      });
+      observer.observe(row.value);
+    });
+    onUnmounted(() => {
+      disposed = true;
+      observer?.disconnect();
+      dropPreview();
+    });
+    function openPreview() {
+      if (current() && preview.value) window.open(preview.value, '_blank', 'noopener');
+    }
+    return { row, preview, busy, download: () => fetchFile(false), dropPreview, openPreview };
+  },
+};
+
 export default {
+  components: { StoredReplyFile },
   template: `
     <div class="chat-container page-fade-in" role="region" aria-label="Chat">
       <div v-if="historyError" class="chat-history-warning" role="alert">{{ historyError }}</div>
@@ -243,9 +318,10 @@ export default {
 
                 <!-- Attached files (from tool calls like browser_screenshot, post_file) -->
                 <div v-if="msg.files && msg.files.length > 0" class="chat-files" style="margin-top: 8px;">
-                  <div v-for="(file, j) in msg.files" :key="'f'+j" style="margin-bottom: 6px;">
+                  <div v-for="(file, j) in msg.files" :key="file.file_id || 'f'+j" style="margin-bottom: 6px;">
+                    <stored-reply-file v-if="file.file_id" :file="file" :channel="channelId" />
                     <img
-                      v-if="file.content_type && file.content_type.startsWith('image/')"
+                      v-else-if="file.content_type && file.content_type.startsWith('image/')"
                       :src="'data:' + file.content_type + ';base64,' + file.data"
                       :alt="file.filename"
                       style="max-width: 100%; border-radius: 6px; border: 1px solid var(--hm-border); cursor: pointer;"
@@ -729,7 +805,6 @@ export default {
     // ten, are refused here; the server enforces both again.
     const MAX_ATTACH_BYTES = 50 * 1024 * 1024;
     const MAX_ATTACHMENTS = 10;
-    const PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
     function formatSize(bytes) {
       if (bytes < 1024) return `${bytes} B`;
@@ -844,7 +919,7 @@ export default {
     // tools, and for a stored error marker the error itself.
     function applyHeld(msg, held) {
       msg.tools_used = held.tools_used;
-      msg.files = held.files;
+      if (held.files.length) msg.files = held.files;
       if (held.is_error) {
         msg.is_error = true;
         msg.content = held.content;
@@ -1027,8 +1102,10 @@ export default {
           const serverId = !post && m.message_id ? m.message_id : null;
           const timestamp = m.timestamp ? m.timestamp * 1000 : Date.now();
           const same = serverId && onPage.get(`${role}\u0000${serverId}`);
+          const files = m.role === 'assistant' && Array.isArray(m.files) ? m.files : [];
           if (same) {
             same.timestamp = timestamp;
+            if (!same.files.length) same.files = files;
             loaded.push(same);
             continue;
           }
@@ -1039,9 +1116,9 @@ export default {
             if (prefixMatch) content = content.slice(prefixMatch[0].length);
           }
           const details = role === 'bot' && serverId ? held.get(serverId) : undefined;
-          // A reply of files only has no text; its held files still show.
-          if (!content.trim() && !details) continue;
-          const msg = makeMessage(role, content, { post, timestamp, serverId });
+          // A reply of files only has no text, even on a cold page.
+          if (!content.trim() && !details && !files.length) continue;
+          const msg = makeMessage(role, content, { post, timestamp, serverId, files });
           if (details) applyHeld(msg, details);
           loaded.push(msg);
         }
@@ -1137,7 +1214,7 @@ export default {
     });
 
     return {
-      messages, input, sending, historyError, messagesEl, inputEl,
+      messages, input, sending, historyError, messagesEl, inputEl, channelId,
       canSend, wsStatus, typingText, suggestions, turnQuestion, stopState,
       attached, fileEl, attachmentNote, removeAttachment, pickFiles, onPickFiles,
       onPasteFiles, onDropFiles,
