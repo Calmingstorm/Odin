@@ -1093,7 +1093,13 @@ class Scheduler:
                     s["retry_count"] = 0
                     s["last_error"] = None
                     s["last_error_at"] = None
-                    s.pop("retry_at", None)
+                    if s.pop("retry_at", None) and s.get("one_time"):
+                        # The retry masked the original due slot. Don't expose
+                        # it to the tick again, or cancel a future slot after
+                        # a failed early Run now.
+                        slot = self._parse_persisted_time(s.get("next_run"))
+                        if slot is not None and slot <= datetime.now(UTC).replace(tzinfo=None):
+                            s.pop("next_run", None)
                     s["_revision"] = s.get("_revision", 0) + 1
                     s["_execution_revision"] = s.get("_execution_revision", 0) + 1
                     await self._publish(candidate)

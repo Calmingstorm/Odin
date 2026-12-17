@@ -1031,6 +1031,41 @@ class TestSchedulerFailureAlerts:
 # ---------------------------------------------------------------------------
 
 class TestSchedulerResetFailures:
+    async def test_reset_does_not_replay_spent_one_time_slot(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        cb = AsyncMock(side_effect=[RuntimeError("failed"), None])
+        s._callback = cb
+        sched = await s.add(
+            "once", "reminder", "chan1", max_retries=2, retry_backoff_seconds=3600,
+            run_at=(datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        )
+        await s._tick()
+        assert s.list_all()[0]["retry_at"]
+        reset = await s.reset_failures(sched["id"])
+        assert reset["retry_count"] == reset["consecutive_failures"] == 0
+        assert "retry_at" not in reset
+
+        reloaded = _make_scheduler(tmp_path)
+        reloaded._callback = cb
+        await reloaded._tick()
+        cb.assert_awaited_once()
+        assert "next_run" not in reloaded.list_all()[0]
+        assert (await reloaded.run_now(sched["id"]))["status"] == "success"
+        assert cb.await_count == 2
+
+    async def test_reset_preserves_future_slot_after_early_manual_failure(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        s._callback = AsyncMock(side_effect=RuntimeError("failed"))
+        sched = await s.add(
+            "later", "reminder", "chan1", max_retries=2,
+            run_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        )
+        await s.run_now(sched["id"])
+        assert s.list_all()[0]["retry_at"]
+        reset = await s.reset_failures(sched["id"])
+        assert "retry_at" not in reset
+        assert reset["next_run"] == sched["next_run"]
+
     async def test_reset_failures(self, tmp_path):
         s = _make_scheduler(tmp_path)
         sched = await s.add("failing", "reminder", "chan1", cron="*/5 * * * *")
