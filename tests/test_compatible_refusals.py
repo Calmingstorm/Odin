@@ -235,6 +235,17 @@ async def test_a_refusal_with_an_empty_choices_list_is_still_final(payload):
     assert is_content_refusal(caught.value) and len(sent) == 1
 
 
+async def test_a_usage_chunk_with_a_null_error_field_is_a_normal_chunk():
+    # Some gateways send "error": null on ordinary chunks; that is not an error.
+    stream = [
+        event({"content": "hello"}), event(finish="stop"),
+        {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}, "error": None},
+    ]
+    client, sent = _client([Response(sse(stream))] * 2)
+    result = await client.chat_with_tools(MESSAGES, "system", [])
+    assert (result.text, result.stop_reason) == ("hello", "end_turn") and len(sent) == 1
+
+
 async def test_a_plain_text_reply_is_unchanged():
     stream = [event({"content": "hello"}), event(finish="stop")]
     client, _ = _client([Response(sse(stream))])

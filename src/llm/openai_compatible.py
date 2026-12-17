@@ -851,7 +851,7 @@ class OpenAICompatibleClient(LLMProvider):
                             f"{self.provider_name} refused the request ({refused})",
                             provider=self.provider_name, model=self.model, code=refused,
                         )
-                if not isinstance(event, dict) or "error" in event:
+                if not isinstance(event, dict) or event.get("error") is not None:
                     chars, args = counts()
                     error = event.get("error") if isinstance(event, dict) else None
                     raw_code = error.get("code") if isinstance(error, dict) else None
