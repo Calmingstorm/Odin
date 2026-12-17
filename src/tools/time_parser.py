@@ -140,20 +140,17 @@ _ZONE_PHRASE_STOP_WORDS = frozenset(DAY_NAMES) | {
 }
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
-_IN_CLAUSE = re.compile(r"\s+in\s+(?=[a-z])", re.IGNORECASE)
-# The established clock-then-day-part composition: "at 9 in the morning tomorrow".
-_DAY_PART_AFTER_CLOCK = re.compile(
-    r"in\s+the\s+(?:morning|afternoon|evening|night)" + _BARE_CLOCK_TAIL.pattern + r"$",
-    re.IGNORECASE,
-)
-_IANA_NAME = re.compile(r"\b[A-Za-z]+(?:/[A-Za-z0-9_+-]+)+")
-# Words of a time expression that may be written in capitals ("IN 2 HOURS", "NEXT FRI").
-_TIME_WORDS = (
-    _ZONE_PHRASE_STOP_WORDS | frozenset(UNIT_SECONDS) | frozenset(_MONTHS.split("|")) | {
-        "the", "and", "a", "an", "of", "after", "last", "week", "month", "year", "may",
-        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-    }
-)
+# In front of a UTC offset, which earlier versions never read, only words of the time
+# grammar may stand, so no zone, place name or second offset there is ever dropped.
+_OFFSET_REST_WORDS = frozenset({
+    *DAY_NAMES, *UNIT_SECONDS, *_MONTHS.split("|"), "may",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+    "in", "at", "on", "by", "the", "a", "an", "and", "of", "this", "next", "last",
+    "today", "tomorrow", "tonight", "noon", "midnight", "morning", "afternoon", "evening",
+    "night", "half", "quarter", "past", "week", "weekend", "month", "year", "am", "pm",
+    "m", "t", "st", "nd", "rd", "th", "o", "clock", "from", "now", "same", "time", "after",
+})
+_SIGNED_NUMBER = re.compile(r"(?:^|[\s,(])[+-]\d")
 
 
 def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
@@ -180,7 +177,7 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
 
     match = _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text)
     if match:
-        return _single_zone(text[: match.start()], _utc_offset(*match.groups()))
+        return _single_zone(text[: match.start()], _utc_offset(*match.groups()), offset=True)
 
     match = _WORD_TIME_SUFFIX.search(text)
     if match:
@@ -294,9 +291,14 @@ def _names_a_zone(word: str) -> bool:
     )
 
 
-def _single_zone(rest: str, zone: tzinfo) -> tuple[str, tzinfo]:
+def _single_zone(
+    rest: str, zone: tzinfo, *, offset: bool = False,
+) -> tuple[str, tzinfo]:
     """The text before a recognized zone, refusing a second zone in front of it:
-    a recognized one, or a zone phrase this parser rejects ("Pacific Time")."""
+    a recognized one, or a zone phrase this parser rejects ("Pacific Time").
+
+    In front of a UTC offset the text may hold only words of the time grammar: a
+    place, an abbreviation or a second offset there is refused, never dropped."""
     rest = rest.strip()
     iana = _IANA_ZONE_SUFFIX.search(rest)
     if iana:
@@ -313,42 +315,16 @@ def _single_zone(rest: str, zone: tzinfo) -> tuple[str, tzinfo]:
             f"Unrecognized timezone '{_zone_phrase(rest)}'; use an IANA zone "
             "such as America/Los_Angeles"
         )
-    # No explicit zone in front of the recognized one may be silently dropped: UTC or
-    # GMT in any case, an IANA name, an abbreviation in capitals that is not a time
-    # word (CEST, PT, MSK; FRI, HOURS and NOON are time words), or an "in ..." clause
-    # that is not a day part with its clock ("in Tokyo", "in the morning at 9am Tokyo").
-    if _IANA_NAME.search(rest):
-        raise ValueError("Conflicting timezones; give only one")
-    for token in re.findall(r"[A-Za-z]+", rest):
-        lowered = token.lower()
-        if lowered in ("utc", "gmt") or (token.isupper() and (
-            lowered in _ZONE_ALIASES or lowered in _AMBIGUOUS_ZONE_ABBREVIATIONS
-        )):
+    if offset:
+        if _SIGNED_NUMBER.search(rest):
             raise ValueError("Conflicting timezones; give only one")
-        if token.isupper() and 2 <= len(token) <= 5 and lowered not in _TIME_WORDS:
-            raise ValueError(
-                f"Timezone abbreviation '{token}' is ambiguous or unsupported; "
-                "use an IANA zone such as America/New_York"
-            )
-    for clause in _IN_CLAUSE.finditer(rest):
-        segment = rest[clause.start() :].strip()
-        if not _day_part_clause(segment):
-            raise ValueError(
-                f"Unrecognized timezone '{segment[2:].strip()}'; use an IANA zone "
-                "such as America/New_York"
-            )
+        for token in re.findall(r"[A-Za-z]+", rest):
+            if token.lower() not in _OFFSET_REST_WORDS:
+                raise ValueError(
+                    f"Unrecognized timezone or word '{token}' before the UTC offset; give "
+                    "only the time and one zone, such as 'tomorrow at 9am UTC+2'"
+                )
     return rest, zone
-
-
-def _day_part_clause(segment: str) -> bool:
-    """Whether an "in ..." clause is only a day part with its clock and day, read by
-    the clock grammar itself ("in the morning at 9 a.m.", "in the afternoon at noon")."""
-    if _DAY_PART_AFTER_CLOCK.match(segment):
-        return True
-    if not _DAY_PART.match(segment.lower()):
-        return False
-    split = _split_time_of_day(segment)
-    return split is not None and _BARE_CLOCK_TAIL.fullmatch(split[1]) is not None
 
 
 def _zone_phrase(text: str) -> str:
