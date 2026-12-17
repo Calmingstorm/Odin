@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.audit.call_search import SearchFilters, call_key, search_calls
-from src.audit.logger import AuditLogger
+from src.audit.logger import AuditLogger, _cap_tool_input
 from src.discord.native_tools.knowledge import KnowledgeTools
 
 T0 = datetime(2026, 10, 20, 14, 0, tzinfo=UTC)
@@ -54,6 +54,84 @@ def _logger(tmp_path, *generations: list[dict]) -> AuditLogger:
 
 async def _search(logger: AuditLogger, limit: int = 20, **filters):
     return await search_calls(logger.iter_entries_newest_first(), SearchFilters(**filters), limit)
+
+
+async def test_web_and_schedule_events_do_not_consume_the_call_limit(tmp_path):
+    logger = _logger(tmp_path, _call(1, 10) + _call(2, 20))
+    await logger.log_event(event_type="schedule_execution", action="check", actor="scheduler",
+                           detail="Schedule 7: disk check", metadata={"schedule_id": "7"})
+    await logger.log_web_action(method="PUT", path="/api/config", status=200, username="fixture")
+    groups = await _search(logger, limit=2)
+    assert [g.canonical.get("call_id") for g in groups] == ["call_2", "call_1"]
+    tools = SimpleNamespace(audit=logger)
+    text = await KnowledgeTools._handle_search_audit(tools, {"limit": 2})
+    assert "**Audit log (2 calls):**" in text and text.count("**run_command**") == 2
+    assert "**Audit events (2):**" in text
+    assert "PUT /api/config" in text and "HTTP 200" in text and "succeeded" in text
+    assert "schedule_execution" in text and "Schedule 7: disk check" in text
+    assert "no outcome recorded" in text and "started" not in text
+    started = await KnowledgeTools._handle_search_audit(tools, {"status": "started"})
+    assert "No audit log entries" in started
+    assert len(await logger.search()) == 8  # Raw log still includes every event.
+
+
+async def test_event_outcomes_filter_and_render_without_call_inference(tmp_path):
+    logger = _logger(tmp_path, [])
+    await logger.log_web_action(method="POST", path="/api/x", status=503, username="fixture")
+    await logger.log_web_action(method="PUT", path="/api/y", status=200, username="fixture")
+    await logger.log_event(event_type="scheduled_tool", action="fixture_check", actor="scheduler",
+                           metadata={"status": "cancelled"})
+    tools = SimpleNamespace(audit=logger)
+    for status, wanted, other in [("error", "HTTP 503", "HTTP 200"),
+                                  ("success", "HTTP 200", "HTTP 503"),
+                                  ("503", "HTTP 503", "HTTP 200"),
+                                  ("cancelled", "fixture_check", "HTTP")]:
+        text = await KnowledgeTools._handle_search_audit(tools, {"status": status})
+        assert wanted in text and other not in text
+        assert "Audit events (1)" in text and "no terminal record" not in text
+        assert {"error": "failed", "success": "succeeded"}.get(status, status) in text
+    limited = await KnowledgeTools._handle_search_audit(tools, {"limit": 1})
+    assert "fixture_check" in limited and "HTTP" not in limited
+
+
+async def test_clipped_patch_host_is_searchable_without_rewriting_signed_history(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    logger = AuditLogger(str(path), hmac_key="test-only", tool_input_cap=240)
+    common = dict(user_id="u", user_name="fixture", channel_id="c", tool_name="apply_patch",
+                  approved=True, execution_time_ms=2)
+    # An old preview has no structured host. Do not mine its free text for identity.
+    legacy = {"kind": "audit_preview", "audit_clipped": True, "preview": '{"host": "demo"'}
+    await logger.log_execution(**common, tool_input=legacy, result_summary="legacy")
+    original = path.read_bytes()
+    logger = AuditLogger(str(path), hmac_key="test-only", tool_input_cap=240)
+    for n in (1, 240):
+        await logger.log_execution(**common, result_summary=f"patch {n}", tool_input={
+            "patch_text": "line\n" * n, "host": "demo", "password": "never-retain",
+        })
+    matches = await _search(logger, tool_name="apply_patch", host="demo")
+    assert [g.call["result_summary"] for g in matches] == ["patch 240", "patch 1"]
+    clipped = matches[0].call["tool_input"]
+    assert clipped["audit_clipped"] and clipped["host"] == "demo"
+    assert len(json.dumps(clipped)) <= 240
+    assert not await _search(logger, host="other")
+    assert len(await logger.search(host="demo")) == 2
+    assert (await _search(logger))[-1].call["tool_input"] == legacy
+    assert path.read_bytes().startswith(original) and b"never-retain" not in path.read_bytes()
+    assert (await logger.verify_integrity())["valid"]
+
+
+def test_clipped_input_retains_only_exact_identifiers_that_fit():
+    data = {"body": "東京" * 900, "host": "demo", "tool_name": "nested_tool"}
+    for cap in (5, 23, 45, 72, 125, 160, 4000):
+        clipped = _cap_tool_input(data, cap)
+        assert len(json.dumps(clipped)) <= cap
+        if cap >= 45:
+            assert clipped["host"] == "demo"
+        if cap >= 72:
+            assert clipped["tool_name"] == "nested_tool"
+    for invalid in ("x" * 500, {"nested": "demo"}, ["demo"]):
+        clipped = _cap_tool_input(dict(data, host=invalid), 140)
+        assert "host" not in clipped and clipped["tool_name"] == "nested_tool"
 
 
 async def test_one_result_per_call_and_no_phantom_denials(tmp_path):

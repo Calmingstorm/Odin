@@ -83,7 +83,8 @@ async def test_search_knowledge_blank_limit_uses_default(blank):
 async def test_search_audit_blank_numbers_and_flags_are_omitted(blank):
     seen = {}
 
-    async def fake_search(entries, filters, limit):
+    async def fake_search(entries, filters, limit, *, events):
+        assert events == []
         seen.update(filters=filters, limit=limit)
         return []
 

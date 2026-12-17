@@ -10,7 +10,8 @@ actor) BEFORE filtering and the limit:
 - each filter is satisfied when any record of the call satisfies it, so every
   call a per-record search matched is still represented;
 - the limit counts calls, not rows;
-- records that can't be correlated stay on their own.
+- tool records that can't be correlated stay on their own;
+- non-tool events in the scanned window are separate, never incomplete calls.
 
 A call's records are appended start, canonical, end: the chat loop awaits
 each write in that order, and an agent's outcome writer first awaits its
@@ -90,6 +91,8 @@ class CallGroup:
     def outcome(self) -> str:
         """The stored status, exactly, when a writer recorded one; otherwise
         inferred from execution evidence. Approval is reported separately."""
+        if self.call is None and self.start is None and self.end is None:
+            return _event_outcome(self.canonical)
         for record in (self.call, self.end):
             stored = _stored_status(record) if record is not None else ""
             if stored:
@@ -130,6 +133,26 @@ def _uncertain(entry: dict) -> bool:
         "outcome_unknown" in (entry.get("error"), meta.get("error"))
         or any(source.get("uncertain_outcome") is True for source in (entry, meta, audit_meta))
     )
+
+
+def _event_outcome(entry: dict) -> str:
+    """A schedule trigger alone is not evidence of success or failure."""
+    meta = _dict_field(entry, "metadata")
+    stored = _stored_status(entry)
+    success = entry.get("success", meta.get("success"))
+    if entry.get("type") == "web_action" and stored.isdecimal():
+        # The status field is the HTTP code, also searchable verbatim.
+        if not isinstance(success, bool):
+            success = int(stored) < 400
+    elif stored:
+        return STATUS_ALIASES.get(stored.lower(), stored)
+    if _uncertain(entry):
+        return "outcome_unknown"
+    if isinstance(success, bool):
+        return "succeeded" if success else "failed"
+    if entry.get("error") or meta.get("error"):
+        return "failed"
+    return "no outcome recorded"
 
 
 def _role(entry: dict) -> str:
@@ -230,8 +253,13 @@ def _matches(group: CallGroup, f: SearchFilters) -> bool:
 
 async def search_calls(
     entries: AsyncIterator[dict], filters: SearchFilters, limit: int,
+    *, events: list[CallGroup] | None = None,
 ) -> list[CallGroup]:
-    """Newest-first matching calls, grouped before filtering and the limit."""
+    """Newest-first matching calls, grouped before filtering and the limit.
+
+    Optionally collect up to `limit` matching events from the same scan.
+    Events neither displace calls nor extend the search into older history.
+    """
     if limit <= 0:
         return []
     open_groups: dict[tuple, CallGroup] = {}  # insertion order = rank order
@@ -266,6 +294,12 @@ async def search_calls(
         return first_open is None or first_open.order > finished_orders[limit - 1]
 
     async for entry in entries:
+        if _role(entry) == "other":
+            if events is not None and len(events) < limit:
+                event = CallGroup(order=order, members=[entry])
+                if _matches(event, filters):
+                    events.append(event)
+            continue
         key = call_key(entry)
         if key is not None and key not in open_groups and key in returned:
             # A repeated identity (see the module note): keep it one result.
