@@ -279,6 +279,9 @@ class TestExplicitTimezone:
         "tomorrow in the morning at 9am in Asia/Tokyo and UTC-5",
         "tomorrow in the morning at 9am in Tokyo UTC-5",
         "tomorrow in the morning at 9am Tokyo UTC-5",
+        "tomorrow at 9am PT in UTC-5", "tomorrow at 9am CT in UTC-5",
+        "tomorrow at 9am MSK in UTC-5", "9am Europe/Berlin tomorrow UTC+2",
+        "tomorrow UTC 9am +02:00",
     ])
     def test_an_unsupported_zone_before_an_offset_is_refused(self, expression):
         # Final review of PR #850: the offset must not hide the zone in front of it.
@@ -291,6 +294,12 @@ class TestExplicitTimezone:
         ("in 2 DAYS ET", "2026-03-20T08:00:00-04:00"),
         ("next friday in the afternoon at 3:30 pm UTC+1", "2026-03-20T15:30:00+01:00"),
         ("at 9 in the morning tomorrow UTC+2", "2026-03-19T09:00:00+02:00"),
+        ("tomorrow in the morning at 9 a.m. UTC", "2026-03-19T09:00:00+00:00"),
+        ("next friday in the afternoon at 3:30 p.m. America/New_York",
+         "2026-03-20T15:30:00-04:00"),
+        ("tomorrow in the afternoon at noon ET", "2026-03-19T12:00:00-04:00"),
+        ("TOMORROW AT 9AM UTC+2", "2026-03-19T09:00:00+02:00"),
+        ("NEXT FRI AT 9 AM UTC", "2026-03-20T09:00:00+00:00"),
     ])
     def test_units_and_day_parts_before_a_zone_are_not_zones(self, expression, expected):
         # Re-review of PR #850: capitalized units and a lone day part are not a zone.
