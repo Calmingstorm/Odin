@@ -896,7 +896,7 @@ def _completed_payload_allows_empty_final(response_obj: object) -> bool:
     """
     if not isinstance(response_obj, dict):
         return False
-    if response_obj.get("status") not in (None, "completed"):
+    if not _final_status(response_obj):  # a supplied null is not an omitted status
         return False
     if response_obj.get("error") or response_obj.get("incomplete_details"):
         return False
@@ -2092,6 +2092,10 @@ class CodexChatClient(ClientLifecycle):
         # Track in-progress function calls by output_index
         pending_calls: dict[int, dict] = {}  # {index: {"call_id": ..., "name": ..., "args": ""}}
         call_indices: dict[str, int] = {}
+        # Each provider item id names one output position for the whole stream,
+        # and a call's position holds nothing else (#829).
+        item_positions: dict[str, int] = {}
+        other_positions: set[int] = set()  # positions of non-call items
         event_types_seen: list[str] = []
         adapter = _request_tool_adapter.get()
         resolution_seen = False
@@ -2114,6 +2118,22 @@ class CodexChatClient(ClientLifecycle):
             if any(copy != evidence[0] for copy in evidence):
                 return None
             return evidence[0] if evidence else _NO_COPY
+
+        def bind_item(item_id: object, idx: int, call_info: dict | None = None) -> bool:
+            """Whether a supplied provider item id fits position ``idx``. A call
+            that opened without an id learns it from its first frame that has one."""
+            if item_id is None:
+                return True
+            if not _usable_item_id(item_id):
+                return False
+            assert isinstance(item_id, str)
+            if item_positions.setdefault(item_id, idx) != idx:
+                return False  # the same provider item at another position
+            if call_info is not None:
+                if call_info["item_id"] is None:
+                    call_info["item_id"] = item_id
+                return call_info["item_id"] == item_id
+            return True
 
         def finish_call(call_id: str, name: str, raw_args: str) -> ToolCall:
             if not isinstance(raw_args, str):
@@ -2255,12 +2275,18 @@ class CodexChatClient(ClientLifecycle):
                 if item.get("type") != "function_call":
                     if not _item_frame_ok(event, item):
                         malformed_frames += 1  # never proof of silence, never of effects
+                    elif (other := _call_index(event)) is not None:
+                        if other in positions_used or not bind_item(item.get("id"), other):
+                            damaged = True  # another item where a call is, or a reused id
+                            continue
+                        other_positions.add(other)
                     continue
                 idx = _call_index(event)
                 if (
                     idx is None or not _call_identity_ok(item)
                     or (item.get("id") is not None and not _usable_item_id(item["id"]))
                     or idx in positions_used or item["call_id"] in call_indices
+                    or idx in other_positions or not bind_item(item.get("id"), idx)
                 ):
                     damaged = True  # an unusable, reused or repeated call identity
                     continue
@@ -2287,8 +2313,9 @@ class CodexChatClient(ClientLifecycle):
                 delta = event.get("delta")
                 call_info = pending_calls.get(idx) if idx is not None else None
                 if (
-                    call_info is None or not isinstance(delta, str)
+                    call_info is None or idx is None or not isinstance(delta, str)
                     or not _same_item(event, call_info)
+                    or not bind_item(event.get("item_id"), idx, call_info)
                     or call_info["closed"] or call_info["call_id"] in raw_arguments
                 ):
                     # A gap, a stray fragment, or one after the arguments
@@ -2309,12 +2336,12 @@ class CodexChatClient(ClientLifecycle):
             elif event_type == "response.function_call_arguments.done":
                 idx = _call_index(event)
                 call_info = pending_calls.get(idx) if idx is not None else None
-                if call_info is None or (
+                if call_info is None or idx is None or (
                     "arguments" in event and not isinstance(event["arguments"], str)
                 ) or not _same_item(event, call_info) or any(
                     key in event and event[key] != call_info[field]
                     for key, field in (("call_id", "call_id"), ("name", "name"))
-                ):
+                ) or not bind_item(event.get("item_id"), idx, call_info):
                     damaged = True
                     continue
                 if call_info["item_done"]:
@@ -2341,6 +2368,10 @@ class CodexChatClient(ClientLifecycle):
                 if item.get("type") != "function_call":
                     if not _item_frame_ok(event, item):
                         malformed_frames += 1  # never proof of silence, never of effects
+                    elif (other := _call_index(event)) is not None and (
+                        other in positions_used or not bind_item(item.get("id"), other)
+                    ):
+                        damaged = True  # a message or other item where a call is
                     continue
                 idx = _call_index(event)
                 pending = pending_calls.get(idx) if idx is not None else None
@@ -2351,7 +2382,7 @@ class CodexChatClient(ClientLifecycle):
                         not _usable_item_id(item["id"])
                         or (pending["item_id"] is not None and item["id"] != pending["item_id"])
                     )
-                ):
+                ) or not bind_item(item.get("id"), idx, pending):
                     damaged = True  # an orphan, repeated or mismatched done item
                     continue
                 call_info = pending
@@ -2468,6 +2499,9 @@ class CodexChatClient(ClientLifecycle):
                     else "a malformed frame" if malformed_frames or sse.malformed
                     else "argument copies that disagree"
                     if any(copy is None for copy in open_copies.values())
+                    else "an unfinished call and no final output list"
+                    if not response_obj.get("output")
+                    and any(not rec["closed"] for rec in pending_calls.values())
                     else "an unsettled output shape"
                     if not _completion_settles_calls(response_obj)
                     else "calls that disagree with the final output"

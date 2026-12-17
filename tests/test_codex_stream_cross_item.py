@@ -1,0 +1,108 @@
+"""#829: cross-item consistency in the Codex tool-call stream.
+
+A provider item id names one output position for the whole stream (including an id
+learned after an id-less opening item), a call's position holds nothing else, a batch
+with no final output list does not run while one of its calls is unfinished, and an
+explicit null response status is not an omitted one. Each rejected stream settles
+nothing, so no call runs and transport recovery may retry the generation.
+"""
+from __future__ import annotations
+
+import pytest
+
+from src.llm.openai_codex import CodexStreamError, _completed_payload_allows_empty_final
+from tests.test_codex_reliability import FakeResp, _client, _sse
+
+ARGS = '{"host":null,"command":"echo ok"}'
+
+
+def opened(index, call_id, item_id=None):
+    item = {"type": "function_call", "call_id": call_id, "name": "run_command"}
+    if item_id is not None:
+        item["id"] = item_id
+    return {"type": "response.output_item.added", "output_index": index, "item": item}
+
+
+def finished(index, **fields):
+    return {"type": "response.function_call_arguments.done", "output_index": index,
+            "arguments": ARGS, **fields}
+
+
+def done_item(index, call_id, item_id=None):
+    item = {"type": "function_call", "call_id": call_id, "name": "run_command",
+            "arguments": ARGS}
+    if item_id is not None:
+        item["id"] = item_id
+    return {"type": "response.output_item.done", "output_index": index, "item": item}
+
+
+def final(*calls):
+    return {"type": "response.completed", "response": {"status": "completed", "output": [
+        {"type": "function_call", "id": item_id, "call_id": call_id, "name": "run_command",
+         "arguments": ARGS} for call_id, item_id in calls
+    ]}}
+
+
+async def read(events):
+    return await _client()._read_tool_stream(FakeResp(200, sse_lines=_sse(events)))
+
+
+async def test_a_well_formed_two_call_batch_still_runs():
+    result = await read([
+        opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+        opened(1, "b", "fc_b"), finished(1), done_item(1, "b", "fc_b"),
+        final(("a", "fc_a"), ("b", "fc_b")),
+    ])
+    assert [call.id for call in result.tool_calls] == ["a", "b"]
+
+
+async def test_one_provider_item_id_at_two_positions_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_same"), finished(0),
+            opened(1, "b", "fc_same"), finished(1),
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_an_item_id_learned_after_an_id_less_opening_is_enforced():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a"),
+            {"type": "response.function_call_arguments.delta", "output_index": 0,
+             "item_id": "fc_a", "delta": ARGS},
+            finished(0, item_id="fc_a"),
+            done_item(0, "a", "fc_other"),
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_no_final_list_and_an_unfinished_call_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            opened(1, "b", "fc_b"),
+            {"type": "response.function_call_arguments.delta", "output_index": 1,
+             "delta": '{"host":'},
+            {"type": "response.completed", "response": {"output": []}},
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_a_message_at_a_calls_position_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "message", "id": "msg_1", "content": []}},
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+def test_an_explicit_null_response_status_is_not_a_settled_empty_final():
+    assert _completed_payload_allows_empty_final({"output": []}) is True
+    assert _completed_payload_allows_empty_final({"status": "completed", "output": []}) is True
+    assert _completed_payload_allows_empty_final({"status": None, "output": []}) is False
