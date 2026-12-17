@@ -287,6 +287,12 @@ class TurnResumeManager:
                 suspended=getattr(getattr(st, "durability", None), "suspended", False),
             )
             if not already_sent and message is not None:
+                # Only the final send belongs to the transport. Polling and
+                # preserved work must not be cancelled by a live reattach.
+                track = getattr(self._channel_state, "track_delivery_task", None)
+                if track is not None and not track(asyncio.current_task()):
+                    self._channel_state.pending_files.pop(key.channel_id, None)
+                    return
                 try:
                     await self._delivery.send_chunked(message, text)
                 except Exception:

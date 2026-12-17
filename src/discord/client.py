@@ -214,8 +214,11 @@ class OdinBot(commands.Bot):
         """Install the gateway authority and its scheduler admission source."""
         self.connection_supervisor = supervisor
         self.scheduler.set_connection_state_provider(supervisor.connection_availability)
+        channel_state = getattr(self, "channel_state", None)
+        if channel_state is not None:
+            channel_state.track_delivery_task = self._track_delivery_task
         # Live-update notes are admitted only for the owned attachment.
-        live_updates = getattr(getattr(self, "channel_state", None), "live_updates", None)
+        live_updates = getattr(channel_state, "live_updates", None)
         if live_updates is not None:
             live_updates.bind_transport(supervisor)
 
@@ -402,13 +405,34 @@ class OdinBot(commands.Bot):
         # Preserve discord.py's _run_event/on_error semantics and never alter
         # listener signatures. Cogs may define on_ready without kwargs.
         task = super()._schedule_event(generation_bound, event_name)
+        self._track_gateway_task(task, expected_generation)
+        return task
+
+    def _track_gateway_task(self, task: asyncio.Task, generation: int) -> None:
         event_tasks = getattr(self, "_gateway_event_tasks", None)
         if event_tasks is None:
             event_tasks = self._gateway_event_tasks = {}
-        tasks = event_tasks.setdefault(expected_generation, set())
+        tasks = event_tasks.setdefault(generation, set())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
-        return task
+
+    def _track_delivery_task(self, task: asyncio.Task, *, buffered: bool = False) -> bool:
+        """Join a background sender to the adapter's existing retirement set.
+
+        A buffer belongs to the callback that queued it. A resume waiter may
+        outlive that callback's attachment; bind only its final delivery, to
+        the HTTP client it is actually about to use.
+        """
+        supervisor = self.connection_supervisor
+        generation = _callback_generation.get() if buffered else None
+        if generation is None:
+            generation = supervisor.callback_generation()
+        # Client.close precedes the adapter's cancellation snapshot. Even a
+        # waiter finishing during the join must not start another HTTP send.
+        if self.is_closed() or not supervisor.owns(generation):
+            return False
+        self._track_gateway_task(task, generation)
+        return True
 
     async def _fence_delivery_application(self) -> None:
         """Clear transport-local staged output on an application identity change."""

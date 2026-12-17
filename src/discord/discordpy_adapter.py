@@ -94,8 +94,8 @@ class DiscordPyReattachmentAdapter:
         state = self.bot._connection
         # discord.py's event dispatcher can have callbacks queued behind a
         # retired transport. They must not mutate the next attachment after
-        # private state is reset. These are tracked by OdinBot at scheduling
-        # time; absent on plain compatible Bot test doubles.
+        # private state is reset. OdinBot also registers buffered flushes and
+        # auto-resume deliveries here; absent on plain compatible Bot doubles.
         generation_tasks = getattr(self.bot, "_gateway_event_tasks", {})
         active_events = [
             task

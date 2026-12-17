@@ -13,13 +13,17 @@ import pytest_asyncio
 from discord.ext import commands
 
 import discord
+from src.discord import turn_resume
+from src.discord.attachments import AttachmentResult
 from src.discord.channel_state import ChannelStateRegistry
 from src.discord.client import OdinBot
 from src.discord.connection_supervisor import ConnectionSupervisor
 from src.discord.delivery import ResponseDelivery
+from src.discord.intake_pipeline import MessageIntake, MessageIntakeDeps
 from src.discord.live_updates import note_text
 from src.discord.tool_loop import ToolLoopRunner
 from src.discord.turn_resume import TurnKey, TurnResumeManager
+from tests.fakes import FakeAuthor, FakeMessage
 
 _CHANNEL = 123
 _TIMEOUT = 3
@@ -348,3 +352,166 @@ async def test_replacement_unstrands_auto_resume_waiting_on_real_global_429(atta
     assert a.retry.resumed == [] and not a.hub.has_sends()
     assert old.closed and old.contents() == ["Global limit trigger"]
     assert new.contents() == ["next turn in same channel", "Next turn final"]
+
+
+async def _start_resume(a, monkeypatch, final, *, ready=None):
+    """Real registered waiter and delivery; no database or model required."""
+    monkeypatch.setattr(turn_resume, "_AUTO_POLL_SECONDS", 0)
+    key = TurnKey("discord", str(_CHANNEL), str(a.message.id))
+    breaker = SimpleNamespace(acquire_attempt=object, abandon=lambda _: None)
+
+    async def run_resumed(_state):
+        if ready is not None:
+            await ready.wait()
+        return final, False, False, [], False
+
+    manager = TurnResumeManager(
+        store=SimpleNamespace(load_resumable_sync=lambda _: {"generation": "checkpoint"}),
+        tool_loop=SimpleNamespace(run_resumed=run_resumed),
+        llm_gateway=SimpleNamespace(capacity_breaker_for=lambda: breaker),
+        channel_state=a.bot.channel_state,
+        sessions=SimpleNamespace(
+            mutation_revision=lambda _: 1, add_message=lambda *_: None, prune=lambda: None,
+        ),
+        delivery=a.delivery, permissions=None, tool_catalog=None,
+        get_config=None, fetch_message=None,
+    )
+    manager._validate_and_rebuild = AsyncMock(return_value=(object(), a.message, None))
+
+    async def suspend():
+        manager.on_turn_suspended(key, "checkpoint")
+
+    await a.bot._schedule_event(suspend, "on_message")
+    a.tracked.append(manager._waiters[key])
+    return manager._waiters[key]
+
+
+def _bot_intake(a):
+    """Real debounce and flush, with only the model pipeline stubbed out."""
+    config = SimpleNamespace(discord=SimpleNamespace(
+        ignore_bot_ids=[], respond_to_bots=True, require_mention=False,
+        allowed_users=[], channels=[],
+    ))
+
+    async def run(message, content, **kwargs):
+        await a.delivery.send_chunked(a.message, content)
+
+    intake = MessageIntake(MessageIntakeDeps(
+        get_config=lambda: config, get_user=lambda: None,
+        channel_logger=SimpleNamespace(log_message=lambda *args, **kw: None),
+        channel_config=SimpleNamespace(
+            is_enabled=lambda *_: True, should_respond_to_bots=lambda *_: True,
+            should_require_mention=lambda *_: False,
+        ),
+        channel_state=a.bot.channel_state, sessions=None, pipeline=SimpleNamespace(run=run),
+    ))
+    intake._process_attachments = AsyncMock(return_value=AttachmentResult())
+    return intake
+
+
+async def _buffer(a, intake, text):
+    message = FakeMessage(text, channel=a.channel, author=FakeAuthor(id=555, bot=True))
+    await a.bot._schedule_event(intake.handle, "on_message", message)
+    task = a.bot.channel_state.bot_msg_tasks[str(_CHANNEL), "555"]
+    a.tracked.append(task)
+    return task
+
+
+@pytest.mark.parametrize("source", ["auto-resume", "buffered-bot"])
+@pytest.mark.parametrize("status", [502, 429])
+async def test_replacement_joins_background_delivery_before_http_reset(
+    attachment, monkeypatch, source, status,
+):
+    a = attachment
+    old, old_gate = await a.attach()
+    final = f"old {source} final"
+    old.responses[final] = (
+        _Response(429, {"global": True, "retry_after": a.retry.GLOBAL_RETRY}, Via="local-fake")
+        if status == 429 else _Response(502, {})
+    )
+    if source == "auto-resume":
+        owner = await _start_resume(a, monkeypatch, final)
+    else:
+        a.bot.channel_state.bot_msg_buffer_delay = 0
+        owner = await _buffer(a, _bot_intake(a), final)
+    delay, sending = await asyncio.wait_for(a.retry.entered.get(), _TIMEOUT)
+    assert delay == (a.retry.GLOBAL_RETRY if status == 429 else 1)
+    assert not a.bot.channel_state.bot_msg_tasks  # the flush has already popped itself
+    assert old.contents() == [final]
+
+    adapter = a.bot.connection_supervisor.adapter
+    reset = adapter._reset_http_resources
+    joined = []
+
+    async def observe_reset():
+        joined.append(sending.done())
+        await reset()
+
+    monkeypatch.setattr(adapter, "_reset_http_resources", observe_reset)
+    new, new_gate = await a.attach()
+    a.retry.release.set()
+    await asyncio.wait_for(asyncio.gather(owner, return_exceptions=True), _TIMEOUT)
+    assert new.contents() == [] and new_gate.writes == []
+    assert joined == [True] and a.retry.cancelled == [sending]
+    assert old.closed and old_gate.writes == (["clear"] if status == 429 else [])
+    assert not a.bot.channel_state.lock_for(str(_CHANNEL)).locked()
+    await a.delivery.send_chunked(a.message, "fresh final")
+    assert new.contents() == ["fresh final"]
+
+
+async def test_replacement_discards_unflushed_bot_parts_not_the_next_batch(attachment):
+    a = attachment
+    old, _ = await a.attach()
+    state = a.bot.channel_state
+    state.bot_msg_buffer_delay = 60
+    intake = _bot_intake(a)
+    timer = await _buffer(a, intake, "old part")
+    new, _ = await a.attach()
+    assert timer.cancelled()
+    assert not state.bot_msg_tasks and not state.bot_msg_buffer
+    state.bot_msg_buffer_delay = 0
+    fresh = await _buffer(a, intake, "new part")
+    await asyncio.wait_for(fresh, _TIMEOUT)
+    assert old.contents() == [] and new.contents() == ["new part"]
+
+
+async def test_resumed_delivery_cannot_enter_after_retirement_snapshot(attachment, monkeypatch):
+    a = attachment
+    old, _ = await a.attach()
+    ready = asyncio.Event()
+    waiter = await _start_resume(a, monkeypatch, "too late", ready=ready)
+    adapter = a.bot.connection_supervisor.adapter
+    reset = adapter._reset_http_resources
+    send = AsyncMock()
+    monkeypatch.setattr(a.delivery, "send_chunked", send)
+
+    async def finish_during_reset():
+        a.bot.channel_state.pending_files[str(_CHANNEL)] = [(b"old", "old.txt")]
+        ready.set()
+        await asyncio.wait_for(waiter, _TIMEOUT)
+        await reset()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(adapter, "_reset_http_resources", finish_during_reset)
+        new, _ = await a.attach()
+    send.assert_not_awaited()
+    assert not a.bot.channel_state.pending_files
+    assert old.contents() == new.contents() == []
+
+
+async def test_resume_binds_when_delivering_and_retires_on_that_global_gate(
+    attachment, monkeypatch,
+):
+    a = attachment
+    await a.attach()
+    ready = asyncio.Event()
+    waiter = await _start_resume(a, monkeypatch, "blocked", ready=ready)
+    session, gate = await a.attach()
+    assert not waiter.done()  # no HTTP send yet; model work must survive retirement
+    gate.clear()
+    ready.set()
+    sending = await asyncio.wait_for(gate.waiters.get(), _TIMEOUT)
+    new, _ = await a.attach()
+    assert gate.cancelled == [sending] and sending.done()
+    assert not a.bot.channel_state.lock_for(str(_CHANNEL)).locked()
+    assert session.contents() == new.contents() == []
