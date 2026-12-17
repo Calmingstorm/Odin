@@ -41,6 +41,7 @@ class _Session:
     def __init__(self, resp=None, raise_on_get=None):
         self._resp = resp
         self._raise = raise_on_get
+        self.requests = 0
 
     async def __aenter__(self):
         return self
@@ -49,6 +50,7 @@ class _Session:
         return False
 
     def get(self, url, **kw):
+        self.requests += 1
         if self._raise is not None:
             raise self._raise
         return self._resp
@@ -291,12 +293,30 @@ class TestWebSearch:
             out = await web.web_search("query")
         assert "Res" in out and "https://r.com" in out
 
-    async def test_non_200(self):
-        with _session_patch(_Session(_Resp(status=503))):
-            assert "Search failed: HTTP 503" in await web.web_search("q")
+    @pytest.mark.parametrize("status, exc, expected, attempts", [
+        (202, None, "Error: the search engine refused this search with a bot check "
+                    "(HTTP status 202). Do not retry immediately.", 1),
+        (503, None, "Error: web search failed (HTTP status 503).", 1),
+        (None, aiohttp.ClientConnectionError("Connection refused"),
+         "Error: web search network failure: Connection refused", 2),
+        (None, TimeoutError(), "Error: web search timed out after 10 seconds.", 1),
+        (200, None, "No results found.", 1),
+    ])
+    async def test_executor_settlement_and_requests(self, status, exc, expected, attempts):
+        from src.config.schema import ToolsConfig
+        from src.tools.executor import ToolExecutor
+
+        session = _Session(_Resp(status=status, reason="Connection refused"), raise_on_get=exc)
+        executor = ToolExecutor(config=ToolsConfig())
+        with _session_patch(session), patch("src.tools.executor.asyncio.sleep"):
+            result = await executor.execute("web_search", {"query": "q"})
+        assert result.ok is (status == 200)
+        assert result.error == (None if result.ok else expected)
+        assert result.output == expected
+        assert session.requests == attempts
 
     async def test_network_and_generic_errors(self):
         with _session_patch(_Session(raise_on_get=aiohttp.ClientError("neterr"))):
-            assert "Search error" in await web.web_search("q")
+            assert await web.web_search("q") == "Error: web search network failure: neterr"
         with _session_patch(_Session(raise_on_get=RuntimeError("boom"))):
             assert "Error: boom" in await web.web_search("q")
