@@ -13,6 +13,9 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+from src.tools.execution_outcome import ToolFailure
 from src.tools.handlers.state import StateTools
 
 
@@ -112,10 +115,61 @@ class TestManageList:
         assert (tmp_path / "lists.json").exists()   # migration persisted
 
 
+@pytest.mark.parametrize("action", ["remove", "mark_done", "mark_undone"])
+class TestListItemMatching:
+    def _seed(self, tmp_path, action, names):
+        st, _ = _make(tmp_path)
+        items = [{"name": name, "done": action == "mark_undone"} for name in names]
+        st._save_lists({"l": {"owner": "shared", "items": items}})
+        return st, items
+
+    @pytest.mark.parametrize("query, index", [(" mILk ", 1), ("Choc", 2)])
+    async def test_exact_name_or_unique_substring(self, tmp_path, action, query, index):
+        st, expected = self._seed(tmp_path, action, ["Oat milk", "Milk", "Milk chocolate"])
+        request = {"action": action, "list_name": "l", "items": [query]}
+        await st._handle_manage_list(request, user_id="u1")
+        if action == "remove":
+            expected.pop(index)
+        else:
+            expected[index]["done"] = action == "mark_done"
+        assert st._load_lists()["l"]["items"] == expected
+
+        if action != "remove":
+            # Repeating a mark must not fall through to a different item.
+            await st._handle_manage_list(request, user_id="u1")
+            assert st._load_lists()["l"]["items"] == expected
+
+    async def test_ambiguous_substring_lists_candidates_without_changes(self, tmp_path, action):
+        st, items = self._seed(tmp_path, action, ["Oat milk", "Milk chocolate"])
+        out = await st._handle_manage_list(
+            {"action": action, "list_name": "l", "items": ["milk"]}, user_id="u1")
+        assert st._load_lists()["l"]["items"] == items
+        summary = out.partition("**L List**")[0]
+        assert isinstance(out, ToolFailure)
+        assert "Ambiguous" in summary and "Oat milk" in summary and "Milk chocolate" in summary
+
+
 class TestManageListEdges:
     async def _add(self, st, name="l", items=("real",), user="u1"):
         return await st._handle_manage_list(
             {"action": "add", "list_name": name, "items": list(items)}, user_id=user)
+
+    async def test_repeat_removal_matches_against_the_original_list(self, tmp_path):
+        st, _ = _make(tmp_path)
+        await self._add(st, items=("Oat milk", "Milk"))
+        await st._handle_manage_list(
+            {"action": "remove", "list_name": "l", "items": ["Milk", "milk"]}, user_id="u1")
+        assert [item["name"] for item in st._load_lists()["l"]["items"]] == ["Oat milk"]
+
+    async def test_ambiguous_mark_with_an_already_done_item_does_not_save(self, tmp_path):
+        st, _ = _make(tmp_path)
+        await self._add(st, items=("Oat milk", "Milk chocolate", "Bread"))
+        request = {"action": "mark_done", "list_name": "l", "items": ["Bread", "milk"]}
+        assert "Marked done: Bread" in await st._handle_manage_list(request, user_id="u1")
+        with patch.object(st, "_save_lists") as save:
+            result = await st._handle_manage_list(request, user_id="u1")
+        assert isinstance(result, ToolFailure) and "Ambiguous" in result
+        save.assert_not_called()
 
     async def test_no_items_guards(self, tmp_path):
         st, _ = _make(tmp_path)
