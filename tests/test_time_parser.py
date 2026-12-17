@@ -326,10 +326,18 @@ class TestExplicitTimezone:
         ("at 9am\non Friday in UTC-5", "2026-03-20T09:00:00-05:00"),
         ("Friday evening at 9pm UTC+2", "2026-03-20T21:00:00+02:00"),
         ("Friday in the morning at 9 UTC+2", "2026-03-20T09:00:00+02:00"),
+        ("Friday evening at 9:00 in UTC+2", "2026-03-20T21:00:00+02:00"),
+        ("next Friday afternoon at 3:30 in UTC-5", "2026-03-20T15:30:00-05:00"),
+        ("next Friday, in the afternoon at 3:30 in ET time", "2026-03-20T15:30:00-04:00"),
     ])
     def test_units_and_day_parts_before_a_zone_are_not_zones(self, expression, expected):
         # Re-review of PR #850: capitalized units and a lone day part are not a zone.
         assert parse_time(expression, NOW) == expected
+
+    def test_a_day_part_contradicting_its_clock_before_an_offset_is_refused(self):
+        # Sixth re-review of PR #850: the day part is read with the clock, not dropped.
+        with pytest.raises(ValueError, match="contradicts"):
+            parse_time("Friday evening at 9am in UTC+2", NOW)
 
     def test_rejection_names_the_zone_it_did_not_recognize(self):
         with pytest.raises(ValueError, match="'Central European Summer Time'"):

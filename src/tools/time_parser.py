@@ -151,9 +151,10 @@ _HARMLESS_LEFTOVER = re.compile(
     r"[\s,.;]*(?:(?:time|from|now|at|the|same)\b[\s,.;]*)*", re.IGNORECASE
 )
 # Strict mode: between a day and its "at" clock only a day part may stand ("Friday
-# evening at 9pm"), never other words, and every capture runs across line breaks.
+# evening at 9pm"), never other words, and every capture runs across line breaks. The
+# day part keeps its meaning: it is read with the clock, never dropped.
 _STRICT_AT_CLOCK = re.compile(
-    r"[\s,]*(?:(?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening|night)[\s,]+)?at\s+(.+)",
+    r"[\s,]*(?:((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening))[\s,]+)?at\s+(.+)",
     re.DOTALL,
 )
 
@@ -478,14 +479,22 @@ def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
     lead = re.match(r"\s+(?:at\s+)?", rest)
     hit = _split_time_of_day(rest[lead.end() :]) if lead else None
     if hit is None:
+        clock_text = None
         if _STRICT_LEFTOVER.get():
-            found = _STRICT_AT_CLOCK.match(rest)
+            strict = _STRICT_AT_CLOCK.match(rest)
+            if strict:
+                part = strict.group(1)
+                if part and not part.startswith(("this", "in")):
+                    part = f"in the {part}"  # the clock grammar's own day-part form
+                clock_text = f"{part} at {strict.group(2)}" if part else strict.group(2)
         else:
             found = re.search(r"at\s+(.+)", rest)
-        if found:
-            hit = _split_time_of_day(found.group(1))
+            if found:
+                clock_text = found.group(1)
+        if clock_text is not None:
+            hit = _split_time_of_day(clock_text)
             if hit is None:
-                raise ValueError(f"Cannot parse time: {found.group(1)}")
+                raise ValueError(f"Cannot parse time: {clock_text}")
     if hit is None:
         _reject_unused(rest, expression)
         return 9, 0
