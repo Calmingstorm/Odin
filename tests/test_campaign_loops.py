@@ -8,6 +8,25 @@ from tests.characterization.test_autonomous_loop import build, run_iteration
 from tests.fakes import FakeChannel, text_response, tool_call_response
 
 
+@pytest.mark.parametrize("goal,shown", [
+    ("a" * 80, "a" * 80),
+    ("a" * 81, "a" * 80 + "…"),
+    ("word " * 15 + "unfinished", ("word " * 15).rstrip() + "…"),
+])
+async def test_list_loops_marks_only_clipped_goals(goal, shown):
+    manager = LoopManager()
+
+    async def iteration(*args):
+        return "done"
+
+    lid = manager.start_loop(goal, FakeChannel(id=777), "4242", "tester", iteration,
+                             max_iterations=1)
+    listing = manager.list_loops()
+    await manager._loops[lid]._task
+    assert f"**{shown}**" in listing
+    assert manager._loops[lid].goal == goal
+
+
 @pytest.mark.parametrize("text,expected", [
     ("Findings", "Iteration 2: Findings"),
     ("Iteration 2: Findings", "Iteration 2: Findings"),

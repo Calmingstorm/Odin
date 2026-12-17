@@ -21,6 +21,7 @@ from ..llm.cache_session import with_new_session
 from ..llm.errors import is_content_refusal
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
+from .goal_preview import _receipt_goal_preview
 
 log = get_logger("autonomous_loop")
 
@@ -273,7 +274,7 @@ class LoopManager:
                 ago = int(time.monotonic() - info.last_trigger)
                 elapsed = f", last ran {ago}s ago"
             lines.append(
-                f"- `{lid}` [{info.status}] **{info.goal[:80]}** "
+                f"- `{lid}` [{info.status}] **{_receipt_goal_preview(info.goal, limit=80)}** "
                 f"(every {info.interval_seconds}s, mode={info.mode}, "
                 f"iter {info.iteration_count}/{info.max_iterations}{elapsed})"
             )
