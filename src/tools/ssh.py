@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from ..llm.backoff import compute_backoff
 from ..odin_log import get_logger
+from .command_shell import CommandUnavailable
 from .execution_outcome import mark_dispatch_uncertain
 from .remote_foreground import remote_foreground_command
 from .result_capture import capture_active
@@ -338,7 +339,7 @@ def _stream_timeout_result(proc, output: str, timeout: int) -> tuple[int, str]:
         return 1, CommandOutput(
             text, shell=proc.effective_shell, reason="timeout", returncode=proc.returncode,
         )
-    return 1, text  # Remote foreground semantics are unchanged.
+    return 1, CommandUnavailable(text)
 
 
 async def run_local_command(
@@ -430,7 +431,7 @@ async def run_local_command(
             mark_dispatch_uncertain()
             await terminate_process_tree(proc, owned_pgid=proc.pid)
         log.error("Local command failed: %s", safe_error(e))
-        return 1, f"Local exec error: {safe_error(e)}"
+        return 1, CommandUnavailable(f"Local exec error: {safe_error(e)}")
 
 
 async def run_ssh_command(
@@ -618,6 +619,10 @@ async def run_ssh_command(
                 # may have run, so its outcome stays uncertain.
                 if exit_code == 255:
                     mark_dispatch_uncertain()
+                # Neither an ambiguous SSH exit nor a killed local client
+                # supplies evidence for a command comparison.
+                if exit_code == 255 or exit_code < 0:
+                    return exit_code, CommandUnavailable(_truncate_output(output))
                 return exit_code, _truncate_output(output)
             if lost:
                 # Never sent again: its outcome is unknown, as a timeout's was.
@@ -676,7 +681,7 @@ async def run_ssh_command(
                 )
                 await asyncio.sleep(wait)
             else:
-                return 1, last_output
+                return 1, CommandUnavailable(last_output)
 
         except asyncio.CancelledError:
             # Loop drain at shutdown/restart: the ssh client must not
@@ -690,7 +695,7 @@ async def run_ssh_command(
                 mark_dispatch_uncertain()
                 await _cleanup_settled(proc)
             log.error("SSH command failed: %s", safe_error(e))
-            return 1, f"SSH error: {safe_error(e)}"
+            return 1, CommandUnavailable(f"SSH error: {safe_error(e)}")
         finally:
             stdin = getattr(proc, "stdin", None) if proc is not None else None
             if stdin is not None:

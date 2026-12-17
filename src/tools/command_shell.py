@@ -50,6 +50,13 @@ def signal_name(returncode: int | None) -> str | None:
         return f"signal {-returncode}"
 
 
+class CommandUnavailable(str):
+    """Admission or transport failed; the pair is not a settled command exit.
+
+    Preserve legacy text and formatting for callers other than validation.
+    """
+
+
 class CommandOutput(str):
     """Preserve the tuple API without deriving outcomes from untrusted stdout."""
     effective_shell: str
