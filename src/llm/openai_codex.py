@@ -790,7 +790,9 @@ def _item_frame_ok(event: dict, item: dict) -> bool:
     return True
 
 
-def _streamed_calls_match(response: dict, streamed: dict) -> bool:
+def _streamed_calls_match(
+    response: dict, streamed: dict, item_positions: dict[str, int] | None = None,
+) -> bool:
     """When the completion lists its output, it must account for every call
     that streamed: each at its position with the same id, name and arguments
     (byte for byte, as they are replayed). The list itself has one position,
@@ -811,6 +813,8 @@ def _streamed_calls_match(response: dict, streamed: dict) -> bool:
             return False  # a listed call states its arguments
         if call_id in snapshot or index in positions or (item_id is not None and item_id in items):
             return False
+        if item_id is not None and item_positions and item_positions.get(item_id, index) != index:
+            return False  # a provider item listed at another position than it streamed
         snapshot[call_id] = (index, item.get("name"), item.get("arguments"))
         positions.add(index)
         if item_id is not None:
@@ -2243,6 +2247,19 @@ class CodexChatClient(ClientLifecycle):
             ):
                 emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
 
+            # Text and content-part frames belong to a message: never at a call's
+            # position, and a call may not open at theirs later.
+            if event_type in (
+                "response.output_text.delta", "response.output_text.done",
+                "response.content_part.added", "response.content_part.done",
+            ):
+                text_index = _call_index(event)
+                if text_index is not None:
+                    if text_index in positions_used:
+                        damaged = True
+                    else:
+                        other_positions.add(text_index)
+
             # A text event must carry its text as a string: a missing or
             # non-string value is malformed, whatever it normalizes to.
             if event_type in ("response.output_text.delta", "response.output_text.done"):
@@ -2368,10 +2385,11 @@ class CodexChatClient(ClientLifecycle):
                 if item.get("type") != "function_call":
                     if not _item_frame_ok(event, item):
                         malformed_frames += 1  # never proof of silence, never of effects
-                    elif (other := _call_index(event)) is not None and (
-                        other in positions_used or not bind_item(item.get("id"), other)
-                    ):
-                        damaged = True  # a message or other item where a call is
+                    elif (other := _call_index(event)) is not None:
+                        if other in positions_used or not bind_item(item.get("id"), other):
+                            damaged = True  # a message or other item where a call is
+                        else:
+                            other_positions.add(other)
                     continue
                 idx = _call_index(event)
                 pending = pending_calls.get(idx) if idx is not None else None
@@ -2504,8 +2522,14 @@ class CodexChatClient(ClientLifecycle):
                     and any(not rec["closed"] for rec in pending_calls.values())
                     else "an unsettled output shape"
                     if not _completion_settles_calls(response_obj)
+                    else "a call where another item streamed"
+                    if any(
+                        isinstance(item, dict) and item.get("type") == "function_call"
+                        and index in other_positions
+                        for index, item in enumerate(response_obj.get("output", []))
+                    )
                     else "calls that disagree with the final output"
-                    if not _streamed_calls_match(response_obj, streamed)
+                    if not _streamed_calls_match(response_obj, streamed, item_positions)
                     else None
                 )
                 if rejected is not None:

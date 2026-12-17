@@ -718,6 +718,58 @@ class TestChatProtectedEnvelopeOverflow:
         assert st._trajectory.context_recoveries[-1]["fits"] is False
 
 
+class TestSkippedRungCheckpoint:
+    """#826 (Odin's review): a skipped, unchanged rung still leaves a checkpoint the
+    real codec accepts, with the physical rejection's evidence on the sent rung."""
+
+    async def test_checkpoint_after_a_skipped_rung_is_valid(self):
+        from src.turn_state.codec import snapshot_chat_turn, validate_payload
+
+        checkpoints: list[tuple[int, list[dict]]] = []
+
+        class _ValidatingDurability(TurnDurability):
+            def __init__(self):
+                super().__init__(None, None)
+
+            @property
+            def enabled(self):
+                return True
+
+            async def on_generation_start(self, st, deadline_seconds):
+                return None
+
+            def pop_resume_budget(self):
+                return None
+
+            async def on_context_recovery(self, st):
+                payload = snapshot_chat_turn(st, store_blob=lambda b: "ref", generation_seq=1)
+                validate_payload(payload)  # raises CheckpointInvalidError if inconsistent
+                checkpoints.append(
+                    (st._rescue_passes, [dict(a) for a in st._gen_identity["attempts"]])
+                )
+
+        sent: list[int] = []
+
+        async def script(n, messages):
+            sent.append(sum(len(str(m.get("content", ""))) for m in messages))
+            if n == 1:
+                raise _overflow()
+            return SimpleNamespace(text="ok", tool_calls=[], stop_reason="end_turn")
+
+        # About 600K characters: under the first rung, over the second.
+        gw = _Gateway(script)
+        st = _chat_state(_history(30, 20_000) + _ENVELOPE, durability=_ValidatingDurability())
+        kind, _val = await _runner(gw)._call_llm(st)
+        assert kind == "ok" and len(gw.calls) == 2
+        assert sent[1] < sent[0]  # the resent request was actually smaller
+        [(passes, attempts)] = checkpoints
+        assert passes == 2
+        assert [a["attempt"] for a in attempts] == [1, 2]
+        assert attempts[0]["account_key"] is None
+        assert attempts[0]["server_input_tokens"] is None
+        assert [r.get("unchanged") for r in st._trajectory.context_recoveries] == [True, None]
+
+
 class TestChatLadderExhaustion:
     async def test_exhausted_ladder_finalizes_terminally(self):
         big = _history(70, 20_000) + _ENVELOPE

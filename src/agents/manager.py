@@ -2682,6 +2682,14 @@ async def _call_llm_with_recovery(
                     and chars_now <= active_ladder[emergency_passes]
                 ):
                     emergency_passes += 1
+                    if not has_images:
+                        # The image path records its own evidence (images dropped).
+                        agent.context_recoveries.append({
+                            "trigger": "overflow", "attempt": emergency_passes,
+                            "target_chars": active_ladder[emergency_passes - 1],
+                            "original_chars": chars_now, "compressed_chars": chars_now,
+                            "fits": True, "unchanged": True,
+                        })
                 if emergency_passes < len(active_ladder):
                     target = active_ladder[emergency_passes]
                     emergency_passes += 1

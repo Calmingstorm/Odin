@@ -104,12 +104,74 @@ async def test_a_refusal_only_or_filtered_empty_reply_is_a_refusal(stream, code)
         assert len(sent) == 1
 
 
-async def test_partial_text_cut_by_the_filter_is_not_a_clean_reply():
+async def test_partial_text_cut_by_the_filter_is_an_incomplete_reply():
+    # As the Codex client: the text and its accounting are kept, no call runs, and
+    # chat, loops and agents show it with the cut-off notice.
+    stream = [
+        event({"content": "partial"}),
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="content_filter"),
+        {"choices": [], "usage": {"prompt_tokens": 80, "completion_tokens": 7}},
+    ]
+    client, _ = _client([Response(sse(stream))])
+    result = await client.chat_with_tools(MESSAGES, "system", [])
+    assert (result.text, result.tool_calls, result.stop_reason) == ("partial", [], "incomplete")
+    assert (result.server_input_tokens, result.provenance_provider) == (80, "compat")
+
+
+async def test_the_direct_lane_reports_a_filtered_partial_as_incomplete():
     stream = [event({"content": "partial"}), event(finish="content_filter")]
     client, _ = _client([Response(sse(stream))])
     with pytest.raises(LLMIncompleteResponseError) as caught:
-        await client.chat_with_tools(MESSAGES, "system", [])
+        await client.chat(MESSAGES, "system")
     assert caught.value.partial_text == "partial" and not is_content_refusal(caught.value)
+
+
+async def test_filtered_tool_calls_without_text_are_a_refusal():
+    stream = [
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="content_filter"),
+    ]
+    client, _ = _client([Response(sse(stream))])
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert caught.value.code == "content_filter"
+
+
+async def test_a_flat_error_object_with_a_refusal_code_is_final():
+    flat = {"type": "error", "code": "content_policy_violation", "message": "No."}
+    client, sent = _client([Response(sse([flat], done=False))] * 2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert is_content_refusal(caught.value)
+    assert len(sent) == 1 and client.breaker.state == "closed"
+
+
+async def test_an_upstream_refusal_in_a_400_is_not_a_streaming_problem():
+    body = {"error": {"code": "content_policy_violation",
+                      "message": "Upstream provider refused this prompt"}}
+    client, _ = _client([ErrorResponse(400, body)])
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert caught.value.code == "content_policy_violation"
+
+
+async def test_an_upstream_error_in_a_400_is_not_a_streaming_problem():
+    body = {"error": {"code": "bad_request", "message": "Upstream provider error"}}
+    client, _ = _client([ErrorResponse(400, body)])
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert caught.value.code != "streaming_not_supported"
+
+
+async def test_a_real_streaming_rejection_is_still_reported():
+    body = {"error": {"message": "stream_options is not supported"}}
+    client, _ = _client([ErrorResponse(400, body)])
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert caught.value.code == "streaming_not_supported"
 
 
 async def test_a_plain_text_reply_is_unchanged():

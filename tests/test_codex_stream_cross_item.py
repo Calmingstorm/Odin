@@ -102,6 +102,67 @@ async def test_a_message_at_a_calls_position_runs_nothing():
     assert caught.value.error_code == "malformed_stream"
 
 
+async def test_a_final_list_that_swaps_provider_item_ids_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            opened(1, "b", "fc_b"), finished(1), done_item(1, "b", "fc_b"),
+            final(("a", "fc_b"), ("b", "fc_a")),
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_a_message_done_before_a_call_opens_at_its_position_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "message", "id": "msg_1", "content": []}},
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_a_snapshot_only_call_where_a_message_streamed_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {"type": "message", "id": "msg_1", "content": []}},
+            {"type": "response.output_item.done", "output_index": 0,
+             "item": {"type": "message", "id": "msg_1", "content": []}},
+            final(("a", "fc_a")),
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_text_at_a_calls_position_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"),
+            {"type": "response.output_text.delta", "output_index": 0, "delta": "hi"},
+            finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_a_message_and_calls_at_their_own_positions_still_run():
+    result = await read([
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {"type": "message", "id": "msg_1", "content": []}},
+        {"type": "response.output_text.delta", "output_index": 0, "delta": "Running it."},
+        {"type": "response.output_item.done", "output_index": 0,
+         "item": {"type": "message", "id": "msg_1", "content": []}},
+        opened(1, "a", "fc_a"), finished(1), done_item(1, "a", "fc_a"),
+        {"type": "response.completed", "response": {"status": "completed", "output": [
+            {"type": "message", "id": "msg_1", "content": []},
+            {"type": "function_call", "id": "fc_a", "call_id": "a", "name": "run_command",
+             "arguments": ARGS},
+        ]}},
+    ])
+    assert [call.id for call in result.tool_calls] == ["a"] and result.text == "Running it."
+
+
 def test_an_explicit_null_response_status_is_not_a_settled_empty_final():
     assert _completed_payload_allows_empty_final({"output": []}) is True
     assert _completed_payload_allows_empty_final({"status": "completed", "output": []}) is True

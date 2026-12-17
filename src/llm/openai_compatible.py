@@ -42,7 +42,7 @@ def _refusal_code(error: object) -> str | None:
         return None
     for key in ("code", "type"):
         value = error.get(key)
-        if is_refusal_code(value):
+        if isinstance(value, str) and is_refusal_code(value):
             return value.lower()
     return None
 
@@ -571,9 +571,19 @@ class OpenAICompatibleClient(LLMProvider):
                     )
                     text = safe_error(raw_text)
 
-                    if resp.status in {400, 422} and any(
-                        marker in error_message.lower()
-                        for marker in ("stream", "include_usage")
+                    refused = (
+                        _refusal_code(error) if resp.status not in (500, 502, 503, 504) else None
+                    )
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} {resp.status}: {text}",
+                            provider=self.provider_name,
+                            model=self.model,
+                            routing_funnel=routing_funnel,
+                            code=refused,
+                        )
+                    if resp.status in {400, 422} and re.search(
+                        r"\bstream|include_usage", error_message, re.IGNORECASE
                     ):
                         raise LLMRequestError(
                             f"{self.provider_name} endpoint rejected required SSE streaming "
@@ -674,13 +684,11 @@ class OpenAICompatibleClient(LLMProvider):
                     )
                     if exc_cls is LLMTransportError:
                         self.breaker.record_failure()
-                    refused = _refusal_code(error) if exc_cls is LLMRequestError else None
                     raise exc_cls(
                         f"{self.provider_name} {resp.status}: {text}",
                         provider=self.provider_name,
                         model=self.model,
                         routing_funnel=routing_funnel,
-                        **({"code": refused} if refused else {}),
                     )
             except (TimeoutError, aiohttp.ClientError) as e:
                 last_error = e
@@ -814,6 +822,18 @@ class OpenAICompatibleClient(LLMProvider):
                         discarded_text_chars=chars,
                         discarded_tool_argument_chars=args,
                     ) from exc
+                if (
+                    isinstance(event, dict) and event.get("type") == "error"
+                    and "error" not in event
+                ):
+                    # A flat error object: final when it is a refusal; otherwise the
+                    # stream is read on as before.
+                    refused = _refusal_code(event)
+                    if refused:
+                        raise LLMRequestError(
+                            f"{self.provider_name} refused the request ({refused})",
+                            provider=self.provider_name, model=self.model, code=refused,
+                        )
                 if not isinstance(event, dict) or "error" in event:
                     chars, args = counts()
                     error = event.get("error") if isinstance(event, dict) else None
@@ -1007,7 +1027,13 @@ class OpenAICompatibleClient(LLMProvider):
             upstream if isinstance(upstream, str) and upstream else None
         )
         parsed.provenance_upstream_provider = self._last_upstream_provider
-        return ChatText.from_response(parsed, model=parsed.provenance_model)
+        result = ChatText.from_response(parsed, model=parsed.provenance_model)
+        if parsed.stop_reason == "incomplete":
+            raise LLMIncompleteResponseError(
+                f"{provider} output was stopped by the content filter", partial_text=result,
+                provider=provider, model=parsed.provenance_model, code="output_truncated",
+            )
+        return result
 
     @leased_call
     async def chat_with_tools(
@@ -1144,26 +1170,26 @@ class OpenAICompatibleClient(LLMProvider):
 
         provider = "openai_compatible" if legacy_seam else self.provider_name
         model = None if legacy_seam else self.model
-        if not text.strip() and not tool_calls:
-            refusal = message.get("refusal")
-            if isinstance(refusal, str) and refusal.strip():
-                raise LLMRequestError(
-                    f"{provider} returned only a refusal",
-                    provider=provider, model=model, code="refusal",
-                )
-            if finish_reason == "content_filter":
-                raise LLMRequestError(
-                    f"{provider} output was stopped by the content filter",
-                    provider=provider, model=model, code="content_filter",
-                )
-        elif finish_reason == "content_filter":
-            # Output that the filter cut off is not a finished reply, and calls in it
-            # may be incomplete: keep the text, run nothing (as the Codex client does).
-            raise LLMIncompleteResponseError(
+        refusal = message.get("refusal")
+        if not text.strip() and not tool_calls and isinstance(refusal, str) and refusal.strip():
+            raise LLMRequestError(
+                f"{provider} returned only a refusal",
+                provider=provider, model=model, code="refusal",
+            )
+        if finish_reason == "content_filter" and not text.strip():
+            # Nothing the user can read survived the filter (calls in a filtered
+            # reply never run): a refusal, as the Codex client treats it.
+            raise LLMRequestError(
                 f"{provider} output was stopped by the content filter",
-                partial_text=text, provider=provider, model=model, code="output_truncated",
+                provider=provider, model=model, code="content_filter",
             )
         stop_reason = "tool_use" if finish_reason == "tool_calls" or tool_calls else "end_turn"
+        if finish_reason == "content_filter":
+            # Text the filter cut off is not a finished reply, and calls in it may be
+            # incomplete: keep the text and its accounting, run nothing (the Codex
+            # client's "incomplete" reply, which chat, loops and agents handle).
+            tool_calls = []
+            stop_reason = "incomplete"
 
         usage = data.get("usage", {})
         raw_input = usage.get("prompt_tokens") if isinstance(usage, dict) else None
