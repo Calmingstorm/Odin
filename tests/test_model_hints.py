@@ -230,3 +230,60 @@ def test_custom_endpoint_uses_labelled_unique_model_name_fallback():
     assert metadata["catalogue_scope"] == "model_name_fallback"
     assert "endpoint scope is unconfirmed" in metadata["scope_note"]
     assert metadata["hint"]
+
+
+@pytest.mark.parametrize("preset", ["custom", "openai"])
+@pytest.mark.parametrize("source", ["profile", "operator", "neither"])
+def test_unscoped_codex_names_never_import_native_copy(preset, source):
+    from src.tools.defs.agents import SPAWN_MODEL_DESCRIPTIONS
+
+    models = [name for name, _ in SPAWN_MODEL_DESCRIPTIONS]
+    refs = [f"compat:{name}" for name in models]
+    config = SimpleNamespace(
+        agents=AgentsConfig(
+            model="auto", auto_model_allowlist=refs,
+            model_selection_hints=(
+                {ref: "use for extraction" for ref in refs} if source == "operator" else {}
+            ),
+        ),
+        openai_codex=SimpleNamespace(enabled=False, agent_reasoning_effort="auto"),
+        openai_compatible=OpenAICompatibleConfig(
+            enabled=True, preset=preset, model=models[0],
+            model_profiles={
+                name: OpenAICompatibleModelProfile(
+                    total_window_tokens=120_000, max_output_tokens=20_000,
+                    selection_hint="short summaries only" if source != "neither" else None,
+                ) for name in models
+            },
+        ),
+    )
+    tool = _spawn(config)
+    model = tool["input_schema"]["properties"]["model"]
+    assert model["enum"] == refs
+    for text in (tool["description"], model["description"]):
+        for name in models:
+            assert seed_entry(name)["clause_hint"] not in text
+            assert seed_entry(name)["property_hint"] not in text
+        assert text.count("context 120,000; max output 20,000") == len(models)
+        if source == "profile":
+            assert text.count("profile operator hint: short summaries only") == len(models)
+        elif source == "operator":
+            assert text.count("operator hint: use for extraction") == len(models)
+            assert "short summaries only" not in text
+        else:
+            assert text.count("add an operator hint") == len(models)
+
+
+def test_unscoped_generic_hint_stays_labelled_below_profile_hint():
+    cfg = SimpleNamespace(
+        agents=AgentsConfig(model="auto", auto_model_allowlist=["compat:deepseek-flash"]),
+        openai_compatible=OpenAICompatibleConfig(enabled=True, preset="custom"),
+    )
+    tool = _spawn(cfg)
+    for text in (tool["description"], tool["input_schema"]["properties"]["model"]["description"]):
+        assert "catalogue model-name fallback (provider unconfirmed)" in text
+    cfg.openai_compatible.model_profiles["deepseek-v4-flash"].selection_hint = "short reports"
+    tool = _spawn(cfg)
+    for text in (tool["description"], tool["input_schema"]["properties"]["model"]["description"]):
+        assert "profile operator hint: short reports" in text
+        assert "catalogue model-name fallback" not in text
