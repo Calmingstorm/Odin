@@ -201,6 +201,21 @@ class TestListBatchResolution:
         await self._run(st, "remove", ["STRASSE"])
         assert self._left(st) == [("Hauptstrasse", False)]
 
+    async def test_partial_name_matching_one_repeated_name_acts_on_all_copies(self, tmp_path):
+        st = self._seed(tmp_path, [("Oat milk", False), ("Oat milk", False), ("Bread", False)])
+        out = await self._run(st, "remove", ["oat"])
+        assert not isinstance(out, ToolFailure)
+        assert self._left(st) == [("Bread", False)]
+
+    @pytest.mark.parametrize("action, done", [("mark_done", True), ("mark_undone", False)])
+    async def test_partial_name_with_nothing_left_to_change_is_a_no_op(
+            self, tmp_path, action, done):
+        st = self._seed(tmp_path, [("Oat milk", done), ("Milk chocolate", done)])
+        out = await self._run(st, action, ["milk"])
+        assert not isinstance(out, ToolFailure) and "Ambiguous" not in out
+        assert "Not found or" in out and "milk" in out
+        assert self._left(st) == [("Oat milk", done), ("Milk chocolate", done)]
+
     async def test_items_sharing_an_exact_name_act_as_one(self, tmp_path):
         # Duplicates can come from the old grocery-list migration.
         st = self._seed(tmp_path, [("Milk", False), ("Milk", False), ("Bread", False)])

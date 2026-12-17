@@ -120,6 +120,15 @@ _NOT_ZONE_TIME_WORDS = frozenset(UNIT_SECONDS) | {
     "this", "that", "the", "on", "in", "at", "any", "some", "due", "what",
     "lunch", "dinner", "breakfast", "tea", "bed", "nap", "free", "spare",
 }
+# Words that name a zone in lowercase "<word> time" tails; a capitalized word
+# ("Tokyo time", "India Standard Time") counts as a zone name on its own.
+_ZONE_NAME_WORDS = frozenset({
+    "pacific", "mountain", "central", "atlantic", "alaska", "alaskan", "hawaii", "hawaiian",
+    "aleutian", "newfoundland", "arizona", "standard", "daylight", "summer", "winter",
+    "european", "greenwich", "universal", "coordinated", "british", "irish", "western",
+    "india", "indian", "china", "chinese", "japan", "japanese", "korea", "korean",
+    "australian", "zulu",
+})
 # US region names used alone as a zone: "9am Pacific".
 _BARE_REGION_SUFFIX = re.compile(
     r"\s+(?:in\s+)?(pacific|mountain|central|atlantic|alaska|alaskan|hawaii|hawaiian)$",
@@ -140,10 +149,10 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
     if match:
         zone_name = match.group(1)
         try:
-            zone = ZoneInfo(zone_name)
+            iana_zone = ZoneInfo(zone_name)
         except (KeyError, ValueError) as exc:
             raise ValueError(f"Unknown timezone: {zone_name}") from exc
-        return text[: match.start()].strip(), zone
+        return _single_zone(text[: match.start()], iana_zone)
 
     match = _NAMED_ZONE_SUFFIX.search(text)
     if match:
@@ -153,27 +162,25 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
                 f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
                 "such as Australia/Sydney"
             )
-        return before.strip(), ZoneInfo("America/New_York")
+        return _single_zone(before, ZoneInfo("America/New_York"))
 
     match = _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text)
     if match:
-        zone = _utc_offset(*match.groups())
-        rest = text[: match.start()].strip()
-        if _extract_explicit_timezone(rest)[1] is not None:
-            raise ValueError("Conflicting timezones; give only one")
-        return rest, zone
+        return _single_zone(text[: match.start()], _utc_offset(*match.groups()))
 
     match = _WORD_TIME_SUFFIX.search(text)
     if match:
         word = match.group(1).lower()
         if word in _ZONE_ALIASES:
-            return text[: match.start()].strip(), ZoneInfo(_ZONE_ALIASES[word])
+            return _single_zone(text[: match.start()], ZoneInfo(_ZONE_ALIASES[word]))
         if word in _AMBIGUOUS_ZONE_ABBREVIATIONS:
             raise ValueError(
                 f"Timezone abbreviation '{match.group(1)}' is ambiguous or unsupported; "
                 "use an IANA zone such as America/New_York"
             )
-        if word not in _NOT_ZONE_TIME_WORDS:
+        if word not in _NOT_ZONE_TIME_WORDS and (
+            match.group(1)[0].isupper() or word in _ZONE_NAME_WORDS
+        ):
             raise ValueError(
                 f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
                 "such as America/Los_Angeles"
@@ -189,7 +196,7 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
     if match:
         abbreviation = match.group(1).lower()
         if abbreviation in _ZONE_ALIASES:
-            return text[: match.start()].strip(), ZoneInfo(_ZONE_ALIASES[abbreviation])
+            return _single_zone(text[: match.start()], ZoneInfo(_ZONE_ALIASES[abbreviation]))
         # Only uppercase source tokens are presumed to be explicit abbreviations;
         # ordinary prose tails retain the parser's historical behavior.
         # AM/PM are clock markers in every case, not timezone abbreviations.
@@ -238,12 +245,46 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
 def _utc_offset(sign: str, value: str) -> timezone:
     """A fixed offset from 'H', 'HH', 'HHMM', 'H:MM' or 'HH:MM' (under 24 hours)."""
     match = _OFFSET_VALUE.fullmatch(value)
-    hours = int(match.group(1) or match.group(3)) if match else 24
-    if hours > 23:
+    if match is None or int(match.group(1) or match.group(3)) > 23:
         raise ValueError("Invalid timezone offset; use UTC+HH:MM or UTC-HH:MM")
+    hours = int(match.group(1) or match.group(3))
     minutes = int(match.group(2) or match.group(4) or 0)
     delta = timedelta(hours=hours, minutes=minutes)
     return timezone(-delta if sign == "-" else delta)
+
+
+def _ends_with_recognized_zone(text: str) -> bool:
+    """True when the text still ends with an explicit zone this parser knows.
+
+    Only recognition, never rejection: ordinary clock, day and duration words
+    (and uppercase tokens such as FRI) are not zones here.
+    """
+    match = _IANA_ZONE_SUFFIX.search(text)
+    if match:
+        try:
+            ZoneInfo(match.group(1))
+            return True
+        except (KeyError, ValueError):
+            return False
+    if _NAMED_ZONE_SUFFIX.search(text):
+        return True
+    if _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text):
+        return True
+    for pattern in (_WORD_TIME_SUFFIX, _ABBREVIATION_SUFFIX):
+        match = pattern.search(text)
+        if match:
+            word = match.group(1).lower()
+            if word in _ZONE_ALIASES or word in _AMBIGUOUS_ZONE_ABBREVIATIONS:
+                return True
+    return False
+
+
+def _single_zone(rest: str, zone: tzinfo) -> tuple[str, tzinfo]:
+    """The text before a recognized zone, refusing a second explicit zone."""
+    rest = rest.strip()
+    if _ends_with_recognized_zone(rest):
+        raise ValueError("Conflicting timezones; give only one")
+    return rest, zone
 
 
 def _zone_phrase(text: str) -> str:

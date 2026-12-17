@@ -50,11 +50,18 @@ def _resolve_list_items(
         matches = [i for i, key in enumerate(keys) if key == query]
         if not matches:
             matches = [i for i, key in enumerate(keys) if query in key]
-            if len(matches) > 1 and eligible is not None:
-                usable = [i for i in matches if eligible(items[i])]
+            # Candidates are distinct names: items sharing a name are one item.
+            candidates = {keys[i] for i in matches}
+            if len(candidates) > 1 and eligible is not None:
+                usable = {keys[i] for i in matches if eligible(items[i])}
                 if len(usable) == 1:
-                    matches = usable
-            if len(matches) > 1:
+                    chosen = usable.pop()
+                    matches = [i for i in matches if keys[i] == chosen]
+                    candidates = {chosen}
+                elif not usable:
+                    # Nothing to change: reported as already in that state.
+                    candidates = {query}
+            if len(candidates) > 1:
                 outcomes.append((name, "ambiguous", matches))
                 continue
         outcomes.append((name, "found" if matches else "missing", matches))
@@ -397,11 +404,13 @@ class StateTools(HandlerBase):
                     for name, kind, indices in outcomes:
                         if kind != "ambiguous":
                             continue
-                        left = [items[i]["name"] for i in indices if i not in taken]
+                        left = list(dict.fromkeys(
+                            items[i]["name"] for i in indices if i not in taken))
                         if not left:
                             continue  # every candidate is already removed by this request
                         note = f"Ambiguous item '{name}' matches {', '.join(left)}"
-                        gone = [items[i]["name"] for i in indices if i in taken]
+                        gone = list(dict.fromkeys(
+                            items[i]["name"] for i in indices if i in taken))
                         if gone:
                             note += f" ({', '.join(gone)} already removed by this request)"
                         notes.append(note + ". Use the exact name.")
@@ -424,7 +433,7 @@ class StateTools(HandlerBase):
                             skipped.append(name)
                             continue
                         if kind == "ambiguous":
-                            choices = ", ".join(items[i]["name"] for i in indices)
+                            choices = ", ".join(dict.fromkeys(items[i]["name"] for i in indices))
                             notes.append(
                                 f"Ambiguous item '{name}' matches {choices}. Use the exact name."
                             )

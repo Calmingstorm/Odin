@@ -260,12 +260,23 @@ class TestExplicitTimezone:
 
     @pytest.mark.parametrize("expression", [
         "tomorrow at 9am EST UTC+02:00", "tomorrow at 9am Europe/Berlin +01:00",
+        "tomorrow at 9am in UTC+2 ET time", "tomorrow at 9am UTC+2 ET",
+        "tomorrow at 9am EST America/New_York", "tomorrow at 9am PST UTC+02:00",
     ])
     def test_two_explicit_zones_are_rejected(self, expression):
         with pytest.raises(ValueError, match="Conflicting timezones"):
             parse_time(expression, NOW)
 
+    @pytest.mark.parametrize("expression, expected", [
+        ("9am FRI UTC+02:00", "2026-03-20T09:00:00+02:00"),
+        ("in 2 days in the morning at 8 UTC+02:00", "2026-03-20T08:00:00+02:00"),
+    ])
+    def test_day_and_daypart_words_before_an_offset_are_not_zones(self, expression, expected):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time(expression, now) == expected
+
     @pytest.mark.parametrize("expression, same_as", [
+        ("in 2 days at this exact time", "in 2 days"),
         ("in 2 hours time", "in 2 hours"),
         ("in 10 minutes time", "in 10 minutes"),
         ("in 3 days time", "in 3 days"),

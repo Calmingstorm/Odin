@@ -106,6 +106,13 @@ class TestHtmlToText:
     def test_an_element_left_open_in_hidden_navigation_closes_with_it(self):
         assert web._html_to_text("<nav><header>menu</nav>after") == "after"
 
+    @pytest.mark.parametrize("html, expected", [
+        ("<table><tr><td>A</td><td>\nB</td></tr></table><p>C</p>", "A\nB\nC"),
+        ("<table><tr><td>a</td><td>b</td></tr></table><p>Next</p>", "a b\nNext"),
+    ])
+    def test_table_separators_add_no_extra_whitespace(self, html, expected):
+        assert web._html_to_text(html) == expected
+
     def test_pretty_printed_table_text_is_unchanged(self):
         html = "<table>\n  <tr>\n    <td>Milk</td>\n    <td>2</td>\n  </tr>\n</table>"
         assert web._html_to_text(html) == "Milk\n 2"
