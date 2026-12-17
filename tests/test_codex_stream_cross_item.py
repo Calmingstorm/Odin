@@ -307,6 +307,55 @@ async def test_a_frame_naming_two_different_items_runs_nothing():
     assert caught.value.error_code == "malformed_stream"
 
 
+@pytest.mark.parametrize("frame", [
+    {"type": "response.function_call_arguments.delta", "output_index": 0,
+     "item": {"id": "fc_b"}, "delta": ARGS},
+    {"type": "response.function_call_arguments.done", "output_index": 0,
+     "item": {"id": "fc_b"}, "arguments": ARGS},
+])
+async def test_an_argument_frame_naming_another_item_by_its_nested_id_runs_nothing(frame):
+    events = [opened(0, "a", "fc_a"), frame]
+    if frame["type"].endswith("delta"):
+        events.append(finished(0))
+    with pytest.raises(CodexStreamError) as caught:
+        await read([*events, {"type": "response.completed", "response": {}}])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_a_nested_id_learned_on_arguments_done_is_checked_against_the_list():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a"),
+            {"type": "response.function_call_arguments.done", "output_index": 0,
+             "item": {"id": "fc_b"}, "arguments": ARGS},
+            final(("a", "fc_a")),
+        ])
+    assert caught.value.error_code == "rejected_completion"
+
+
+async def test_a_calls_arguments_naming_the_next_calls_id_run_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"),
+            {"type": "response.function_call_arguments.done", "output_index": 0,
+             "item": {"id": "fc_b"}, "arguments": ARGS},
+            opened(1, "b", "fc_b"), finished(1), done_item(1, "b", "fc_b"),
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
+async def test_a_text_frame_carrying_a_call_item_still_claims_its_position():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.output_text.delta", "output_index": 0, "delta": "x",
+             "item": {"type": "function_call", "id": "fc_a"}},
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
 def test_an_explicit_null_response_status_is_not_a_settled_empty_final():
     assert _completed_payload_allows_empty_final({"output": []}) is True
     assert _completed_payload_allows_empty_final({"status": "completed", "output": []}) is True

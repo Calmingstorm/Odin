@@ -834,7 +834,7 @@ class OpenAICompatibleClient(LLMProvider):
                     ) from exc
                 found = _error_object(event) if isinstance(event, dict) else {}
                 if (
-                    isinstance(event, dict) and "error" not in event
+                    isinstance(event, dict) and not isinstance(event.get("error"), dict)
                     and (
                         found is not event  # a nested response.error
                         or event.get("type") in ("error", "response.failed")

@@ -888,6 +888,7 @@ def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bo
 _CALL_ARGUMENT_EVENTS = frozenset({
     "response.function_call_arguments.delta", "response.function_call_arguments.done",
 })
+_CALL_ITEM_EVENTS = frozenset({"response.output_item.added", "response.output_item.done"})
 
 
 def _snapshot_agrees_with_stream(
@@ -2316,7 +2317,7 @@ class CodexChatClient(ClientLifecycle):
             elif (
                 (frame_index is not None or frame_id is not None)
                 and event_type not in _CALL_ARGUMENT_EVENTS
-                and not (isinstance(frame_item, dict)
+                and not (event_type in _CALL_ITEM_EVENTS and isinstance(frame_item, dict)
                          and frame_item.get("type") == "function_call")
                 and not claim(frame_index, "other", frame_id)
             ):
@@ -2389,7 +2390,7 @@ class CodexChatClient(ClientLifecycle):
                 if (
                     call_info is None or idx is None or not isinstance(delta, str)
                     or not _same_item(event, call_info)
-                    or not claim(idx, "call", event.get("item_id"), call_info)
+                    or not frame_id_ok or not claim(idx, "call", frame_id, call_info)
                     or call_info["closed"] or call_info["call_id"] in raw_arguments
                 ):
                     # A gap, a stray fragment, or one after the arguments
@@ -2415,7 +2416,7 @@ class CodexChatClient(ClientLifecycle):
                 ) or not _same_item(event, call_info) or any(
                     key in event and event[key] != call_info[field]
                     for key, field in (("call_id", "call_id"), ("name", "name"))
-                ) or not claim(idx, "call", event.get("item_id"), call_info):
+                ) or not frame_id_ok or not claim(idx, "call", frame_id, call_info):
                     damaged = True
                     continue
                 if call_info["item_done"]:

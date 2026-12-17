@@ -219,6 +219,8 @@ async def test_an_unnamed_refusal_payload_is_final_wherever_it_arrives(payload, 
     {"type": "error", "code": "content_policy_violation", "choices": []},
     {"type": "response.failed", "code": "content_policy_violation", "choices": []},
     {"response": {"error": {"code": "content_policy_violation"}}, "choices": []},
+    {"type": "error", "code": "content_policy_violation", "choices": [], "error": None},
+    {"response": {"error": {"code": "content_policy_violation"}}, "error": None},
 ])
 async def test_a_refusal_with_an_empty_choices_list_is_still_final(payload):
     events = [
