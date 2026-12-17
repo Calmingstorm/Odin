@@ -219,6 +219,10 @@ class OnboardingCoordinator:
                             patch_config_paths(
                                 changes,
                                 path=self.initialization_store.binding.config_path,
+                                staged_env=(
+                                    {"DISCORD_TOKEN": discord_token}
+                                    if discord_token is not None else None
+                                ),
                             )
                             config_committed = True
                         if discord_token is not None:

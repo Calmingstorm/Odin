@@ -16,7 +16,12 @@ from datetime import datetime
 from aiohttp import web
 from pydantic import ValidationError
 
-from ...config.persistence import config_transaction, persist_config_paths_locked
+from ...config.persistence import (
+    config_transaction,
+    persist_config_paths_locked,
+    preserve_submitted,
+    resolve_submitted,
+)
 from ...odin_log import get_logger
 from ..api_common import (
     _MAX_GOAL_LEN,
@@ -332,12 +337,16 @@ def register_agents(routes: web.RouteTableDef, bot) -> None:
                         "model", "thinking_mode", "auto_model_allowlist", "model_selection_hints"
                     ) if key in body
                 }
-                values["agents"].update(submitted)
+                values["agents"].update(resolve_submitted(submitted))
                 candidate = type(bot.config).model_validate(values).agents
+                dumped = candidate.model_dump(mode="json")
+                changes = preserve_submitted(
+                    [(("agents", key), dumped[key]) for key in submitted], {"agents": submitted}
+                )
             except (ValueError, ValidationError) as exc:
+                if "${" in str(body):
+                    return web.json_response({"error": "Invalid substituted policy"}, status=400)
                 return web.json_response({"error": str(exc)}, status=400)
-            dumped = candidate.model_dump(mode="json")
-            changes = [(("agents", key), dumped[key]) for key in submitted]
             error, cancelled = await persist_config_paths_locked(changes)
             if error:
                 if cancelled:

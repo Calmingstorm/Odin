@@ -487,8 +487,9 @@ async def test_concurrent_partial_saves_merge_transaction_current_config(limits_
     assert disk[PER_SERVER] == 72 and disk[GLOBAL] == 144
 
 
-async def test_save_preserves_raw_placeholders_and_unrelated_runtime(limits_api):
+async def test_save_preserves_raw_placeholders_and_unrelated_runtime(limits_api, monkeypatch):
     client, bot, path = limits_api
+    monkeypatch.setenv("CHECKPOINT_MCP_KEY", "resolved-checkpoint-value")
     disk = yaml.safe_load(path.read_text())
     disk["mcp"]["servers"] = {
         "off": server_config(enabled=False, env={"API_KEY": "${CHECKPOINT_MCP_KEY}"}),

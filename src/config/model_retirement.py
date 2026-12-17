@@ -5,13 +5,19 @@ placeholders and historical usage/provenance are never rewritten. Live config
 updates and explicit per-call selections still fail closed at validation.
 """
 import logging
+from collections.abc import Callable
 from copy import deepcopy
 
 from .model_defaults import RETIRED_MODEL_SUCCESSOR, RETIRED_MODELS
 
 
 def migrate_retired_codex_selections(data: dict) -> None:
-    log = logging.getLogger("odin.config")
+    data.update(startup_model_selections(data, warn=logging.getLogger("odin.config").warning))
+
+
+def startup_model_selections(data: dict, *, warn: Callable = lambda *_: None) -> dict:
+    """Project legacy names on a private copy, without running startup or writing files."""
+    data = dict(data)
 
     def migrate(section: object, key: str, path: str, successor: str) -> None:
         if not isinstance(section, dict):
@@ -19,7 +25,7 @@ def migrate_retired_codex_selections(data: dict) -> None:
         retired = str(section.get(key, "")).strip()
         if retired in RETIRED_MODELS:
             section[key] = successor
-            log.warning("%s uses retired model %s; using %s on load", path, retired, successor)
+            warn("%s uses retired model %s; using %s on load", path, retired, successor)
 
     codex = data.get("openai_codex")
     if isinstance(codex, dict):
@@ -38,7 +44,7 @@ def migrate_retired_codex_selections(data: dict) -> None:
                 retired = str(key).strip()
                 if retired in RETIRED_MODELS:
                     del overrides[key]
-                    log.warning(
+                    warn(
                         "Ignoring retired %s context budget override on load; "
                         "model-specific limits are not transferable to its successor",
                         retired,
@@ -60,7 +66,7 @@ def migrate_retired_codex_selections(data: dict) -> None:
             bare = raw.removeprefix("codex:")
             if bare in RETIRED_MODELS:
                 replacement = RETIRED_MODEL_SUCCESSOR
-                log.warning("agents uses retired model %s; using %s on load", raw, replacement)
+                warn("agents uses retired model %s; using %s on load", raw, replacement)
                 return replacement
             return value
 
@@ -97,3 +103,4 @@ def migrate_retired_codex_selections(data: dict) -> None:
 
         migrate(image.get("openai"), "outer_model", "image.openai.outer_model",
                 IMAGE_MODEL_DEFAULTS["outer_model"])
+    return data

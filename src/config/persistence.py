@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import re
 import shutil
 import stat
 import tempfile
@@ -45,7 +44,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from ..odin_log import get_logger
-from .schema import active_config_path
+from .model_retirement import startup_model_selections
+from .schema import (
+    _ENV_PLACEHOLDER,
+    Config,
+    _substitute_config_env_vars,
+    _substitute_env_vars,
+    active_config_path,
+)
 
 log = get_logger("config.persistence")
 
@@ -266,8 +272,6 @@ def _placeholder_still_accurate(existing: Any, new_value: Any) -> bool:
     """
     if not isinstance(existing, str) or "${" not in existing:
         return False
-    from .schema import _substitute_env_vars
-
     try:
         resolved = _substitute_env_vars(existing)
     except ValueError:
@@ -340,6 +344,8 @@ def _dump_atomic(
     raw_text: str | None = None,
     sequence_indent: int | None = None,
     guard: tuple[str, list[tuple], list[tuple[tuple, Any]]] | None = None,
+    staged_env: Mapping[str, str] | None = None,
+    offline: bool = False,
 ) -> None:
     """Serialize *document* over *config_path* atomically, preserving mode.
 
@@ -360,9 +366,11 @@ def _dump_atomic(
         ry.dump(document, buf)
     else:
         buf.write(raw_text)
-    _assert_startup_reader_loads(buf.getvalue())
     if guard is not None:
-        _assert_lossless(guard[0], buf.getvalue(), guard[1], guard[2])
+        _assert_lossless(guard[0], buf.getvalue(), guard[1], guard[2],
+                         staged_env=staged_env, offline=offline)
+    else:
+        _assert_startup_reader_loads(buf.getvalue())
 
     parent = str(config_path.parent or ".")
     fd, tmp = tempfile.mkstemp(dir=parent, suffix=".yml.tmp")
@@ -444,34 +452,65 @@ _NEUTRAL = "odin-placeholder-0b8f"
 
 def _has_placeholder(text: str) -> bool:
     """True when startup would substitute part of *text* (its own grammar)."""
-    from .schema import _ENV_PLACEHOLDER
-
     return _ENV_PLACEHOLDER.search(text) is not None
 
 
-def _expand_like_startup(text: str) -> str:
-    """*text* with ``${VAR}`` placeholders substituted as startup does.
-
-    Same grammar and rules as startup's substitution: a set variable's value,
-    else the ``:-`` default. An unset required variable, which may be provided
-    before the next start, becomes a neutral word. Only paths, never values,
-    leave this module in messages."""
-    from .schema import _ENV_PLACEHOLDER
-
-    def substitute(match: re.Match) -> str:
-        value = os.environ.get(match.group(1))
-        if value is not None:
-            return value
-        return match.group(2) if match.group(2) is not None else _NEUTRAL
-
-    return _ENV_PLACEHOLDER.sub(substitute, text)
+def resolve_submitted(value: Any) -> Any:
+    """Expand only newly submitted strings, never a resolved live snapshot."""
+    if isinstance(value, str):
+        return _substitute_env_vars(value)
+    if isinstance(value, dict):
+        if any(isinstance(k, str) and _has_placeholder(k) for k in value):
+            raise ValueError("environment placeholders cannot rename mapping keys")
+        return {key: resolve_submitted(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_submitted(item) for item in value]
+    return value
 
 
-def _startup_view(text: str) -> Any:
+def keep_placeholders(source: Any, validated: Any) -> Any:
+    """Restore only placeholder spellings, not other unvalidated input."""
+    if isinstance(source, str) and _has_placeholder(source):
+        return source
+    if isinstance(source, dict) and isinstance(validated, dict):
+        return {k: keep_placeholders(source.get(k), v) for k, v in validated.items()}
+    if isinstance(source, list) and isinstance(validated, list):
+        if len(source) != len(validated):
+            if any(isinstance(v, str) and _has_placeholder(v) for _, v in _flatten(source)):
+                raise ValueError("cannot safely preserve placeholders in a normalized list")
+            return validated
+        return [keep_placeholders(s, v) for s, v in zip(source, validated)]
+    return validated
+
+
+def preserve_submitted(changes: list, source: Mapping) -> list:
+    """Pair validated leaves with the corresponding unexpanded request values."""
+    result = []
+    for change in changes:
+        path, value = change[:2]
+        raw = _lookup(source, path)
+        if raw is _MISSING and len(change) > 2:
+            for alias in change[2]:
+                raw = _lookup(source, (*path[:-1], alias))
+                if raw is not _MISSING:
+                    break
+        result.append((path, keep_placeholders(raw, value), *change[2:]))
+    return result
+
+
+def _offline_bindings(text: str) -> dict[str, str]:
+    """Existing unset references only, for maintenance of offline documents."""
+    return {
+        m.group(1): _NEUTRAL for m in _ENV_PLACEHOLDER.finditer(text)
+        if m.group(2) is None and m.group(1) not in os.environ
+    }
+
+
+def _startup_view(text: str, staged_env: Mapping[str, str] | None = None) -> Any:
     """What the startup reader (PyYAML) makes of *text* after substitution."""
     import yaml
 
-    return yaml.safe_load(_expand_like_startup(text))
+    return yaml.safe_load(_substitute_config_env_vars(text, staged_env=staged_env))
 
 
 def _assert_startup_reader_loads(text: str) -> None:
@@ -483,9 +522,11 @@ def _assert_startup_reader_loads(text: str) -> None:
     instead, and the file on disk is left as it was."""
     import yaml
 
+    # Raw migration rewrites have no submitted leaves. As before, compare
+    # offline files without requiring unrelated environment bindings.
     try:
-        _startup_view(text)
-    except yaml.YAMLError as exc:
+        _startup_view(text, _offline_bindings(text))
+    except (ValueError, yaml.YAMLError) as exc:
         raise ConfigPersistError(
             "refusing to save: the result would not load at the next start "
             f"({type(exc).__name__})"
@@ -618,7 +659,8 @@ def _dotted(path: tuple) -> str:
 
 
 def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
-                     expected: list[tuple[tuple, Any]]) -> None:
+                     expected: list[tuple[tuple, Any]], *,
+                     staged_env: Mapping[str, str] | None = None, offline: bool = False) -> None:
     """Refuse a write that does not load at startup as the save intends.
 
     Outside the edited paths (every spelling), the new file must load exactly
@@ -629,11 +671,24 @@ def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
     file carries, and a removed one is gone under all of them."""
     import yaml
 
-    new = _startup_view(new_text)
+    # Offline files can have existing unresolved references. Keep the old
+    # comparison behavior for those alone; each submitted placeholder must
+    # still resolve for real below. Comments follow the loader's scanner.
+    env = dict(staged_env or {})
     try:
-        old = _startup_view(old_text)
-    except yaml.YAMLError:
-        old = _MISSING  # the file on disk does not load today; nothing to compare
+        old = _startup_view(old_text, env)
+    except (ValueError, yaml.YAMLError):
+        old = _MISSING
+        if offline:
+            env = {**_offline_bindings(old_text), **env}
+            with contextlib.suppress(ValueError, yaml.YAMLError):
+                old = _startup_view(old_text, env)
+    try:
+        new = _startup_view(new_text, env)
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ConfigPersistError(
+            f"refusing to save: the result would not load at the next start ({type(exc).__name__})"
+        ) from None
     if old is not _MISSING:
         changed = _first_change_outside(old, new, edited)
         if changed is not None:
@@ -641,22 +696,75 @@ def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
                 "refusing to save: a setting the save did not change would load "
                 f"differently at the next start ({_dotted(changed)})"
             )
+    removed = []
     for spellings, value in expected:
         found = [(path, _lookup(new, path)) for path in spellings]
         if value is DELETE_CONFIG_PATH:
             kept = [path for path, now in found if now is not _MISSING]
+            # An image follow may legitimately restore a field's default.
+            # A dynamic mapping tombstone must actually remove its entry.
+            path = spellings[0]
+            if _is_mapping_entry(path):
+                removed.append(path)
             if kept:
                 raise ConfigPersistError(
                     f"refusing to save: {_dotted(kept[0])} could not be removed as written"
                 )
             continue
         present = [(path, now) for path, now in found if now is not _MISSING]
+        if isinstance(value, str) and _has_placeholder(value):
+            try:
+                resolved = _substitute_env_vars(value, staged_env=staged_env)
+            except ValueError:
+                raise ConfigPersistError("refusing to save: unset environment variable") from None
+            # A typed timeout migration deliberately carries its old YAML
+            # number through verbatim. Strings must never be folded/unescaped.
+            if any(
+                now != resolved and not (
+                    path == ("openai_compatible", "stream_stall_timeout_seconds")
+                    and type(now) is int
+                )
+                for path, now in present
+            ):
+                raise ConfigPersistError("refusing to save: lossy placeholder substitution")
         wrong = [path for path, now in present if not _loads_as(now, value)]
         if not present or wrong:
             raise ConfigPersistError(
                 "refusing to save: a new value would not load back as saved "
                 f"({_dotted((wrong or list(spellings))[0])})"
             )
+
+    # Maintenance tools also patch fragments without the required discord
+    # token. Never turn a complete configuration into one of those fragments.
+    token = ("discord", "token")
+    if _lookup(new, token) is not _MISSING or _lookup(old, token) is not _MISSING:
+        try:
+            effective = Config.model_validate(
+                startup_model_selections(new), context={"startup": True}
+            ).model_dump()
+        except Exception as exc:
+            raise ConfigPersistError(
+                f"refusing to save: startup configuration validation failed ({type(exc).__name__})"
+            ) from None
+        for path in removed:
+            if _lookup(effective, path) is not _MISSING:
+                raise ConfigPersistError(
+                    f"refusing to save: {_dotted(path)} would return at the next start"
+                )
+
+
+def _is_mapping_entry(path: tuple) -> bool:
+    from typing import get_origin
+
+    model: Any = Config
+    for segment in path[:-1]:
+        field = model.model_fields.get(segment)
+        if field is None:
+            return False
+        model = field.annotation
+        if not hasattr(model, "model_fields"):
+            return get_origin(model) is dict
+    return False
 
 
 def _yaml11_safe(value: Any) -> Any:
@@ -675,10 +783,19 @@ def _yaml11_safe(value: Any) -> Any:
     if isinstance(value, ScalarString):
         return value
     if isinstance(value, str):
-        if not value or _has_placeholder(value):
-            # A placeholder is substituted as text at startup, so how its value
-            # loads depends on that value and the setting; it is written as
-            # before (ruamel chooses), and only the parse check applies.
+        if _has_placeholder(value):
+            # Keep the spelling but quote an expansion that would be read as
+            # a YAML number, null or boolean instead of the submitted string.
+            try:
+                expanded = _substitute_env_vars(value)
+            except ValueError:
+                return value  # staged setup is checked against its pending env
+            if not expanded or _yaml11_misreads(expanded) or (
+                "'" not in expanded and _needs_quotes(expanded)
+            ):
+                return SingleQuotedScalarString(value)
+            return value
+        if not value:
             return value
         if any(ch in value for ch in _LINE_BREAKS):
             return DoubleQuotedScalarString(value)  # escaped, never normalized
@@ -744,6 +861,7 @@ def patch_config_paths(
     *,
     path: Path | str | None = None,
     image_model_intent: Mapping[str, str] | None = None,
+    staged_env: Mapping[str, str] | None = None,
 ) -> None:
     """Serialize the file revision with startup migration and other processes."""
     changes = list(changes)
@@ -751,7 +869,8 @@ def patch_config_paths(
         return
     target = _resolve_path(path).resolve()
     with _config_file_lock(target):
-        _patch_config_paths(changes, path=target, image_model_intent=image_model_intent)
+        _patch_config_paths(changes, path=target, image_model_intent=image_model_intent,
+                            staged_env=staged_env, offline=path is not None and staged_env is None)
 
 
 def _webhook_identity(item: Any, index: int) -> str | None:
@@ -768,8 +887,6 @@ def _webhook_identity(item: Any, index: int) -> str | None:
     # sees the round-trip YAML node. Resolve only for identity; never write the
     # resolved value back to the document.
     try:
-        from .schema import _substitute_env_vars
-
         url = _substitute_env_vars(url)
     except ValueError:
         pass
@@ -840,6 +957,7 @@ def patch_webhook_targets(
         creates = set(map(str, create_ids))
         existing_ids = [_webhook_identity(row, index) for index, row in enumerate(sequence)]
         changed = False
+        expected = []
 
         # Keep on-disk rows untouched except the requested row. Deleting an
         # earlier legacy row changes the later row's derived ID at next boot;
@@ -881,6 +999,9 @@ def patch_webhook_targets(
                 from ruamel.yaml.comments import CommentedMap
 
                 source.append(_yaml11_safe(row))
+                for sub, value in _flatten(row):
+                    path_key = ("outbound_webhooks", "targets", len(sequence), *sub)
+                    expected.append(((path_key,), value))
                 new_row = CommentedMap(_yaml11_safe(row))
                 sequence.append(new_row)
                 existing_ids.append(ident)
@@ -898,6 +1019,9 @@ def patch_webhook_targets(
                     continue
                 new_value = row[field]
                 old_value = current.get(field)
+                for sub, value in _flatten(new_value):
+                    path_key = ("outbound_webhooks", "targets", index, field, *sub)
+                    expected.append(((path_key,), value))
                 if field not in force_fields.get(ident, ()) and _placeholder_still_accurate(
                     old_value, new_value
                 ):
@@ -918,8 +1042,11 @@ def patch_webhook_targets(
             source.validate(document)
             _dump_atomic(
                 document, config_path, orig_mode, raw_text=source.text,
-                guard=(original_text, [("outbound_webhooks", "targets")], []),
+                guard=(original_text, [("outbound_webhooks", "targets")], expected),
+                offline=path is not None,
             )
+        elif expected:
+            _assert_lossless(original_text, original_text, [], expected, offline=path is not None)
 
 
 async def persist_webhook_targets_locked(
@@ -957,6 +1084,8 @@ def _patch_config_paths(
     *,
     path: Path | str | None = None,
     image_model_intent: Mapping[str, str] | None = None,
+    staged_env: Mapping[str, str] | None = None,
+    offline: bool = True,
 ) -> None:
     """Apply leaf *changes* to the active config file, touching nothing else.
 
@@ -989,14 +1118,32 @@ def _patch_config_paths(
     old_text = config_path.read_text()
     old_view: list = []
 
+    # Budget keys are canonical in the model, but older files can still use
+    # aliases. Patch the existing spelling rather than adding a duplicate or
+    # claiming a deletion that left the alias in force.
+    budgets = ("openai_codex", "context_budget_overrides")
+    overrides = _lookup(document, budgets)
+    if isinstance(overrides, dict):
+        from .schema import RETIRED_MODELS, canonical_codex_model
+
+        for index, change in enumerate(changes):
+            if change[0][:-1] == budgets:
+                key = change[0][-1]
+                for spelling in overrides:
+                    if not isinstance(spelling, str) or spelling.strip() in RETIRED_MODELS:
+                        continue
+                    if canonical_codex_model(spelling) == key:
+                        changes[index] = ((*budgets, spelling), change[1])
+                        break
+
     def startup_reads(path: tuple, value: Any) -> bool:
         """Whether the startup reader already reads *value* at *path*."""
         import yaml
 
         if not old_view:
             try:
-                old_view.append(_startup_view(old_text))
-            except yaml.YAMLError:
+                old_view.append(_startup_view(old_text, staged_env))
+            except (ValueError, yaml.YAMLError):
                 old_view.append(_MISSING)
         return old_view[0] is not _MISSING and _loads_as(_lookup(old_view[0], path), value)
 
@@ -1010,6 +1157,22 @@ def _patch_config_paths(
     # model that only restates its default, is deliberately left as it is).
     expected: list[tuple[tuple, Any]] = []
     changed = False
+
+    # An explicit map replaces the entire schema default on load. Seed only
+    # an absent map on its first partial edit, never a live/resolved sibling.
+    profiles = ("openai_compatible", "model_profiles")
+    if any(path[:2] == profiles and len(path) > 2 for path in edited):
+        section = document.get("openai_compatible")
+        if section is None or (isinstance(section, dict) and "model_profiles" not in section):
+            from .schema import OpenAICompatibleConfig
+
+            _assert_not_shared(document, ())
+            if section is None:
+                section = document["openai_compatible"] = {}
+            _assert_not_shared(section, ("openai_compatible",))
+            section["model_profiles"] = OpenAICompatibleConfig().model_dump()["model_profiles"]
+            edited.append(profiles)
+            changed = True
 
     for change in changes:
         segments, value = change[0], change[1]
@@ -1154,22 +1317,33 @@ def _patch_config_paths(
                             previous[field_name] = _yaml11_safe(field_value)
                     ordered.append(previous)
                 existing[:] = ordered
+                for sub, leaf_value in _flatten(value):
+                    expected.append((((*segments, *sub),), leaf_value))
                 changed = True
             else:
-                node[target] = _yaml11_safe(value)
+                # The startup timeout migration moves a typed YAML scalar,
+                # not a newly submitted string (e.g. 1:30 is 90 seconds).
+                migrating = (
+                    segments == ("openai_compatible", "stream_stall_timeout_seconds")
+                    and isinstance(value, str) and _has_placeholder(value)
+                    and value == node.get("timeout")
+                )
+                node[target] = value if migrating else _yaml11_safe(value)
                 written = (*segments[:-1], str(target))
                 for sub, leaf_value in _flatten(value):
                     expected.append((((*written, *sub),), leaf_value))
             changed = True
 
     if changed:
-        _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, expected))
-    elif expected:
+        _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, expected),
+                     staged_env=staged_env, offline=offline)
+    elif expected or edited:
         # Nothing was written, so nothing claimed may be false: a removal the
         # writer could not find (a key the two YAML readers read differently,
         # or one behind a placeholder) or a value it called unchanged must
         # read that way at startup.
-        _assert_lossless(old_text, old_text, edited, expected)
+        _assert_lossless(old_text, old_text, edited, expected,
+                         staged_env=staged_env, offline=offline)
 
 
 async def _run_settled(write: Callable[[], None]) -> PersistOutcome:

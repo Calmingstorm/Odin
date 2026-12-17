@@ -26,9 +26,12 @@ from ...config.initialization import (
     InitializationRecoveryRequiredError,
 )
 from ...config.persistence import (
+    ConfigChange,
     PersistOutcome,
     config_transaction,
     persist_config_paths_locked,
+    preserve_submitted,
+    resolve_submitted,
     submitted_leaves,
 )
 from ...config.schema import Config, active_config_path
@@ -860,12 +863,13 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
 
             # Deep merge updates into current config
             current = bot.config.model_dump_for_update()
-            from copy import deepcopy
-
             from ...config.persistence import remove_submitted_mapping_entries
 
             remove_submitted_mapping_entries(current, updates, Config)
-            merge_updates = deepcopy(updates)
+            try:
+                merge_updates = resolve_submitted(updates)
+            except ValueError:
+                return web.json_response({"error": "Unset environment variable"}, status=400)
 
             def strip_tombstones(node):
                 for key in list(node):
@@ -884,15 +888,18 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                 health = getattr(bot, "health_server", None)
                 if health is not None:
                     health.validate_web_credential_transition(new_config.web)
+                leaf_changes = preserve_submitted(
+                    submitted_leaves(updates, new_config.model_dump(), Config), updates
+                )
             except Exception as e:
+                if "${" in str(updates):
+                    return web.json_response({"error": "Invalid substituted config"}, status=400)
                 return web.json_response({"error": f"Invalid config: {e}"}, status=400)
 
             # Persist only the submitted paths, carrying VALIDATED values: a key
             # the schema dropped never reaches disk, normalization does, and
             # every path nobody submitted keeps its file text — comments,
             # ordering, and unresolved ${VAR} placeholders included.
-            leaf_changes = submitted_leaves(updates, new_config.model_dump(), Config)
-
             # Persist BEFORE mutating runtime. The old order applied the change
             # in memory, then logged any write failure and returned 200 anyway —
             # so the UI reported success for a change that vanished at the next
@@ -1015,7 +1022,7 @@ def register_quick_actions(routes: web.RouteTableDef, bot) -> None:
         return web.json_response(payload)
 
 
-async def _persist_personality(p) -> PersistOutcome:
+async def _persist_personality(p, source=None, *, removed=None) -> PersistOutcome:
     """Write the DESIRED personality section through the shared round-trip writer.
 
     Takes the desired value rather than reading ``bot.config`` so callers can
@@ -1034,20 +1041,21 @@ async def _persist_personality(p) -> PersistOutcome:
     # Leaf changes rather than a section rewrite: rewriting the whole resolved
     # section flattens any ${VAR} in these fields, and only the leaf path
     # carries the placeholder, alias, and YAML-anchor guards.
-    changes = [
+    changes: list[ConfigChange] = [
         (("personality", "preset"), p.preset),
         (("personality", "custom_name"), p.custom_name),
         (("personality", "custom_identity"), p.custom_identity),
         (("personality", "custom_voice"), p.custom_voice),
-        (
-            ("personality", "user_presets"),
-            {
-                name: {"name": v.name, "identity": v.identity, "voice": v.voice}
-                for name, v in p.user_presets.items()
-            },
-        ),
     ]
-    return await persist_config_paths_locked(changes)
+    if removed is not None:
+        from ...config.persistence import DELETE_CONFIG_PATH
+
+        changes.append((("personality", "user_presets", removed), DELETE_CONFIG_PATH))
+    elif source is not None:
+        for name in source["personality"].get("user_presets", {}):
+            for key, value in p.user_presets[name].model_dump().items():
+                changes.append((("personality", "user_presets", name, key), value))
+    return await persist_config_paths_locked(preserve_submitted(changes, source or {}))
 
 
 def register_personality(routes: web.RouteTableDef, bot) -> None:
@@ -1084,6 +1092,11 @@ def register_personality(routes: web.RouteTableDef, bot) -> None:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "invalid JSON"}, status=400)
+        source = {"personality": {k: v for k, v in data.items() if k != "user_presets"}}
+        try:
+            data = resolve_submitted(data)
+        except ValueError:
+            return web.json_response({"error": "Unset environment variable"}, status=400)
         preset = data.get("preset", "odin")
         custom_name = data.get("custom_name", "")
         custom_identity = data.get("custom_identity", "")
@@ -1108,7 +1121,7 @@ def register_personality(routes: web.RouteTableDef, bot) -> None:
             # Persist first: installing the personality and registering its
             # presets globally before the write means a failed save leaves the
             # new identity live with nothing on disk to match it.
-            persist_exc, was_cancelled = await _persist_personality(desired)
+            persist_exc, was_cancelled = await _persist_personality(desired, source)
             if persist_exc is not None:
                 if was_cancelled:
                     raise asyncio.CancelledError
@@ -1169,11 +1182,14 @@ def register_personality(routes: web.RouteTableDef, bot) -> None:
 
         async with config_transaction():
             desired_presets = dict(bot.config.personality.user_presets)
-            desired_presets[name] = PersonalityPreset(
-                name=display_name, identity=identity, voice=voice
-            )
+            raw = {"name": display_name, "identity": identity, "voice": voice}
+            try:
+                desired_presets[name] = PersonalityPreset(**resolve_submitted(raw))
+            except ValueError:
+                return web.json_response({"error": "Invalid preset"}, status=400)
             desired = bot.config.personality.model_copy(update={"user_presets": desired_presets})
-            persist_exc, was_cancelled = await _persist_personality(desired)
+            source = {"personality": {"user_presets": {name: raw}}}
+            persist_exc, was_cancelled = await _persist_personality(desired, source)
             if persist_exc is not None:
                 if was_cancelled:
                     raise asyncio.CancelledError
@@ -1219,7 +1235,7 @@ def register_personality(routes: web.RouteTableDef, bot) -> None:
             if resets_active:
                 update["preset"] = "odin"
             desired = bot.config.personality.model_copy(update=update)
-            persist_exc, was_cancelled = await _persist_personality(desired)
+            persist_exc, was_cancelled = await _persist_personality(desired, removed=name)
             if persist_exc is not None:
                 if was_cancelled:
                     raise asyncio.CancelledError
