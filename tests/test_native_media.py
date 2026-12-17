@@ -15,7 +15,9 @@ import pytest
 
 import discord
 from src.discord.native_tools.media import MediaTools, _safe_discord_attachment_url
+from src.tools.execution_outcome import ToolFailure
 from src.tools.hosts import HostRegistry
+from src.web.chat import WebChannelSendError, _WebChannel
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -651,6 +653,102 @@ class TestGenerateImage:
             _message(), {"prompt": "x"}
         )
         assert "unexpectedly" in out and "raw provider blob" not in out
+
+
+class TestWebFileDelivery:
+    async def test_detached_refuses_before_work_but_after_validation(self):
+        turn, posts = _WebChannel('chat'), []
+        turn.detach(posts.append)
+        msg = SimpleNamespace(channel=turn)
+        selector = TestGenerateImage._selector(result=TestGenerateImage._result())
+        tools = _tools(browser_manager=SimpleNamespace(allowed_urls=[]), image_selector=selector)
+        assert 'required' in await tools._handle_post_file(msg, {})
+        denied = _tools(tool_executor=_executor(resolve=None))
+        inp = {'host': 'remote', 'path': '/f', 'caption': 'not delivered'}
+        assert 'disallowed' in await denied._handle_post_file(msg, inp)
+        assert 'required' in await tools._handle_generate_image(msg, {})
+        assert 'failed' in await tools._handle_browser_screenshot(msg, {'url': 'invalid'})
+        with (patch('src.tools.ssh.read_binary_file', return_value=(PNG, None)) as read,
+              patch('socket.getaddrinfo', return_value=[]),
+              patch('src.tools.browser.handle_browser_screenshot',
+                    return_value=('shot', PNG)) as shot):
+            results = [
+                await tools._handle_post_file(msg, inp),
+                await tools._handle_generate_file(msg, {'content': 'x', 'caption': 'no'}),
+                await tools._handle_generate_image(msg, {'prompt': 'x'}),
+                await tools._handle_browser_screenshot(msg, {'url': 'https://example.invalid/'}),
+            ]
+            for result in results:
+                assert isinstance(result, ToolFailure) and 'can no longer receive files' in result
+            read.assert_not_called()
+            shot.assert_not_called()
+            selector.generate.assert_not_called()
+        assert not posts and not turn.captured_files
+
+    @pytest.mark.parametrize('local', [True, False])
+    async def test_detach_during_host_read(self, local):
+        turn, posts = _WebChannel('chat'), []
+        turn.bind_later_posts(posts.append)
+        msg = SimpleNamespace(channel=turn.later_posts())
+
+        def read(*args, **kwargs):
+            turn.detach(posts.append)
+            return PNG, len(PNG) if local else None
+
+        path = ('src.discord.native_tools.media._read_local_file' if local
+                else 'src.tools.ssh.read_binary_file')
+        with (patch('src.tools.ssh.is_local_address', return_value=local),
+              patch(path, side_effect=read)):
+            out = await _tools()._handle_post_file(msg, {'host': 'h', 'path': '/f', 'caption': 'x'})
+        assert isinstance(out, ToolFailure) and 'can no longer receive files' in out
+        assert not posts and not turn.captured_files
+
+    async def test_live_view_and_capture_failure(self):
+        turn, posts = _WebChannel('chat'), []
+        turn.bind_later_posts(posts.append)
+        msg = SimpleNamespace(channel=turn.later_posts())
+        out = await _tools()._handle_generate_file(msg, {'content': 'hello', 'caption': 'cap'})
+        assert 'attached' in out and posts == ['cap']
+        assert base64.b64decode(turn.captured_files[0]['data']) == b'hello'
+        with (patch('src.tools.ssh.read_binary_file', return_value=(PNG, None)),
+              patch.object(_WebChannel, 'send', side_effect=WebChannelSendError('capture failed'))):
+            out = await _tools()._handle_post_file(msg, {'host': 'h', 'path': '/f'})
+        assert isinstance(out, ToolFailure) and 'capture failed' in out
+
+    async def test_detach_during_screenshot(self):
+        turn, posts = _WebChannel('chat'), []
+
+        async def shot(*args):
+            turn.detach(posts.append)
+            return 'shot', PNG
+
+        with patch('src.tools.browser.handle_browser_screenshot', shot):
+            out = await _tools(browser_manager=MagicMock())._handle_browser_screenshot(
+                SimpleNamespace(channel=turn), {'url': 'https://example.invalid'})
+        assert isinstance(out, ToolFailure) and 'can no longer receive files' in out
+        assert not posts
+
+    @pytest.mark.parametrize('detach', [True, False])
+    async def test_generated_but_not_delivered(self, detach):
+        turn, posts = _WebChannel('chat'), []
+
+        async def generate(**kwargs):
+            if detach:
+                turn.detach(posts.append)
+            else:
+                turn.send = AsyncMock(side_effect=WebChannelSendError('capture failed'))
+            return TestGenerateImage._result()
+
+        selector = TestGenerateImage._selector(error=generate)
+        out = await _tools(image_selector=selector)._handle_generate_image(
+            SimpleNamespace(channel=turn), {'prompt': 'x'})
+        assert not out.ok and out.error == 'image_delivery_failed'
+        assert 'do not regenerate' in out.output
+        assert out.audit_metadata['delivery_status'] == 'upload_failed'
+        assert out.audit_metadata['do_not_regenerate'] is True
+        assert out.audit_metadata['backend'] == 'openai'
+        selector.generate.assert_awaited_once()
+        assert not posts and not turn.captured_files
 
 
 def test_unwrap_native_result():

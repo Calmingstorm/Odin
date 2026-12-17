@@ -24,10 +24,34 @@ from ...tools.execution_outcome import ToolFailure
 
 log = get_logger("discord")
 
-_UNDELIVERABLE_RETAINED_FILE = (
+_UNDELIVERABLE_FILE = (
     "This chat can no longer receive files (its reply has already been sent). "
     "Nothing was posted."
 )
+
+
+def _can_deliver_files(channel) -> bool:
+    check = getattr(type(channel), "can_deliver_files", None)
+    return not callable(check) or check(channel)
+
+
+class _DeliveryError(Exception):
+    """No file reached the web reply."""
+
+
+async def _send_file(channel, file, **kwargs):
+    """Recheck at capture: the turn may have ended while we got the file."""
+    deliver = getattr(type(channel), "send_retained_file", None)
+    if not callable(deliver):
+        return await channel.send(file=file, **kwargs)
+
+    from ...web.chat import WebChannelSendError
+
+    try:
+        if not await deliver(channel, kwargs.get("content"), file):
+            raise _DeliveryError(_UNDELIVERABLE_FILE)
+    except WebChannelSendError as exc:
+        raise _DeliveryError(str(exc)) from exc
 
 
 def _meaningful(value: object) -> bool:
@@ -125,16 +149,22 @@ class MediaTools:
             return ToolFailure(
                 "Browser automation is not enabled. Set browser.enabled=true in config."
             )
-        from ...tools.browser import handle_browser_screenshot
+        from ...tools.browser import _validate_url, handle_browser_screenshot
 
         try:
+            if not _can_deliver_files(message.channel):
+                # Keep the browser helper's argument errors ahead of refusal.
+                _validate_url(inp["url"], allowed_urls=self.browser_manager.allowed_urls)
+                return ToolFailure(_UNDELIVERABLE_FILE)
             text, screenshot_bytes = await handle_browser_screenshot(self.browser_manager, inp)
             if screenshot_bytes:
                 discord_file = discord.File(
                     io.BytesIO(screenshot_bytes), filename="screenshot.png"
                 )
-                await message.channel.send(file=discord_file)
+                await _send_file(message.channel, discord_file)
             return text
+        except _DeliveryError as e:
+            return ToolFailure(str(e))
         except Exception as e:
             return ToolFailure(f"Browser screenshot failed: {e}")
 
@@ -144,11 +174,15 @@ class MediaTools:
         content = inp.get("content", "")
         caption = inp.get("caption", "")
 
+        if not _can_deliver_files(message.channel):
+            return ToolFailure(_UNDELIVERABLE_FILE)
         file_bytes = content.encode("utf-8")
         discord_file = discord.File(io.BytesIO(file_bytes), filename=filename)
         try:
-            await message.channel.send(content=caption or None, file=discord_file)
+            await _send_file(message.channel, discord_file, content=caption or None)
             return f"File `{filename}` ({len(file_bytes)} bytes) attached to channel."
+        except _DeliveryError as e:
+            return ToolFailure(str(e))
         except Exception as e:
             return ToolFailure(f"Failed to post file: {e}")
 
@@ -181,6 +215,8 @@ class MediaTools:
         if not lease:
             return ToolFailure(f"Unknown or disallowed host: {host_alias}")
         try:
+            if not _can_deliver_files(message.channel):
+                return ToolFailure(_UNDELIVERABLE_FILE)
             target = lease.target
             address, ssh_user = target.address, target.ssh_user
 
@@ -245,8 +281,10 @@ class MediaTools:
         filename = os.path.basename(path)
         try:
             file = discord.File(io.BytesIO(file_bytes), filename=filename)
-            await message.channel.send(content=caption or None, file=file)
+            await _send_file(message.channel, file, content=caption or None)
             return f"Posted `{filename}` ({len(file_bytes) / 1024:.1f} KB) to channel."
+        except _DeliveryError as e:
+            return ToolFailure(str(e))
         except discord.HTTPException as e:
             return ToolFailure(f"Failed to upload to Discord: {e}")
 
@@ -266,9 +304,8 @@ class MediaTools:
         channel = message.channel
         # A web chat that can only name files in a later post cannot take this
         # file. Refuse before reading or posting anything (not even the caption).
-        can_deliver = getattr(type(channel), "can_deliver_files", None)
-        if callable(can_deliver) and not can_deliver(channel):
-            return ToolFailure(_UNDELIVERABLE_RETAINED_FILE)
+        if not _can_deliver_files(channel):
+            return ToolFailure(_UNDELIVERABLE_FILE)
         import sqlite3
 
         from ...tools.output_retention import RetentionError
@@ -292,12 +329,9 @@ class MediaTools:
         caption = inp.get("caption", "")
         file = discord.File(io.BytesIO(data), filename=filename)
         try:
-            deliver = getattr(type(channel), "send_retained_file", None)
-            if callable(deliver):
-                if not await deliver(channel, caption or None, file):
-                    return ToolFailure(_UNDELIVERABLE_RETAINED_FILE)
-            else:
-                await channel.send(content=caption or None, file=file)
+            await _send_file(channel, file, content=caption or None)
+        except _DeliveryError as e:
+            return ToolFailure(str(e))
         except discord.HTTPException as e:
             return ToolFailure(f"Failed to upload to Discord: {e}")
         return f"Posted `{filename}` ({len(data) / 1024:.1f} KB) to channel."
@@ -434,6 +468,8 @@ class MediaTools:
         removed = sorted({"size", "negative", "model", "width", "height"} & inp.keys())
         if removed:
             return ToolFailure("Unsupported image generation option(s): " + ", ".join(removed))
+        if not _can_deliver_files(message.channel):
+            return ToolFailure(_UNDELIVERABLE_FILE)
 
         try:
             result = await self.image_selector.generate(prompt=prompt_text)
@@ -455,14 +491,18 @@ class MediaTools:
         }
         try:
             file = discord.File(io.BytesIO(result.data), filename="generated.png")
-            posted_message = await message.channel.send(file=file)
-        except discord.HTTPException as e:
+            posted_message = await _send_file(message.channel, file)
+        except (discord.HTTPException, _DeliveryError) as e:
             # Generation succeeded even though delivery failed — record both.
             meta["delivery_status"] = "upload_failed"
             log.info("image generated (backend=%s) but upload failed: %s", result.backend, e)
+            if isinstance(e, _DeliveryError):
+                meta.update(generation_status="generated", do_not_regenerate=True)
+                failure = f"Generated image delivery failed: {e}"
+            else:
+                failure = f"Failed to upload generated image to Discord: {e}."
             return ToolResult(
-                output=(f"Failed to upload generated image to Discord: {e}. "
-                        "Generation already succeeded; do not regenerate automatically."),
+                output=f"{failure} Generation already succeeded; do not regenerate automatically.",
                 ok=False,
                 error="image_delivery_failed",
                 tool_name="generate_image",
