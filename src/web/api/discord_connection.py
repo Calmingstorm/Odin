@@ -165,7 +165,8 @@ def register_discord_connection(routes: web.RouteTableDef, bot: Any) -> None:
             def publish() -> None:
                 nonlocal config_committed, environment_committed
                 patch_config_paths(
-                    [(('discord', 'token'), _TOKEN_PLACEHOLDER)], path=config_path
+                    [(('discord', 'token'), _TOKEN_PLACEHOLDER)], path=config_path,
+                    staged_env={"DISCORD_TOKEN": token},
                 )
                 config_committed = True
                 result = edit_environment(environment_source, {"DISCORD_TOKEN": token})

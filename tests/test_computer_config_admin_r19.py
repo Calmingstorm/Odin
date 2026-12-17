@@ -15,6 +15,7 @@ from src.web.api.config_admin import register_discord_config
 @pytest.fixture
 def provisioning(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BOT_TOKEN", "test-secret-never-return")
     path = tmp_path / "config.yml"
     path.write_text(
         "# unchanged secret placeholder\ndiscord:\n  token: ${BOT_TOKEN}\n"

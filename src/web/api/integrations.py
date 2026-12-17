@@ -99,7 +99,9 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
             return changes
         return [] if before == after else [(path, after)]
 
-    async def _persist_desired(servers: dict[str, dict], enabled: bool | None = None) -> bool:
+    async def _persist_desired(
+        servers: dict[str, dict], enabled: bool | None = None, *, source=None
+    ) -> bool:
         """Persist only changed MCP leaves, then rebind the live config.
 
         A replacement of the whole server map would flatten untouched
@@ -107,7 +109,10 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
         transaction-current live config lets the shared writer preserve those
         leaves exactly and gives deletions an explicit path.
         """
-        changes: list = _leaf_changes(("mcp", "servers"), _live_servers(), servers)
+        # Diff against the unexpanded patch. Even a placeholder resolving to
+        # the current literal is a real change in how the value is stored.
+        stored = {**servers, **(source or {})}
+        changes: list = _leaf_changes(("mcp", "servers"), _live_servers(), stored)
         if enabled is not None and bot.config.mcp.enabled != bool(enabled):
             changes.append((("mcp", "enabled"), bool(enabled)))
         exc, cancelled = await config_persistence.persist_config_paths_locked(changes)
@@ -132,10 +137,11 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
         *,
         enabled: bool,
         commit_started: asyncio.Event,
+        source=None,
     ):
         """Commit all live truths, then do transport work outside config lock."""
         commit_started.set()
-        writer_cancelled = await _persist_desired(servers, enabled=enabled)
+        writer_cancelled = await _persist_desired(servers, enabled=enabled, source=source)
         transition = _manager().stage_desired_state(enabled=enabled, servers=servers)
         return transition, writer_cancelled
 
@@ -172,7 +178,7 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
         "tool_allowlist",
     )
 
-    def _compose_config(base: dict, body: dict) -> dict | web.Response:
+    def _compose_config(base: dict, body: dict) -> tuple[dict, dict] | web.Response:
         config = dict(base)
         for field in _plain_fields:
             if field in body:
@@ -186,10 +192,25 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
         config["headers"] = headers
         config["env"] = env
         try:
-            config = MCPServerConfig(**config).model_dump()
+            # Only submitted leaves are templates. Existing header/env values
+            # have already been expanded once, just as they are at startup.
+            effective = dict(config)
+            for field in _plain_fields:
+                if field in body:
+                    effective[field] = config_persistence.resolve_submitted(config[field])
+            for field in ("headers", "env"):
+                effective[field] = dict(config[field])
+                for key in body.get(f"{field}_set", {}):
+                    if key in effective[field]:
+                        effective[field][key] = config_persistence.resolve_submitted(
+                            config[field][key]
+                        )
+            validated = MCPServerConfig(**effective).model_dump()
+            return validated, config_persistence.keep_placeholders(config, validated)
         except Exception as exc:
+            if "${" in str(body):
+                return web.json_response({"error": "Invalid substituted server config"}, status=400)
             return web.json_response({"error": _sanitized(str(exc))}, status=400)
-        return config
 
     def _mutation_response(name: str, *, saved: bool) -> web.Response:
         row = _server_row(name)
@@ -231,8 +252,9 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
         composed = _compose_config({}, body)
         if isinstance(composed, web.Response):
             return composed
+        effective, stored = composed
         try:
-            validate_server_config(name, composed)
+            validate_server_config(name, effective)
         except MCPConfigError as exc:
             return web.json_response({"error": _sanitized(str(exc))}, status=400)
 
@@ -249,9 +271,10 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
                             ),
                             False,
                         )
-                    servers[name] = composed
+                    servers[name] = effective
                     transition, writer_cancelled = await _commit_desired(
                         servers,
+                        source={name: stored},
                         enabled=bool(bot.config.mcp.enabled),
                         commit_started=commit_started,
                     )
@@ -315,16 +338,18 @@ def register_mcp_servers(routes: web.RouteTableDef, bot) -> None:
                     composed = _compose_config(base, body)
                     if isinstance(composed, web.Response):
                         return composed, False
+                    effective, stored = composed
                     try:
-                        validate_server_config(name, composed)
+                        validate_server_config(name, effective)
                     except MCPConfigError as exc:
                         return (
                             web.json_response({"error": _sanitized(str(exc))}, status=400),
                             False,
                         )
-                    servers[name] = composed
+                    servers[name] = effective
                     transition, writer_cancelled = await _commit_desired(
                         servers,
+                        source={name: stored},
                         enabled=bool(bot.config.mcp.enabled),
                         commit_started=commit_started,
                     )
@@ -511,7 +536,9 @@ def register_outbound_webhooks(routes: web.RouteTableDef, bot) -> None:
     from ...config.persistence import (
         ConfigPersistError,
         config_transaction,
+        keep_placeholders,
         persist_webhook_targets_locked,
+        resolve_submitted,
     )
     from ...config.schema import OutboundWebhookTarget
     from ...notifications.outbound_webhooks import OutboundWebhookDispatcher
@@ -528,7 +555,7 @@ def register_outbound_webhooks(routes: web.RouteTableDef, bot) -> None:
         async with config_transaction():
             original = {target.id: deepcopy(target) for target in dispatcher.list_webhooks()}
             candidate = _clone(dispatcher)
-            result = getattr(candidate, method)(*args, **kwargs)
+            result = getattr(candidate, method)(*args, **resolve_submitted(kwargs))
             if result is None or result is False:
                 return result
             rows_by_id = {
@@ -549,10 +576,13 @@ def register_outbound_webhooks(routes: web.RouteTableDef, bot) -> None:
             delete_ids: set[str] = set()
             if method == "register":
                 changed_fields[result.id] = (set(rows_by_id[result.id].model_dump()), set())
-                persist_rows = [rows_by_id[result.id].model_dump()]
+                source = dict(kwargs)
+                if not source.get("name"):
+                    source["name"] = source.get("url")
+                persist_rows = [keep_placeholders(source, rows_by_id[result.id].model_dump())]
             elif method == "update":
                 ident = str(args[0])
-                persist_rows = [rows_by_id[ident].model_dump()]
+                persist_rows = [keep_placeholders(kwargs, rows_by_id[ident].model_dump())]
                 before = original.get(ident)
                 if before is not None:
                     after = candidate.get(ident)
@@ -560,6 +590,7 @@ def register_outbound_webhooks(routes: web.RouteTableDef, bot) -> None:
                         {
                             field for field in rows_by_id[ident].model_dump()
                             if getattr(before, field) != getattr(after, field)
+                            or persist_rows[0][field] != getattr(after, field)
                         },
                         set(rows_by_id[ident].model_dump()),
                     )
