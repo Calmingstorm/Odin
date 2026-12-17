@@ -32,6 +32,8 @@ from ...llm.tool_history import normalize_tool_calls
 from ...odin_log import get_logger
 from ...tools.defs.agents import SPAWN_NEUTRAL_REASONING_OPTIONS
 from ...tools.execution_outcome import ToolFailure
+from ...tools.goal_preview import RECEIPT_GOAL_PREVIEW_CHARS as RECEIPT_GOAL_PREVIEW_CHARS
+from ...tools.goal_preview import _receipt_goal_preview
 from ...tools.media_result import MediaRejection, NativeMedia, classify_native_media
 from ...tools.nested_payload import ValidatedNestedPayload
 from ...tools.result_validator import ToolResult
@@ -64,25 +66,6 @@ log = get_logger("discord")
 
 # How long kill_agent waits to report on the killed agents' jobs.
 KILL_JOB_REPORT_SECONDS = 10.0
-
-# How much of a goal a spawn or loop receipt shows.
-RECEIPT_GOAL_PREVIEW_CHARS = 100
-
-
-def _receipt_goal_preview(goal: str, limit: int = RECEIPT_GOAL_PREVIEW_CHARS) -> str:
-    """The goal as a receipt shows it: whole when it fits, otherwise cut and marked.
-
-    Prefer the last space, newline or tab in the second half of the preview.
-    Otherwise keep exactly `limit` characters before the ellipsis. The agent or
-    loop itself always gets the whole goal.
-    """
-    if len(goal) <= limit:
-        return goal
-    cut = goal[:limit]
-    boundary = max(cut.rfind(" "), cut.rfind("\n"), cut.rfind("\t"))
-    if boundary >= limit // 2:
-        cut = cut[:boundary].rstrip()
-    return cut + "\u2026"
 
 
 def _outliving_channel(channel: Any) -> Any:
@@ -1665,6 +1648,7 @@ class AgentTaskTools:
         parts = [f"**Agent: {label}** ({status})", f"Runtime: {runtime}s, Iterations: {iterations}"]
         if tools_used:
             parts.append(f"Tools: {', '.join(tools_used[:15])}")
+        result_index = len(parts)
         if result_text:
             if len(result_text) > 1500:
                 result_text = result_text[:1500] + "..."
@@ -1678,7 +1662,13 @@ class AgentTaskTools:
             "result": r.get("result", ""),
             "empty_result": not r.get("result"),
         }
-        return "\n".join(parts), raw
+        preview = "\n".join(parts)
+        if result_text != raw["result"]:
+            from ...llm.secret_scrubber import scrub_output_secrets
+
+            parts[result_index] = f"Result:\n{raw['result']}"
+            raw["condition_text"] = scrub_output_secrets("\n".join(parts))
+        return preview, raw
 
     def _handle_report_to_parent(self, inp: dict) -> ToolResult:
         """Queue an interim report for whoever actually spawned this agent.

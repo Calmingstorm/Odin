@@ -1503,7 +1503,11 @@ class TestToolHandler:
         finally:
             _cleanup(store)
 
-    async def test_bulk_ingest_missing_items(self):
+    @pytest.mark.parametrize(
+        "tool_input", [{}, {"items": []}, {"items": "not a list"}],
+        ids=["missing", "empty", "non-list"],
+    )
+    async def test_bulk_ingest_invalid_items(self, tool_input):
         from src.discord.background_task import _execute_tool
 
         store = _tmp_store()
@@ -1514,36 +1518,16 @@ class TestToolHandler:
 
             result = await _execute_tool(
                 "bulk_ingest_knowledge",
-                {},
+                tool_input,
                 executor,
                 skill_mgr,
                 store,
                 None,
                 "test-user",
             )
-            assert "required" in result.lower()
-        finally:
-            _cleanup(store)
-
-    async def test_bulk_ingest_invalid_items(self):
-        from src.discord.background_task import _execute_tool
-
-        store = _tmp_store()
-        try:
-            executor = MagicMock()
-            skill_mgr = MagicMock()
-            skill_mgr.has_skill.return_value = False
-
-            result = await _execute_tool(
-                "bulk_ingest_knowledge",
-                {"items": "not a list"},
-                executor,
-                skill_mgr,
-                store,
-                None,
-                "test-user",
-            )
-            assert "required" in result.lower()
+            assert isinstance(result, ToolResult)
+            assert result.ok is False
+            assert result.output.endswith("items (array) is required.")
         finally:
             _cleanup(store)
 
