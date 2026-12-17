@@ -888,6 +888,88 @@ class TestBrowserRequestGuard:
             await mgr._install_request_guard(context)
 
 
+@pytest.mark.asyncio
+async def test_read_table_keeps_pipes_and_line_breaks_inside_cells():
+    from src.tools.browser import handle_browser_read_table
+
+    manager = MagicMock(allowed_urls=None)
+    page = manager.new_page.return_value.__aenter__.return_value
+    page.title.return_value = "Results"
+    page.evaluate.side_effect = [
+        [["A|B", "Notes"], [r"1\|2", "line one\r\nline two\nline three"]],
+        1,
+    ]
+    with patch("src.tools.browser._validate_url"):
+        result = await handle_browser_read_table(manager, {"url": "https://example.com/"})
+    assert result.splitlines()[-3:] == [
+        r"| A\|B | Notes |",
+        "| --- | --- |",
+        r"| 1\\\|2 | line one line two line three |",
+    ]
+
+
+@pytest.mark.parametrize("cell, expected", [
+    ("C:\\tmp", "C:\\tmp"),
+    ("`C:\\tmp`", "`C:\\tmp`"),
+    ("a|b", "a\\|b"),
+    ("x\\|y", "x\\\\\\|y"),
+])
+def test_table_cells_escape_pipes_and_leave_other_backslashes(cell, expected):
+    from src.tools.browser import _markdown_table_cell
+
+    assert _markdown_table_cell(cell) == expected
+
+
+class TestBrowserActionFailuresSettleAsFailures:
+    """#808: a failed browser action is a failed call, with the same text."""
+
+    def _manager(self, **page_errors):
+        manager = MagicMock(allowed_urls=None)
+        manager.wait_timeout_ms.return_value = 50
+        page = manager.new_page.return_value.__aenter__.return_value
+        page.title.return_value = "Page"
+        page.url = "https://example.com/"
+        for name, error in page_errors.items():
+            getattr(page, name).side_effect = error
+        return manager
+
+    async def test_click_fill_submit_and_evaluate_failures(self):
+        from src.tools.browser import (
+            handle_browser_click,
+            handle_browser_evaluate,
+            handle_browser_fill,
+        )
+        from src.tools.execution_outcome import ToolFailure, is_tool_failure
+
+        inp = {"url": "https://example.com/", "selector": "#go"}
+        with patch("src.tools.browser._validate_url"):
+            results = [
+                await handle_browser_click(self._manager(click=RuntimeError("gone")), inp),
+                await handle_browser_fill(
+                    self._manager(fill=RuntimeError("gone")), {**inp, "value": "x"}),
+                await handle_browser_fill(
+                    self._manager(press=RuntimeError("no form")),
+                    {**inp, "value": "x", "submit": True}),
+                await handle_browser_evaluate(
+                    self._manager(evaluate=RuntimeError("bad js")),
+                    {"url": inp["url"], "expression": "x("}),
+            ]
+        prefixes = ("Failed to click `#go`", "Failed to fill `#go`",
+                    "Filled `#go` but submit failed", "JavaScript evaluation failed")
+        for result, prefix in zip(results, prefixes, strict=True):
+            assert isinstance(result, ToolFailure) and is_tool_failure(result)
+            assert result.startswith(prefix)
+
+    async def test_a_successful_click_is_still_a_success(self):
+        from src.tools.browser import handle_browser_click
+        from src.tools.execution_outcome import is_tool_failure
+
+        with patch("src.tools.browser._validate_url"):
+            result = await handle_browser_click(
+                self._manager(), {"url": "https://example.com/", "selector": "#go"})
+        assert result.startswith("Clicked `#go`") and not is_tool_failure(result)
+
+
 class TestBrowserCallIsolation:
     """Browser interaction descriptions must reflect per-call context isolation."""
 

@@ -228,6 +228,94 @@ class TestDaylightSaving:
 
 
 class TestExplicitTimezone:
+    @pytest.mark.parametrize("suffix, expected", [
+        ("UTC+02:00", "2026-03-19T09:00:00+02:00"),
+        ("in UTC-03:30", "2026-03-18T09:00:00-03:30"),
+        ("utc-00:30", "2026-03-19T09:00:00-00:30"),
+        ("UTC+2", "2026-03-19T09:00:00+02:00"),
+        ("UTC+02", "2026-03-19T09:00:00+02:00"),
+        ("UTC+0530", "2026-03-19T09:00:00+05:30"),
+        ("UTC+5:30", "2026-03-19T09:00:00+05:30"),
+        ("UTC +02:00", "2026-03-19T09:00:00+02:00"),
+        ("GMT+02:00", "2026-03-19T09:00:00+02:00"),
+        ("GMT-3", "2026-03-18T09:00:00-03:00"),
+        ("+02:00", "2026-03-19T09:00:00+02:00"),
+    ])
+    def test_fixed_offset_resolves_tomorrow_in_requested_zone(self, suffix, expected):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time(f"tomorrow at 9am {suffix}", now) == expected
+
+    @pytest.mark.parametrize("suffix", [
+        "Pacific Time", "pacific time", "Mars Standard Time", "London time", "Pacific",
+        "Australian Eastern Time", "Australian Eastern", "UTC+24:00", "UTC-03:60",
+        "UTC+530", "UTC+", "PST time",
+    ])
+    def test_rejects_unsupported_zone_suffix(self, suffix):
+        with pytest.raises(ValueError, match="timezone|Timezone"):
+            parse_time(f"tomorrow at 9am {suffix}", NOW)
+
+    @pytest.mark.parametrize("expression", [
+        "tomorrow at 9am in Pacific Time UTC+02:00", "tomorrow at 9am Pacific GMT+1",
+    ])
+    def test_an_unsupported_zone_before_a_supported_one_is_rejected(self, expression):
+        with pytest.raises(ValueError, match="Unrecognized timezone 'Pacific"):
+            parse_time(expression, NOW)
+
+    def test_a_misspelled_iana_zone_before_an_offset_is_rejected(self):
+        with pytest.raises(ValueError, match="Unknown timezone: Europe/Londen"):
+            parse_time("tomorrow at 9am in Europe/Londen UTC+2", NOW)
+
+    def test_in_before_an_offset_ignores_case(self):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time("tomorrow at noon In +02:00", now) == "2026-03-19T12:00:00+02:00"
+
+    def test_in_before_a_zone_alias_with_time(self):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time("tomorrow at noon in ET time", now) == "2026-03-18T12:00:00-04:00"
+
+    def test_rejection_names_the_zone_it_did_not_recognize(self):
+        with pytest.raises(ValueError, match="'Central European Summer Time'"):
+            parse_time("tomorrow at 9am Central European Summer Time", NOW)
+
+    @pytest.mark.parametrize("expression", [
+        "tomorrow at 9am EST UTC+02:00", "tomorrow at 9am Europe/Berlin +01:00",
+        "tomorrow at 9am in UTC+2 ET time", "tomorrow at 9am UTC+2 ET",
+        "tomorrow at 9am EST America/New_York", "tomorrow at 9am PST UTC+02:00",
+        "tomorrow at 9am UTC+2 in ET time", "tomorrow at 9am ET in +02:00",
+        "tomorrow at 9am ET IN +02:00",
+    ])
+    def test_two_explicit_zones_are_rejected(self, expression):
+        with pytest.raises(ValueError, match="Conflicting timezones"):
+            parse_time(expression, NOW)
+
+    @pytest.mark.parametrize("expression, expected", [
+        ("9am FRI UTC+02:00", "2026-03-20T09:00:00+02:00"),
+        ("in 2 days in the morning at 8 UTC+02:00", "2026-03-20T08:00:00+02:00"),
+    ])
+    def test_day_and_daypart_words_before_an_offset_are_not_zones(self, expression, expected):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time(expression, now) == expected
+
+    @pytest.mark.parametrize("expression, same_as", [
+        ("in 2 days at this exact time", "in 2 days"),
+        ("in 2 hours time", "in 2 hours"),
+        ("in 10 minutes time", "in 10 minutes"),
+        ("in 3 days time", "in 3 days"),
+        ("in 1 day at the same time", "in 1 day"),
+        ("tomorrow at 9am on time", "tomorrow at 9am"),
+        ("tomorrow at 9am local time", "tomorrow at 9am"),
+        ("tomorrow at 9am UTC time", "tomorrow at 9am UTC"),
+        ("tomorrow at 9am EST time", "tomorrow at 9am EST"),
+    ])
+    def test_time_word_that_names_no_new_zone_keeps_its_meaning(self, expression, same_as):
+        assert parse_time(expression, NOW) == parse_time(same_as, NOW)
+
+    @pytest.mark.parametrize("expression", [
+        "tomorrow at 9am eastern time", "tomorrow at 9am Eastern", "tomorrow at noon Eastern Time",
+    ])
+    def test_eastern_on_its_own_still_means_new_york(self, expression):
+        assert parse_time(expression, NOW).endswith("-04:00")
+
     @pytest.mark.parametrize("expression", [
         "tomorrow at 9am in America/New_York",
         "tomorrow at 9am EST",

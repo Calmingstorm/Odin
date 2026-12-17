@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, TypeVar
 
 from ..odin_log import get_logger
+from .execution_outcome import ToolFailure
 from .result_capture import capture_active
 
 if TYPE_CHECKING:
@@ -566,6 +567,16 @@ async def handle_browser_read_page(
     return f"**{title}** ({final_url})\n\n{text}"
 
 
+def _markdown_table_cell(cell: str) -> str:
+    """One markdown table cell: line breaks become spaces and pipes are escaped.
+
+    A backslash run right before a pipe is doubled so it stays literal; other
+    backslashes are left as written (escaping them would change code spans).
+    """
+    text = re.sub(r"[\r\n]+", " ", cell)
+    return re.sub(r"(\\*)\|", lambda m: m.group(1) * 2 + "\\|", text)
+
+
 async def handle_browser_read_table(
     manager: BrowserManager,
     inp: dict,
@@ -612,7 +623,7 @@ async def handle_browser_read_table(
     # Format as markdown table
     lines = []
     for i, row in enumerate(table_data):
-        line = "| " + " | ".join(str(cell) for cell in row) + " |"
+        line = "| " + " | ".join(_markdown_table_cell(str(cell)) for cell in row) + " |"
         lines.append(line)
         if i == 0:
             # Add header separator
@@ -645,7 +656,7 @@ async def handle_browser_click(
         try:
             await page.click(selector, timeout=wait_timeout_ms)
         except Exception as e:
-            return f"Failed to click `{selector}`: {e}"
+            return ToolFailure(f"Failed to click `{selector}`: {e}")
 
         # Wait for any navigation or rendering after click
         await page.wait_for_timeout(1000)
@@ -674,14 +685,14 @@ async def handle_browser_fill(
         try:
             await page.fill(selector, value, timeout=wait_timeout_ms)
         except Exception as e:
-            return f"Failed to fill `{selector}`: {e}"
+            return ToolFailure(f"Failed to fill `{selector}`: {e}")
 
         if submit:
             try:
                 await page.press(selector, "Enter", timeout=wait_timeout_ms)
                 await page.wait_for_timeout(2000)
             except Exception as e:
-                return f"Filled `{selector}` but submit failed: {e}"
+                return ToolFailure(f"Filled `{selector}` but submit failed: {e}")
 
         title = await page.title()
         new_url = page.url
@@ -711,7 +722,7 @@ async def handle_browser_evaluate(
         try:
             result = await page.evaluate(expression)
         except Exception as e:
-            return f"JavaScript evaluation failed: {e}"
+            return ToolFailure(f"JavaScript evaluation failed: {e}")
 
     # Convert result to string
     if isinstance(result, (dict, list)):

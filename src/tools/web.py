@@ -32,25 +32,77 @@ PLAIN_USER_AGENT = "Mozilla/5.0"
 class _HTMLToText(HTMLParser):
     """Minimal HTML to text converter — strips tags, keeps structure."""
 
+    _BLOCK_TAGS = frozenset({"br", "p", "div", "h1", "h2", "h3", "h4", "li", "tr"})
+    # Contents never shown, anywhere on the page.
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "nav", "footer", "header"})
+    # Contents of these elements are not shown when they sit in the head.
+    _HEAD_SKIP_TAGS = frozenset({"title", "template", "noframes"})
+    # Empty elements that may sit in the head without ending it.
+    _HEAD_VOID_TAGS = frozenset({"base", "basefont", "bgsound", "link", "meta"})
+
     def __init__(self):
         super().__init__()
         self._text: list[str] = []
-        self._skip_depth = 0
-        self._skip_tags = {"script", "style", "noscript", "head", "nav", "footer", "header"}
+        self._in_head = False
+        # Open elements whose contents are hidden, innermost last. An end tag closes its
+        # own element (and anything left open inside it), whatever the head state is.
+        self._skipping: list[str] = []
+        # A separator owed before the next visible text: " " after a table cell
+        # boundary, "\n" after a table. A line break or whitespace that arrives
+        # first already separates, so nothing is added then.
+        self._pending_gap = ""
+
+    def _skip_contents(self, tag: str) -> bool:
+        return tag in self._SKIP_TAGS or (self._in_head and tag in self._HEAD_SKIP_TAGS)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
-        if tag in self._skip_tags:
-            self._skip_depth += 1
-        if tag in ("br", "p", "div", "h1", "h2", "h3", "h4", "li", "tr"):
+        # A block still separates adjacent text when its contents are hidden.
+        if tag in self._BLOCK_TAGS:
             self._text.append("\n")
+            self._pending_gap = ""
+        if self._skip_contents(tag):
+            self._skipping.append(tag)
+        if self._skipping:
+            return
+        if tag == "head":
+            self._in_head = True
+            return
+        if self._in_head and tag in self._HEAD_VOID_TAGS:
+            return
+        # HTML permits omitting both </head> and the opening <body>.
+        self._in_head = False
+        if tag in ("td", "th") and self._text and not self._text[-1].endswith("\n"):
+            self._pending_gap = self._pending_gap or " "
 
     def handle_endtag(self, tag: str):
-        if tag in self._skip_tags and self._skip_depth > 0:
-            self._skip_depth -= 1
+        if tag in self._skipping:
+            del self._skipping[len(self._skipping) - 1 - self._skipping[::-1].index(tag):]
+            return
+        if self._skipping:
+            return
+        if tag == "head":
+            self._in_head = False
+        elif tag == "table":
+            # Text after a table, or after a nested table's last cell, starts a new line.
+            self._pending_gap = "\n"
 
     def handle_data(self, data: str):
-        if self._skip_depth == 0:
-            self._text.append(data)
+        if self._skipping or (self._in_head and not data.strip()):
+            return
+        self._in_head = False
+        if self._pending_gap and not data.strip():
+            # Whitespace already separates: any for a cell, a line break after a table.
+            if self._pending_gap == " " or "\n" in data or "\r" in data:
+                self._pending_gap = ""
+        elif self._pending_gap:
+            last = self._text[-1][-1:] if self._text else "\n"
+            if self._pending_gap == "\n":
+                if last != "\n" and not data.startswith(("\n", "\r")):
+                    self._text.append("\n")
+            elif not last.isspace() and not data[:1].isspace():
+                self._text.append(" ")
+            self._pending_gap = ""
+        self._text.append(data)
 
     def get_text(self) -> str:
         text = "".join(self._text)

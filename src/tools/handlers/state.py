@@ -12,6 +12,7 @@ consumer (its two monkeypatch test sites are re-pointed, declared).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from ...async_utils import to_thread_settled
@@ -22,6 +23,49 @@ from .deps import HandlerBase, HandlerDeps
 # merged map is injected into every system prompt, so this bounds prompt bloat;
 # oldest-by-write notes are evicted past the cap.
 MEMORY_MAX_KEYS_PER_SECTION = 200
+
+
+def _list_key(name: str) -> str:
+    """How list item names compare: trimmed and case-folded."""
+    return name.strip().casefold()
+
+
+def _resolve_list_items(
+    items: list[dict], names: list[str], eligible: Callable[[dict], bool] | None = None
+) -> list[tuple[str, str, list[int]]]:
+    """Resolve every requested name against the list as it stands before the change.
+
+    Returns one ``(name, kind, indices)`` per requested name, in request order, where
+    kind is ``found``, ``missing`` or ``ambiguous``. An exact (case-insensitive) name
+    wins, and items sharing that exact name count as one. Otherwise a partial name
+    must identify one item; with ``eligible``, one item the action can change.
+    """
+    keys = [_list_key(item["name"]) for item in items]
+    outcomes: list[tuple[str, str, list[int]]] = []
+    for raw in names:
+        name = raw.strip()
+        if not name:
+            continue
+        query = _list_key(name)
+        matches = [i for i, key in enumerate(keys) if key == query]
+        if not matches:
+            matches = [i for i, key in enumerate(keys) if query in key]
+            # Candidates are distinct names: items sharing a name are one item.
+            candidates = {keys[i] for i in matches}
+            if len(candidates) > 1 and eligible is not None:
+                usable = {keys[i] for i in matches if eligible(items[i])}
+                if len(usable) == 1:
+                    chosen = usable.pop()
+                    matches = [i for i in matches if keys[i] == chosen]
+                    candidates = {chosen}
+                elif not usable:
+                    # Nothing to change: reported as already in that state.
+                    candidates = {query}
+            if len(candidates) > 1:
+                outcomes.append((name, "ambiguous", matches))
+                continue
+        outcomes.append((name, "found" if matches else "missing", matches))
+    return outcomes
 
 
 class StateTools(HandlerBase):
@@ -317,7 +361,7 @@ class StateTools(HandlerBase):
                     name = name.strip()
                     if not name:
                         continue
-                    if any(i["name"].lower() == name.lower() for i in lst["items"]):
+                    if any(_list_key(i["name"]) == _list_key(name) for i in lst["items"]):
                         already.append(name)
                         continue
                     lst["items"].append(
@@ -338,92 +382,91 @@ class StateTools(HandlerBase):
                 parts.append(f"\n{self._format_list(list_name, lst)}")
                 return "\n".join(parts)
 
-            if action == "remove":
+            if action in ("remove", "mark_done", "mark_undone"):
                 if not lst:
                     return f"The '{list_name}' list doesn't exist."
                 if not raw_items:
-                    return "No items specified to remove."
-                removed, not_found = [], []
-                for name in raw_items:
-                    name = name.strip()
-                    if not name:
-                        continue
-                    q = name.lower()
-                    matches = [
-                        i for i, item in enumerate(lst["items"]) if q in item["name"].lower()
-                    ]
-                    if matches:
-                        for idx in sorted(matches, reverse=True):
-                            removed.append(lst["items"].pop(idx)["name"])
-                    else:
-                        not_found.append(name)
-                await to_thread_settled(self._save_lists, lists)
+                    if action == "remove":
+                        return "No items specified to remove."
+                    state = "done" if action == "mark_done" else "undone"
+                    return f"No items specified to mark as {state}."
+
+                items = lst["items"]
                 parts = []
-                if removed:
-                    parts.append(f"Removed from '{list_name}': {', '.join(removed)}")
-                if not_found:
-                    parts.append(f"Not found: {', '.join(not_found)}")
-                if lst["items"]:
-                    parts.append(f"\n{self._format_list(list_name, lst)}")
+                notes: list[str] = []
+                if action == "remove":
+                    outcomes = _resolve_list_items(items, raw_items)
+                    taken: list[int] = []
+                    for _name, kind, indices in outcomes:
+                        if kind == "found":
+                            taken.extend(i for i in indices if i not in taken)
+                    not_found = [name for name, kind, _ in outcomes if kind == "missing"]
+                    for name, kind, indices in outcomes:
+                        if kind != "ambiguous":
+                            continue
+                        left = list(dict.fromkeys(
+                            items[i]["name"] for i in indices if i not in taken))
+                        if not left:
+                            continue  # every candidate is already removed by this request
+                        note = f"Ambiguous item '{name}' matches {', '.join(left)}"
+                        gone = list(dict.fromkeys(
+                            items[i]["name"] for i in indices if i in taken))
+                        if gone:
+                            note += f" ({', '.join(gone)} already removed by this request)"
+                        notes.append(note + ". Use the exact name.")
+                    changed = [items[i]["name"] for i in taken]
+                    for i in sorted(taken, reverse=True):
+                        items.pop(i)
+                    if changed:
+                        parts.append(f"Removed from '{list_name}': {', '.join(changed)}")
+                    if not_found:
+                        parts.append(f"Not found: {', '.join(not_found)}")
                 else:
+                    done = action == "mark_done"
+                    outcomes = _resolve_list_items(
+                        items, raw_items, eligible=lambda item: bool(item.get("done")) != done
+                    )
+                    changed, skipped = [], []
+                    settled: dict[int, bool] = {}  # index -> changed by this request
+                    for name, kind, indices in outcomes:
+                        if kind == "missing":
+                            skipped.append(name)
+                            continue
+                        if kind == "ambiguous":
+                            choices = ", ".join(dict.fromkeys(items[i]["name"] for i in indices))
+                            notes.append(
+                                f"Ambiguous item '{name}' matches {choices}. Use the exact name."
+                            )
+                            continue
+                        fresh = [i for i in indices if i not in settled]
+                        if not fresh:
+                            # The same item again: report it like its first mention.
+                            if not any(settled[i] for i in indices):
+                                skipped.append(name)
+                            continue
+                        flips = [i for i in fresh if bool(items[i].get("done")) != done]
+                        for i in fresh:
+                            settled[i] = i in flips
+                        if not flips:
+                            skipped.append(name)
+                        for i in flips:
+                            items[i]["done"] = done
+                            changed.append(items[i]["name"])
+                    if changed:
+                        state = "done" if done else "undone"
+                        parts.append(f"Marked {state}: {', '.join(changed)}")
+                    if skipped:
+                        reason = "already done" if done else "not done"
+                        parts.append(f"Not found or {reason}: {', '.join(skipped)}")
+                if changed:
+                    await to_thread_settled(self._save_lists, lists)
+                parts.extend(notes)
+                if action == "remove" and not items:
                     parts.append(f"\nThe '{list_name}' list is now empty.")
-                return "\n".join(parts)
-
-            if action == "mark_done":
-                if not lst:
-                    return f"The '{list_name}' list doesn't exist."
-                if not raw_items:
-                    return "No items specified to mark as done."
-                marked, not_found = [], []
-                for name in raw_items:
-                    q = name.strip().lower()
-                    if not q:
-                        continue
-                    found = False
-                    for item in lst["items"]:
-                        if q in item["name"].lower() and not item.get("done"):
-                            item["done"] = True
-                            marked.append(item["name"])
-                            found = True
-                            break
-                    if not found:
-                        not_found.append(name.strip())
-                await to_thread_settled(self._save_lists, lists)
-                parts = []
-                if marked:
-                    parts.append(f"Marked done: {', '.join(marked)}")
-                if not_found:
-                    parts.append(f"Not found or already done: {', '.join(not_found)}")
-                parts.append(f"\n{self._format_list(list_name, lst)}")
-                return "\n".join(parts)
-
-            if action == "mark_undone":
-                if not lst:
-                    return f"The '{list_name}' list doesn't exist."
-                if not raw_items:
-                    return "No items specified to mark as undone."
-                marked, not_found = [], []
-                for name in raw_items:
-                    q = name.strip().lower()
-                    if not q:
-                        continue
-                    found = False
-                    for item in lst["items"]:
-                        if q in item["name"].lower() and item.get("done"):
-                            item["done"] = False
-                            marked.append(item["name"])
-                            found = True
-                            break
-                    if not found:
-                        not_found.append(name.strip())
-                await to_thread_settled(self._save_lists, lists)
-                parts = []
-                if marked:
-                    parts.append(f"Marked undone: {', '.join(marked)}")
-                if not_found:
-                    parts.append(f"Not found or not done: {', '.join(not_found)}")
-                parts.append(f"\n{self._format_list(list_name, lst)}")
-                return "\n".join(parts)
+                else:
+                    parts.append(f"\n{self._format_list(list_name, lst)}")
+                result = "\n".join(parts)
+                return ToolFailure(result) if notes and not changed else result
 
             return f"Unknown action: {action}"
 

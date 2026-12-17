@@ -71,7 +71,7 @@ EXPECTED_TOOL_HASHES = {
     "update_schedule": "3d3abea18fc3089f",
     "delete_schedule": "01e54d37b70471a8",
     # Explicit-zone support changes the user-facing description, not input shape.
-    "parse_time": "b732643e002f9fad",
+    "parse_time": "e6c8eb695950fdbd",
     "search_history": "72aaa6b1024b0fc0",
     "memory_manage": "f7aa460db948c1d5",
     "search_audit": "1a8b5d45d62862d3",  # #819: separate event and call limits

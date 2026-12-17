@@ -61,6 +61,65 @@ def _session_patch(session):
 
 
 class TestHtmlToText:
+    @pytest.mark.parametrize("boundary", ["</head><body>", "<body>", ""])
+    def test_implicit_head_end(self, boundary):
+        html = (
+            "<html><head><title>Title</title><meta charset='utf-8'>"
+            "<style>p { color: red }</style><script>hidden()</script>"
+            "<template><p>Hidden</p></template>"
+            f"{boundary}<p>Visible</p><nav>Menu</nav></html>"
+        )
+        assert web._html_to_text(html) == "Visible"
+
+    def test_compact_table_separates_cells(self):
+        html = (
+            "<table><tr><th>A</th><th>B</th></tr>"
+            "<tr><td>1</td><td>234</td></tr><tr><td>12</td><td>34</td></tr></table>"
+        )
+        assert web._html_to_text(html) == "A B\n1 234\n12 34"
+
+    def test_body_can_start_with_text(self):
+        html = "<head>\n<title>Hidden</title>\n<meta charset='utf-8'>First<p>Second"
+        assert web._html_to_text(html) == "First\nSecond"
+
+    def test_block_in_skipped_navigation_still_separates_text(self):
+        html = "<section>left<nav><div>Hidden</div></nav>right</section>"
+        assert web._html_to_text(html) == "left\nright"
+
+    def test_head_end_inside_a_hidden_template_does_not_hide_the_page(self):
+        html = "<head><template><head></head></template></head><body>Body</body>"
+        assert web._html_to_text(html) == "Body"
+
+    @pytest.mark.parametrize("element", [
+        "<noframes>Fallback</noframes>", "<basefont size=3>", "<bgsound src=a.wav>",
+    ])
+    def test_legacy_head_elements_keep_the_head_open(self, element):
+        html = f"<head>{element}<title>Title</title></head><body>Body</body>"
+        assert web._html_to_text(html) == "Body"
+
+    def test_a_cell_that_starts_with_a_block_gets_no_trailing_space(self):
+        html = "<table><tr><td>A</td><td><p>B</p></td></tr></table>"
+        assert web._html_to_text(html) == "A\nB"
+
+    def test_text_after_a_nested_table_starts_a_new_line(self):
+        html = "<table><tr><td><table><tr><td>1</td></tr></table>234</td></tr></table>"
+        assert web._html_to_text(html) == "1\n234"
+
+    def test_an_element_left_open_in_hidden_navigation_closes_with_it(self):
+        assert web._html_to_text("<nav><header>menu</nav>after") == "after"
+
+    @pytest.mark.parametrize("html, expected", [
+        ("<table><tr><td>A</td><td>\nB</td></tr></table><p>C</p>", "A\nB\nC"),
+        ("<table><tr><td>a</td><td>b</td></tr></table><p>Next</p>", "a b\nNext"),
+        ("<table><tr><td>A</td></tr></table>\n  <span>C</span>", "A\n C"),
+    ])
+    def test_table_separators_add_no_extra_whitespace(self, html, expected):
+        assert web._html_to_text(html) == expected
+
+    def test_pretty_printed_table_text_is_unchanged(self):
+        html = "<table>\n  <tr>\n    <td>Milk</td>\n    <td>2</td>\n  </tr>\n</table>"
+        assert web._html_to_text(html) == "Milk\n 2"
+
     def test_skips_script_keeps_block_text(self):
         out = web._html_to_text(
             "<script>var x=1;</script><style>.a{}</style><p>Hello</p><div>World</div>")
