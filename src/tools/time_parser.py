@@ -104,8 +104,31 @@ _IANA_ZONE_SUFFIX = re.compile(
 _NAMED_ZONE_SUFFIX = re.compile(
     r"\s+(?:in\s+)?(new\s+york|eastern)(?:\s+time)?$", re.IGNORECASE
 )
-_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?UTC([+-])(\S*)$", re.IGNORECASE)
-_TIME_ZONE_SUFFIX = re.compile(r"\s+[a-z]+\s+time$", re.IGNORECASE)
+# "Eastern" names New York only on its own: "Australian Eastern Time" is another zone.
+_FOREIGN_EASTERN_PREFIX = re.compile(r"(?:^|\s)(?:australian|australia|aus|aussie)$", re.IGNORECASE)
+# UTC or GMT offsets: UTC+2, UTC+02, UTC+0530, UTC+5:30, UTC +05:30.
+_UTC_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?(?:utc|gmt)\s?([+-])\s?(\S*)$", re.IGNORECASE)
+# An ISO-style offset with no zone name: "tomorrow at 9am +02:00".
+_BARE_OFFSET_SUFFIX = re.compile(r"\s+([+-])(\d{2}:\d{2})$")
+_OFFSET_VALUE = re.compile(r"(\d{1,2})(?::([0-5]\d))?|(\d{2})([0-5]\d)")
+# A trailing "<word> time" names a zone ("Pacific Time", "India Standard Time")
+# unless the word says something else: a duration ("in 2 hours time"), the bot's
+# own zone ("local time") or no zone at all ("the same time", "on time").
+_WORD_TIME_SUFFIX = re.compile(r"\s+([a-z]+)\s+time$", re.IGNORECASE)
+_NOT_ZONE_TIME_WORDS = frozenset(UNIT_SECONDS) | {
+    "local", "my", "your", "our", "their", "his", "her", "server", "bot", "same",
+    "this", "that", "the", "on", "in", "at", "any", "some", "due", "what",
+    "lunch", "dinner", "breakfast", "tea", "bed", "nap", "free", "spare",
+}
+# US region names used alone as a zone: "9am Pacific".
+_BARE_REGION_SUFFIX = re.compile(
+    r"\s+(?:in\s+)?(pacific|mountain|central|atlantic|alaska|alaskan|hawaii|hawaiian)$",
+    re.IGNORECASE,
+)
+_ZONE_PHRASE_STOP_WORDS = frozenset(DAY_NAMES) | {
+    "in", "at", "on", "by", "today", "tomorrow", "tonight", "noon", "midnight",
+    "morning", "afternoon", "evening", "night", "next", "this", "am", "pm",
+}
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
 
@@ -124,19 +147,43 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
 
     match = _NAMED_ZONE_SUFFIX.search(text)
     if match:
-        return text[: match.start()].strip(), ZoneInfo("America/New_York")
+        before = text[: match.start()]
+        if match.group(1).lower() == "eastern" and _FOREIGN_EASTERN_PREFIX.search(before):
+            raise ValueError(
+                f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
+                "such as Australia/Sydney"
+            )
+        return before.strip(), ZoneInfo("America/New_York")
 
-    match = _OFFSET_SUFFIX.search(text)
+    match = _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text)
     if match:
-        sign, offset = match.groups()
-        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", offset):
-            raise ValueError("Invalid timezone offset; use UTC+HH:MM or UTC-HH:MM")
-        hours, minutes = map(int, offset.split(":"))
-        delta = timedelta(hours=hours, minutes=minutes)
-        return text[: match.start()].strip(), timezone(-delta if sign == "-" else delta)
+        zone = _utc_offset(*match.groups())
+        rest = text[: match.start()].strip()
+        if _extract_explicit_timezone(rest)[1] is not None:
+            raise ValueError("Conflicting timezones; give only one")
+        return rest, zone
 
-    if _TIME_ZONE_SUFFIX.search(text):
-        raise ValueError("Unrecognized timezone; use an IANA zone such as America/Los_Angeles")
+    match = _WORD_TIME_SUFFIX.search(text)
+    if match:
+        word = match.group(1).lower()
+        if word in _ZONE_ALIASES:
+            return text[: match.start()].strip(), ZoneInfo(_ZONE_ALIASES[word])
+        if word in _AMBIGUOUS_ZONE_ABBREVIATIONS:
+            raise ValueError(
+                f"Timezone abbreviation '{match.group(1)}' is ambiguous or unsupported; "
+                "use an IANA zone such as America/New_York"
+            )
+        if word not in _NOT_ZONE_TIME_WORDS:
+            raise ValueError(
+                f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
+                "such as America/Los_Angeles"
+            )
+
+    if _BARE_REGION_SUFFIX.search(text):
+        raise ValueError(
+            f"Unrecognized timezone '{_zone_phrase(text)}'; use an IANA zone "
+            "such as America/Los_Angeles"
+        )
 
     match = _ABBREVIATION_SUFFIX.search(text)
     if match:
@@ -186,6 +233,27 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
             "such as America/New_York"
         )
     return text, None
+
+
+def _utc_offset(sign: str, value: str) -> timezone:
+    """A fixed offset from 'H', 'HH', 'HHMM', 'H:MM' or 'HH:MM' (under 24 hours)."""
+    match = _OFFSET_VALUE.fullmatch(value)
+    hours = int(match.group(1) or match.group(3)) if match else 24
+    if hours > 23:
+        raise ValueError("Invalid timezone offset; use UTC+HH:MM or UTC-HH:MM")
+    minutes = int(match.group(2) or match.group(4) or 0)
+    delta = timedelta(hours=hours, minutes=minutes)
+    return timezone(-delta if sign == "-" else delta)
+
+
+def _zone_phrase(text: str) -> str:
+    """The trailing words that name a zone, for error messages."""
+    words: list[str] = []
+    for word in reversed(text.split()):
+        if not word.isalpha() or word.lower() in _ZONE_PHRASE_STOP_WORDS:
+            break
+        words.append(word)
+    return " ".join(reversed(words))
 
 
 def _split_time_of_day(text: str) -> tuple[tuple[int, int], str] | None:
