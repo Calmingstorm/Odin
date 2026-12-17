@@ -140,6 +140,8 @@ _ZONE_PHRASE_STOP_WORDS = frozenset(DAY_NAMES) | {
 }
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
+_DAY_PART_PHRASE = re.compile(r"the\s+(?:morning|afternoon|evening|night)\b", re.IGNORECASE)
+_NOT_ZONE_TOKENS = frozenset({"am", "pm", "noon", *DAY_NAMES})
 
 
 def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
@@ -257,13 +259,8 @@ def _ends_with_recognized_zone(text: str) -> bool:
     Only recognition, never rejection: ordinary clock, day and duration words
     (and uppercase tokens such as FRI) are not zones here.
     """
-    match = _IANA_ZONE_SUFFIX.search(text)
-    if match:
-        try:
-            ZoneInfo(match.group(1))
-            return True
-        except (KeyError, ValueError):
-            return False
+    if _IANA_ZONE_SUFFIX.search(text):
+        return True  # _single_zone has already refused an unknown IANA name.
     if _NAMED_ZONE_SUFFIX.search(text):
         return True
     if _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text):
@@ -303,6 +300,30 @@ def _single_zone(rest: str, zone: tzinfo) -> tuple[str, tzinfo]:
         raise ValueError(
             f"Unrecognized timezone '{_zone_phrase(rest)}'; use an IANA zone "
             "such as America/Los_Angeles"
+        )
+    # No zone in front of the recognized one may be silently dropped: UTC or GMT
+    # anywhere, a known abbreviation written in capitals, an unknown capitalized
+    # abbreviation at the end ("CEST"), or an explicit "in <zone>" clause that is
+    # not a day part ("in Mars"). Day words such as FRI are not zones here.
+    for token in re.findall(r"[A-Za-z]+", rest):
+        lowered = token.lower()
+        if lowered in ("utc", "gmt") or (token.isupper() and (
+            lowered in _ZONE_ALIASES or lowered in _AMBIGUOUS_ZONE_ABBREVIATIONS
+        )):
+            raise ValueError("Conflicting timezones; give only one")
+    match = _ABBREVIATION_SUFFIX.search(rest)
+    if match:
+        token = rest[match.start(1) : match.end(1)]
+        if token.isupper() and token.lower() not in _NOT_ZONE_TOKENS:
+            raise ValueError(
+                f"Timezone abbreviation '{token}' is ambiguous or unsupported; "
+                "use an IANA zone such as America/New_York"
+            )
+    match = _EXPLICIT_ZONE_PHRASE.search(rest)
+    if match and not _DAY_PART_PHRASE.match(match.group(1)):
+        raise ValueError(
+            f"Unrecognized timezone '{match.group(1).strip()}'; use an IANA zone "
+            "such as America/New_York"
         )
     return rest, zone
 
