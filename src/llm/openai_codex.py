@@ -885,6 +885,47 @@ def _raise_if_refused(text: str, calls: object, refusal_seen: bool, filtered: bo
         )
 
 
+_CALL_ARGUMENT_EVENTS = frozenset({
+    "response.function_call_arguments.delta", "response.function_call_arguments.done",
+})
+_CALL_ITEM_EVENTS = frozenset({"response.output_item.added", "response.output_item.done"})
+
+
+def _snapshot_agrees_with_stream(
+    output: list, position_kind: dict[int, str], position_item: dict[int, str],
+    item_positions: dict[str, int], item_kinds: dict[str, str] | None = None,
+) -> bool:
+    """The final output list agrees with every position and provider item the stream
+    claimed (#829): each provider id names one listed item, at the position it streamed
+    at; a position keeps the provider id it streamed with; and a call is listed where a
+    call streamed, never where another item did. Positions the stream never named are
+    the list's own (snapshot-only items keep their legacy acceptance). A provider id
+    keeps the kind it streamed as. The list may leave out items or ids the stream
+    already delivered (streamed calls must still be listed, see _streamed_calls_match);
+    only a contradiction settles nothing."""
+    seen: set[str] = set()
+    for index, item in enumerate(output):
+        if not isinstance(item, dict):
+            continue  # other checks reject a malformed list
+        kind = position_kind.get(index)
+        if kind is not None and (kind == "call") != (item.get("type") == "function_call"):
+            return False
+        item_id = item.get("id")
+        if item_id is None:
+            continue
+        if not isinstance(item_id, str) or item_id in seen:
+            return False
+        seen.add(item_id)
+        listed_kind = "call" if item.get("type") == "function_call" else "other"
+        if item_kinds and item_kinds.get(item_id, listed_kind) != listed_kind:
+            return False
+        if item_positions.get(item_id, index) != index:
+            return False
+        if position_item.get(index, item_id) != item_id:
+            return False
+    return True
+
+
 def _completed_payload_allows_empty_final(response_obj: object) -> bool:
     """A ``response.completed`` payload that can carry a deliberately empty reply.
 
@@ -896,7 +937,7 @@ def _completed_payload_allows_empty_final(response_obj: object) -> bool:
     """
     if not isinstance(response_obj, dict):
         return False
-    if response_obj.get("status") not in (None, "completed"):
+    if not _final_status(response_obj):  # a supplied null is not an omitted status
         return False
     if response_obj.get("error") or response_obj.get("incomplete_details"):
         return False
@@ -2092,6 +2133,13 @@ class CodexChatClient(ClientLifecycle):
         # Track in-progress function calls by output_index
         pending_calls: dict[int, dict] = {}  # {index: {"call_id": ..., "name": ..., "args": ""}}
         call_indices: dict[str, int] = {}
+        # Every frame that names an output position or a provider item claims it (#829):
+        # a position holds one kind of item ("call" or "other") and at most one provider
+        # id, and a provider id names one position, both ways, for the whole stream.
+        position_kind: dict[int, str] = {}
+        position_item: dict[int, str] = {}
+        item_positions: dict[str, int] = {}
+        item_kinds: dict[str, str] = {}  # a provider id names one kind of item, indexed or not
         event_types_seen: list[str] = []
         adapter = _request_tool_adapter.get()
         resolution_seen = False
@@ -2114,6 +2162,41 @@ class CodexChatClient(ClientLifecycle):
             if any(copy != evidence[0] for copy in evidence):
                 return None
             return evidence[0] if evidence else _NO_COPY
+
+        def frame_item_id(event: dict, item: object) -> tuple[bool, object]:
+            """The provider id a frame names: its item's ``id`` and its top-level
+            ``item_id`` must agree when both are given; either one alone counts."""
+            nested = item.get("id") if isinstance(item, dict) else None
+            top = event.get("item_id")
+            if nested is not None and top is not None and nested != top:
+                return False, None
+            return True, nested if nested is not None else top
+
+        def claim(idx: int | None, kind: str, item_id: object = None,
+                  call_info: dict | None = None) -> bool:
+            """Whether this frame's position and provider id agree with everything the
+            stream named before, recording them. A call that opened without a provider
+            id learns it from its first frame that has one."""
+            if idx is not None and position_kind.setdefault(idx, kind) != kind:
+                return False  # a call where another item is, or the reverse
+            if item_id is None:
+                return True
+            if not _usable_item_id(item_id):
+                return False
+            assert isinstance(item_id, str)
+            if item_kinds.setdefault(item_id, kind) != kind:
+                return False  # a call's provider id on another kind of frame, or the reverse
+            if idx is None:
+                return True
+            if item_positions.setdefault(item_id, idx) != idx:
+                return False  # one provider item at two positions
+            if position_item.setdefault(idx, item_id) != item_id:
+                return False  # one position under two provider items
+            if call_info is not None:
+                if call_info["item_id"] is None:
+                    call_info["item_id"] = item_id
+                return call_info["item_id"] == item_id
+            return True
 
         def finish_call(call_id: str, name: str, raw_args: str) -> ToolCall:
             if not isinstance(raw_args, str):
@@ -2223,6 +2306,23 @@ class CodexChatClient(ClientLifecycle):
             ):
                 emit_progress(progress_observer, GenerationProgress("substantive", "codex"))
 
+            # Every frame that names a position belongs to that output item: text,
+            # content parts, reasoning, refusals and non-call items claim it as
+            # "other" (call frames claim theirs in their own branches below).
+            frame_index = _call_index(event)
+            frame_item = event.get("item")
+            frame_id_ok, frame_id = frame_item_id(event, frame_item)
+            if not frame_id_ok:
+                damaged = True  # one frame naming two provider items
+            elif (
+                (frame_index is not None or frame_id is not None)
+                and event_type not in _CALL_ARGUMENT_EVENTS
+                and not (event_type in _CALL_ITEM_EVENTS and isinstance(frame_item, dict)
+                         and frame_item.get("type") == "function_call")
+                and not claim(frame_index, "other", frame_id)
+            ):
+                damaged = True
+
             # A text event must carry its text as a string: a missing or
             # non-string value is malformed, whatever it normalizes to.
             if event_type in ("response.output_text.delta", "response.output_text.done"):
@@ -2261,6 +2361,7 @@ class CodexChatClient(ClientLifecycle):
                     idx is None or not _call_identity_ok(item)
                     or (item.get("id") is not None and not _usable_item_id(item["id"]))
                     or idx in positions_used or item["call_id"] in call_indices
+                    or not frame_id_ok or not claim(idx, "call", frame_id)
                 ):
                     damaged = True  # an unusable, reused or repeated call identity
                     continue
@@ -2287,8 +2388,9 @@ class CodexChatClient(ClientLifecycle):
                 delta = event.get("delta")
                 call_info = pending_calls.get(idx) if idx is not None else None
                 if (
-                    call_info is None or not isinstance(delta, str)
+                    call_info is None or idx is None or not isinstance(delta, str)
                     or not _same_item(event, call_info)
+                    or not frame_id_ok or not claim(idx, "call", frame_id, call_info)
                     or call_info["closed"] or call_info["call_id"] in raw_arguments
                 ):
                     # A gap, a stray fragment, or one after the arguments
@@ -2309,12 +2411,12 @@ class CodexChatClient(ClientLifecycle):
             elif event_type == "response.function_call_arguments.done":
                 idx = _call_index(event)
                 call_info = pending_calls.get(idx) if idx is not None else None
-                if call_info is None or (
+                if call_info is None or idx is None or (
                     "arguments" in event and not isinstance(event["arguments"], str)
                 ) or not _same_item(event, call_info) or any(
                     key in event and event[key] != call_info[field]
                     for key, field in (("call_id", "call_id"), ("name", "name"))
-                ):
+                ) or not frame_id_ok or not claim(idx, "call", frame_id, call_info):
                     damaged = True
                     continue
                 if call_info["item_done"]:
@@ -2351,7 +2453,7 @@ class CodexChatClient(ClientLifecycle):
                         not _usable_item_id(item["id"])
                         or (pending["item_id"] is not None and item["id"] != pending["item_id"])
                     )
-                ):
+                ) or not frame_id_ok or not claim(idx, "call", frame_id, pending):
                     damaged = True  # an orphan, repeated or mismatched done item
                     continue
                 call_info = pending
@@ -2468,8 +2570,16 @@ class CodexChatClient(ClientLifecycle):
                     else "a malformed frame" if malformed_frames or sse.malformed
                     else "argument copies that disagree"
                     if any(copy is None for copy in open_copies.values())
+                    else "an unfinished call and no final output list"
+                    if not response_obj.get("output")
+                    and any(not rec["closed"] for rec in pending_calls.values())
                     else "an unsettled output shape"
                     if not _completion_settles_calls(response_obj)
+                    else "a final output list that disagrees with the streamed items"
+                    if not _snapshot_agrees_with_stream(
+                        response_obj.get("output", []), position_kind, position_item,
+                        item_positions, item_kinds,
+                    )
                     else "calls that disagree with the final output"
                     if not _streamed_calls_match(response_obj, streamed)
                     else None

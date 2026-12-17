@@ -376,7 +376,13 @@ class TestLoopRescue:
         assert kind == "ok"
         assert calls["n"] == 2
         assert st._char_latch is not None
-        assert [r["trigger"] for r in st.context_recoveries] == ["overflow"]
+        # #826: the first rung's target exceeds this payload, so it would come back
+        # unchanged; it is recorded and skipped, and the next rung's shrunk payload
+        # is the one resent.
+        assert [r["trigger"] for r in st.context_recoveries] == ["overflow", "overflow"]
+        assert [r.get("unchanged") for r in st.context_recoveries] == [True, None]
+        shrunk = st.context_recoveries[1]
+        assert shrunk["compressed_chars"] < shrunk["original_chars"]
         # The current autonomous prompt survived verbatim.
         assert st.messages[-1] == prompt[0]
 
@@ -704,8 +710,64 @@ class TestChatProtectedEnvelopeOverflow:
         )
         kind, _val = await _runner(gw)._call_llm(st)
         assert kind == "done"
-        assert len(gw.calls) == 2
+        # #826: the first rung fits the payload unchanged, so the same request is not
+        # sent again; the next rung cannot fit the protected envelope and the turn
+        # fails honestly after the one rejected call.
+        assert len(gw.calls) == 1
+        assert st._trajectory.context_recoveries[0]["unchanged"] is True
         assert st._trajectory.context_recoveries[-1]["fits"] is False
+
+
+class TestSkippedRungCheckpoint:
+    """#826 (Odin's review): a skipped, unchanged rung still leaves a checkpoint the
+    real codec accepts, with the physical rejection's evidence on the sent rung."""
+
+    async def test_checkpoint_after_a_skipped_rung_is_valid(self):
+        from src.turn_state.codec import snapshot_chat_turn, validate_payload
+
+        checkpoints: list[tuple[int, list[dict]]] = []
+
+        class _ValidatingDurability(TurnDurability):
+            def __init__(self):
+                super().__init__(None, None)
+
+            @property
+            def enabled(self):
+                return True
+
+            async def on_generation_start(self, st, deadline_seconds):
+                return None
+
+            def pop_resume_budget(self):
+                return None
+
+            async def on_context_recovery(self, st):
+                payload = snapshot_chat_turn(st, store_blob=lambda b: "ref", generation_seq=1)
+                validate_payload(payload)  # raises CheckpointInvalidError if inconsistent
+                checkpoints.append(
+                    (st._rescue_passes, [dict(a) for a in st._gen_identity["attempts"]])
+                )
+
+        sent: list[int] = []
+
+        async def script(n, messages):
+            sent.append(sum(len(str(m.get("content", ""))) for m in messages))
+            if n == 1:
+                raise _overflow()
+            return SimpleNamespace(text="ok", tool_calls=[], stop_reason="end_turn")
+
+        # About 600K characters: under the first rung, over the second.
+        gw = _Gateway(script)
+        st = _chat_state(_history(30, 20_000) + _ENVELOPE, durability=_ValidatingDurability())
+        kind, _val = await _runner(gw)._call_llm(st)
+        assert kind == "ok" and len(gw.calls) == 2
+        assert sent[1] < sent[0]  # the resent request was actually smaller
+        [(passes, attempts)] = checkpoints
+        assert passes == 2
+        assert [a["attempt"] for a in attempts] == [1, 2]
+        assert attempts[0]["account_key"] is None
+        assert attempts[0]["server_input_tokens"] is None
+        assert [r.get("unchanged") for r in st._trajectory.context_recoveries] == [True, None]
 
 
 class TestChatLadderExhaustion:
@@ -1559,7 +1621,9 @@ class TestEntryPointCensus:
         assert out == "loop done"
         assert calls["n"] == 2
         trajectory = saved[0][0]
-        assert [r["trigger"] for r in trajectory.context_recoveries] == ["overflow"]
+        # #826: an unchanged first rung is skipped, never resent.
+        assert [r["trigger"] for r in trajectory.context_recoveries] == ["overflow", "overflow"]
+        assert [r.get("unchanged") for r in trajectory.context_recoveries] == [True, None]
 
 
 async def _async_identity(value):

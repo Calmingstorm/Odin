@@ -2474,24 +2474,39 @@ class ToolLoopRunner:
                             emergency_compress_for_window,
                         )
 
-                        target = _ladder[st._rescue_passes]
-                        compressed, report = emergency_compress_for_window(
-                            st.messages,
-                            target_chars=target,
-                            boundary=SurfaceBoundary(
-                                request_start=st._boundary_request_start,
-                                elided_replay=st._boundary_elided_replay,
-                                envelope_len=getattr(st, "_boundary_envelope_len", None),
-                            ),
-                        )
-                        report["attempt"] = st._rescue_passes + 1
-                        report["trigger"] = "overflow"
-                        if st._trajectory is not None:
-                            st._trajectory.context_recoveries.append(report)
-                        if not report.get("fits"):
-                            raise
+                        # The ladder position is committed only with a rung that
+                        # is actually sent; skipped rungs are recorded for it below.
+                        position = st._rescue_passes
+                        skipped: list[int] = []
+                        while True:
+                            target = _ladder[position]
+                            compressed, report = emergency_compress_for_window(
+                                st.messages,
+                                target_chars=target,
+                                boundary=SurfaceBoundary(
+                                    request_start=st._boundary_request_start,
+                                    elided_replay=st._boundary_elided_replay,
+                                    envelope_len=getattr(st, "_boundary_envelope_len", None),
+                                ),
+                            )
+                            report["attempt"] = position + 1
+                            report["trigger"] = "overflow"
+                            if st._trajectory is not None:
+                                st._trajectory.context_recoveries.append(report)
+                            if not report.get("fits"):
+                                raise
+                            position += 1
+                            if report["compressed_chars"] < report["original_chars"]:
+                                break
+                            # The payload already fits this rung, so it comes back
+                            # unchanged: resending it would only be rejected again.
+                            # Try the next, smaller rung; with none left, fail now.
+                            report["unchanged"] = True
+                            skipped.append(position)
+                            if position >= len(_ladder):
+                                raise
                         st.messages = compressed
-                        st._rescue_passes += 1
+                        st._rescue_passes = position
                         _rescued_this_call = True
                         _last_overflow = overflow_exc
                         _last_overflow_facts = _attempt_facts
@@ -2514,7 +2529,14 @@ class ToolLoopRunner:
                                 ),
                                 "attempts": [],
                             }
-                        st._gen_identity.setdefault("attempts", []).append(
+                        attempts = st._gen_identity.setdefault("attempts", [])
+                        # A skipped rung consumed its ladder position without a
+                        # request, so it carries no provider evidence.
+                        attempts.extend(
+                            {"attempt": ordinal, "account_key": None, "server_input_tokens": None}
+                            for ordinal in skipped
+                        )
+                        attempts.append(
                             {
                                 "attempt": st._rescue_passes,
                                 "account_key": getattr(overflow_exc, "account_key", None),
@@ -4328,18 +4350,26 @@ class ToolLoopRunner:
                         emergency_compress_for_window,
                     )
 
-                    target = ladder[rescue_passes]
-                    rescue_passes += 1
-                    compressed, report = emergency_compress_for_window(
-                        st.messages,
-                        target_chars=target,
-                        boundary=st._boundary,
-                    )
-                    report["attempt"] = rescue_passes
-                    report["trigger"] = "overflow"
-                    st.context_recoveries.append(report)
-                    if not report.get("fits"):
-                        raise
+                    while True:
+                        target = ladder[rescue_passes]
+                        rescue_passes += 1
+                        compressed, report = emergency_compress_for_window(
+                            st.messages,
+                            target_chars=target,
+                            boundary=st._boundary,
+                        )
+                        report["attempt"] = rescue_passes
+                        report["trigger"] = "overflow"
+                        st.context_recoveries.append(report)
+                        if not report.get("fits"):
+                            raise
+                        if report["compressed_chars"] < report["original_chars"]:
+                            break
+                        # Unchanged payload (it already fits this rung): never
+                        # resend it; try the next rung, or fail with none left.
+                        report["unchanged"] = True
+                        if rescue_passes >= len(ladder):
+                            raise
                     st.messages = compressed
                     if report.get("boundary_request_start") is not None:
                         st._boundary = SurfaceBoundary(
