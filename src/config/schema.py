@@ -1751,6 +1751,17 @@ class Config(BaseModel):
     llm_recovery: LLMRecoveryConfig = LLMRecoveryConfig()
     turn_state: TurnStateConfig = TurnStateConfig()
 
+    def model_dump_for_update(self) -> dict[str, Any]:
+        """Prepare a live config revalidation without opting into explicit effort.
+
+        Ordinary dumps include the schema default. Feeding that back through
+        validation would make an unrelated save change direct chat requests.
+        """
+        values = self.model_dump()
+        if "reasoning_effort" not in self.openai_compatible.model_fields_set:
+            values["openai_compatible"].pop("reasoning_effort", None)
+        return values
+
     @model_validator(mode="before")
     @classmethod
     def _adapt_legacy_agent_model(cls, data):

@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.discord.intake_pipeline import MessagePipeline
-from src.discord.llm_gateway import LLMGateway
 from src.discord.turn_recorder import TurnRecorder
 from src.error_presentation import LLM_UNAVAILABLE_TEXT
 from src.llm.errors import LLMTransportError
 from src.llm.types import ChatText
 from src.trajectories.saver import TrajectorySaver, TrajectoryTurn
+from tests.test_llm_gateway import _gw
 from tests.test_provider_reasoning_usage import accepted_events, client_for, endpoint
 from tests.test_usage_rollup import drain, make_rollup
 
@@ -69,11 +69,13 @@ async def test_guest_actual_wire_persists_nullable_reasoning(
         async with endpoint(accepted_events(provider, usage, terminal)) as (url, requests):
             client = client_for(provider, url, monkeypatch)
             # The real gateway forwards the ChatText without coercing to str.
-            gateway = LLMGateway.__new__(LLMGateway)
-            gateway.capture_serving_identity = lambda: SimpleNamespace(
-                client=client, model="fixture",
+            gateway = _gw(
+                SimpleNamespace(llm_provider=SimpleNamespace(
+                    model="fixture" if provider == "codex" else "compat:fixture"
+                )),
+                codex=client if provider == "codex" else None,
+                kimi=client if provider == "compatible" else None,
             )
-            monkeypatch.setattr(LLMGateway, "active_client", property(lambda _self: client))
             pipeline, delivery, tools = pipeline_for(recorder_for(saver), gateway)
             try:
                 await pipeline._run_inner(message(), "Hello", "42")

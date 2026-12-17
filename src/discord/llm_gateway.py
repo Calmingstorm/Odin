@@ -1059,12 +1059,20 @@ class LLMGateway:
 
     async def chat(self, messages, system, max_tokens=None):
         """Direct-text lane with the same canonical selection as tool dispatch."""
-        serving = self.capture_serving_identity()
+        config = self.get_config()
+        serving = self.capture_serving_identity(config)
         if serving.client is None:
             raise LLMNotConfiguredError("No LLM provider configured")
         kwargs = {"max_tokens": max_tokens}
         if serving.model:
             kwargs["model"] = serving.model
+        if serving.provider in {"compat", "kimi"} and serving.reasoning_effort is not None:
+            # An omitted setting leaves the direct preset's wire default alone.
+            # An explicit medium is a real choice, even though it is also the
+            # schema default. Legacy in-memory adapters have no field tracking.
+            fields = getattr(config.openai_compatible, "model_fields_set", None)
+            if fields is None or "reasoning_effort" in fields:
+                kwargs["reasoning_effort"] = serving.reasoning_effort
         return await serving.client.chat(messages=messages, system=system, **kwargs)
 
     async def call_with_tools(

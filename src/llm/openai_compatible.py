@@ -927,6 +927,8 @@ class OpenAICompatibleClient(LLMProvider):
         system: str,
         max_tokens: int | None = None,
         model: str | None = None,
+        *,
+        reasoning_effort: str | None = None,
     ) -> str:
         body = {
             "model": self.model
@@ -940,12 +942,12 @@ class OpenAICompatibleClient(LLMProvider):
         temperature = self._resolve_temperature(None)
         if temperature is not None:
             body["temperature"] = temperature
-        self._apply_reasoning(body, None)
+        self._apply_reasoning(body, reasoning_effort)
         self._apply_openrouter_routing(body, has_tools=False)
         provider = self.provider_name
         resolved_model = str(body["model"])
-        raw_effort = body.get("reasoning_effort")
-        effort = raw_effort if isinstance(raw_effort, str) else None
+        # Some dialects serialize the native choice inside a nested object.
+        effort = reasoning_effort if self.reasoning_dialect != "none" else None
         started = time.monotonic()
         data = await self._request_with_retry(body)
         parsed = self._parse_response(data)

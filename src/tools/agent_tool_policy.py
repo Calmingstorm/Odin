@@ -539,7 +539,9 @@ def apply_agent_axis_policy(defs: list[dict], config, *, usage_rollup=None) -> l
             allowed_efforts = [effort for effort in SPAWN_EFFORT_OPTIONS
                                if all(values is None or effort in values for values in declared)]
             thinking_auto = False
-            effort_auto = True
+            # Auto catalogues delegate per-entry choices; a concrete model
+            # follows the operator's Agent Reasoning axis just like Codex.
+            effort_auto = model_auto or effort_auto
         elif not neutral_reasoning:
             allowed_efforts = []
             thinking_auto = False
