@@ -11,6 +11,7 @@ from src.config.schema import Config
 from src.discord.native_tools.skills_tools import SkillTools
 from src.discord.prompts import PromptBuilder
 from src.discord.tool_catalog import ToolCatalog
+from src.tools.execution_outcome import ToolFailure, is_tool_failure
 from src.tools.skill_manager import SkillManager
 from src.web.api.skills_api import register_skills
 
@@ -39,6 +40,72 @@ def app_for(bot):
     app = web.Application()
     app.add_routes(routes)
     return app
+
+
+@pytest.mark.parametrize("tool", [
+    "create_skill", "edit_skill", "delete_skill", "enable_skill", "disable_skill",
+    "export_skill", "skill_status",
+])
+async def test_native_skill_refusals_keep_text_and_fail(tmp_path, tool):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    if tool == "create_skill":
+        assert not is_tool_failure(manager.create_skill("demo", code()))
+        expected = "Skill 'demo' already exists. Use edit_skill to modify it."
+    else:
+        expected = "Skill 'demo' not found."
+    handler = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                         prompt_builder=bot.prompt_builder, channel_state=None)
+    result, _ = await handler.dispatch(
+        tool, {"name": "demo", "code": code()}, message=SimpleNamespace(), user_id="fixture",
+        skill_file_delivery="send", effects=SimpleNamespace(rebuild_system_prompt=False))
+    assert result == expected
+    assert isinstance(result, ToolFailure) and is_tool_failure(result)
+
+
+def test_missing_failed_module_and_idempotent_toggles(tmp_path):
+    manager = bot_for(tmp_path).skill_manager
+    assert isinstance(manager.delete_failed_skill("missing"), ToolFailure)
+    manager.create_skill("demo", code())
+    assert not is_tool_failure(manager.enable_skill("demo"))
+    manager.disable_skill("demo")
+    assert not is_tool_failure(manager.disable_skill("demo"))
+
+
+@pytest.mark.parametrize("name", ["error_report", "failed_jobs"])
+async def test_save_success_is_not_decided_by_skill_name(tmp_path, name):
+    bot = bot_for(tmp_path)
+    async with TestClient(TestServer(app_for(bot))) as client:
+        created = await client.post("/api/skills", json={"name": name, "code": code(name)})
+        assert created.status == 201
+        edited = await client.put(f"/api/skills/{name}", json={"code": code(name, "updated")})
+        assert edited.status == 200
+        path = bot.skill_manager._skills[name].file_path
+        assert path.read_text() == code(name, "updated").strip()
+
+
+@pytest.mark.parametrize("method, name, source, reason", [
+    ("POST", "demo", code(), "already exists"),
+    ("PUT", "missing", code(), "not found"),
+    ("POST", "run_command", code(), "conflicts"),
+    ("POST", "new", code("other"), "doesn't match"),
+    ("PUT", "demo", code("other"), "doesn't match"),
+    ("POST", "new", "bad syntax", "failed to load"),
+    ("PUT", "demo", "bad syntax", "failed to load"),
+])
+async def test_refused_skill_save_keeps_reason_and_existing_source(
+    tmp_path, method, name, source, reason,
+):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    async with TestClient(TestServer(app_for(bot))) as client:
+        path = "/api/skills" if method == "POST" else f"/api/skills/{name}"
+        response = await client.request(method, path, json={"name": name, "code": source})
+        assert response.status == 400
+        assert reason in (await response.json())["result"]
+        assert set(manager._skills) == {"demo"}
+        assert manager._skills["demo"].file_path.read_text() == code()
 
 
 async def test_disabled_edit_test_and_reload_keep_prompt_catalog_exclusion(tmp_path):
@@ -74,6 +141,43 @@ async def test_disabled_edit_test_and_reload_keep_prompt_catalog_exclusion(tmp_p
         assert (await client.post("/api/skills/demo/enable")).status == 200
         assert "demo" in bot.prompt_builder.cached_skills_list_text()
         assert "demo" in {d["name"] for d in bot.tool_catalog.merged_definitions()}
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_delete_error_report_returns_success(tmp_path, loaded):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    path = manager.skills_dir / "error_report.py"
+    path.write_text(code("error_report") if loaded else "invalid Python syntax here")
+    manager._load_all()
+    assert manager.has_skill("error_report") is loaded
+    async with TestClient(TestServer(app_for(bot))) as client:
+        response = await client.delete("/api/skills/error_report")
+        assert not path.exists() and manager.list_skills() == []
+        assert response.status == 200
+        assert await response.json() == {"result": "Skill 'error_report' deleted."}
+        assert (await client.delete("/api/skills/error_report")).status == 404
+
+
+@pytest.mark.parametrize("method, suffix, handler", [
+    ("DELETE", "", "delete_skill"),
+    ("POST", "/enable", "enable_skill"),
+    ("POST", "/disable", "disable_skill"),
+])
+@pytest.mark.parametrize("result, status", [
+    (ToolFailure("Skill unavailable."), 404),
+    ("Success. Optional settings not found.", 200),
+])
+async def test_skill_mutation_status_uses_marker_not_words(
+    tmp_path, monkeypatch, method, suffix, handler, result, status,
+):
+    bot = bot_for(tmp_path)
+    bot.skill_manager.create_skill("demo", code())
+    monkeypatch.setattr(bot.skill_manager, handler, MagicMock(return_value=result))
+    async with TestClient(TestServer(app_for(bot))) as client:
+        response = await client.request(method, f"/api/skills/demo{suffix}")
+        assert response.status == status
+        assert await response.json() == {"result": result}
 
 
 async def test_failed_delete_is_web_only_and_clears_disk_error_restart(tmp_path):

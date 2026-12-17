@@ -77,7 +77,7 @@ async def test_timeout_clean_term_handler_is_still_failed(runtime, mode):
     formatted = format_command_result(code, output)
     assert isinstance(formatted, ToolFailure)
     assert "timed out (exit 0)" in formatted
-    assert _evaluate(Check(type="command", target=command), code, output)[0] == "fail"
+    assert _evaluate(Check(type="command", target=command), code, output)[0] == "error"
 
 
 @pytest.fixture

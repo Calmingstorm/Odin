@@ -32,6 +32,7 @@ from typing import Any
 import regex as bounded_regex
 
 from ..odin_log import get_logger
+from .command_shell import CommandUnavailable
 
 log = get_logger("tools.post_validation")
 
@@ -494,11 +495,13 @@ def _strip_log_status(output: str) -> str:
 def _evaluate(check: Check, exit_code: int, output: str, host_os: str = "linux") -> tuple[str, str]:
     """Returns (status, error_message). status in pass/fail/error."""
     if check.type == "command":
+        if isinstance(output, CommandUnavailable):
+            return "error", str(output)[:200] or f"no settled command result (exit {exit_code})"
         reason = getattr(output, "termination_reason", None)
         if reason == "shell_unavailable":
             return "error", str(output)
         if reason == "timeout":
-            return "fail", f"timed out after {check.timeout_seconds}s"
+            return "error", f"timed out after {check.timeout_seconds}s"
     compare = check.compare or _default_compare_for(check.type)
     out_stripped = output.strip()
 

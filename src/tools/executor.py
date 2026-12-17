@@ -24,6 +24,7 @@ from .branch_freshness import (
     format_staleness_warning,
 )
 from .bulkhead import BulkheadFullError, BulkheadRegistry
+from .command_shell import CommandUnavailable
 from .effect_classifier import ToolEffectClass, classify_tool_effect
 from .execution_outcome import (
     DispatchEvidence,
@@ -1427,7 +1428,9 @@ class ToolExecutor:
                             command_shell=self._command_shell_mode() if use_command_shell else "sh",
                         )
                 except BulkheadFullError:
-                    return 1, "Error: subprocess bulkhead full — too many concurrent local commands"
+                    return 1, CommandUnavailable(
+                        "Error: subprocess bulkhead full — too many concurrent local commands"
+                    )
             return await run_local_command(
                 command, timeout=timeout, on_output=on_output, cwd=cwd,
                 command_shell=self._command_shell_mode() if use_command_shell else "sh",
@@ -1465,7 +1468,9 @@ class ToolExecutor:
                 async with bh.acquire():
                     return await run_ssh_command(**ssh_kwargs)
             except BulkheadFullError:
-                return 1, "Error: SSH bulkhead full — too many concurrent SSH commands"
+                return 1, CommandUnavailable(
+                    "Error: SSH bulkhead full — too many concurrent SSH commands"
+                )
         return await run_ssh_command(**ssh_kwargs)
 
     async def _run_on_host(

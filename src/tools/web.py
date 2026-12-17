@@ -153,8 +153,13 @@ async def web_search(query: str, max_results: int = 5) -> str:
                 headers={"User-Agent": USER_AGENT},
                 allow_redirects=True,
             ) as resp:
+                if resp.status == 202:
+                    return (
+                        "Error: the search engine refused this search with a bot check "
+                        "(HTTP status 202). Do not retry immediately."
+                    )
                 if resp.status != 200:
-                    return f"Search failed: HTTP {resp.status}"
+                    return f"Error: web search failed (HTTP status {resp.status})."
 
                 html = await resp.text(errors="replace")
                 return _parse_ddg_results(html, max_results)
@@ -162,7 +167,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
     except TimeoutError:
         return f"Error: web search timed out after {SEARCH_TIMEOUT.total:g} seconds."
     except aiohttp.ClientError as e:
-        return f"Search error: {str(e).strip() or type(e).__name__}"
+        return f"Error: web search network failure: {str(e).strip() or type(e).__name__}"
     except Exception as e:
         log.error("web_search failed for %s: %s", query, e)
         return f"Error: {str(e).strip() or type(e).__name__}"

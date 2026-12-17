@@ -27,6 +27,7 @@ from packaging.version import InvalidVersion
 
 from ..odin_log import get_logger
 from .defs.agent_only import AGENT_ONLY_TOOL_NAMES
+from .execution_outcome import ToolFailure
 from .executor import ToolExecutor
 from .registry import TOOLS
 from .skill_context import ResourceTracker, SkillContext
@@ -836,14 +837,14 @@ class SkillManager:
         """Write a new skill file and hot-load it."""
         error = self._validate_name(name)
         if error:
-            return error
+            return ToolFailure(error)
 
         if name in self._skills:
-            return f"Skill '{name}' already exists. Use edit_skill to modify it."
+            return ToolFailure(f"Skill '{name}' already exists. Use edit_skill to modify it.")
 
         path = self.skills_dir / f"{name}.py"
         if any(loaded.file_path == path for loaded in self._skills.values()):
-            return (
+            return ToolFailure(
                 f"'{path.name}' holds another loaded skill. Use edit_skill on that skill instead."
             )
         # A same-name file that failed to load is not in _skills, and only the
@@ -855,16 +856,16 @@ class SkillManager:
             try:
                 previous = path.read_bytes()
             except OSError as e:
-                return f"Failed to read the existing skill file: {e}"
+                return ToolFailure(f"Failed to read the existing skill file: {e}")
         try:
             path.write_text(code)
         except Exception as e:
-            return f"Failed to write skill file: {e}"
+            return ToolFailure(f"Failed to write skill file: {e}")
 
         skill = self._load_skill(path)
         if not skill:
             restored = self._restore_rejected_candidate(path, previous, previous_error)
-            return (
+            return ToolFailure(
                 "Skill file written but failed to load. Check syntax and required "
                 "exports (SKILL_DEFINITION dict + async execute function)." + restored
             )
@@ -874,7 +875,7 @@ class SkillManager:
             # to an unrelated working skill; unload only the candidate module.
             sys.modules.pop(skill.module_name, None)
             restored = self._restore_rejected_candidate(path, previous, previous_error)
-            return (
+            return ToolFailure(
                 f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
                 f"('{name}'). They must be identical." + restored
             )
@@ -903,7 +904,7 @@ class SkillManager:
     def edit_skill(self, name: str, code: str) -> str:
         """Replace a skill's code and reload it."""
         if name not in self._skills:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
 
         path = self._skills[name].file_path
         old_code = path.read_text() if path.exists() else ""
@@ -911,7 +912,7 @@ class SkillManager:
         try:
             path.write_text(code)
         except Exception as e:
-            return f"Failed to write skill file: {e}"
+            return ToolFailure(f"Failed to write skill file: {e}")
 
         previous_skill = self._skills[name]
         previous_module = sys.modules.get(previous_skill.module_name)
@@ -919,14 +920,14 @@ class SkillManager:
         if not skill:
             # Restore old code
             path.write_text(old_code)
-            return "New code failed to load. Reverted to previous version."
+            return ToolFailure("New code failed to load. Reverted to previous version.")
 
         if skill.name != name:
             # Name mismatch — revert to old code
             path.write_text(old_code)
             if previous_module is not None:
                 sys.modules[previous_skill.module_name] = previous_module
-            return (
+            return ToolFailure(
                 f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
                 f"('{name}'). They must be identical. Reverted to previous version."
             )
@@ -939,7 +940,7 @@ class SkillManager:
     def delete_skill(self, name: str) -> str:
         """Delete a skill file and unload it."""
         if name not in self._skills:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
 
         path = self._skills[name].file_path
         path.unlink(missing_ok=True)
@@ -962,7 +963,7 @@ class SkillManager:
         filename = next((filename for filename in self.definition_errors
                          if Path(filename).stem == name and filename not in loaded_files), None)
         if filename is None or name in self._skills:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
         path = self.skills_dir / filename
         path.unlink(missing_ok=True)
         del self.definition_errors[filename]
@@ -971,7 +972,7 @@ class SkillManager:
     def enable_skill(self, name: str) -> str:
         """Enable a previously disabled skill."""
         if name not in self._skills:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
         skill = self._skills[name]
         if skill.status != SkillStatus.DISABLED:
             return f"Skill '{name}' is already enabled."
@@ -984,7 +985,7 @@ class SkillManager:
     def disable_skill(self, name: str) -> str:
         """Disable a skill without deleting it. The file is preserved."""
         if name not in self._skills:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
         skill = self._skills[name]
         if skill.status == SkillStatus.DISABLED:
             return f"Skill '{name}' is already disabled."
@@ -1276,7 +1277,7 @@ class SkillManager:
         requester_id: str | None = None,
     ) -> str:
         """Execute a user-created skill with timeout and sandboxing."""
-        from .execution_outcome import DispatchEvidence, ToolFailure, dispatch_evidence
+        from .execution_outcome import DispatchEvidence, dispatch_evidence
         from .output_authorization import tool_scope_allows
 
         # invoke_skill is only a wrapper, not authority for its selected skill.
@@ -1451,7 +1452,7 @@ class SkillManager:
         """
         skill = self._skills.get(name)
         if not skill:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
         try:
             code = skill.file_path.read_text()
             return code.encode("utf-8"), f"{name}.py"
@@ -1464,7 +1465,7 @@ class SkillManager:
         """Return a formatted status report for a skill."""
         skill = self._skills.get(name)
         if not skill:
-            return f"Skill '{name}' not found."
+            return ToolFailure(f"Skill '{name}' not found.")
 
         lines = [f"**Skill: {name}**"]
         lines.append(f"Description: {skill.definition.get('description', 'N/A')}")
