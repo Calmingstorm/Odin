@@ -1309,15 +1309,7 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                     "preset": body["preset"] if body.get("preset") is not None else cfg.preset,
                     "reasoning_effort": body.get("reasoning_effort", cfg.reasoning_effort),
                     "thinking_mode": body.get("thinking_mode", cfg.thinking_mode),
-                    "model_profiles": (
-                        type(cfg)
-                        .model_validate(
-                            {**cfg.model_dump(), "model_profiles": body["model_profiles"]}
-                        )
-                        .model_profiles
-                        if "model_profiles" in body
-                        else cfg.model_profiles
-                    ),
+                    "model_profiles": body.get("model_profiles", cfg.model_profiles),
                     "context_utilization": (
                         _parse_int(
                             body["context_utilization"],
@@ -1334,22 +1326,38 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                         else cfg.openrouter
                     ),
                 }
-                changes = _provider_changes("openai_compatible", desired, body)
-                # Validate before persistence, including nullable UI fields.
-                type(cfg).model_validate({**cfg.model_dump(), **desired})
-                changes = [
-                    (
-                        path,
-                        (
-                            {name: profile.model_dump() for name, profile in value.items()}
-                            if path[-1] == "model_profiles"
-                            else value.model_dump()
-                            if path[-1] == "openrouter"
-                            else value
-                        ),
-                    )
-                    for path, value in changes
-                ]
+                # Older Basic clients sent only the URL. Infer only exact
+                # catalogue endpoints on a change, never rewrite custom URLs.
+                if body.get("preset") is None and desired["base_url"].rstrip("/") != cfg.base_url:
+                    from ...llm.compatible_presets import HOSTED_PROVIDER_PRESETS
+
+                    for name, preset in HOSTED_PROVIDER_PRESETS.items():
+                        if preset["base_url"] == desired["base_url"].rstrip("/"):
+                            desired["preset"] = name
+                            break
+                # A preset switch must not inherit the previous endpoint's
+                # dialect (notably OpenRouter's URL-derived override). Keep an
+                # explicit operator override on edits within the same preset.
+                if desired["preset"] != cfg.preset:
+                    desired["reasoning_dialect"] = None
+                try:
+                    endpoint = type(cfg).model_validate({**cfg.model_dump(), **desired})
+                    # Validate the agent policy against the normalized endpoint.
+                    # Keep unrelated, already-loaded sections as models, including
+                    # legacy startup-compatible numeric values. Root validators
+                    # mutate their input, so never share these objects with live.
+                    merged = dict(bot.config.model_copy(deep=True))
+                    merged["openai_compatible"] = endpoint
+                    type(bot.config).model_validate(merged)
+                except ValidationError as exc:
+                    # Root validation inputs include credentials.
+                    return web.json_response({"error": exc.errors()[0]["msg"]}, status=400)
+                fields = [key for key in desired if key in body and key != "reasoning_dialect"]
+                for key in ("preset", "reasoning_dialect"):
+                    if key not in fields and getattr(endpoint, key) != getattr(cfg, key):
+                        fields.append(key)
+                desired = {key: getattr(endpoint, key) for key in fields}
+                changes = _provider_changes("openai_compatible", endpoint.model_dump(), desired)
                 persist_response, was_cancelled = await _persist_or_response(
                     changes, "OpenAI-compatible"
                 )
@@ -1382,7 +1390,6 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                                     ),
                                 )
                                 for key, value in prior.items()
-                                if key in body
                             ]
                         )
                         if rollback_exc is not None:

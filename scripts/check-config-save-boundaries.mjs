@@ -257,10 +257,13 @@ const providerCases = [
   {
     name: 'openai-compatible',
     draft: () => { llm.compatibleForm.value.stream_stall_timeout_seconds = 666; },
-    changeBasic: () => { llm.compatibleForm.value.model = 'deepseek-v4-pro'; },
+    changeBasic: () => {
+      llm.compatibleForm.value.model = 'deepseek-v4-pro';
+      llm.compatibleForm.value.preset = 'deepseek';
+    },
     save: llm.saveCompatibleConfig,
     saveAdvanced: llm.saveCompatibleAdvancedConfig,
-    advancedKeys: ['request_timeout_seconds', 'stream_stall_timeout_seconds', 'preset', 'model_profiles', 'context_utilization', 'openrouter'],
+    advancedKeys: ['request_timeout_seconds', 'stream_stall_timeout_seconds', 'model_profiles', 'context_utilization', 'openrouter'],
     serverAdvanced: () => llmState.openai_compatible.stream_stall_timeout_seconds,
     draftAdvanced: () => llm.compatibleForm.value.stream_stall_timeout_seconds,
     oldValue: 300,
@@ -280,6 +283,10 @@ for (const testCase of providerCases) {
     request.method === 'PUT' && request.path === configPath
   );
   assert.ok(put, `${testCase.name} basic save did not issue its PUT`);
+  if (testCase.name === 'openai-compatible') {
+    assert.equal(put.body.preset, 'deepseek', 'preset must travel with the endpoint URL');
+    assert.equal(put.body.base_url, llm.compatibleForm.value.base_url);
+  }
   for (const key of testCase.advancedKeys) {
     assert.equal(key in put.body, false, `${testCase.name} basic save leaked Advanced key ${key}`);
   }

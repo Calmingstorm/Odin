@@ -357,8 +357,8 @@ const expectedPayloadKeys = new Map([
   [codexAdvancedPayload, ['connection_pool', 'context_budget_overrides', 'context_compression', 'context_utilization', 'request_timeout_seconds', 'retry', 'stream_stall_timeout_seconds']],
   [ollamaBasicPayload, ['base_url', 'enabled', 'max_tokens', 'model', 'num_ctx']],
   [ollamaAdvancedPayload, ['timeout']],
-  [openaiCompatibleBasicPayload, ['base_url', 'enabled', 'model', 'reasoning_effort']],
-  [openaiCompatibleAdvancedPayload, ['context_utilization', 'model_profiles', 'openrouter', 'preset', 'request_timeout_seconds', 'stream_stall_timeout_seconds']],
+  [openaiCompatibleBasicPayload, ['base_url', 'enabled', 'model', 'preset', 'reasoning_effort']],
+  [openaiCompatibleAdvancedPayload, ['context_utilization', 'model_profiles', 'openrouter', 'request_timeout_seconds', 'stream_stall_timeout_seconds']],
 ]);
 for (const [builder, keys] of expectedPayloadKeys) {
   assert.deepEqual(Object.keys(builder(providerForm)).sort(), keys, `${builder.name} crossed its save boundary`);
@@ -370,7 +370,7 @@ assert.deepEqual(
 );
 assert.deepEqual(
   Object.keys(openaiCompatibleBasicPayload(providerForm, { includeApiKey: true })).sort(),
-  ['api_key', 'base_url', 'enabled', 'model', 'reasoning_effort'],
+  ['api_key', 'base_url', 'enabled', 'model', 'preset', 'reasoning_effort'],
   'OpenAI-compatible explicit key replacement left the basic save boundary',
 );
 assert.match(llm, /saveCodexConfig\(\)[\s\S]*codexBasicPayload\(codexForm\.value\)/, 'Codex basic auto-save does not use its field-only payload');

@@ -26,6 +26,7 @@ const OLLAMA_BASIC_FIELDS = Object.freeze([
 const OPENAI_COMPATIBLE_BASIC_FIELDS = Object.freeze([
   'enabled',
   'base_url',
+  'preset',
   'model',
   'reasoning_effort',
 ]);
@@ -41,7 +42,7 @@ export function openaiCompatibleBasicPayload(form, options = {}) {
 }
 
 export function openaiCompatibleAdvancedPayload(form) {
-  return pick(form, ['request_timeout_seconds', 'stream_stall_timeout_seconds', 'preset', 'model_profiles', 'context_utilization', 'openrouter']);
+  return pick(form, ['request_timeout_seconds', 'stream_stall_timeout_seconds', 'model_profiles', 'context_utilization', 'openrouter']);
 }
 
 export function codexBasicPayload(form) {
