@@ -1,7 +1,8 @@
-"""Final review of PR #850: a schedule's retries never replay a failure this release
-started reporting (a refused search, a browser action that may have acted, a list,
-skill or import change). The scheduler still replays every other failure; that a
-NonRetryableScheduleError sets no retry is pinned in tests/test_scheduler.py."""
+"""Final review of PR #850: a schedule's retries never replay a run stopped by a failure
+this release started reporting (a refused search, a browser action that may have acted,
+a list, skill or import change). The scheduler still replays every other failure; that a
+NonRetryableScheduleError sets no retry is pinned in tests/test_scheduler.py. Scheduled
+checks admit only command tools (ALLOWED_CHECK_TOOLS), so none of these reach a check."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
@@ -67,6 +68,25 @@ async def test_a_submit_with_an_unknown_outcome_is_not_replayed(bot_and_channel)
             "browser_fill", {"url": "https://example.com/", "selector": "#q", "value": "x",
                              "submit": True}))
     assert bot.tool_executor.execute.await_count == 1
+    # A one-time schedule never reaches the failure alert: the run itself must say so.
+    assert len(channel.sent_texts) == 1
+    assert "OUTCOME UNKNOWN" in channel.sent_texts[0]
+    assert "not replayed" in channel.sent_texts[0]
+
+
+async def test_an_unknown_outcome_stays_unreplayable_when_its_report_cannot_post(
+    bot_and_channel,
+):
+    bot, channel = bot_and_channel
+    bot.tool_executor.execute = AsyncMock(return_value=ToolResult(
+        output="Clicked `#go`, but the page could not be read afterwards",
+        ok=False, tool_name="browser_click", uncertain_outcome=True,
+    ))
+    channel.send = AsyncMock(side_effect=RuntimeError("discord unavailable"))
+    with pytest.raises(NonRetryableScheduleError, match="step browser_click has an unknown"):
+        await bot.scheduled_events._on_scheduled_task(_workflow(
+            "browser_click", {"url": "https://example.com/", "selector": "#go"}))
+    channel.send.assert_awaited_once()
 
 
 async def test_a_command_step_failure_is_still_replayed(bot_and_channel):
@@ -91,23 +111,6 @@ async def test_a_continued_failure_does_not_stop_a_later_replay(bot_and_channel)
     with pytest.raises(RuntimeError, match="Scheduled workflow failed") as caught:
         await bot.scheduled_events._on_scheduled_task(sched)
     assert not isinstance(caught.value, NonRetryableScheduleError)
-
-
-@pytest.mark.parametrize("tool,replayed", [("web_search", False), ("run_command", True)])
-async def test_a_failed_check_is_replayed_only_when_it_was_before(
-    bot_and_channel, tool, replayed,
-):
-    bot, channel = bot_and_channel
-    bot.tool_executor.execute = AsyncMock(
-        return_value=ToolResult(output=REFUSED, ok=False, tool_name=tool),
-    )
-    sched = schedule(action="check", tool_name=tool, max_retries=1,
-                     tool_input={"query": "q"} if tool == "web_search"
-                     else {"host": "h", "command": "df"})
-    with pytest.raises(RuntimeError, match="Scheduled check failed") as caught:
-        await bot.scheduled_events._on_scheduled_task(sched)
-    assert isinstance(caught.value, NonRetryableScheduleError) is not replayed
-    assert channel.sent_texts[0].startswith("**Scheduled check failed:**")
 
 
 async def test_a_failure_not_replayed_stays_so_when_its_report_cannot_be_posted(

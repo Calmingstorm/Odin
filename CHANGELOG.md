@@ -16,19 +16,21 @@ commits are part of this release, with follow-up fixes on top.
   edit, delete, enable or disable, an unsuccessful skill status or export, and a failed background knowledge import
   (bad items included) settle as failed calls: audit, the recent-actions line and `on_failure: abort` see them
   (#764, #808, #809). The model reads the same text, with the usual error prefix; a bot-check refusal says an
-  immediate retry will not help. A browser click or submit that fails after it reached the page is recorded as an
-  unknown outcome, never as a plain failure. A refused search is not retried, while a search whose connection drops
-  may now be retried once automatically; browser and skill actions never are.
+  immediate retry will not help. A form submit whose Enter press fails, or a click or submit whose page cannot be
+  read afterwards, is recorded as an unknown outcome, since it may have acted. A refused search is not retried,
+  while a search whose connection drops may now be retried once automatically; browser and skill actions never are.
   Upgrade notes: a `delegate_task` or scheduled workflow step that fails this way now stops the run unless the step
   says `on_failure: continue` (delegated tasks cannot run browser actions at all). A schedule's retries do not
-  replay such a failure: the schedule runs again at its next regular time.
+  replay a run stopped by such a failure, and a workflow step with an unknown outcome is reported in the channel;
+  the schedule runs again at its next regular time. A run stopped by any other step's failure is replayed whole, as
+  before.
 - `validate_action`: a command check whose command never produced a result (a full bulkhead, a lost SSH
   connection, SSH's own exit 255) or timed out reports `error`, never `pass`; a timed-out command check reports
   `error` instead of `fail` (#803).
 - `parse_time` honors `UTC±H`, `UTC±HH:MM`, `GMT±…` and bare `±HH:MM` offsets, reads "tomorrow" in that zone, and
   rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
-  "Pacific"), a misspelled IANA name and two zones in one expression (an offset never hides a zone written in front
-  of it), instead of quietly using the bot's timezone.
+  "Pacific"), a misspelled IANA name and two zones in one expression, including a zone written in front of an
+  offset, instead of quietly using the bot's timezone.
   Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
   from #831).
 - `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,
@@ -60,10 +62,10 @@ commits are part of this release, with follow-up fixes on top.
   larger than the preview posts (#782, #815).
 - Scheduler: Reset failures no longer runs a spent one-time schedule again (#814), and a one-time slot that passed
   while paused stays inert after resume whatever the schedule ran before (#818).
-- OpenAI-compatible endpoints: a content refusal (an error object, a typed error event or a Responses-style
-  failure) ends the turn at once with the usual refusal sentence; output the content filter cut off is shown as an
-  incomplete reply and its calls are not run; an ordinary chunk carrying `"error": null` is no longer read as an
-  error (#825).
+- OpenAI-compatible endpoints: a content refusal (an error object, an error event or event type naming the
+  refusal, or a Responses-style failure) ends the turn at once with the usual refusal sentence; output the content
+  filter cut off is shown as an incomplete reply and its calls are not run; a plain chunk carrying `"error": null` is
+  no longer read as an error (#825).
 - Context rescue: a rung that would resend the same request is skipped, and a turn can still resume after it
   (#826).
 - Codex tool-call streams whose items contradict each other (a provider id at two positions or on two kinds of

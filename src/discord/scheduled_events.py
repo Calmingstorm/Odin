@@ -409,6 +409,14 @@ class ScheduledEventHandlers:
         # host-access scoping / tier limits apply (None = unrestricted system task).
         req_id = schedule.get("requester_id") or None
 
+        def _summary() -> str:
+            text = f"**Workflow: {desc}**\n" + "\n".join(results)
+            if len(text) > 1900:
+                if condition_error and condition_error not in text[:1900]:
+                    text = f"{condition_error}\n{text}"
+                text = close_open_fence(text[:1900]) + "\n... (truncated)"
+            return text
+
         for i, step in enumerate(steps):
             tool_name = step["tool_name"]
             tool_input = step.get("tool_input", {})
@@ -516,6 +524,19 @@ class ScheduledEventHandlers:
                     mcp_uncertain_outcome(result) or result.uncertain_outcome
                 ):
                     kind = "MCP step" if mcp_uncertain_outcome(result) else "step"
+                    results.append(
+                        f"**Step {i + 1}** (`{step_desc}`): OUTCOME UNKNOWN\n```\n"
+                        f"{str(result)[:1600]}\n```"
+                    )
+                    results.append(
+                        "Workflow stopped: this step may have taken effect, so it is not "
+                        "replayed. Check its result before running the workflow again."
+                    )
+                    try:
+                        # Best effort: the run stays unreplayable even if this fails.
+                        await channel.send(scrub_response_secrets(_summary()))
+                    except Exception:
+                        log.warning("Failed to post the unknown-outcome workflow report")
                     raise NonRetryableScheduleError(
                         f"Scheduled {kind} {tool_name} has an unknown outcome; "
                         "manual resolution is required"
@@ -548,13 +569,7 @@ class ScheduledEventHandlers:
                     results.append("Workflow aborted due to step failure.")
                     break
 
-        summary = "\n".join(results)
-        text = f"**Workflow: {desc}**\n{summary}"
-        if len(text) > 1900:
-            if condition_error and condition_error not in text[:1900]:
-                text = f"{condition_error}\n{text}"
-            text = close_open_fence(text[:1900]) + "\n... (truncated)"
-
+        text = _summary()
         try:
             await channel.send(scrub_response_secrets(text))
         except Exception as e:
@@ -672,10 +687,6 @@ class ScheduledEventHandlers:
                         await channel.send(scrub_response_secrets(text))
                     except Exception:
                         pass
-                    if tool_name in FAILURES_NOT_REPLAYED:
-                        raise NonRetryableScheduleError(
-                            f"Scheduled check failed and is not replayed: {str(result)[:200]}"
-                        )
                     raise RuntimeError(f"Scheduled check failed: {str(result)[:200]}")
                 else:
                     report_format = schedule.get("report_format")
