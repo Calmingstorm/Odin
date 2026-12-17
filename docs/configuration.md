@@ -97,7 +97,7 @@ tools:
   ssh_key_path: /home/service-user/.ssh/id_ed25519
   ssh_known_hosts_path: /home/service-user/.ssh/known_hosts
   command_timeout_seconds: 300   # Default per-handler-attempt timeout
-  tool_timeouts:                 # Per-tool handler-attempt overrides
+  tool_timeouts: {}              # Per-tool handler-attempt overrides
   hosts:
     localhost:
       address: 127.0.0.1
@@ -239,11 +239,11 @@ rerouted. Historical usage/provenance records are unchanged. An old image
 Model entitlement is per ChatGPT account: gpt-6-astra rolled out to Personal/Pro
 accounts before Team accounts (2026-09-04); an account that does not serve a
 model answers "not supported when using Codex with a ChatGPT account".
-Odin refuses a known-incompatible model/effort
-pair everywhere it can be introduced — config load, the admin API, per-spawn
-agent overrides, and final request construction — naming the pair and the
-efforts that model does accept. Unknown model strings pass through unchecked
-(the server stays the authority).
+At startup, Odin loads a known-incompatible main or fixed-agent model/effort
+pair with a warning. Odin rejects the pair when you save settings, override
+it for an agent spawn, or try to send a request. The error names the pair and
+lists the efforts the model accepts. For unknown models, the server decides
+which efforts are supported.
 
 The **auxiliary** model is an optional cheaper Codex model that runs the fixed
 background jobs — compaction, reflection, consolidation, and background
@@ -309,7 +309,7 @@ sessions:
 
 ```yaml
 learning:
-  # enabled: false               # Default when omitted; opt in explicitly
+  enabled: false                 # Default when omitted; opt in explicitly
 ```
 
 Automatic learning is **off by default**. An existing explicit
@@ -458,9 +458,10 @@ go to the audit log (`data/audit.jsonl`), which the WebUI Audit and Logs pages r
 
 ## Restarts (self-update and setup wizard)
 
-The WebUI self-updater (Updates page) requires a **git-clone install** —
-`.deb` installs have no repository and should upgrade via `apt` instead
-(the endpoint answers 409 with the same hint).
+The WebUI update check and `latest` release lookup run `gh api`. The GitHub CLI
+(`gh`) must be on the `PATH` of the account running Odin and authenticated there.
+Applying an update requires a **git-clone install**. Upgrade `.deb` installs via
+`apt` instead (the apply endpoint returns 409 with the same hint).
 
 After a successful update, Odin restarts **in place** by re-executing itself
 once graceful shutdown completes. The first-boot setup wizard does not schedule
