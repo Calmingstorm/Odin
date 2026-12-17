@@ -955,10 +955,32 @@ class TestBrowserActionFailuresSettleAsFailures:
                     {"url": inp["url"], "expression": "x("}),
             ]
         prefixes = ("Failed to click `#go`", "Failed to fill `#go`",
-                    "Filled `#go` but submit failed", "JavaScript evaluation failed")
+                    "Filled `#go`, but submitting it may have failed",
+                    "JavaScript evaluation failed")
         for result, prefix in zip(results, prefixes, strict=True):
             assert isinstance(result, ToolFailure) and is_tool_failure(result)
             assert result.startswith(prefix)
+        # Only the submit could have reached the page; nothing else did.
+        assert [r.uncertain_outcome for r in results] == [False, False, True, False]
+
+    async def test_a_failure_after_the_click_or_submit_is_an_unknown_outcome(self):
+        # Final review of PR #850: the action was made, so it must never be replayed.
+        from src.tools.browser import handle_browser_click, handle_browser_fill
+        from src.tools.execution_outcome import ToolFailure
+
+        inp = {"url": "https://example.com/", "selector": "#go"}
+        closed = RuntimeError("Target page, context or browser has been closed")
+        with patch("src.tools.browser._validate_url"):
+            submitted = self._manager(wait_for_timeout=closed)
+            fill = await handle_browser_fill(submitted, {**inp, "value": "x", "submit": True})
+            clicked = self._manager(title=closed)
+            click = await handle_browser_click(clicked, inp)
+        page = submitted.new_page.return_value.__aenter__.return_value
+        page.press.assert_awaited_once()
+        assert isinstance(fill, ToolFailure) and fill.uncertain_outcome
+        assert fill.startswith("Filled `#go` and submitted it, but the page could not be read")
+        assert isinstance(click, ToolFailure) and click.uncertain_outcome
+        assert click.startswith("Clicked `#go`, but the page could not be read afterwards")
 
     async def test_a_successful_click_is_still_a_success(self):
         from src.tools.browser import handle_browser_click

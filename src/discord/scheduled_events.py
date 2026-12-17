@@ -44,6 +44,18 @@ if TYPE_CHECKING:
 
 log = get_logger("discord")
 
+# Tools whose failures this release reports for the first time (#764, #805, #808,
+# #809). A failed one ends its scheduled run without a replay by the schedule's
+# retries, as before, when these failures read as successes: a search engine's
+# refusal does not clear within a retry delay, and a browser action, list change,
+# skill change or knowledge import may already have taken effect. The schedule
+# runs again at its next regular time.
+FAILURES_NOT_REPLAYED = frozenset({
+    "web_search", "browser_click", "browser_fill", "browser_evaluate", "manage_list",
+    "create_skill", "edit_skill", "delete_skill", "enable_skill", "disable_skill",
+    "export_skill", "skill_status", "bulk_ingest_knowledge",
+})
+
 # Disk and memory probe for the infrastructure digest, by the target's declared
 # OS. Stock macOS df has no --exclude-type and macOS has no `free`. Its df -I
 # drops the inode columns so the volume list fits the digest's section. The
@@ -390,6 +402,7 @@ class ScheduledEventHandlers:
         condition_source: str | ToolResult = ""
         condition_error = ""
         workflow_ok = True
+        not_replayed = ""
         nested_validated = bool(schedule.get("_nested_payload_validated"))
         catalog = self._tool_loop._tool_catalog.merged_definitions() if nested_validated else []
         # Scheduled work runs under the identity of whoever created the schedule, so
@@ -502,8 +515,9 @@ class ScheduledEventHandlers:
                 if isinstance(result, ToolResult) and (
                     mcp_uncertain_outcome(result) or result.uncertain_outcome
                 ):
+                    kind = "MCP step" if mcp_uncertain_outcome(result) else "step"
                     raise NonRetryableScheduleError(
-                        f"Scheduled MCP step {tool_name} has an unknown outcome; "
+                        f"Scheduled {kind} {tool_name} has an unknown outcome; "
                         "manual resolution is required"
                     )
 
@@ -514,6 +528,8 @@ class ScheduledEventHandlers:
                     on_failure = step.get("on_failure", "abort")
                     if on_failure == "abort":
                         workflow_ok = False
+                        if tool_name in FAILURES_NOT_REPLAYED:
+                            not_replayed = tool_name
                         results.append("Workflow aborted due to step failure.")
                         break
                 elif render_markdown:
@@ -542,8 +558,18 @@ class ScheduledEventHandlers:
         try:
             await channel.send(scrub_response_secrets(text))
         except Exception as e:
+            if not_replayed:
+                raise NonRetryableScheduleError(
+                    f"Scheduled workflow step {not_replayed} failed and is not replayed; "
+                    f"posting the results also failed: {e}"
+                ) from e
             raise RuntimeError(f"Failed to post workflow results: {e}") from e
 
+        if not_replayed:
+            raise NonRetryableScheduleError(
+                f"Scheduled workflow step {not_replayed} failed; it is not replayed "
+                "automatically and runs again at the schedule's next time"
+            )
         return workflow_ok
 
     async def _on_schedule_failure(self, schedule: dict, consecutive: int) -> None:
@@ -646,6 +672,10 @@ class ScheduledEventHandlers:
                         await channel.send(scrub_response_secrets(text))
                     except Exception:
                         pass
+                    if tool_name in FAILURES_NOT_REPLAYED:
+                        raise NonRetryableScheduleError(
+                            f"Scheduled check failed and is not replayed: {str(result)[:200]}"
+                        )
                     raise RuntimeError(f"Scheduled check failed: {str(result)[:200]}")
                 else:
                     report_format = schedule.get("report_format")

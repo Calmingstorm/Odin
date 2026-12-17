@@ -658,10 +658,17 @@ async def handle_browser_click(
         except Exception as e:
             return ToolFailure(f"Failed to click `{selector}`: {e}")
 
-        # Wait for any navigation or rendering after click
-        await page.wait_for_timeout(1000)
-        new_url = page.url
-        title = await page.title()
+        try:
+            # Wait for any navigation or rendering after click
+            await page.wait_for_timeout(1000)
+            new_url = page.url
+            title = await page.title()
+        except Exception as e:
+            # The click was made: what it did is unknown, so it is never replayed.
+            return ToolFailure(
+                f"Clicked `{selector}`, but the page could not be read afterwards: {e}",
+                uncertain_outcome=True,
+            )
 
     return f"Clicked `{selector}`. Page is now: **{title}** ({new_url})"
 
@@ -690,12 +697,26 @@ async def handle_browser_fill(
         if submit:
             try:
                 await page.press(selector, "Enter", timeout=wait_timeout_ms)
-                await page.wait_for_timeout(2000)
             except Exception as e:
-                return ToolFailure(f"Filled `{selector}` but submit failed: {e}")
-
-        title = await page.title()
-        new_url = page.url
+                # Enter may have reached the page before the error.
+                return ToolFailure(
+                    f"Filled `{selector}`, but submitting it may have failed: {e}",
+                    uncertain_outcome=True,
+                )
+            try:
+                await page.wait_for_timeout(2000)
+                title = await page.title()
+                new_url = page.url
+            except Exception as e:
+                # The form was submitted: what it did is unknown, so it is never replayed.
+                return ToolFailure(
+                    f"Filled `{selector}` and submitted it, but the page could not be read "
+                    f"afterwards: {e}",
+                    uncertain_outcome=True,
+                )
+        else:
+            title = await page.title()
+            new_url = page.url
 
     result = f"Filled `{selector}` with value. Page: **{title}** ({new_url})"
     if submit:
