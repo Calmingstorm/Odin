@@ -22,6 +22,7 @@ from ...credential_redaction import check_for_secrets
 from ...odin_log import get_logger
 from ...search.errors import InvalidSearchQuery
 from ...sessions.manager import SessionManager
+from ...sessions.reply_files import owns_reply_channel
 from ..api_common import (
     _SESSION_ID_RE,
     _safe_filename,
@@ -746,9 +747,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
         # Session administrators can inspect other conversations, not receive
         # their files. Anonymous development mode has no authenticated owner.
         owner = getattr(getattr(request, "_api_identity", None), "user_id", None)
-        if owner and (channel_id == owner or channel_id.startswith(f"web:{owner}:session:")):
-            return owner
-        return None
+        return owner if owns_reply_channel(owner, channel_id) else None
 
     @routes.get("/api/sessions/{channel_id}")
     async def get_session(request: web.Request) -> web.Response:
@@ -890,6 +889,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
         if not bot.sessions.exists(cid):
             return web.json_response({"error": "session not found"}, status=404)
         bot.sessions.reset(cid)
+        await bot.sessions.wait_for_reply_cleanup()
         return web.json_response({"status": "cleared"})
 
     @routes.post("/api/sessions/clear-bulk")
@@ -907,6 +907,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
                 {"error": "channel_ids must be a non-empty list"}, status=400
             )
         cleared = bot.sessions.reset_many(channel_ids)
+        await bot.sessions.wait_for_reply_cleanup()
         return web.json_response({"status": "cleared", "count": cleared})
 
 

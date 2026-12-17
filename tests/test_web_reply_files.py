@@ -1,10 +1,12 @@
 """#740: reply files outlive one page, never enter model history or cross owners."""
 
+import asyncio
 import base64
 import io
 import json
 import sqlite3
 import stat
+import threading
 from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -112,6 +114,152 @@ def _rows(root):
         return db.execute("SELECT channel, reply FROM files ORDER BY rowid").fetchall()
 
 
+@pytest.mark.parametrize("channel", ["bob", "web:bob:session:work", "web:alice:other:work"])
+async def test_unretrievable_chat_files_are_live_only(tmp_path, channel):
+    bot = _id_bot(tmp_path)
+    result = await _reply(bot, channel)
+    assert not result["is_error"] and result["files"][0]["data"] == ENCODED
+    assert not (tmp_path / "reply-files").exists()
+    # A delayed writer must enforce the same scope as the turn and reader.
+    await asyncio.to_thread(bot.sessions.save_reply_files, OWNER, channel,
+                            result["reply_id"], result["files"])
+    assert not (tmp_path / "reply-files").exists()
+
+
+def _assert_session_locks_free(sessions):
+    for lock in (sessions._publication_lock, sessions._state_lock):
+        assert lock.acquire(blocking=False), "session lock held during sidecar I/O"
+        lock.release()
+
+
+@pytest.mark.parametrize("action", ["delete", "clear-bulk", "clear-all"])
+async def test_large_clear_leaves_event_loop_and_session_locks_free(tmp_path, monkeypatch, action):
+    bot = _id_bot(tmp_path)
+    sessions = bot.sessions
+    await _reply(bot, files=[("large.bin", b"x" * (8 * 1024**2))])
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    clear = sessions.reply_files.clear
+    threads = []
+
+    def slow_clear(*args, **kwargs):
+        threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(started.set)
+        # A deterministic slow disk, without timing SQLite or stalling a broken loop.
+        if threads[-1] != loop_thread:
+            assert release.wait(10)
+        clear(*args, **kwargs)
+
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(sessions.reply_files, "clear", slow_clear)
+    async with TestClient(TestServer(_server(sessions)._app)) as client:
+        url = f"/api/sessions/{OWNER}"
+        if action == "delete":
+            request = client.delete(url, headers=_headers())
+        else:
+            request = client.post(f"/api/sessions/{action}", headers=_headers("carol"),
+                                  json={"channel_ids": [OWNER]})
+        pending = asyncio.create_task(request)
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            assert loop_thread not in threads
+            _assert_session_locks_free(sessions)
+            # This second HTTP request must finish while secure deletion is paused.
+            response = await asyncio.wait_for(client.get(url, headers=_headers()), 5)
+            assert response.status == 404
+            assert not pending.done()
+        finally:
+            release.set()
+            result = await pending
+        assert result.status == 200 and len(threads) == 1
+        assert not _rows(tmp_path)
+
+
+async def test_reset_during_insert_does_not_block_or_evict_another_chat(tmp_path, monkeypatch):
+    from src.sessions import reply_files
+
+    bot = _id_bot(tmp_path)
+    sessions = bot.sessions
+    monkeypatch.setattr(reply_files, "MAX_TOTAL_FILES", 1)
+    other = await _reply(bot, "bob", "bob", files=[("keep", b"keep")])
+    loop = asyncio.get_running_loop()
+    inserted = asyncio.Event()
+    release = threading.Event()
+    trim = sessions.reply_files._trim
+
+    def pause_transaction(db, owner, limit):
+        if owner == OWNER:
+            loop.call_soon_threadsafe(inserted.set)
+            assert release.wait(10)
+        trim(db, owner, limit)
+
+    monkeypatch.setattr(sessions.reply_files, "_trim", pause_transaction)
+    pending = asyncio.create_task(_reply(bot, files=[("reset", DATA)]))
+    try:
+        await asyncio.wait_for(inserted.wait(), 5)
+        _assert_session_locks_free(sessions)
+        sessions.reset(OWNER)
+        assert not sessions.exists(OWNER)
+    finally:
+        release.set()
+        result = await pending
+    await sessions.wait_for_reply_cleanup()
+    assert result["files"][0]["data"] == ENCODED
+    assert _rows(tmp_path) == [("bob", other["reply_id"])]
+
+
+@pytest.mark.parametrize("clear_all", [False, True])
+async def test_recreated_chat_can_publish_before_delayed_cleanup(tmp_path, monkeypatch, clear_all):
+    bot = _id_bot(tmp_path)
+    sessions = bot.sessions
+    await _reply(bot)
+    other = await _reply(bot, "bob", "bob")
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    flush = sessions._flush_reply_clears
+
+    def delayed_worker():
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(10)
+        flush()
+
+    monkeypatch.setattr(sessions, "_flush_reply_clears", delayed_worker)
+    if clear_all:
+        sessions.clear_all()
+    else:
+        sessions.reset(OWNER)
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        new = await asyncio.wait_for(_reply(bot), 5)
+    finally:
+        release.set()
+        await sessions.wait_for_reply_cleanup()
+    kept = [] if clear_all else [("bob", other["reply_id"])] * 2
+    assert _rows(tmp_path) == kept + [(OWNER, new["reply_id"])] * 2
+
+
+async def test_failed_tombstone_does_not_queue_sidecar_delete(tmp_path, monkeypatch):
+    bot = _id_bot(tmp_path)
+    sessions = bot.sessions
+    result = await _reply(bot)
+
+    def fail():
+        raise OSError("cannot publish tombstone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "_save_reset_epochs", fail)
+        with pytest.raises(OSError, match="cannot publish tombstone"):
+            sessions.clear_all()
+    sessions.reset("bob")
+    await sessions.wait_for_reply_cleanup()
+    assert _rows(tmp_path) == [(OWNER, result["reply_id"])] * 2
+    sessions.reset(OWNER)
+    await sessions.wait_for_reply_cleanup()
+    assert not _rows(tmp_path)
+
+
 async def test_reset_bulk_clear_and_archive_lifecycle(tmp_path):
     bot = _id_bot(tmp_path)
     a = await _reply(bot)
@@ -119,11 +267,13 @@ async def test_reset_bulk_clear_and_archive_lifecycle(tmp_path):
     c = await _reply(bot, "bob", "bob")
     assert len(_rows(tmp_path)) == 6
     bot.sessions.reset(OWNER)
+    await bot.sessions.wait_for_reply_cleanup()
     assert _rows(tmp_path) == [(SCOPED, b["reply_id"])] * 2 + [("bob", c["reply_id"])] * 2
     # A delayed save must not bring back a reset reply.
-    bot.sessions.save_reply_files(OWNER, OWNER, a["reply_id"], a["files"])
+    await asyncio.to_thread(bot.sessions.save_reply_files, OWNER, OWNER, a["reply_id"], a["files"])
     assert len(_rows(tmp_path)) == 4
     bot.sessions.reset_many([SCOPED, "unused"])
+    await bot.sessions.wait_for_reply_cleanup()
     assert _rows(tmp_path) == [("bob", c["reply_id"])] * 2
     bot.sessions.get("bob").last_active -= 48 * 3600
     assert bot.sessions.prune() == 1
@@ -131,6 +281,7 @@ async def test_reset_bulk_clear_and_archive_lifecycle(tmp_path):
     bot.sessions.get_or_create("bob")
     assert len(_rows(tmp_path)) == 2
     bot.sessions.clear_all()
+    await bot.sessions.wait_for_reply_cleanup()
     assert _rows(tmp_path) == []
 
 
@@ -171,6 +322,7 @@ async def test_stateless_and_text_only_never_create_store_and_io_failure_is_nonf
     async with TestClient(TestServer(_server(bot.sessions)._app)) as client:
         assert await _files(client, OWNER, result["reply_id"]) == []
     bot.sessions.reset(OWNER)
+    await bot.sessions.wait_for_reply_cleanup()
     assert not bot.sessions.exists(OWNER)
 
 
@@ -214,6 +366,7 @@ async def test_reply_limits_rollback_and_bad_storage_does_not_break_chat(tmp_pat
     assert store.descriptors(OWNER, OWNER) == {}
     assert store.read(OWNER, OWNER, "missing") is None
     bot.sessions.reset(OWNER)
+    await bot.sessions.wait_for_reply_cleanup()
     assert not bot.sessions.exists(OWNER)
 
     def unexpected_failure(*args):

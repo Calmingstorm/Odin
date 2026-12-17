@@ -24,7 +24,7 @@ from ..relevance import rank as relevance_rank
 from ..relevance import score as relevance_score
 from ..search.errors import validate_search_query
 from ..search.vectorstore import summary_segment_doc_id
-from .reply_files import ReplyFiles
+from .reply_files import ReplyFiles, owns_reply_channel
 
 
 def _segment_visible_to(seg: dict, user_id: str | None) -> bool:
@@ -376,6 +376,11 @@ class SessionManager:
         self.persist_dir = Path(persist_dir)
         self.persist_dir.mkdir(parents=True, exist_ok=True)
         self.reply_files = ReplyFiles(self.persist_dir)
+        # Only workers take the writer lock. Pending clears are protected by
+        # _state_lock; None means clear everything, including orphaned rows.
+        self._reply_writer = threading.Lock()
+        self._pending_reply_clears: set[str] | None = set()
+        self._reply_cleanups: set[asyncio.Future] = set()
         self.token_budget = token_budget
         self.adaptive_compaction = adaptive_compaction
         self.archive_max_bytes = archive_max_bytes
@@ -1280,18 +1285,60 @@ class SessionManager:
         return list(self._sessions.items())
 
     def save_reply_files(self, owner: str, channel: str, reply: str, files: list[dict]) -> None:
-        # Serialize with reset/prune, without holding the state lock for blob I/O.
-        with self._publication_lock:
+        """Worker only. Never make a session mutation wait for SQLite."""
+        if not owns_reply_channel(owner, channel):
+            return
+
+        def is_current() -> bool:
             with self._state_lock:
                 session = self.get(channel)
-                if (not session or session.source != "web" or channel in self._ephemeral_channels
-                        or channel in self._pending_reset_epochs
-                        or not any(m.role == "assistant" and m.message_id == reply
-                                   for m in session.messages)):
-                    return
-            self.reply_files.save(owner, channel, reply, files)
+                return (session is not None and session.source == "web"
+                        and channel not in self._ephemeral_channels
+                        and channel not in self._pending_reset_epochs
+                        and any(m.role == "assistant" and m.message_id == reply
+                                for m in session.messages))
+
+        with self._reply_writer:
+            if is_current():
+                # The executor needn't run the reset's worker first. Drain its
+                # deletes before inserting files from a newly recreated chat.
+                self._drain_reply_clears()
+                self.reply_files.save(owner, channel, reply, files, is_current)
+
+    def _drain_reply_clears(self) -> None:
+        """Called with only the sidecar writer lock held."""
+        with self._state_lock:
+            pending, self._pending_reply_clears = self._pending_reply_clears, set()
+        if pending is None or pending:
+            self.reply_files.clear(pending)
+
+    def _flush_reply_clears(self) -> None:
+        with self._reply_writer:
+            self._drain_reply_clears()
+
+    def _schedule_reply_cleanup(self) -> None:
+        # Sync callers outside asyncio still finish cleanup before returning.
+        # In a running loop submit immediately, even for a fire-and-forget reset.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._flush_reply_clears()
+            return
+        future = loop.run_in_executor(None, self._flush_reply_clears)
+        self._reply_cleanups.add(future)
+        future.add_done_callback(self._reply_cleanups.discard)
+
+    async def wait_for_reply_cleanup(self) -> None:
+        """HTTP resets settle pending deletes without blocking or cancelling them."""
+        if self._reply_cleanups:
+            await asyncio.shield(asyncio.gather(*self._reply_cleanups))
 
     def reset_many(self, channel_ids: list[str]) -> int:
+        removed = self._reset_many(channel_ids)
+        self._schedule_reply_cleanup()
+        return removed
+
+    def _reset_many(self, channel_ids: list[str]) -> int:
         with self._publication_lock, self._state_lock:
             requested = set(channel_ids)
             if not requested:
@@ -1341,11 +1388,17 @@ class SessionManager:
                     (self.persist_dir / f"{cid}.json").unlink(missing_ok=True)
                 except OSError:
                     log.warning("Reset live file retained; durable epoch fences loading")
-            self.reply_files.clear(requested)
+            if self._pending_reply_clears is not None:
+                self._pending_reply_clears.update(requested)
             return removed
 
-    @_publication_owned
     def clear_all(self) -> int:
+        count = self._clear_all()
+        self._schedule_reply_cleanup()
+        return count
+
+    @_publication_owned
+    def _clear_all(self) -> int:
         count = len(self._sessions)
         # Tombstone every channel known from memory, live files, or archives —
         # clear-all means nothing comes back from any of them.
@@ -1355,9 +1408,9 @@ class SessionManager:
         archive_dir = self.persist_dir / "archive"
         if archive_dir.exists():
             known.update(p.stem.rsplit("_", 1)[0] for p in archive_dir.glob("*_*.json"))
-        self.reset_many(list(known))
+        self._reset_many(list(known))
         # Include files whose last archive has already aged out.
-        self.reply_files.clear()
+        self._pending_reply_clears = None
         if count:
             log.info("Cleared all %d sessions (%d channels tombstoned)", count, len(known))
         return count

@@ -10,6 +10,7 @@ import base64
 import os
 import secrets
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -23,6 +24,11 @@ MAX_REPLY_BYTES = 100 * 1024**2
 MAX_OWNER_BYTES = 256 * 1024**2
 MAX_TOTAL_BYTES = 1024**3
 MAX_TOTAL_FILES = 4096  # includes empty files
+
+
+def owns_reply_channel(owner: str | None, channel: str) -> bool:
+    """Retention and retrieval have the same scope, even for administrators."""
+    return bool(owner) and (channel == owner or channel.startswith(f"web:{owner}:session:"))
 
 
 class ReplyFiles:
@@ -67,7 +73,8 @@ class ReplyFiles:
                                [(cid, rid) for cid, rid, _, _ in rows[i:]])
                 break
 
-    def save(self, owner: str, channel: str, reply: str, files: list[dict]) -> None:
+    def save(self, owner: str, channel: str, reply: str, files: list[dict],
+             is_current: Callable[[], bool]) -> None:
         if not files:
             return
         try:
@@ -89,6 +96,10 @@ class ReplyFiles:
                     ))
                 self._trim(db, owner, MAX_OWNER_BYTES)
                 self._trim(db, None, MAX_TOTAL_BYTES)
+                # A reset or compaction during the insert invalidates the whole
+                # transaction, including any quota evictions of other replies.
+                if not is_current():
+                    db.rollback()
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
             # Limits or unavailable storage never spoil the live inline reply.
             log.warning("Could not retain web reply files: %s", type(exc).__name__)

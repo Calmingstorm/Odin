@@ -55,6 +55,7 @@ def _bot():
     s.exists.return_value = True
     s.token_budget = 64000
     s.reset_many.return_value = 3
+    s.wait_for_reply_cleanup = AsyncMock()
     return bot
 
 

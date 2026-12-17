@@ -23,6 +23,7 @@ from ..error_presentation import LLM_SETUP_TEXT, user_facing_llm_failure
 from ..llm.cache_session import bind_session, channel_session_id
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
+from ..sessions.reply_files import owns_reply_channel
 from .uploads import UploadError, UploadStore
 
 if TYPE_CHECKING:
@@ -657,8 +658,9 @@ async def _do_process_web_chat(
 
         # Files can still arrive through later_posts while save runs. Freeze
         # capture before yielding to the sidecar writer. Never persist files
-        # from a stateless request or anonymous development chat.
+        # from a stateless request, anonymous chat or unowned channel.
         if (web_channel.captured_files and not ephemeral
+                and owns_reply_channel(user_id, channel_id)
                 and (user_id != "web-user" or (authority and authority[0]))):
             web_channel.detach(later_posts)
             try:
