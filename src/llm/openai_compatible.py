@@ -45,6 +45,24 @@ def _error_object(body: object) -> dict:
     return body
 
 
+def _names_failure(event: dict) -> bool:
+    """Whether a data event marks a failure by something other than its error field.
+
+    Some gateways send ``"error": null`` on ordinary chunks, and that alone is not an
+    error. An error or failed type, a top-level code or a failed Responses-style
+    response still marks one, whatever the error field holds.
+    """
+    kind = event.get("type")
+    if isinstance(kind, str) and (kind in ("error", "response.failed") or kind.endswith("error")):
+        return True
+    if event.get("code") is not None:
+        return True
+    response = event.get("response")
+    return isinstance(response, dict) and (
+        response.get("error") is not None or response.get("status") == "failed"
+    )
+
+
 def _refusal_code(error: object) -> str | None:
     """The provider's content-refusal code in an error object, if it gave one.
 
@@ -851,9 +869,13 @@ class OpenAICompatibleClient(LLMProvider):
                             f"{self.provider_name} refused the request ({refused})",
                             provider=self.provider_name, model=self.model, code=refused,
                         )
-                if not isinstance(event, dict) or event.get("error") is not None:
+                if not isinstance(event, dict) or event.get("error") is not None or (
+                    "error" in event and _names_failure(event)
+                ):
                     chars, args = counts()
                     error = event.get("error") if isinstance(event, dict) else None
+                    if error is None:
+                        error = found  # marked as a failure outside its null error field
                     raw_code = error.get("code") if isinstance(error, dict) else None
                     code = raw_code if isinstance(raw_code, str) else None
                     refused = _refusal_code(error)

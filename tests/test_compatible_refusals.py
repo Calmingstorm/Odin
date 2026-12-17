@@ -235,6 +235,40 @@ async def test_a_refusal_with_an_empty_choices_list_is_still_final(payload):
     assert is_content_refusal(caught.value) and len(sent) == 1
 
 
+@pytest.mark.parametrize("payload", [
+    {"type": "error", "code": "server_error", "choices": [], "error": None},
+    {"type": "response.failed", "response": {"error": {"code": "server_error"}}, "error": None},
+    {"response": {"status": "failed"}, "choices": [], "error": None},
+    {"code": "server_error", "choices": [], "error": None},
+])
+async def test_a_failure_event_with_a_null_error_field_releases_no_call(payload):
+    # An explicit failure outranks the null error field: the call is never released.
+    events = [
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="tool_calls"),
+        payload,
+    ]
+    client, sent = _client([Response(sse(events))] * 2)
+    with pytest.raises(LLMTransportError):
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert len(sent) == 2
+
+
+async def test_a_typed_policy_refusal_with_a_null_error_field_is_final():
+    events = [
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="tool_calls"),
+        {"type": "invalid_request_error", "code": "content_policy_violation", "choices": [],
+         "error": None},
+    ]
+    client, sent = _client([Response(sse(events))] * 2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert is_content_refusal(caught.value) and len(sent) == 1
+
+
 async def test_a_usage_chunk_with_a_null_error_field_is_a_normal_chunk():
     # Some gateways send "error": null on ordinary chunks; that is not an error.
     stream = [
