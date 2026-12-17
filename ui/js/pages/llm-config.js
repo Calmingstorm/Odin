@@ -1551,11 +1551,14 @@ export default {
     async function quickAddOpenRouter() {
       try {
         const next = materializedAllowlistEntries();
+        const initialCount = next.length;
         for (const ref of openRouterCatalogue.value?.quick_add || []) {
           if (!openRouterModelMap.value.get(ref)?.agent_eligible) continue;
-          await selectOpenRouterModel(compatibleModelId(ref), '');
-          if (!next.some(entry => allowlistEntryRef(entry) === ref)) next.push(ref);
+          if (next.some(entry => allowlistEntryRef(entry) === ref)) continue;
+          await selectOpenRouterModel(compatibleModelId(ref), openRouterPin(ref));
+          next.push(ref);
         }
+        if (next.length === initialCount) return;
         await saveOpenRouterAllowlist(next, 'Curated OpenRouter models added');
         await fetchAll();
       } catch (error) {
