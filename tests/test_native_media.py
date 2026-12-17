@@ -211,6 +211,9 @@ class TestPostFile:
                 _message(), {"host": "srv", "path": "/p"})
 
     async def test_remote_timeout_and_generic_error(self):
+        with patch("src.tools.ssh.read_binary_file", side_effect=TimeoutError()):
+            assert "timed out" in await _tools()._handle_post_file(
+                _message(), {"host": "srv", "path": "/p"})
         proc = MagicMock()
         proc.communicate = AsyncMock(side_effect=TimeoutError())
         with patch("src.tools.ssh.is_local_address", return_value=False), \
@@ -713,7 +716,9 @@ class TestWebFileDelivery:
         with (patch('src.tools.ssh.read_binary_file', return_value=(PNG, None)),
               patch.object(_WebChannel, 'send', side_effect=WebChannelSendError('capture failed'))):
             out = await _tools()._handle_post_file(msg, {'host': 'h', 'path': '/f'})
+            generated = await _tools()._handle_generate_file(msg, {'content': 'x'})
         assert isinstance(out, ToolFailure) and 'capture failed' in out
+        assert isinstance(generated, ToolFailure) and 'capture failed' in generated
 
     async def test_detach_during_screenshot(self):
         turn, posts = _WebChannel('chat'), []
