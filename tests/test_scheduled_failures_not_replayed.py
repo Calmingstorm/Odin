@@ -74,6 +74,29 @@ async def test_a_submit_with_an_unknown_outcome_is_not_replayed(bot_and_channel)
     assert "not replayed" in channel.sent_texts[0]
 
 
+async def test_an_unknown_outcome_survives_a_long_report(bot_and_channel):
+    # Second re-review of PR #850: two long successful steps must not push the warning
+    # past the report's cut.
+    bot, channel = bot_and_channel
+    bot.tool_executor.execute = AsyncMock(side_effect=[
+        ToolResult(output="a" * 1000, tool_name="run_command"),
+        ToolResult(output="b" * 1000, tool_name="run_command"),
+        ToolResult(output="Filled `#q` and submitted it, but the page could not be read",
+                   ok=False, tool_name="browser_fill", uncertain_outcome=True),
+    ])
+    sched = schedule(action="workflow", max_retries=1, steps=[
+        {"tool_name": "run_command", "tool_input": {"host": "h", "command": "a"}},
+        {"tool_name": "run_command", "tool_input": {"host": "h", "command": "b"}},
+        {"tool_name": "browser_fill", "tool_input": {
+            "url": "https://example.com/", "selector": "#q", "value": "x", "submit": True}},
+    ])
+    with pytest.raises(NonRetryableScheduleError, match="step browser_fill has an unknown"):
+        await bot.scheduled_events._on_scheduled_task(sched)
+    [report] = channel.sent_texts
+    assert len(report) <= 2000 and report.endswith("... (truncated)")
+    assert "OUTCOME UNKNOWN" in report and "not replayed" in report
+
+
 async def test_an_unknown_outcome_stays_unreplayable_when_its_report_cannot_post(
     bot_and_channel,
 ):

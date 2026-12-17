@@ -21,16 +21,17 @@ commits are part of this release, with follow-up fixes on top.
   while a search whose connection drops may now be retried once automatically; browser and skill actions never are.
   Upgrade notes: a `delegate_task` or scheduled workflow step that fails this way now stops the run unless the step
   says `on_failure: continue` (delegated tasks cannot run browser actions at all). A schedule's retries do not
-  replay a run stopped by such a failure, and a workflow step with an unknown outcome is reported in the channel;
-  the schedule runs again at its next regular time. A run stopped by any other step's failure is replayed whole, as
-  before.
+  replay a run stopped by such a failure; the schedule runs again at its next regular time. A run stopped by any
+  other step's failure is replayed whole, as before. A workflow step with an unknown outcome always stops the run,
+  even with `on_failure: continue`, is reported in the channel and is never replayed.
 - `validate_action`: a command check whose command never produced a result (a full bulkhead, a lost SSH
   connection, SSH's own exit 255) or timed out reports `error`, never `pass`; a timed-out command check reports
   `error` instead of `fail` (#803).
 - `parse_time` honors `UTC±H`, `UTC±HH:MM`, `GMT±…` and bare `±HH:MM` offsets, reads "tomorrow" in that zone, and
   rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
-  "Pacific"), a misspelled IANA name and two zones in one expression, including a zone written in front of an
-  offset, instead of quietly using the bot's timezone.
+  "Pacific"), a misspelled IANA name and two zones in one expression, instead of quietly using the bot's timezone.
+  In front of a zone it uses, UTC or GMT, an IANA name, an abbreviation in capitals ("CEST", "PT"; not time words
+  such as "FRI" or "HOURS") or an "in …" clause other than a day part with its clock is refused, not dropped.
   Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
   from #831).
 - `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,
@@ -62,10 +63,9 @@ commits are part of this release, with follow-up fixes on top.
   larger than the preview posts (#782, #815).
 - Scheduler: Reset failures no longer runs a spent one-time schedule again (#814), and a one-time slot that passed
   while paused stays inert after resume whatever the schedule ran before (#818).
-- OpenAI-compatible endpoints: a content refusal (an error object, an error event or event type naming the
-  refusal, or a Responses-style failure) ends the turn at once with the usual refusal sentence; output the content
-  filter cut off is shown as an incomplete reply and its calls are not run; a plain chunk carrying `"error": null` is
-  no longer read as an error (#825).
+- OpenAI-compatible endpoints: a content refusal ends the turn at once with the usual refusal sentence when the
+  reply is only a refusal, or when an error object or error event names it (flat or Responses-style); output the
+  content filter cut off is shown as an incomplete reply and its calls are not run (#825).
 - Context rescue: a rung that would resend the same request is skipped, and a turn can still resume after it
   (#826).
 - Codex tool-call streams whose items contradict each other (a provider id at two positions or on two kinds of
