@@ -22,6 +22,7 @@ from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..search.errors import InvalidSearchQuery
 from ..search.hybrid import match_label
+from ..tools.execution_outcome import ToolFailure
 from ..tools.result_validator import ToolResult, trim_output
 from ..tools.risk_classifier import classify_tool
 from .tool_loop_helpers import _scrub_tool_input_for_storage, ensure_failure_visible
@@ -651,7 +652,8 @@ async def _execute_tool_captured(
             detail = f" ({r['chunks']} chunks)" if r["chunks"] else ""
             err = f" — {r['error']}" if r["error"] else ""
             lines.append(f"  [{tag}] {r['source']}{detail}{err}")
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        return ToolFailure(text) if batch.failed else text
 
     # Skills
     if tool_name == "invoke_skill":

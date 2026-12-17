@@ -28,6 +28,7 @@ from src.discord.background_task import (
 )
 from src.knowledge.store import IngestOutcome, KnowledgeStore
 from src.search.fts import FullTextIndex
+from src.tools.execution_outcome import ToolFailure
 from src.tools.result_validator import ToolResult
 from tests.fakes import FakeChannel
 
@@ -71,6 +72,35 @@ async def run(task, executor):
 
 
 class TestStructuredFailureVisibility:
+    async def test_failed_bulk_import_is_typed_without_changing_batch_text(self, tmp_path):
+        result = await _execute_tool_captured(
+            "bulk_ingest_knowledge",
+            {"items": [{"type": "file", "path": str(tmp_path / "missing.md")}]},
+            _FakeExecutor([]), _FakeSkillManager(), MagicMock(), None, "tester",
+        )
+        assert result.startswith("Bulk import: 0 succeeded, 1 failed, 0 skipped\n  [ERROR]")
+        assert isinstance(result, ToolFailure)
+
+    @pytest.mark.parametrize("policy", ["abort", "continue"])
+    async def test_failed_bulk_import_respects_policy_and_audit(self, tmp_path, policy):
+        store = MagicMock()
+        store.list_sources.return_value = []
+        audit = MagicMock(log_execution=AsyncMock())
+        task = make_task([
+            {"tool_name": "bulk_ingest_knowledge", "on_failure": policy,
+             "tool_input": {"items": [{"type": "file", "path": str(tmp_path / "missing.md")}]}},
+            {"tool_name": "list_knowledge"},
+        ])
+        await run_background_task(task, _FakeExecutor([]), _FakeSkillManager(),
+                                  knowledge_store=store, audit_logger=audit)
+        assert task.results[0].status == "error"
+        assert "Bulk import: 0 succeeded, 1 failed" in task.results[0].output
+        assert "1 failed" in audit.log_execution.await_args_list[0].kwargs["error"]
+        assert task.status == ("failed" if policy == "abort" else "completed")
+        assert task.results[1].status == ("skipped" if policy == "abort" else "ok")
+        assert store.list_sources.called == (policy == "continue")
+        assert "All 2 steps succeeded" not in " ".join(task.channel.sent_texts)
+
     async def test_empty_workflow_progress_reports_no_steps(self):
         channel = FakeChannel(id=555)
         task = make_task([], channel=channel)
