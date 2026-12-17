@@ -143,6 +143,43 @@ async def test_disabled_edit_test_and_reload_keep_prompt_catalog_exclusion(tmp_p
         assert "demo" in {d["name"] for d in bot.tool_catalog.merged_definitions()}
 
 
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_delete_error_report_returns_success(tmp_path, loaded):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    path = manager.skills_dir / "error_report.py"
+    path.write_text(code("error_report") if loaded else "invalid Python syntax here")
+    manager._load_all()
+    assert manager.has_skill("error_report") is loaded
+    async with TestClient(TestServer(app_for(bot))) as client:
+        response = await client.delete("/api/skills/error_report")
+        assert not path.exists() and manager.list_skills() == []
+        assert response.status == 200
+        assert await response.json() == {"result": "Skill 'error_report' deleted."}
+        assert (await client.delete("/api/skills/error_report")).status == 404
+
+
+@pytest.mark.parametrize("method, suffix, handler", [
+    ("DELETE", "", "delete_skill"),
+    ("POST", "/enable", "enable_skill"),
+    ("POST", "/disable", "disable_skill"),
+])
+@pytest.mark.parametrize("result, status", [
+    (ToolFailure("Skill unavailable."), 404),
+    ("Success. Optional settings not found.", 200),
+])
+async def test_skill_mutation_status_uses_marker_not_words(
+    tmp_path, monkeypatch, method, suffix, handler, result, status,
+):
+    bot = bot_for(tmp_path)
+    bot.skill_manager.create_skill("demo", code())
+    monkeypatch.setattr(bot.skill_manager, handler, MagicMock(return_value=result))
+    async with TestClient(TestServer(app_for(bot))) as client:
+        response = await client.request(method, f"/api/skills/demo{suffix}")
+        assert response.status == status
+        assert await response.json() == {"result": result}
+
+
 async def test_failed_delete_is_web_only_and_clears_disk_error_restart(tmp_path):
     bot = bot_for(tmp_path)
     manager = bot.skill_manager

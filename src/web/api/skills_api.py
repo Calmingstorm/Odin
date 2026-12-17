@@ -140,10 +140,9 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
             result = bot.skill_manager.delete_failed_skill(name)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
-        is_error = "error" in result.lower() or "not found" in result.lower()
         return web.json_response(
             {"result": result},
-            status=404 if is_error else 200,
+            status=404 if isinstance(result, ToolFailure) else 200,
         )
 
     @routes.get("/api/skills/{name}")
@@ -173,7 +172,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     async def enable_skill(request: web.Request) -> web.Response:
         name = request.match_info["name"]
         result = bot.skill_manager.enable_skill(name)
-        if "not found" in result.lower():
+        if isinstance(result, ToolFailure):
             return web.json_response({"result": result}, status=404)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
@@ -183,7 +182,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     async def disable_skill_api(request: web.Request) -> web.Response:
         name = request.match_info["name"]
         result = bot.skill_manager.disable_skill(name)
-        if "not found" in result.lower():
+        if isinstance(result, ToolFailure):
             return web.json_response({"result": result}, status=404)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
