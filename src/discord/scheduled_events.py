@@ -25,6 +25,9 @@ from ..odin_log import get_logger
 from ..scheduler.scheduler import NonRetryableScheduleError
 from ..tools import ToolResult
 from ..tools.nested_payload import validate_nested_payload
+from ..tools.output_delivery import DeliveredOutput
+from ..tools.runtime_delivery import complete_output_text
+from .background_task import _check_condition, _is_error_output
 from .delivery import close_open_fence
 from .mcp_dispatch import uncertain_outcome as mcp_uncertain_outcome
 from .response_guards import scrub_response_secrets
@@ -323,30 +326,54 @@ class ScheduledEventHandlers:
                 PermissionManager.reset_request_tier(system_scope)
 
         if isinstance(result, ToolResult):
+            from dataclasses import replace
+
             from ..audio.delivery import text_only
 
+            delivered = result.output
             result = text_only(result)
             if result.image_blocks:
                 # Typed media keeps its status and metadata; the text-only post
                 # says its images were left out.
-                from dataclasses import replace
-
                 from ..tools.media_result import omission_note
 
-                return replace(result, output=f"{result.output}\n"
-                                              f"{omission_note(len(result.image_blocks))}")
+                note = omission_note(len(result.image_blocks))
+                result = replace(result, output=f"{result.output}\n{note}")
+            if isinstance(delivered, DeliveredOutput) and result.output is not delivered:
+                # An omission note changes only the preview, not the retained body.
+                annotated = DeliveredOutput(
+                    result.output, evidence_digest=delivered.evidence_digest,
+                )
+                annotated.retained_text_id = delivered.retained_text_id
+                annotated.truncated = delivered.truncated
+                result = replace(result, output=annotated)
             return result
         from ..tools.media_result import media_safe_text
-        from .background_task import _is_error_output
 
         # A scheduled post is text only: an image result reads as an omission
         # note, never as its base64 pixels.
-        output = media_safe_text(result)
+        output = result if isinstance(result, DeliveredOutput) else media_safe_text(result)
         failed = _is_error_output(output)
         return ToolResult(
             output=output, ok=not failed,
             error="tool_reported_failure" if failed else None, tool_name=tool_name,
         )
+
+    def _scheduled_output_text(
+        self, result: str | ToolResult, channel: discord.abc.Messageable, requester_id: str | None,
+    ) -> str | None:
+        """Read in the same requester/channel scope as scheduled dispatch."""
+        from ..permissions.manager import PermissionManager
+
+        system_scope = PermissionManager.set_request_tier("admin") if not requester_id else None
+        try:
+            return complete_output_text(
+                self._tool_executor, result, user_id=requester_id or "scheduler",
+                channel_id=str(getattr(channel, "id", "")),
+            )
+        finally:
+            if system_scope is not None:
+                PermissionManager.reset_request_tier(system_scope)
 
     async def _run_scheduled_workflow(
         self,
@@ -360,7 +387,8 @@ class ScheduledEventHandlers:
         steps = schedule.get("steps", [])
         desc = schedule.get("description", "Workflow")
         results: list[str] = []
-        prev_output = ""
+        condition_source: str | ToolResult = ""
+        condition_error = ""
         workflow_ok = True
         nested_validated = bool(schedule.get("_nested_payload_validated"))
         catalog = self._tool_loop._tool_catalog.merged_definitions() if nested_validated else []
@@ -407,20 +435,25 @@ class ScheduledEventHandlers:
 
             # Evaluate condition against previous step's output
             if condition:
-                if condition.startswith("!"):
-                    # Negated condition: skip if substring IS present
-                    if condition[1:].lower() in prev_output.lower():
-                        results.append(
-                            f"**Step {i + 1}** (`{step_desc}`): skipped (condition `{condition}` met)"  # noqa: E501
-                        )
-                        continue
-                else:
-                    # Normal condition: skip if substring is NOT present
-                    if condition.lower() not in prev_output.lower():
-                        results.append(
-                            f"**Step {i + 1}** (`{step_desc}`): skipped (condition `{condition}` not met)"  # noqa: E501
-                        )
-                        continue
+                previous = self._scheduled_output_text(condition_source, channel, req_id)
+                if previous is None:
+                    condition_error = (
+                        f"**Step {i + 1}**: FAILED to evaluate condition: "
+                        "previous step's full output unavailable."
+                    )
+                    results.append(condition_error)
+                    if step.get("on_failure", "abort") == "abort":
+                        workflow_ok = False
+                        results.append("Workflow aborted due to step failure.")
+                        break
+                    continue
+                if not _check_condition(condition, previous):
+                    reason = "met" if condition.startswith("!") else "not met"
+                    results.append(
+                        f"**Step {i + 1}** (`{step_desc}`): skipped (condition `{condition}` "
+                        f"{reason})"
+                    )
+                    continue
 
             try:
                 req_name = schedule.get("requester") or schedule.get("created_by") or "scheduler"
@@ -436,6 +469,7 @@ class ScheduledEventHandlers:
                 # Extract agent_id from spawn confirmation and wait for completion so the
                 # workflow reports what the agent did, not just that it was spawned.
                 render_markdown = False
+                agent_condition_text = None
                 if tool_name == "spawn_agent" and isinstance(result, ToolResult) and result.ok:
                     result_str = str(result)
                     id_match = re.search(r"\(ID:\s*`([^`]+)`\)", result_str)
@@ -451,6 +485,7 @@ class ScheduledEventHandlers:
                             timeout=float(step_timeout) if step_timeout is not None else None,
                         )
                         agent_ok = agent_data["status"] == "completed"
+                        agent_condition_text = agent_data.get("condition_text")
                         result = ToolResult(output=agent_text, ok=agent_ok, tool_name="spawn_agent")
                         if agent_ok and agent_data["empty_result"]:
                             result = ToolResult(
@@ -460,7 +495,9 @@ class ScheduledEventHandlers:
                             )
                         render_markdown = True
 
-                prev_output = str(result)
+                condition_source = (
+                    agent_condition_text if agent_condition_text is not None else result
+                )
 
                 if isinstance(result, ToolResult) and (
                     mcp_uncertain_outcome(result) or result.uncertain_outcome
@@ -498,6 +535,8 @@ class ScheduledEventHandlers:
         summary = "\n".join(results)
         text = f"**Workflow: {desc}**\n{summary}"
         if len(text) > 1900:
+            if condition_error and condition_error not in text[:1900]:
+                text = f"{condition_error}\n{text}"
             text = close_open_fence(text[:1900]) + "\n... (truncated)"
 
         try:

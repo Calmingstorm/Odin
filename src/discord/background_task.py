@@ -23,8 +23,10 @@ from ..odin_log import get_logger
 from ..search.errors import InvalidSearchQuery
 from ..search.hybrid import match_label
 from ..tools.execution_outcome import ToolFailure
+from ..tools.output_delivery import DeliveredOutput
 from ..tools.result_validator import ToolResult, trim_output
 from ..tools.risk_classifier import classify_tool
+from ..tools.runtime_delivery import complete_output_text
 from .tool_loop_helpers import _scrub_tool_input_for_storage, ensure_failure_visible
 
 _EMAIL_BODY_TOOLS = frozenset({"email_send"})
@@ -164,6 +166,7 @@ async def run_background_task(
 
     variables: dict[str, str] = {}
     prev_output = ""
+    condition_source: str | ToolResult = ""
     last_update = time.monotonic()
     diff_tracker = DiffTracker()
 
@@ -228,9 +231,20 @@ async def run_background_task(
                     break
                 continue
 
-        # Evaluate condition
+        # Only predicates need the full text. Never expand a retained body
+        # into a command, a stored variable, audit, or a progress message.
         if condition:
-            if not _check_condition(condition, prev_output):
+            previous = complete_output_text(executor, condition_source, user_id=task.requester_id)
+            if previous is None:
+                task.results.append(StepResult(
+                    index=i, tool_name=tool_name, description=step_desc, status="error",
+                    output="Cannot evaluate condition: previous step's full output unavailable.",
+                ))
+                if on_failure == "abort":
+                    task.status = "failed"
+                    break
+                continue
+            if not _check_condition(condition, previous):
                 task.results.append(
                     StepResult(
                         index=i,
@@ -289,6 +303,7 @@ async def run_background_task(
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             structured_ok: bool | None = None
             structured_metadata: dict | None = None
+            delivered = output
             if isinstance(output, ToolResult):
                 from ..audio.delivery import text_only
 
@@ -306,6 +321,13 @@ async def run_background_task(
                 output = ensure_failure_visible(output.output, output.ok)
             output = scrub_output_secrets(output)
             prev_output = output
+            # Preserve the trusted reference across text-only media notes,
+            # and a provider's explicit incomplete flag even without a cursor.
+            condition_source = (
+                delivered if isinstance(delivered, ToolResult) and (
+                    delivered.truncated or isinstance(delivered.output, DeliveredOutput)
+                ) else output
+            )
 
             if store_as:
                 variables[store_as] = output

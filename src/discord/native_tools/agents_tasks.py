@@ -1648,6 +1648,7 @@ class AgentTaskTools:
         parts = [f"**Agent: {label}** ({status})", f"Runtime: {runtime}s, Iterations: {iterations}"]
         if tools_used:
             parts.append(f"Tools: {', '.join(tools_used[:15])}")
+        result_index = len(parts)
         if result_text:
             if len(result_text) > 1500:
                 result_text = result_text[:1500] + "..."
@@ -1661,7 +1662,13 @@ class AgentTaskTools:
             "result": r.get("result", ""),
             "empty_result": not r.get("result"),
         }
-        return "\n".join(parts), raw
+        preview = "\n".join(parts)
+        if result_text != raw["result"]:
+            from ...llm.secret_scrubber import scrub_output_secrets
+
+            parts[result_index] = f"Result:\n{raw['result']}"
+            raw["condition_text"] = scrub_output_secrets("\n".join(parts))
+        return preview, raw
 
     def _handle_report_to_parent(self, inp: dict) -> ToolResult:
         """Queue an interim report for whoever actually spawned this agent.

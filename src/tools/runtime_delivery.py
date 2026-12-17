@@ -14,7 +14,7 @@ from .output_delivery import (
     evidence_digest,
     get_delivery_budget,
 )
-from .output_retention import RetentionError
+from .output_retention import RetentionError, Snapshot
 from .result_capture import result_capture
 from .result_validator import ToolResult
 
@@ -50,6 +50,41 @@ def deliver_runtime_output(executor, text, *, tool_name, tool_input, user_id,
     return deliver(text, tool=tool_name, status=status,
                    budget=(get_delivery_budget(getattr(executor, "config", None))
                            if budget is None else budget))
+
+
+def complete_output_text(executor, result: str | ToolResult, *, user_id: str,
+                         channel_id: str | None = None) -> str | None:
+    """Resolve scrubbed producer text for a predicate or parser, never for display.
+
+    None means incomplete, not an empty result. Only follow the internal
+    reference from delivery, under the same live fences as get_tool_output.
+    """
+    from .output_authorization import request_delivery_channel
+
+    text = result.output if isinstance(result, ToolResult) else result
+    retained_id = text.retained_text_id if isinstance(text, DeliveredOutput) else None
+    if not retained_id:
+        if (isinstance(result, ToolResult) and result.truncated) or (
+            isinstance(text, DeliveredOutput) and text.truncated
+        ):
+            return None
+        return text
+
+    owner, channel = delivery_scope.get()
+    owner = str(user_id or owner or "")
+    channel = request_delivery_channel.get() or (channel if channel_id is None else channel_id)
+    if not callable(getattr(executor, "_authorize_output", None)):
+        return None  # Embedded executors without an authorized retrieval path.
+    try:
+        if not executor._authorize_output("get_tool_output", (), owner):
+            return None
+        snapshot, _ = executor._ensure_output_store().read(
+            f"{retained_id}:0", owner=owner, channel=str(channel),
+            authorize=lambda tool, hosts: executor._authorize_output(tool, hosts, owner),
+        )
+    except (RetentionError, OSError, sqlite3.Error, UnicodeError):
+        return None
+    return snapshot.text if isinstance(snapshot, Snapshot) else None
 
 
 def deliver_runtime_result(executor, result, **kwargs):
@@ -116,6 +151,8 @@ def deliver_runtime_result(executor, result, **kwargs):
                     budget=budget, **kwargs)
             output = DeliveredOutput(text + pointer, evidence_digest=evidence.hexdigest())
             output.truncated = bool(getattr(text, "truncated", False))
+            if isinstance(text, DeliveredOutput):
+                output.retained_text_id = text.retained_text_id
             return replace(result, attachments=(), output=output,
                            truncated=result.truncated or output.truncated)
         output = deliver_runtime_output(

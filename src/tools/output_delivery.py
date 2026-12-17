@@ -40,6 +40,9 @@ class DeliveredOutput(str):
 
     truncated: bool = False
     evidence_digest: str
+    # Internal only. A producer's JSON (or a retrieval page) is never a
+    # reference to the full text of this invocation.
+    retained_text_id: str | None = None
 
     def __new__(cls, text: str, *, evidence_digest: str = ""):
         obj = super().__new__(cls, text)
@@ -296,9 +299,10 @@ def deliver(text, *, store=None, owner="", channel="", tool="", hosts=(),
     # or a preview. Ranked search captures full matches rather than summaries.
     digest = evidence_digest(text)
 
-    def captured(output):
+    def captured(output, retained_text_id=None):
         result = DeliveredOutput(str(output), evidence_digest=digest)
         result.truncated = bool(getattr(output, "truncated", False))
+        result.retained_text_id = retained_text_id
         return result
     if len(text) <= budget and (not recovery_required or all(match in text for match in matches)):
         cleaned = scrub_output_secrets(str(text))
@@ -320,8 +324,8 @@ def deliver(text, *, store=None, owner="", channel="", tool="", hosts=(),
                 preview = preview[:available-6] + "\n[...]"
             output = DeliveredOutput(preview + pointer)
             output.truncated = True  # Full ranked matches were deferred, not the summary.
-            return captured(output)
-        return captured(render_page(snapshot, budget=budget, initial=True))
+            return captured(output, snapshot.result_id)
+        return captured(render_page(snapshot, budget=budget, initial=True), snapshot.result_id)
     except (RetentionError, OSError, sqlite3.Error, UnicodeError) as exc:
         reason = str(exc) if isinstance(exc, RetentionError) else "Retention storage unavailable."
         return captured(delivery_failure(
