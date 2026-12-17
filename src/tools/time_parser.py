@@ -7,7 +7,7 @@ to ISO datetime strings. Used as a helper for the LLM when scheduling reminders.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 _default_tz = ZoneInfo("UTC")
@@ -104,11 +104,13 @@ _IANA_ZONE_SUFFIX = re.compile(
 _NAMED_ZONE_SUFFIX = re.compile(
     r"\s+(?:in\s+)?(new\s+york|eastern)(?:\s+time)?$", re.IGNORECASE
 )
+_OFFSET_SUFFIX = re.compile(r"\s+(?:in\s+)?UTC([+-])(\S*)$", re.IGNORECASE)
+_TIME_ZONE_SUFFIX = re.compile(r"\s+[a-z]+\s+time$", re.IGNORECASE)
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
 
 
-def _extract_explicit_timezone(expression: str) -> tuple[str, ZoneInfo | None]:
+def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
     """Remove a recognized trailing zone, rejecting explicit but unsafe zones."""
     text = expression.strip()
     match = _IANA_ZONE_SUFFIX.search(text)
@@ -123,6 +125,18 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, ZoneInfo | None]:
     match = _NAMED_ZONE_SUFFIX.search(text)
     if match:
         return text[: match.start()].strip(), ZoneInfo("America/New_York")
+
+    match = _OFFSET_SUFFIX.search(text)
+    if match:
+        sign, offset = match.groups()
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", offset):
+            raise ValueError("Invalid timezone offset; use UTC+HH:MM or UTC-HH:MM")
+        hours, minutes = map(int, offset.split(":"))
+        delta = timedelta(hours=hours, minutes=minutes)
+        return text[: match.start()].strip(), timezone(-delta if sign == "-" else delta)
+
+    if _TIME_ZONE_SUFFIX.search(text):
+        raise ValueError("Unrecognized timezone; use an IANA zone such as America/Los_Angeles")
 
     match = _ABBREVIATION_SUFFIX.search(text)
     if match:

@@ -228,6 +228,22 @@ class TestDaylightSaving:
 
 
 class TestExplicitTimezone:
+    @pytest.mark.parametrize("suffix, expected", [
+        ("UTC+02:00", "2026-03-19T09:00:00+02:00"),
+        ("in UTC-03:30", "2026-03-18T09:00:00-03:30"),
+        ("utc-00:30", "2026-03-19T09:00:00-00:30"),
+    ])
+    def test_fixed_offset_resolves_tomorrow_in_requested_zone(self, suffix, expected):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time(f"tomorrow at 9am {suffix}", now) == expected
+
+    @pytest.mark.parametrize("suffix", [
+        "Pacific Time", "Mars Standard Time", "UTC+24:00", "UTC-03:60", "UTC+02",
+    ])
+    def test_rejects_unsupported_zone_suffix(self, suffix):
+        with pytest.raises(ValueError, match="timezone|Timezone"):
+            parse_time(f"tomorrow at 9am {suffix}", NOW)
+
     @pytest.mark.parametrize("expression", [
         "tomorrow at 9am in America/New_York",
         "tomorrow at 9am EST",
