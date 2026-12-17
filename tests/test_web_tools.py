@@ -109,6 +109,7 @@ class TestHtmlToText:
     @pytest.mark.parametrize("html, expected", [
         ("<table><tr><td>A</td><td>\nB</td></tr></table><p>C</p>", "A\nB\nC"),
         ("<table><tr><td>a</td><td>b</td></tr></table><p>Next</p>", "a b\nNext"),
+        ("<table><tr><td>A</td></tr></table>\n  <span>C</span>", "A\n C"),
     ])
     def test_table_separators_add_no_extra_whitespace(self, html, expected):
         assert web._html_to_text(html) == expected

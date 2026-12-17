@@ -254,6 +254,17 @@ class TestExplicitTimezone:
         with pytest.raises(ValueError, match="timezone|Timezone"):
             parse_time(f"tomorrow at 9am {suffix}", NOW)
 
+    @pytest.mark.parametrize("expression", [
+        "tomorrow at 9am in Pacific Time UTC+02:00", "tomorrow at 9am Pacific GMT+1",
+    ])
+    def test_an_unsupported_zone_before_a_supported_one_is_rejected(self, expression):
+        with pytest.raises(ValueError, match="Unrecognized timezone 'Pacific"):
+            parse_time(expression, NOW)
+
+    def test_in_before_a_zone_alias_with_time(self):
+        now = datetime(2026, 3, 18, 1, tzinfo=UTC)
+        assert parse_time("tomorrow at noon in ET time", now) == "2026-03-18T12:00:00-04:00"
+
     def test_rejection_names_the_zone_it_did_not_recognize(self):
         with pytest.raises(ValueError, match="'Central European Summer Time'"):
             parse_time("tomorrow at 9am Central European Summer Time", NOW)
@@ -262,6 +273,7 @@ class TestExplicitTimezone:
         "tomorrow at 9am EST UTC+02:00", "tomorrow at 9am Europe/Berlin +01:00",
         "tomorrow at 9am in UTC+2 ET time", "tomorrow at 9am UTC+2 ET",
         "tomorrow at 9am EST America/New_York", "tomorrow at 9am PST UTC+02:00",
+        "tomorrow at 9am UTC+2 in ET time", "tomorrow at 9am ET in +02:00",
     ])
     def test_two_explicit_zones_are_rejected(self, expression):
         with pytest.raises(ValueError, match="Conflicting timezones"):

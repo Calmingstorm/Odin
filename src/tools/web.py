@@ -90,7 +90,11 @@ class _HTMLToText(HTMLParser):
         if self._skipping or (self._in_head and not data.strip()):
             return
         self._in_head = False
-        if self._pending_gap and data.strip():
+        if self._pending_gap and not data.strip():
+            # Whitespace already separates: any for a cell, a line break after a table.
+            if self._pending_gap == " " or "\n" in data or "\r" in data:
+                self._pending_gap = ""
+        elif self._pending_gap:
             last = self._text[-1][-1:] if self._text else "\n"
             if self._pending_gap == "\n":
                 if last != "\n" and not data.startswith(("\n", "\r")):
