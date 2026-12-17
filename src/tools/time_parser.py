@@ -7,6 +7,7 @@ to ISO datetime strings. Used as a helper for the LLM when scheduling reminders.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
@@ -140,20 +141,18 @@ _ZONE_PHRASE_STOP_WORDS = frozenset(DAY_NAMES) | {
 }
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
-# In front of a UTC offset, which earlier versions never read, only words of the time
-# grammar may stand, so no zone, place name or second offset there is ever dropped.
-_OFFSET_REST_WORDS = frozenset({
-    *DAY_NAMES, *UNIT_SECONDS, *_MONTHS.split("|"), "may",
-    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
-    "in", "at", "on", "by", "the", "a", "an", "and", "of", "this", "next", "last",
-    "today", "tomorrow", "tonight", "noon", "midnight", "morning", "afternoon", "evening",
-    "night", "half", "quarter", "past", "week", "weekend", "month", "year", "am", "pm",
-    "m", "t", "st", "nd", "rd", "th", "o", "clock", "from", "now", "same", "time", "after",
-})
-_SIGNED_NUMBER = re.compile(r"(?:^|[\s,(])[+-]\d")
+# Before a zone suffix this release adds (a UTC offset, "<alias> time"), the time is
+# parsed strictly: text the clock grammar leaves unused is refused instead of being
+# tolerated as prose, so a place, a zone or a second offset there is never dropped.
+_STRICT_LEFTOVER: ContextVar[bool] = ContextVar("time_parser_strict_leftover", default=False)
+# Words that may trail a time without naming anything: "in 2 hours time", "at the same
+# time", "2 hours from now".
+_HARMLESS_LEFTOVER = re.compile(
+    r"[\s,.;]*(?:(?:time|from|now|at|the|same)\b[\s,.;]*)*", re.IGNORECASE
+)
 
 
-def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
+def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None, bool]:
     """Remove a recognized trailing zone, rejecting explicit but unsafe zones."""
     text = expression.strip()
     match = _IANA_ZONE_SUFFIX.search(text)
@@ -177,13 +176,15 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
 
     match = _UTC_OFFSET_SUFFIX.search(text) or _BARE_OFFSET_SUFFIX.search(text)
     if match:
-        return _single_zone(text[: match.start()], _utc_offset(*match.groups()), offset=True)
+        return _single_zone(text[: match.start()], _utc_offset(*match.groups()), strict=True)
 
     match = _WORD_TIME_SUFFIX.search(text)
     if match:
         word = match.group(1).lower()
         if word in _ZONE_ALIASES:
-            return _single_zone(text[: match.start()], ZoneInfo(_ZONE_ALIASES[word]))
+            return _single_zone(
+                text[: match.start()], ZoneInfo(_ZONE_ALIASES[word]), strict=True
+            )
         if word in _AMBIGUOUS_ZONE_ABBREVIATIONS:
             raise ValueError(
                 f"Timezone abbreviation '{match.group(1)}' is ambiguous or unsupported; "
@@ -235,20 +236,20 @@ def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
             and text[day_prefix.end():].lower().startswith("in the ")
             and _BARE_CLOCK_TAIL.fullmatch(daypart_clock[1]) is not None
         ):
-            return text, None
+            return text, None, False
     # Preserve the established clock-then-daypart composition as well.
     if re.search(
         r"\s+in\s+the\s+(?:morning|afternoon|evening|night)"
         + _BARE_CLOCK_TAIL.pattern + r"$", text, re.IGNORECASE
     ):
-        return text, None
+        return text, None, False
     match = _EXPLICIT_ZONE_PHRASE.search(text)
     if match:
         raise ValueError(
             f"Unrecognized timezone '{match.group(1).strip()}'; use an IANA zone "
             "such as America/New_York"
         )
-    return text, None
+    return text, None, False
 
 
 def _utc_offset(sign: str, value: str) -> timezone:
@@ -292,13 +293,13 @@ def _names_a_zone(word: str) -> bool:
 
 
 def _single_zone(
-    rest: str, zone: tzinfo, *, offset: bool = False,
-) -> tuple[str, tzinfo]:
+    rest: str, zone: tzinfo, *, strict: bool = False,
+) -> tuple[str, tzinfo, bool]:
     """The text before a recognized zone, refusing a second zone in front of it:
     a recognized one, or a zone phrase this parser rejects ("Pacific Time").
 
-    In front of a UTC offset the text may hold only words of the time grammar: a
-    place, an abbreviation or a second offset there is refused, never dropped."""
+    ``strict`` marks a suffix this release adds; parse_time then reads the time in
+    front of it strictly (see _STRICT_LEFTOVER)."""
     rest = rest.strip()
     iana = _IANA_ZONE_SUFFIX.search(rest)
     if iana:
@@ -315,16 +316,7 @@ def _single_zone(
             f"Unrecognized timezone '{_zone_phrase(rest)}'; use an IANA zone "
             "such as America/Los_Angeles"
         )
-    if offset:
-        if _SIGNED_NUMBER.search(rest):
-            raise ValueError("Conflicting timezones; give only one")
-        for token in re.findall(r"[A-Za-z]+", rest):
-            if token.lower() not in _OFFSET_REST_WORDS:
-                raise ValueError(
-                    f"Unrecognized timezone or word '{token}' before the UTC offset; give "
-                    "only the time and one zone, such as 'tomorrow at 9am UTC+2'"
-                )
-    return rest, zone
+    return rest, zone, strict
 
 
 def _zone_phrase(text: str) -> str:
@@ -439,6 +431,12 @@ def _reject_unused(rest: str, expression: str) -> None:
             f"'{rest.strip(' ,')}'. Try formats like: 'in 1 hour 30 minutes', "
             "'tomorrow at 9am', 'next Monday at 3pm', 'at 5pm tomorrow'"
         )
+    if _STRICT_LEFTOVER.get() and not _HARMLESS_LEFTOVER.fullmatch(rest):
+        raise ValueError(
+            f"Cannot parse time expression: '{expression}' — '{rest.strip(' ,')}' is not "
+            "part of the time. With a UTC offset or '<zone> time', give only the time and "
+            "that one timezone, such as 'tomorrow at 9am UTC+2'"
+        )
 
 
 def _clock_then_day(now: datetime, hit, expression: str) -> datetime:
@@ -491,7 +489,15 @@ def _next_weekday(now: datetime, target_weekday: int) -> datetime:
 
 def parse_time(expression: str, now: datetime | None = None) -> str:
     """Parse a natural language time expression into an ISO datetime string."""
-    expression, explicit_tz = _extract_explicit_timezone(expression)
+    expression, explicit_tz, strict = _extract_explicit_timezone(expression)
+    token = _STRICT_LEFTOVER.set(strict)
+    try:
+        return _parse_in_zone(expression, now, explicit_tz)
+    finally:
+        _STRICT_LEFTOVER.reset(token)
+
+
+def _parse_in_zone(expression: str, now: datetime | None, explicit_tz: tzinfo | None) -> str:
     tz = explicit_tz or _default_tz
     if now is None:
         now = datetime.now(tz)

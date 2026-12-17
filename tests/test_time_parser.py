@@ -284,10 +284,14 @@ class TestExplicitTimezone:
         "tomorrow UTC 9am +02:00", "tomorrow at 9am Eastern Time, in UTC-5",
         "tomorrow at 9am +02:00, in UTC-5", "9am Eastern Time tomorrow in UTC-5",
         "9am +02:00 tomorrow in UTC-5", "in the morning at 9am Tokyo in UTC-5",
+        "tomorrow at 9am in UTC and ET time", "tomorrow at 9am in ET and UTC time",
+        "tomorrow at 9am in Asia/Tokyo and ET time", "tomorrow at 9am+02:00 in UTC-5",
+        "tomorrow at 9am - 02:00 in UTC-5", "tomorrow at 9am 東京 in UTC-5",
+        "tomorrow at 9am Москва in UTC-5",
     ])
     def test_an_unsupported_zone_before_an_offset_is_refused(self, expression):
         # Final review of PR #850: the offset must not hide the zone in front of it.
-        with pytest.raises(ValueError, match="timezone|Timezone"):
+        with pytest.raises(ValueError, match="timezone|Timezone|Cannot parse"):
             parse_time(expression, NOW)
 
     @pytest.mark.parametrize("expression,expected", [
@@ -310,6 +314,12 @@ class TestExplicitTimezone:
         ("at 3pm in the afternoon, tomorrow ET", "2026-03-19T15:00:00-04:00"),
         ("IN 2 HOURS TIME UTC+2", "2026-03-18T16:00:00+02:00"),
         ("9am in the morning, tomorrow UTC+2", "2026-03-19T09:00:00+02:00"),
+        ("tomorrow at 3 p.m. UTC-5", "2026-03-19T15:00:00-05:00"),
+        ("next friday in the afternoon at 3:30 p.m. UTC+2", "2026-03-20T15:30:00+02:00"),
+        ("in 1 day at 3 p.m. GMT+5", "2026-03-19T15:00:00+05:00"),
+        ("in 1 day at the same time UTC+2", "2026-03-19T14:00:00+02:00"),
+        ("in 2 hours from now GMT-3", "2026-03-18T11:00:00-03:00"),
+        ("tomorrow at 9am ET time", "2026-03-19T09:00:00-04:00"),
     ])
     def test_units_and_day_parts_before_a_zone_are_not_zones(self, expression, expected):
         # Re-review of PR #850: capitalized units and a lone day part are not a zone.

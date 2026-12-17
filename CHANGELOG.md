@@ -23,7 +23,7 @@ commits are part of this release, with follow-up fixes on top.
   says `on_failure: continue` (delegated tasks cannot run browser actions at all). A schedule's retries do not
   replay a run stopped by such a failure; the schedule runs again at its next regular time. A run stopped by any
   other step's failure is replayed whole, as before. A workflow step with an unknown outcome always stops the run,
-  even with `on_failure: continue`, is reported in the channel and is never replayed.
+  even with `on_failure: continue`, is never replayed, and is reported in the channel when it can be.
 - `validate_action`: a command check whose command never produced a result (a full bulkhead, a lost SSH
   connection, SSH's own exit 255) or timed out reports `error`, never `pass`; a timed-out command check reports
   `error` instead of `fail` (#803).
@@ -31,8 +31,8 @@ commits are part of this release, with follow-up fixes on top.
   rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
   "Pacific"), a misspelled IANA name and two zones it recognizes in one expression, instead of quietly using the
   bot's timezone.
-  In front of a UTC offset only the words of a time expression may stand: a place, a zone abbreviation or a second
-  offset there is refused, not dropped.
+  In front of a UTC offset or a "<zone> time" suffix the time is read strictly: anything the time grammar does not
+  use there (a place, a zone, a second offset) is refused, not dropped.
   Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
   from #831).
 - `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,
