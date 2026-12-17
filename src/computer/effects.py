@@ -461,30 +461,40 @@ def stroke_effect(result, action, before, after, *, binding_matches,
 
     Polylines also drag sliders, selections and windows. No canvas/tool/brush
     identity is part of this contract, so even perfect path coverage cannot
-    prove a painted mark. Keep acknowledged input executed, with inspectable
-    path evidence, rather than treating a cursor or toolbar repaint as success.
+    prove a painted mark. For an explicit region check the path is supplemental:
+    it neither proves nor disproves that the requested rectangle changed.
     """
     if action.get("type", action.get("operation")) not in {"polyline", "drag"}:
         return
     if result.get("status") in {"unknown", "interrupted", "unavailable"}:
         return
     verification = result.setdefault("verification", {})
-    result["status"] = "executed"
-    verification.update(
-        status="unavailable",
-        method="delivered_path_pixels_after_release",
-        scope="requested_path_raster_evidence_only",
-        semantic_mark_verified=False,
-        reason="requested_mark_requires_visual_inspection",
-    )
+    verification["semantic_mark_verified"] = False
     if recovered_binding_matches is True:
         # A coordinator can independently re-prove the exact pre-dispatch target
         # after a released focus excursion. Preserve the original native sample
         # (including a false target_application_matches) rather than rewriting it.
         verification["recovered_target_binding_matches"] = True
-    if not binding_matches or before is None or after is None:
-        verification["reason"] = "stroke_evidence_binding_unavailable"
+    evidence, reason = _stroke_path_evidence(
+        action, before, after, binding_matches, result.get("execution", {}),
+        verification.get("target_application_matches") is True or recovered_binding_matches is True,
+    )
+    if evidence is not None:
+        verification["path_evidence"] = evidence
+    if verification.get("type") == "region_changed":
         return
+    result["status"] = "executed"
+    verification.update(
+        status="unavailable",
+        method="delivered_path_pixels_after_release",
+        scope="requested_path_raster_evidence_only",
+        reason=reason,
+    )
+
+
+def _stroke_path_evidence(action, before, after, binding_matches, execution, target_matches):
+    if not binding_matches or before is None or after is None:
+        return None, "stroke_evidence_binding_unavailable"
     from PIL import Image, ImageChops, ImageDraw
 
     try:
@@ -503,8 +513,7 @@ def stroke_effect(result, action, before, after, *, binding_matches,
                     for p in points
                 )
             ):
-                verification["reason"] = "stroke_evidence_geometry_unavailable"
-                return
+                return None, "stroke_evidence_geometry_unavailable"
             # Fixed narrow delivered-pixel corridor is evidence, not a guessed
             # brush width. Count every RGB difference, including red-only edits.
             channels = ImageChops.difference(old.convert("RGB"), new.convert("RGB")).split()
@@ -564,7 +573,6 @@ def stroke_effect(result, action, before, after, *, binding_matches,
             for px, py in points:
                 near_draw.ellipse((px - radius, py - radius, px + radius, py + radius), fill=255)
             near_changed = ImageChops.multiply(difference, near).histogram()[255]
-            execution = result.get("execution", {})
             # A short stroke (a dot, dash or nudge) cannot be told from a cursor
             # repaint, so its mark is left to the plan's final visual review
             # instead of ending the plan. Clean dispatch and bounded change
@@ -573,13 +581,12 @@ def stroke_effect(result, action, before, after, *, binding_matches,
             continuation = (
                 execution.get("injected") is True
                 and execution.get("released") is True
-                and (verification.get("target_application_matches") is True
-                     or recovered_binding_matches is True)
+                and target_matches
                 and changed - path_changed <= old.width * old.height * 0.2
                 and (short or (hits >= 6 and (path_changed >= changed * 0.1
                                               or near_changed >= changed * 0.6)))
             )
-            verification["path_evidence"] = {
+            evidence = {
                 "changed_pixels": changed,
                 "path_changed_pixels": path_changed,
                 "path_pixels": path_pixels,
@@ -593,10 +600,10 @@ def stroke_effect(result, action, before, after, *, binding_matches,
                 "ink_radius_delivered_pixels": radius,
                 "near_changed_pixels": near_changed,
             }
-            if not path_changed:
-                verification["reason"] = "no_requested_path_raster_change"
+            return evidence, ("requested_mark_requires_visual_inspection" if path_changed
+                              else "no_requested_path_raster_change")
     except (OSError, ValueError):
-        verification["reason"] = "stroke_evidence_pixels_unavailable"
+        return None, "stroke_evidence_pixels_unavailable"
 
 
 def region_effect(result, expected, before, after, *, binding_matches):
@@ -625,6 +632,7 @@ def region_effect(result, expected, before, after, *, binding_matches):
         )
     result["status"] = "verified" if changed else "not_satisfied"
     result["verification"].update(
+        type="region_changed",
         status="satisfied" if changed else "not_satisfied",
         method="delivered_region_pixels_after_release",
         scope="region_raster_change_only",
