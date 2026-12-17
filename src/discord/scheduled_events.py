@@ -653,9 +653,12 @@ class ScheduledEventHandlers:
                         if self._scheduled_reports is None:
                             raise RuntimeError("Scheduled report service is unavailable")
                         try:
-                            # The pagination service parses JSON first and scrubs
-                            # only validated strings that can reach Discord.
-                            await self._scheduled_reports.post(channel, report_format, str(result))
+                            # The delivery envelope is not the producer's JSON.
+                            # Leave validation and rendering to the pagination service.
+                            raw = self._scheduled_output_text(result, channel, req_id)
+                            if raw is None:
+                                raise ValueError("Scheduled report full output unavailable.")
+                            await self._scheduled_reports.post(channel, report_format, raw)
                         except Exception as e:
                             text = (
                                 f"**Scheduled report failed:** {schedule['description']}\n"
