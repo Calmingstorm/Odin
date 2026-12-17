@@ -153,7 +153,7 @@ def register_discord_connection(routes: web.RouteTableDef, bot: Any) -> None:
         # Keep write, runtime publication, and attachment serialized.  The real
         # supervisor's attach only starts a gateway task; it does not await login.
         async with config_transaction():
-            current = bot.config.model_dump()
+            current = bot.config.model_dump_for_update()
             current["discord"]["token"] = token
             try:
                 candidate = Config(**current)

@@ -1307,7 +1307,6 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                         else cfg.stream_stall_timeout_seconds
                     ),
                     "preset": body["preset"] if body.get("preset") is not None else cfg.preset,
-                    "reasoning_effort": body.get("reasoning_effort", cfg.reasoning_effort),
                     "thinking_mode": body.get("thinking_mode", cfg.thinking_mode),
                     "model_profiles": (
                         type(cfg)
@@ -1334,6 +1333,10 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                         else cfg.openrouter
                     ),
                 }
+                # Assigning even the default marks the field as explicitly
+                # configured. Leave the direct preset alone on unrelated saves.
+                if "reasoning_effort" in body:
+                    desired["reasoning_effort"] = body["reasoning_effort"]
                 changes = _provider_changes("openai_compatible", desired, body)
                 # Validate before persistence, including nullable UI fields.
                 type(cfg).model_validate({**cfg.model_dump(), **desired})
@@ -1357,6 +1360,7 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                     return persist_response
                 if changes:
                     prior = {key: getattr(cfg, key) for key in desired}
+                    effort_was_unset = "reasoning_effort" not in cfg.model_fields_set
                     prior_client = _compatible_client(bot)
                     _set_fields(cfg, desired)
                     try:
@@ -1365,6 +1369,13 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
                             raise RuntimeError(reload_result["reason"])
                     except BaseException:
                         _set_fields(cfg, prior)
+                        if effort_was_unset and "reasoning_effort" in prior:
+                            from ...config.persistence import DELETE_CONFIG_PATH
+
+                            # Restore omission in memory and on disk, not a
+                            # newly explicit medium after a failed probe.
+                            cfg.model_fields_set.discard("reasoning_effort")
+                            prior["reasoning_effort"] = DELETE_CONFIG_PATH
                         bot.llm_gateway.compatible_client = prior_client
                         rollback_exc, rollback_cancelled = await persist_config_paths_locked(
                             [

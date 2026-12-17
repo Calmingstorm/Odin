@@ -703,7 +703,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                         status=409,
                     )
                 before_intent = {leaf: dict(record) for leaf, record in metadata.items()}
-                current = bot.config.model_dump()
+                current = bot.config.model_dump_for_update()
                 changes = []
                 for leaf, operation in operations.items():
                     value = metadata[leaf]["default" if operation == "follow" else "effective"]
@@ -859,7 +859,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
             before_config = _redact_config(bot.config.model_dump())
 
             # Deep merge updates into current config
-            current = bot.config.model_dump()
+            current = bot.config.model_dump_for_update()
             from copy import deepcopy
 
             from ...config.persistence import remove_submitted_mapping_entries
