@@ -13,22 +13,27 @@ commits are part of this release, with follow-up fixes on top.
 ### Changed
 - **More failed calls now count as failures.** A refused or failed `web_search` (the search engine's bot check,
   another HTTP error, a network failure), a failed browser click, fill, submit or script, a refused skill create,
-  edit, delete, enable or disable, and a failed background knowledge import (bad items included) settle as failed
-  calls: audit, the recent-actions line, statistics and `on_failure: abort` see them (#764, #808, #809). The model
-  reads the same text, with the usual error prefix; a bot-check refusal says an immediate retry will not help.
-  A refused search is not retried (a dropped connection keeps its one automatic retry, as before), and the browser
-  and skill actions never are. Upgrade note: a `delegate_task` or scheduled workflow step that fails this way now
-  stops the task unless the step says `on_failure: continue`.
-- `validate_action`: a check whose command never produced a result (a full bulkhead, a lost SSH connection, SSH's
-  own exit 255) or timed out reports `error`, never `pass`; a timed-out check reports `error` instead of `fail`
-  (#803).
+  edit, delete, enable or disable, an unsuccessful skill status or export, and a failed background knowledge import
+  (bad items included) settle as failed calls: audit, the recent-actions line and `on_failure: abort` see them
+  (#764, #808, #809). The model reads the same text, with the usual error prefix; a bot-check refusal says an
+  immediate retry will not help. A browser click or submit that fails after it reached the page is recorded as an
+  unknown outcome, never as a plain failure. A refused search is not retried, while a search whose connection drops
+  may now be retried once automatically; browser and skill actions never are.
+  Upgrade notes: a `delegate_task` or scheduled workflow step that fails this way now stops the run unless the step
+  says `on_failure: continue` (delegated tasks cannot run browser actions at all). A schedule's retries do not
+  replay such a failure: the schedule runs again at its next regular time.
+- `validate_action`: a command check whose command never produced a result (a full bulkhead, a lost SSH
+  connection, SSH's own exit 255) or timed out reports `error`, never `pass`; a timed-out command check reports
+  `error` instead of `fail` (#803).
 - `parse_time` honors `UTC±H`, `UTC±HH:MM`, `GMT±…` and bare `±HH:MM` offsets, reads "tomorrow" in that zone, and
   rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
-  "Pacific"), a misspelled IANA name and two zones in one expression, instead of quietly using the bot's timezone.
+  "Pacific"), a misspelled IANA name and two zones in one expression (an offset never hides a zone written in front
+  of it), instead of quietly using the bot's timezone.
   Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
   from #831).
 - `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,
-  or one item still left to change; otherwise the reply lists the candidates and nothing changes (#805, from #827).
+  or one item still left to change; otherwise the reply lists the candidates and that name changes nothing (other
+  names in the same request still apply) (#805, from #827).
 - `search_audit` lists web actions and schedule events separately from tool calls, with their recorded outcome
   (#819).
 - Learned page and `PUT`/`DELETE /api/learned/{key}`: an entry is selected by key and owner (`?user_id=` or
@@ -40,8 +45,8 @@ commits are part of this release, with follow-up fixes on top.
 - **WebUI chat reply files survive a refresh**, another tab or a new sign-in: files a reply carried (post_file,
   generated files and images, screenshots) are kept with the stored reply and fetched by the chat's owner only
   (`GET /api/sessions/{channel_id}/files/{file_id}`). Limits: 25 MiB a file, 16 files or 100 MiB a reply, 256 MiB
-  an owner, 1 GiB in all (oldest replies go first); cleared with the chat. File bytes never enter the model's
-  history (#740).
+  an owner, 1 GiB and 4,096 files in all (the files stored first go first); cleared with the chat. File bytes never
+  enter the model's history (#740).
 
 ### Fixed
 - Files in web chats: `post_file`, `generate_file`, `generate_image` and `browser_screenshot` refuse instead of
@@ -55,9 +60,10 @@ commits are part of this release, with follow-up fixes on top.
   larger than the preview posts (#782, #815).
 - Scheduler: Reset failures no longer runs a spent one-time schedule again (#814), and a one-time slot that passed
   while paused stays inert after resume whatever the schedule ran before (#818).
-- OpenAI-compatible endpoints: a content refusal ends the turn at once with the usual refusal sentence, in every
-  shape an endpoint sends it; output the content filter cut off is shown as an incomplete reply and its calls are
-  not run; an ordinary chunk carrying `"error": null` is no longer read as an error (#825).
+- OpenAI-compatible endpoints: a content refusal (an error object, a typed error event or a Responses-style
+  failure) ends the turn at once with the usual refusal sentence; output the content filter cut off is shown as an
+  incomplete reply and its calls are not run; an ordinary chunk carrying `"error": null` is no longer read as an
+  error (#825).
 - Context rescue: a rung that would resend the same request is skipped, and a turn can still resume after it
   (#826).
 - Codex tool-call streams whose items contradict each other (a provider id at two positions or on two kinds of
@@ -70,7 +76,7 @@ commits are part of this release, with follow-up fixes on top.
 - LLM settings: switching a compatible endpoint's preset or URL is validated with the whole configuration before
   it is saved, so it cannot leave a config that fails at the next start (#811).
 - Config saves: a save is checked the way the next start will load it (placeholder substitution, YAML parsing and
-  the whole configuration's validation) and refused with the reason if it would fail or load differently; a
+  the whole configuration's validation) and refused if it would fail or load differently; a
   `${VAR}` placeholder stays on disk while its substituted value takes effect at once. Removing an entry from a
   default map, an override written under a model alias, MCP server and webhook edits and the staged Discord setup
   are covered (#828).
@@ -82,7 +88,7 @@ commits are part of this release, with follow-up fixes on top.
   (#809).
 - Computer use: Wayland sequences accept `region_changed` (#789); a drag's region check keeps its verdict and a
   satisfied check continues the sequence (#820).
-- `list_loops` marks a shortened goal with "…" at a word boundary (#842).
+- `list_loops` marks a shortened goal with "…", cut at a word boundary where it can (#842).
 - Debian: running `odin-server` by hand uses the same setup record as the systemd unit (#788).
 - Docs: two config examples that failed validation, and statements about model/effort validation, upload expiry,
   computer sequences and the GitHub CLI prerequisite of the update check, now match the code (#822).
