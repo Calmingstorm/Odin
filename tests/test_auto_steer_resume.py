@@ -245,20 +245,30 @@ async def test_two_suspensions_through_the_real_waiter(harness):
     h = harness
     await h.suspend_after_absorbing(h.message("B: also check the date", 7302))
     first_waiter = h.manager._waiters[h.key]
+    assert len(h.original.reply_texts) == 1
+    assert "PRESERVED" in h.history()[-1]
 
     # The registered waiter resumes; the resumed turn absorbs C and is
     # suspended again by a second outage.
     heal_capacity(h, _batch("date", "auto"), _capacity())
     h.arrive_during_batch(h.message("C: and the year", 7304))
     h.auto_resume_allowed.set()
-    await asyncio.gather(first_waiter, return_exceptions=True)
+    await asyncio.wait_for(first_waiter, timeout=5)
     await h.settle_tasks()
     assert h.auto_resumes == 1
     assert h.store.load_resumable_sync(h.key) is not None
+    assert len(h.original.reply_texts) == 2
+    assert all("preserved" in text for text in h.original.reply_texts)
+    assert sum("PRESERVED" in body for body in h.history()) == 2
+    assert h.bot.sessions.get(h.key.channel_id).messages[-1].role == "assistant"
+    assert "PRESERVED" in h.history()[-1]
+    successor = h.manager._waiters[h.key]
+    assert successor is not first_waiter and not successor.done()
 
     # An explicit resume finishes the job.
     heal_capacity(h, text_response(FINAL))
     await h.bot.on_message(h.message("resume", 7305))
+    assert successor.cancelled()
 
     history = h.history()
     assert history.count("[aaron]: B: also check the date") == 1
