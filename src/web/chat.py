@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+from ..async_utils import to_thread_settled
 from ..discord.intake_pipeline import with_current_media
 from ..error_presentation import LLM_SETUP_TEXT, user_facing_llm_failure
 from ..llm.cache_session import bind_session, channel_session_id
@@ -653,6 +654,18 @@ async def _do_process_web_chat(
                 await asyncio.to_thread(bot.sessions.save)
             except Exception:
                 log.warning("Failed to save session %s", channel_id, exc_info=True)
+
+        # Files can still arrive through later_posts while save runs. Freeze
+        # capture before yielding to the sidecar writer. Never persist files
+        # from a stateless request or anonymous development chat.
+        if (web_channel.captured_files and not ephemeral
+                and (user_id != "web-user" or (authority and authority[0]))):
+            web_channel.detach(later_posts)
+            try:
+                await to_thread_settled(bot.sessions.save_reply_files, user_id, channel_id,
+                                        reply_id, web_channel.captured_files)
+            except Exception:
+                log.warning("Failed to save web reply files", exc_info=True)
 
         return {
             "response": response,

@@ -38,6 +38,7 @@ SELF_SERVICE = {
     ("POST", "/api/execute"), ("GET", "/api/ws"),
     ("GET", "/api/sessions"), ("GET", "/api/sessions/search"),
     ("GET", "/api/sessions/{channel_id}"),
+    ("GET", "/api/sessions/{channel_id}/files/{file_id}"),
     ("GET", "/api/sessions/{channel_id}/export"),
     ("DELETE", "/api/sessions/{channel_id}"),
 }

@@ -32,7 +32,7 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
   const subscriptions = new Map();
   api.get = async (url) => {
     if (url === '/api/auth/session') return { channel_id: 'attach-test', user_id: 'tester' };
-    if (url.startsWith('/api/sessions/')) return { messages: [] };
+    if (url.startsWith('/api/sessions/')) return { messages: window.savedMessages || [] };
     return {};
   };
   window.posts = [];
@@ -239,6 +239,39 @@ try {
     assert.equal(post.body.content, 'over REST');
     assert.deepEqual(await page.locator('.chat-bubble-files .chat-attach-meta').allTextContents(),
       ['Unavailable · Cannot play this recording.']);
+    await page.close();
+  }
+
+  // #740: a cold load has no live reply or in-memory cache. The file-only
+  // reply must show up; downloads and image previews use authenticated fetch.
+  {
+    const { page, tick } = await openChat(origin);
+    const requests = [];
+    await page.route('**/api/sessions/attach-test/files/*', (route) => {
+      const request = route.request();
+      requests.push([new URL(request.url()).pathname, request.headers().authorization]);
+      return route.fulfill({ contentType: 'application/octet-stream',
+        body: request.url().endsWith('/photo') ? PNG : Buffer.from('report bytes') });
+    });
+    await page.addInitScript(() => {
+      sessionStorage.setItem('odin_token', 'fixture-owner');
+      window.savedMessages = [{ role: 'assistant', message_id: 'reply', content: '', files: [
+        { file_id: 'photo', filename: 'photo.png', size: 70, content_type: 'image/png' },
+        { file_id: 'report', filename: 'report.txt', size: 12, content_type: 'text/plain' },
+      ] }];
+    });
+    await page.reload();
+    await page.waitForFunction(() => window.ready);
+    await tick();
+    assert.equal(await page.locator('.chat-files').count(), 1, 'file-only reply survives reload');
+    await page.waitForFunction(() => document.querySelector('.chat-files img')?.naturalWidth === 1);
+    assert.deepEqual(requests, [['/api/sessions/attach-test/files/photo', 'Bearer fixture-owner']]);
+    const downloaded = page.waitForEvent('download');
+    await page.locator('.chat-files').getByText(/report.txt/).click();
+    const file = await downloaded;
+    assert.equal(file.suggestedFilename(), 'report.txt');
+    assert.equal(fs.readFileSync(await file.path(), 'utf8'), 'report bytes');
+    assert.deepEqual(requests[1], ['/api/sessions/attach-test/files/report', 'Bearer fixture-owner']);
     await page.close();
   }
 

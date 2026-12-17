@@ -24,6 +24,7 @@ from ..relevance import rank as relevance_rank
 from ..relevance import score as relevance_score
 from ..search.errors import validate_search_query
 from ..search.vectorstore import summary_segment_doc_id
+from .reply_files import ReplyFiles
 
 
 def _segment_visible_to(seg: dict, user_id: str | None) -> bool:
@@ -374,6 +375,7 @@ class SessionManager:
         self.max_age_seconds = max_age_hours * 3600
         self.persist_dir = Path(persist_dir)
         self.persist_dir.mkdir(parents=True, exist_ok=True)
+        self.reply_files = ReplyFiles(self.persist_dir)
         self.token_budget = token_budget
         self.adaptive_compaction = adaptive_compaction
         self.archive_max_bytes = archive_max_bytes
@@ -1277,6 +1279,18 @@ class SessionManager:
     def items_snapshot(self) -> list[tuple[str, Session]]:
         return list(self._sessions.items())
 
+    def save_reply_files(self, owner: str, channel: str, reply: str, files: list[dict]) -> None:
+        # Serialize with reset/prune, without holding the state lock for blob I/O.
+        with self._publication_lock:
+            with self._state_lock:
+                session = self.get(channel)
+                if (not session or session.source != "web" or channel in self._ephemeral_channels
+                        or channel in self._pending_reset_epochs
+                        or not any(m.role == "assistant" and m.message_id == reply
+                                   for m in session.messages)):
+                    return
+            self.reply_files.save(owner, channel, reply, files)
+
     def reset_many(self, channel_ids: list[str]) -> int:
         with self._publication_lock, self._state_lock:
             requested = set(channel_ids)
@@ -1327,6 +1341,7 @@ class SessionManager:
                     (self.persist_dir / f"{cid}.json").unlink(missing_ok=True)
                 except OSError:
                     log.warning("Reset live file retained; durable epoch fences loading")
+            self.reply_files.clear(requested)
             return removed
 
     @_publication_owned
@@ -1341,6 +1356,8 @@ class SessionManager:
         if archive_dir.exists():
             known.update(p.stem.rsplit("_", 1)[0] for p in archive_dir.glob("*_*.json"))
         self.reset_many(list(known))
+        # Include files whose last archive has already aged out.
+        self.reply_files.clear()
         if count:
             log.info("Cleared all %d sessions (%d channels tombstoned)", count, len(known))
         return count
