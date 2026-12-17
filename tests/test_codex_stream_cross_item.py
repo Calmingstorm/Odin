@@ -287,6 +287,26 @@ async def test_a_final_list_may_leave_out_a_calls_id():
     assert [call.id for call in result.tool_calls] == ["a"]
 
 
+async def test_a_message_naming_a_calls_id_only_at_top_level_runs_nothing():
+    with pytest.raises(CodexStreamError):
+        await read([
+            {"type": "response.output_item.done", "item_id": "fc_a",
+             "item": {"type": "message", "content": []}},
+            final(("a", "fc_a")),
+        ])
+
+
+async def test_a_frame_naming_two_different_items_runs_nothing():
+    with pytest.raises(CodexStreamError) as caught:
+        await read([
+            opened(0, "a", "fc_a"), finished(0), done_item(0, "a", "fc_a"),
+            {"type": "response.output_item.done", "output_index": 1, "item_id": "fc_a",
+             "item": {"type": "message", "id": "msg_1", "content": []}},
+            {"type": "response.completed", "response": {}},
+        ])
+    assert caught.value.error_code == "malformed_stream"
+
+
 def test_an_explicit_null_response_status_is_not_a_settled_empty_final():
     assert _completed_payload_allows_empty_final({"output": []}) is True
     assert _completed_payload_allows_empty_final({"status": "completed", "output": []}) is True

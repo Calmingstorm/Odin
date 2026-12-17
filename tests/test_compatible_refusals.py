@@ -215,6 +215,24 @@ async def test_an_unnamed_refusal_payload_is_final_wherever_it_arrives(payload, 
     assert len(sent) == 1 and client.breaker.state == "closed"
 
 
+@pytest.mark.parametrize("payload", [
+    {"type": "error", "code": "content_policy_violation", "choices": []},
+    {"type": "response.failed", "code": "content_policy_violation", "choices": []},
+    {"response": {"error": {"code": "content_policy_violation"}}, "choices": []},
+])
+async def test_a_refusal_with_an_empty_choices_list_is_still_final(payload):
+    events = [
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="tool_calls"),
+        payload,
+    ]
+    client, sent = _client([Response(sse(events))] * 2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert is_content_refusal(caught.value) and len(sent) == 1
+
+
 async def test_a_plain_text_reply_is_unchanged():
     stream = [event({"content": "hello"}), event(finish="stop")]
     client, _ = _client([Response(sse(stream))])

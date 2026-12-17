@@ -2162,6 +2162,15 @@ class CodexChatClient(ClientLifecycle):
                 return None
             return evidence[0] if evidence else _NO_COPY
 
+        def frame_item_id(event: dict, item: object) -> tuple[bool, object]:
+            """The provider id a frame names: its item's ``id`` and its top-level
+            ``item_id`` must agree when both are given; either one alone counts."""
+            nested = item.get("id") if isinstance(item, dict) else None
+            top = event.get("item_id")
+            if nested is not None and top is not None and nested != top:
+                return False, None
+            return True, nested if nested is not None else top
+
         def claim(idx: int | None, kind: str, item_id: object = None,
                   call_info: dict | None = None) -> bool:
             """Whether this frame's position and provider id agree with everything the
@@ -2301,17 +2310,15 @@ class CodexChatClient(ClientLifecycle):
             # "other" (call frames claim theirs in their own branches below).
             frame_index = _call_index(event)
             frame_item = event.get("item")
-            if (
-                (frame_index is not None or event.get("item_id") is not None
-                 or (isinstance(frame_item, dict) and frame_item.get("id") is not None))
+            frame_id_ok, frame_id = frame_item_id(event, frame_item)
+            if not frame_id_ok:
+                damaged = True  # one frame naming two provider items
+            elif (
+                (frame_index is not None or frame_id is not None)
                 and event_type not in _CALL_ARGUMENT_EVENTS
                 and not (isinstance(frame_item, dict)
                          and frame_item.get("type") == "function_call")
-                and not claim(
-                    frame_index, "other",
-                    frame_item.get("id") if isinstance(frame_item, dict)
-                    else event.get("item_id"),
-                )
+                and not claim(frame_index, "other", frame_id)
             ):
                 damaged = True
 
@@ -2353,7 +2360,7 @@ class CodexChatClient(ClientLifecycle):
                     idx is None or not _call_identity_ok(item)
                     or (item.get("id") is not None and not _usable_item_id(item["id"]))
                     or idx in positions_used or item["call_id"] in call_indices
-                    or not claim(idx, "call", item.get("id"))
+                    or not frame_id_ok or not claim(idx, "call", frame_id)
                 ):
                     damaged = True  # an unusable, reused or repeated call identity
                     continue
@@ -2445,7 +2452,7 @@ class CodexChatClient(ClientLifecycle):
                         not _usable_item_id(item["id"])
                         or (pending["item_id"] is not None and item["id"] != pending["item_id"])
                     )
-                ) or not claim(idx, "call", item.get("id"), pending):
+                ) or not frame_id_ok or not claim(idx, "call", frame_id, pending):
                     damaged = True  # an orphan, repeated or mismatched done item
                     continue
                 call_info = pending
