@@ -491,6 +491,50 @@ def learned_bot(tmp_path):
 
 
 class TestLearnedContext:
+    @pytest.fixture
+    def same_key(self, learned_bot):
+        reflector = learned_bot.reflector
+        data = reflector._empty_store()
+        shared = {"key": "format", "category": "fact", "content": "default"}
+        data["entries"] = [shared, {**shared, "user_id": "A", "content": "ISO"},
+                           {**shared, "user_id": "B & C", "content": "short"}]
+        reflector._save(data)
+        return learned_bot
+
+    async def test_edit_by_owner(self, same_key):
+        async with TestClient(TestServer(_app(register_learned_context, bot=same_key))) as c:
+            url = "/api/learned/format"
+            r = await c.put(url, params={"user_id": "B & C"}, json={"content": "long"})
+            assert r.status == 200 and (await r.json()).get("user_id") == "B & C"
+            r = await c.put(url + "?shared=1", json={"content": "shared"})
+            assert r.status == 200
+            rows = (await (await c.get("/api/learned")).json())["entries"]
+            assert [e["content"] for e in rows] == ["shared", "ISO", "long"]
+
+    async def test_delete_by_owner(self, same_key):
+        async with TestClient(TestServer(_app(register_learned_context, bot=same_key))) as c:
+            url = "/api/learned/format"
+            assert (await c.delete(url + "?user_id=A")).status == 200
+            assert (await c.delete(url + "?shared=1")).status == 200
+            assert (await c.delete(url + "?shared=1")).status == 404
+            rows = same_key.reflector.get_all_entries()
+            assert [e["user_id"] for e in rows] == ["B & C"]
+            # Existing key-only clients can still address a unique personal lesson.
+            assert (await c.put(url, json={"content": "unique"})).status == 200
+            assert (await c.delete(url)).status == 200
+
+    @pytest.mark.parametrize("method", ["PUT", "DELETE"])
+    async def test_owner_must_match_exactly_one_entry(self, same_key, method):
+        before = same_key.reflector.get_all_entries()
+        async with TestClient(TestServer(_app(register_learned_context, bot=same_key))) as c:
+            for query, status in [("", 409), ("?user_id=missing", 404), ("?shared=0", 400),
+                                  ("?user_id=A&shared=1", 400), ("?user_id=A&user_id=B", 400)]:
+                r = await c.request(
+                    method, "/api/learned/format" + query, json={"category": "fact"}
+                )
+                assert r.status == status
+                assert same_key.reflector.get_all_entries() == before
+
     async def test_list(self, learned_bot):
         async with TestClient(TestServer(_app(register_learned_context, bot=learned_bot))) as c:
             body = await (await c.get("/api/learned")).json()

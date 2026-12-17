@@ -126,6 +126,8 @@ globalThis.fetch = async (path, options = {}) => {
   }
 
   if (method === 'POST' && path === '/api/context/windows/clear') return response({ cleared: 1 });
+  if (path === '/api/personality/presets' && method === 'POST') return response({});
+  if (path === '/api/personality') return response({ presets: personalityPresets });
   if (path === '/api/llm/status') return response(llmState);
   if (path === '/api/context/windows') return response(contextWindowsState);
   if (path === '/api/codex/status') return response({ configured: true, accounts: [] });
@@ -180,6 +182,30 @@ const originalWarn = console.warn;
 console.warn = message => {
   if (!String(message).includes('no active component instance')) originalWarn(message);
 };
+
+const personalityPresets = {
+  odin: { name: 'Odin', identity: 'Default identity', voice: 'Default voice' },
+  other: { name: 'Other', identity: 'Other identity', voice: 'Other voice' },
+};
+const { default: PersonalityPage } = await import('../ui/js/pages/personality.js');
+const personality = PersonalityPage.setup();
+personality.presets.value = personalityPresets;
+for (const [preset, identity, voice] of [
+  ['custom', '', 'My voice'], ['custom', 'My identity', ''], ['custom', '', ''], ['other', '', ''],
+]) {
+  personality.preset.value = preset;
+  personality.customIdentity.value = identity;
+  personality.customVoice.value = voice;
+  personality.newPresetName.value = 'Copy';
+  if (preset === 'custom' && !identity) assert.match(personality.previewIdentity.value, /will use Odin default/);
+  await personality.saveAsPreset();
+  assert.equal(personality.error.value, null);
+  const fallback = personalityPresets[preset === 'custom' ? 'odin' : preset];
+  assert.deepEqual(requests.at(-2), {
+    method: 'POST', path: '/api/personality/presets',
+    body: { name: 'Copy', display_name: fallback.name, identity: identity || fallback.identity, voice: voice || fallback.voice },
+  });
+}
 
 const { default: LLMConfigPage } = await import('../ui/js/pages/llm-config.js');
 assert.match(

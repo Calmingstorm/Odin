@@ -77,7 +77,7 @@ await page.link(async specifier => {
   return dependency;
 });
 await page.evaluate();
-page.namespace.default.setup();
+const view = page.namespace.default.setup();
 assert.equal(mounted.length, 1, 'LLM config must register one mount callback');
 mounted[0]();
 for (let attempt = 0; attempt < 20 && !requests.includes('/api/context/windows'); attempt += 1) {
@@ -98,5 +98,32 @@ assert.deepEqual(requests, [
   '/api/llm/status', '/api/ollama/status', '/api/openai-compatible/status',
   '/api/agents/model', '/api/codex/status', '/api/context/windows',
 ], 'one live-refresh cycle must cost exactly six status/config requests, with no catalogue downloads');
+
+if (!disabled) {
+  const writes = [];
+  api.post = async (path, body) => { writes.push([path, body.provider_tag]); return {}; };
+  api.put = async (path, body) => { writes.push([path, structuredClone(body.auto_model_allowlist)]); return body; };
+  const selected = { model: 'compat:vendor/selected', reasoning_effort: 'high' };
+  view.agentsConfig.value.auto_model_allowlist = [selected, 'compat:vendor/existing'];
+  view.compatibleForm.value.openrouter.model_pins = { 'vendor/selected': 'first', 'vendor/new': 'second' };
+  const names = ['selected', 'existing', 'new', 'new', 'blocked', 'free'];
+  view.openRouterCatalogue.value = {
+    models: names.map(name => ({ id: `vendor/${name}`, agent_eligible: name !== 'blocked' })),
+    quick_add: names.map(name => `compat:vendor/${name}`),
+  };
+  await view.quickAddOpenRouter();
+  assert.deepEqual(writes, [
+    ['/api/openrouter/models/vendor/new/select', 'second'],
+    ['/api/openrouter/models/vendor/free/select', ''],
+    ['/api/agents/model', [selected, 'compat:vendor/existing', 'compat:vendor/new', 'compat:vendor/free']],
+  ], 'quick-add must only select new eligible models and preserve existing pins and entries');
+
+  writes.length = 0;
+  view.llmStatus.value.codex.enabled = false;
+  view.agentsConfig.value.auto_model_allowlist = [];
+  view.openRouterCatalogue.value = { models: [{ id: 'vendor/model', agent_eligible: true }], quick_add: ['compat:vendor/model'] };
+  await view.quickAddOpenRouter();
+  assert.deepEqual(writes, [], 'a no-op quick-add must not materialize provider defaults');
+}
 }
 console.log('LLM config refresh request budget OK (enabled and disabled provider fixtures)');
