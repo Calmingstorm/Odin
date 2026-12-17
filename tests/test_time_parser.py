@@ -276,11 +276,25 @@ class TestExplicitTimezone:
     @pytest.mark.parametrize("expression", [
         "tomorrow at 9am in CEST UTC-5", "tomorrow at 9am in UTC and UTC-5",
         "tomorrow at 9am CEST UTC-5", "tomorrow at 9am in Mars UTC+2",
+        "tomorrow in the morning at 9am in Asia/Tokyo and UTC-5",
+        "tomorrow in the morning at 9am in Tokyo UTC-5",
+        "tomorrow in the morning at 9am Tokyo UTC-5",
     ])
     def test_an_unsupported_zone_before_an_offset_is_refused(self, expression):
         # Final review of PR #850: the offset must not hide the zone in front of it.
         with pytest.raises(ValueError, match="timezone|Timezone"):
             parse_time(expression, NOW)
+
+    @pytest.mark.parametrize("expression,expected", [
+        ("in 2 HOURS UTC", "2026-03-18T14:00:00+00:00"),
+        ("in 10 MIN UTC", "2026-03-18T12:10:00+00:00"),
+        ("in 2 DAYS ET", "2026-03-20T08:00:00-04:00"),
+        ("next friday in the afternoon at 3:30 pm UTC+1", "2026-03-20T15:30:00+01:00"),
+        ("at 9 in the morning tomorrow UTC+2", "2026-03-19T09:00:00+02:00"),
+    ])
+    def test_units_and_day_parts_before_a_zone_are_not_zones(self, expression, expected):
+        # Re-review of PR #850: capitalized units and a lone day part are not a zone.
+        assert parse_time(expression, NOW) == expected
 
     def test_rejection_names_the_zone_it_did_not_recognize(self):
         with pytest.raises(ValueError, match="'Central European Summer Time'"):

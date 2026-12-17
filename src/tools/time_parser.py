@@ -140,8 +140,21 @@ _ZONE_PHRASE_STOP_WORDS = frozenset(DAY_NAMES) | {
 }
 _ABBREVIATION_SUFFIX = re.compile(r"\s+(?:in\s+)?([a-z]{2,5})$", re.IGNORECASE)
 _EXPLICIT_ZONE_PHRASE = re.compile(r"\s+in\s+([a-z][a-z0-9_+./ -]*)$", re.IGNORECASE)
-_DAY_PART_PHRASE = re.compile(r"the\s+(?:morning|afternoon|evening|night)\b", re.IGNORECASE)
-_NOT_ZONE_TOKENS = frozenset({"am", "pm", "noon", *DAY_NAMES})
+# An "in" clause that is only a day part, its clock and the day it falls on: "in the
+# morning at 8", "in the afternoon at 3:30 pm", "in the evening 7pm tomorrow".
+_DAY_PART_PHRASE = re.compile(
+    r"the\s+(?:morning|afternoon|evening|night)"
+    r"(?:\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?"
+    + _BARE_CLOCK_TAIL.pattern + r"$",
+    re.IGNORECASE,
+)
+_IN_CLAUSE = re.compile(r"\s+in\s+(?=[a-z])", re.IGNORECASE)
+# A capitalized token shaped like a zone abbreviation (CET, CEST, JST, AEST), unless
+# it is an ordinary word of a time expression.
+_ZONE_LIKE_ABBREVIATION = re.compile(r"[A-Z]{2,4}T")
+_NOT_ZONE_TOKENS = frozenset({
+    "next", "last", "this", "oct", "sept", *DAY_NAMES, *UNIT_SECONDS,
+})
 
 
 def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None]:
@@ -314,17 +327,22 @@ def _single_zone(rest: str, zone: tzinfo) -> tuple[str, tzinfo]:
     match = _ABBREVIATION_SUFFIX.search(rest)
     if match:
         token = rest[match.start(1) : match.end(1)]
-        if token.isupper() and token.lower() not in _NOT_ZONE_TOKENS:
+        if _ZONE_LIKE_ABBREVIATION.fullmatch(token) and token.lower() not in _NOT_ZONE_TOKENS:
             raise ValueError(
                 f"Timezone abbreviation '{token}' is ambiguous or unsupported; "
                 "use an IANA zone such as America/New_York"
             )
-    match = _EXPLICIT_ZONE_PHRASE.search(rest)
-    if match and not _DAY_PART_PHRASE.match(match.group(1)):
-        raise ValueError(
-            f"Unrecognized timezone '{match.group(1).strip()}'; use an IANA zone "
-            "such as America/New_York"
-        )
+    # Every "in <words>" clause names a zone unless it is just a day part
+    # ("in the morning at 8"); a later clause is checked on its own.
+    clauses = list(_IN_CLAUSE.finditer(rest))
+    for index, clause in enumerate(clauses):
+        end = clauses[index + 1].start() if index + 1 < len(clauses) else len(rest)
+        words = rest[clause.end() : end]
+        if not _DAY_PART_PHRASE.match(words):
+            raise ValueError(
+                f"Unrecognized timezone '{rest[clause.end():].strip()}'; use an IANA zone "
+                "such as America/New_York"
+            )
     return rest, zone
 
 
