@@ -11,6 +11,7 @@ from src.config.schema import Config
 from src.discord.native_tools.skills_tools import SkillTools
 from src.discord.prompts import PromptBuilder
 from src.discord.tool_catalog import ToolCatalog
+from src.tools.execution_outcome import ToolFailure, is_tool_failure
 from src.tools.skill_manager import SkillManager
 from src.web.api.skills_api import register_skills
 
@@ -39,6 +40,36 @@ def app_for(bot):
     app = web.Application()
     app.add_routes(routes)
     return app
+
+
+@pytest.mark.parametrize("tool", [
+    "create_skill", "edit_skill", "delete_skill", "enable_skill", "disable_skill",
+    "export_skill", "skill_status",
+])
+async def test_native_skill_refusals_keep_text_and_fail(tmp_path, tool):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    if tool == "create_skill":
+        assert not is_tool_failure(manager.create_skill("demo", code()))
+        expected = "Skill 'demo' already exists. Use edit_skill to modify it."
+    else:
+        expected = "Skill 'demo' not found."
+    handler = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                         prompt_builder=bot.prompt_builder, channel_state=None)
+    result, _ = await handler.dispatch(
+        tool, {"name": "demo", "code": code()}, message=SimpleNamespace(), user_id="fixture",
+        skill_file_delivery="send", effects=SimpleNamespace(rebuild_system_prompt=False))
+    assert result == expected
+    assert isinstance(result, ToolFailure) and is_tool_failure(result)
+
+
+def test_missing_failed_module_and_idempotent_toggles(tmp_path):
+    manager = bot_for(tmp_path).skill_manager
+    assert isinstance(manager.delete_failed_skill("missing"), ToolFailure)
+    manager.create_skill("demo", code())
+    assert not is_tool_failure(manager.enable_skill("demo"))
+    manager.disable_skill("demo")
+    assert not is_tool_failure(manager.disable_skill("demo"))
 
 
 async def test_disabled_edit_test_and_reload_keep_prompt_catalog_exclusion(tmp_path):
