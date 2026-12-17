@@ -150,6 +150,17 @@ _STRICT_LEFTOVER: ContextVar[bool] = ContextVar("time_parser_strict_leftover", d
 _HARMLESS_LEFTOVER = re.compile(
     r"[\s,.;]*(?:(?:time|from|now|at|the|same)\b[\s,.;]*)*", re.IGNORECASE
 )
+# Strict mode: between a day and its "at" clock only a day part may stand ("Friday
+# evening at 9pm"), never other words, and every capture runs across line breaks.
+_STRICT_AT_CLOCK = re.compile(
+    r"[\s,]*(?:(?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening|night)[\s,]+)?at\s+(.+)",
+    re.DOTALL,
+)
+
+
+def _clock_flags() -> int:
+    """Strict mode reads a clock capture to the end, across line breaks."""
+    return re.DOTALL if _STRICT_LEFTOVER.get() else 0
 
 
 def _extract_explicit_timezone(expression: str) -> tuple[str, tzinfo | None, bool]:
@@ -467,7 +478,10 @@ def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
     lead = re.match(r"\s+(?:at\s+)?", rest)
     hit = _split_time_of_day(rest[lead.end() :]) if lead else None
     if hit is None:
-        found = re.search(r"at\s+(.+)", rest)
+        if _STRICT_LEFTOVER.get():
+            found = _STRICT_AT_CLOCK.match(rest)
+        else:
+            found = re.search(r"at\s+(.+)", rest)
         if found:
             hit = _split_time_of_day(found.group(1))
             if hit is None:
@@ -571,7 +585,7 @@ def _parse_in_zone(expression: str, now: datetime | None, explicit_tz: tzinfo | 
     if m and m.group(1) in DAY_NAMES:
         target_day = _next_weekday(now, DAY_NAMES[m.group(1)])
         rest = text[m.end() :]
-        at = re.match(r"\s+at\s+(.+)", rest)
+        at = re.match(r"\s+at\s+(.+)", rest, _clock_flags())
         if at:
             hit = _split_time_of_day(at.group(1))
             if hit is None:
@@ -588,7 +602,7 @@ def _parse_in_zone(expression: str, now: datetime | None, explicit_tz: tzinfo | 
         hour, minute = _time_after_day(text[len(first_word) :], expression)
         return _at_clock(target_day, hour, minute).isoformat()
 
-    m = re.match(r"at\s+(.+)", text)
+    m = re.match(r"at\s+(.+)", text, _clock_flags())
     if m:
         hit = _split_time_of_day(m.group(1))
         if hit is None:

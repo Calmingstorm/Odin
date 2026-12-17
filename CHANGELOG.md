@@ -31,8 +31,8 @@ commits are part of this release, with follow-up fixes on top.
   rejects zone names it does not support ("Pacific Time", "India Standard Time", "Australian Eastern Time", a lone
   "Pacific"), a misspelled IANA name and two zones it recognizes in one expression, instead of quietly using the
   bot's timezone.
-  In front of a UTC offset or a "<zone> time" suffix the time is read strictly: anything the time grammar does not
-  use there (a place, a zone, a second offset) is refused, not dropped.
+  In front of a UTC offset or an alias with "time" ("ET time", "UTC time") the time is read strictly: anything the
+  time grammar does not use there (a place, a zone, a second offset) is refused, not dropped.
   Phrases that name no zone keep their meaning ("in 2 hours time", "at the same time", "9am local time") (#804,
   from #831).
 - `manage_list`: an exact item name (case-insensitive, Unicode-folded) wins; a partial name must identify one item,
