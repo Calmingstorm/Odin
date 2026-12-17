@@ -255,6 +255,49 @@ async def test_a_failure_event_with_a_null_error_field_releases_no_call(payload)
     assert len(sent) == 2
 
 
+@pytest.mark.parametrize("kind", ["content_policy_violation", "refusal", "content_filter"])
+async def test_a_refusal_type_with_a_null_error_field_is_final(kind):
+    # Re-review of PR #850: the refusal is named only by its type, beside empty choices.
+    events = [
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="tool_calls"),
+        {"type": kind, "choices": [], "error": None},
+    ]
+    client, sent = _client([Response(sse(events))] * 2)
+    with pytest.raises(LLMRequestError) as caught:
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert is_content_refusal(caught.value) and len(sent) == 1
+
+
+@pytest.mark.parametrize("payload", [
+    {"type": "failed", "choices": [], "error": None},
+    {"status": "failed", "choices": [], "error": None},
+])
+async def test_a_failed_type_or_status_with_a_null_error_field_releases_no_call(payload):
+    events = [
+        event({"tool_calls": [{"index": 0, "id": "c1", "function": {
+            "name": "run_command", "arguments": "{}"}}]}),
+        event(finish="tool_calls"),
+        payload,
+    ]
+    client, sent = _client([Response(sse(events))] * 2)
+    with pytest.raises(LLMTransportError):
+        await client.chat_with_tools(MESSAGES, "system", [])
+    assert len(sent) == 2
+
+
+async def test_a_plain_chunk_with_ids_and_a_null_error_field_is_normal():
+    stream = [
+        event({"content": "hello"}, id="c-1", object="chat.completion.chunk", model="m",
+              error=None),
+        event(finish="stop", id="c-1", object="chat.completion.chunk", model="m", error=None),
+    ]
+    client, sent = _client([Response(sse(stream))] * 2)
+    result = await client.chat_with_tools(MESSAGES, "system", [])
+    assert (result.text, result.stop_reason) == ("hello", "end_turn") and len(sent) == 1
+
+
 async def test_a_typed_policy_refusal_with_a_null_error_field_is_final():
     events = [
         event({"tool_calls": [{"index": 0, "id": "c1", "function": {

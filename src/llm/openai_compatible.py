@@ -46,21 +46,14 @@ def _error_object(body: object) -> dict:
 
 
 def _names_failure(event: dict) -> bool:
-    """Whether a data event marks a failure by something other than its error field.
+    """Whether a data event with ``"error": null`` is anything but a plain chunk.
 
     Some gateways send ``"error": null`` on ordinary chunks, and that alone is not an
-    error. An error or failed type, a top-level code or a failed Responses-style
-    response still marks one, whatever the error field holds.
+    error. Only a plain chunk gets that reading: an event that also carries a type,
+    code, status or response of its own (a refusal type such as
+    ``content_policy_violation``, a failed status) is read as before, as a failure.
     """
-    kind = event.get("type")
-    if isinstance(kind, str) and (kind in ("error", "response.failed") or kind.endswith("error")):
-        return True
-    if event.get("code") is not None:
-        return True
-    response = event.get("response")
-    return isinstance(response, dict) and (
-        response.get("error") is not None or response.get("status") == "failed"
-    )
+    return any(event.get(key) is not None for key in ("type", "code", "status", "response"))
 
 
 def _refusal_code(error: object) -> str | None:
