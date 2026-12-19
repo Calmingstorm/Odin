@@ -355,10 +355,7 @@ def effect_receipt(raw, observation, expected, target=None):
         }
     if kind == "visual_change":
         if (
-            native_binding and same_app
-            and result["status"] == "verified"
-            and result["execution"]["injected"] is True
-            and result["execution"]["released"] is True
+            result["status"] == "verified"
             and result["verification"].get("native_transition") == {
                 "method": "native_complete_map_inventory_transition",
                 "kind": "dialog",
@@ -366,7 +363,11 @@ def effect_receipt(raw, observation, expected, target=None):
             }
             and transition.get("returned_to_transient_parent") is True
         ):
-            result["verification"]["native_transition"]["returned_to_transient_parent"] = True
+            # The sampled raster changed, but the close is not yet verified
+            # against the returned view. A capture failure must not persist it
+            # as a successful effect.
+            result["status"] = "executed"
+            result["verification"]["status"] = "unavailable"
         return result
     if result.get("reason") == "hyprland_dispatch_interrupted_after_release":
         # Preserve the safety facts above for region/dialog/field expectations
@@ -507,23 +508,37 @@ def measured_appearance(result):
 
 
 def measured_dialog_return(result, raw, before, after):
-    """Bind the verified close to the actual focused checkpoint, not a sibling view."""
+    """Bind the sampled close to the actual focused checkpoint, not a sibling view."""
     verification = result.get("verification", {})
     transition = verification.get("native_transition", {})
     execution = result.get("execution", {})
     binding = after.recovery_binding
     scope = binding.get("scope") if type(binding) is dict else None
-    proof = raw.get("dialog_return_checkpoint") if type(raw) is dict else None
+    raw = raw if type(raw) is dict else {}
+    evidence = raw.get("postcondition")
+    sampled = evidence.get("transition") if type(evidence) is dict else None
+    actual = evidence.get("actual") if type(evidence) is dict else None
+    proof = raw.get("dialog_return_checkpoint")
     return (
-        result.get("status") == "verified"
-        and verification.get("type") == "visual_change"
+        (
+            measured_disappearance(result)
+            or (
+                result.get("status") == "executed"
+                and verification.get("type") == "visual_change"
+                and verification.get("method") == "raster_digest_after_release"
+                and type(actual) is dict
+                and verification.get("actual") == actual
+                and actual.get("before_sha256") != actual.get("after_sha256")
+            )
+        )
         and verification.get("target_application_matches") is True
         and execution.get("injected") is True
         and execution.get("released") is True
         and transition.get("method") == "native_complete_map_inventory_transition"
         and transition.get("kind") == "dialog"
         and transition.get("appeared") is False
-        and transition.get("returned_to_transient_parent") is True
+        and type(sampled) is dict
+        and sampled.get("returned_to_transient_parent") is True
         and before.modal is not None
         and before.modal_kind == "safe_application"
         and after.focused is True
@@ -538,7 +553,8 @@ def measured_dialog_return(result, raw, before, after):
         and before.source.pixel_to_input == after.source.pixel_to_input
         and (before.width, before.height) == (after.width, after.height)
         and before.delivered_to_source == after.delivered_to_source
-        and after.image_sha256 == verification.get("actual", {}).get("after_sha256")
+        and type(actual) is dict
+        and after.image_sha256 == actual.get("after_sha256")
         and type(proof) is dict
         and type(scope) is dict
         and type(proof.get("incarnation_epoch")) is int
@@ -547,6 +563,15 @@ def measured_dialog_return(result, raw, before, after):
         and bool(proof["fingerprint"])
         and proof["fingerprint"] == scope.get("fingerprint")
     )
+
+
+def confirm_dialog_return(result, raw, before, after):
+    if not measured_dialog_return(result, raw, before, after):
+        return False
+    result["status"] = "verified"
+    result["verification"]["status"] = "satisfied"
+    result["verification"]["native_transition"]["returned_to_transient_parent"] = True
+    return True
 
 
 def stroke_effect(result, action, before, after, *, binding_matches,
