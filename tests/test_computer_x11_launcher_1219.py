@@ -38,6 +38,8 @@ def _record(**changes):
 
 def _registration(path, exec_line, settings=""):
     path.write_text(f"[Desktop Entry]\nType=Application\nExec={exec_line}\n{settings}")
+    # A developer's collaborative umask must not manufacture an untrusted entry.
+    path.chmod(0o644)
 
 
 def _stat(mode, *, uid=0, gid=0, dev=5, ino=7):
@@ -214,7 +216,7 @@ def test_untrusted_or_broken_local_entry_still_masks_system_registration(install
 
 def test_nested_ids_and_nonunique_layer_collisions_also_mask(install):
     folder = install.system / "Example"
-    folder.mkdir()
+    folder.mkdir(mode=0o755)
     _registration(folder / "Paint.desktop", "editor")
     assert PAINT not in launcher.available_apps(CONFIG)
     (install.system / PAINT).unlink()
