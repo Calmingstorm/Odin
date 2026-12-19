@@ -446,9 +446,11 @@ async def _execute_sequence(controller, context, inp, state):
                 reference=reference_image,
                 original_image=original_image,
                 current_image=latest_image,
-                plan_start=(plan_start if step["operation"] in {
-                    "click", "double_click", "middle_click", "right_click"
-                } and not recovery_count and not post_release_recovery_count else None),
+                plan_start=(plan_start if grant.platform == "x11"
+                            and grant.environment == "existing_session"
+                            and step["operation"] in {
+                                "click", "double_click", "middle_click", "right_click"
+                            } and not recovery_count and not post_release_recovery_count else None),
             )
 
         async def prepare_step(index, step):
@@ -890,19 +892,8 @@ async def _execute_sequence(controller, context, inp, state):
             # step. Only actual final/interruption delivery grants later authority.
             return {
                 **receipt,
-                "next_observation": {
-                    **latest.public(),
-                    "image_bytes": latest_image,
-                    "task_context": controller._task_context(live),
-                    **controller._input_status(live, grant),
-                    "sources": (
-                        live.backend.sources()
-                        if callable(getattr(live.backend, "sources", None))
-                        else []
-                    ),
-                    "backend_capabilities": (
-                        live.capabilities.public() if live.capabilities is not None else None
-                    ),
-                },
+                "next_observation": controller._observation_response(
+                    live, grant, latest, latest_image
+                ),
             }
         return receipt

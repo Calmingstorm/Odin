@@ -1117,6 +1117,9 @@ def action_next_step(receipt: dict, view: dict | None = None) -> str:
     ):
         return "Wait for the user to finish or restore the intended focus before acting."
     if view is not None:
+        if reason == "app_window_unfocused":
+            return ("The app opened without focus. Inspect the map and activate its window "
+                    "before typing. Do not launch again.")
         if view.get("modal") and view.get("modal_kind") != "safe_application":
             return "Stop input at the unrecognized dialog and let the user handle it."
         if view.get("focused") is False:

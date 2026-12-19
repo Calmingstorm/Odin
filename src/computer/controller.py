@@ -3641,20 +3641,7 @@ class ComputerController:
                     # neither pixels nor new delivery authority. The ordinary
                     # foreground native-image delivery gate must admit this frame
                     # before its observation can authorize another action.
-                    next_observation = {
-                        **after.public(),
-                        "image_bytes": after_image,
-                        "task_context": self._task_context(live),
-                        **self._input_status(live, grant),
-                        "sources": (
-                            live.backend.sources()
-                            if callable(getattr(live.backend, "sources", None))
-                            else []
-                        ),
-                        "backend_capabilities": (
-                            live.capabilities.public() if live.capabilities is not None else None
-                        ),
-                    }
+                    next_observation = self._observation_response(live, grant, after, after_image)
                 receipt = self._finish_action(
                     live.capabilities, grant.session_id, inp["action_id"], result
                 )
