@@ -354,6 +354,19 @@ def effect_receipt(raw, observation, expected, target=None):
             key: transition[key] for key in ("method", "appeared", "kind")
         }
     if kind == "visual_change":
+        if (
+            native_binding and same_app
+            and result["status"] == "verified"
+            and result["execution"]["injected"] is True
+            and result["execution"]["released"] is True
+            and result["verification"].get("native_transition") == {
+                "method": "native_complete_map_inventory_transition",
+                "kind": "dialog",
+                "appeared": False,
+            }
+            and transition.get("returned_to_transient_parent") is True
+        ):
+            result["verification"]["native_transition"]["returned_to_transient_parent"] = True
         return result
     if result.get("reason") == "hyprland_dispatch_interrupted_after_release":
         # Preserve the safety facts above for region/dialog/field expectations
@@ -490,6 +503,49 @@ def measured_appearance(result):
         and transition.get("method") == "native_complete_map_inventory_transition"
         and transition.get("appeared") is True
         and transition.get("kind") in {"dialog", "menu"}
+    )
+
+
+def measured_dialog_return(result, raw, before, after):
+    """Bind the verified close to the actual focused checkpoint, not a sibling view."""
+    verification = result.get("verification", {})
+    transition = verification.get("native_transition", {})
+    execution = result.get("execution", {})
+    binding = after.recovery_binding
+    scope = binding.get("scope") if type(binding) is dict else None
+    proof = raw.get("dialog_return_checkpoint") if type(raw) is dict else None
+    return (
+        result.get("status") == "verified"
+        and verification.get("type") == "visual_change"
+        and verification.get("target_application_matches") is True
+        and execution.get("injected") is True
+        and execution.get("released") is True
+        and transition.get("method") == "native_complete_map_inventory_transition"
+        and transition.get("kind") == "dialog"
+        and transition.get("appeared") is False
+        and transition.get("returned_to_transient_parent") is True
+        and before.modal is not None
+        and before.modal_kind == "safe_application"
+        and after.focused is True
+        and after.modal_kind in (None, "safe_application")
+        and before.modal != after.modal
+        and before.scope == after.scope
+        and before.source.source_id == after.source.source_id
+        and before.source.source_revision != after.source.source_revision
+        and before.source.pixel_width == after.source.pixel_width
+        and before.source.pixel_height == after.source.pixel_height
+        and before.source.input_region_id == after.source.input_region_id
+        and before.source.pixel_to_input == after.source.pixel_to_input
+        and (before.width, before.height) == (after.width, after.height)
+        and before.delivered_to_source == after.delivered_to_source
+        and after.image_sha256 == verification.get("actual", {}).get("after_sha256")
+        and type(proof) is dict
+        and type(scope) is dict
+        and type(proof.get("incarnation_epoch")) is int
+        and proof["incarnation_epoch"] == binding.get("incarnation_epoch")
+        and type(proof.get("fingerprint")) is str
+        and bool(proof["fingerprint"])
+        and proof["fingerprint"] == scope.get("fingerprint")
     )
 
 

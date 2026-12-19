@@ -28,6 +28,94 @@ def same_application_appearance(before, after, transition):
     )
 
 
+def _states(inventory, scope):
+    if (
+        type(inventory) is not dict
+        or type(scope) is not dict
+        or type(scope.get("topology")) is not dict
+        or inventory.get("complete") is not True
+        or inventory.get("root") != scope["topology"].get("root")
+        or inventory.get("process") != scope.get("process")
+        or inventory.get("target") != scope.get("window")
+    ):
+        return None
+    rows = inventory.get("windows")
+    if type(rows) is not list or not 1 <= len(rows) <= MAX_INVENTORY_WINDOWS:
+        return None
+    result = {}
+    for row in rows:
+        if (
+            type(row) not in {list, tuple}
+            or len(row) != 2
+            or type(row[0]) is not int
+            or row[0] <= 1
+            or row[0] in result
+            or type(row[1]) is not int
+            or row[1] not in {0, 1, 2}
+        ):
+            return None
+        result[row[0]] = row[1]
+    root, target = inventory.get("root"), scope.get("window")
+    if (
+        type(root) is not int or root not in result
+        or type(target) is not int or result.get(target) != 2
+    ):
+        return None
+    return result
+
+
+def dialog_return_transition(before, after, before_scope, after_scope, prior_target_state):
+    """Prove a safe dialog disappeared and focus returned to its direct parent.
+
+    Both complete inventories are anchored to native, process-guarded scopes.
+    Focus loss alone, an IsUnviewable dialog, and same-process sibling windows
+    are not close evidence. This proves neither a save nor new input authority.
+    """
+    if prior_target_state not in ("destroyed", "unmapped"):
+        return None
+    old, new = _states(before, before_scope), _states(after, after_scope)
+    if old is None or new is None:
+        return None
+    dialog, parent = before_scope["window"], after_scope["window"]
+    process = before_scope.get("process")
+    chain = before_scope.get("transient_chain")
+    identities = before_scope.get("transient_processes")
+    if (
+        dialog == parent
+        or parent == before["root"]
+        or type(process) is not dict
+        or not process
+        or process != after_scope.get("process")
+        or not all(
+            key in before_scope and before_scope[key] == after_scope.get(key)
+            for key in ("topology", "source_rect", "source_origin")
+        )
+        or before_scope.get("focused") is not True
+        or before_scope.get("modal") is not True
+        or before_scope.get("modal_kind") != "safe_application"
+        or before_scope.get("window_kind") not in ("dialog", "normal")
+        or after_scope.get("focused") is not True
+        or after_scope.get("modal_kind") not in (None, "safe_application")
+        or after_scope.get("window_kind") not in ("dialog", "normal")
+        or type(chain) is not list
+        or not chain
+        or type(chain[0]) is not int
+        or chain[0] != parent
+        or type(identities) is not list
+        or len(identities) != len(chain)
+        or any(identity != process for identity in identities)
+        or old.get(parent) != 2
+        or new.get(dialog) != (None if prior_target_state == "destroyed" else 0)
+    ):
+        return None
+    return {
+        "method": "native_complete_map_inventory_transition",
+        "kind": "dialog",
+        "appeared": False,
+        "returned_to_transient_parent": True,
+    }
+
+
 def appearance_transition(before, after, before_scope, after_scope):
     """Prove the specific after-target was absent/unmapped, not merely unfocused.
 
@@ -36,39 +124,8 @@ def appearance_transition(before, after, before_scope, after_scope):
     not event history, an atomic X transaction, or proof input caused the map.
     """
 
-    def states(inventory, scope):
-        if (
-            type(inventory) is not dict
-            or type(scope) is not dict
-            or inventory.get("complete") is not True
-            or inventory.get("root") != scope.get("topology", {}).get("root")
-            or inventory.get("process") != scope.get("process")
-            or inventory.get("target") != scope.get("window")
-        ):
-            return None
-        rows = inventory.get("windows")
-        if type(rows) is not list or not 1 <= len(rows) <= MAX_INVENTORY_WINDOWS:
-            return None
-        result = {}
-        for row in rows:
-            if (
-                type(row) not in {list, tuple}
-                or len(row) != 2
-                or type(row[0]) is not int
-                or row[0] <= 1
-                or row[0] in result
-                or type(row[1]) is not int
-                or row[1] not in {0, 1, 2}
-            ):
-                return None
-            result[row[0]] = row[1]
-        target = scope.get("window")
-        if type(target) is not int or result.get(target) != 2 or inventory["root"] not in result:
-            return None
-        return result
-
-    old = states(before, before_scope)
-    new = states(after, after_scope)
+    old = _states(before, before_scope)
+    new = _states(after, after_scope)
     if (
         old is None
         or new is None
