@@ -188,7 +188,11 @@ class TestResolution:
         # Includes managed activation and its qualified companion manifest.
         # Browser wait ceiling, local command-shell selection, discord.reply_context,
         # discord.live_updates, discord.auto_steer, discord.auto_steer_everyone.
-        assert len(facts) == 316
+        assert len(facts) == 318
+        assert facts["computer.image_detail"]["enum"] == ["default", "auto", "low", "high"]
+        assert spec_for("computer.image_detail").apply_mode == "live_read"
+        assert facts["computer.open_app_allowlist"]["type"] == "array"
+        assert spec_for("computer.open_app_allowlist").apply_mode == "restart"
         assert "discord.reply_context" in facts
         assert "discord.live_updates" in facts
         assert "discord.auto_steer" in facts
