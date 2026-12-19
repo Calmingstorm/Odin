@@ -141,6 +141,12 @@ def test_observe_every_property_present_and_dummy_mutations(padding):
     detailed_wire = complete(detail, schema)
     assert detailed_wire["crop"] is None
     assert adapter.accept("computer_observe", detailed_wire) == detail
+    assert detailed_wire["image_detail"] is None
+    for preference in ("auto", "high"):
+        requested = dict(detail, image_detail=preference)
+        assert adapter.accept("computer_observe", complete(requested, schema)) == requested
+    with pytest.raises(ValueError):
+        adapter.accept("computer_observe", dict(detailed_wire, image_detail="low"))
     wire = complete(inp, schema)
     assert wire["detail"] is None
     assert adapter.accept("computer_observe", wire) == inp
