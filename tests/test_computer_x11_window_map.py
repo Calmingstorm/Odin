@@ -72,7 +72,7 @@ class Inventory:
         assert name == "_NET_WM_STATE_HIDDEN"
         return 77
 
-    def snapshot(self, monitor):
+    def switch_focus(self, monitor):
         return self.windows[10].snap if 10 in self.windows else None
 
     def _snapshot(self, monitor, *, candidate, allow_unfocused):

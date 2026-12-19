@@ -190,6 +190,15 @@ def run(request, capture=None):
 
         for attempt in range(3):
             binding = snapshot()
+            prior_focus = None
+            if app_scope and binding is None and request["operation"] == "capture_map":
+                # Two absent input bindings need not be the same owner. Bind a
+                # shell transition to the actual prior focus across the raster,
+                # including when it is on a different granted monitor.
+                from src.computer.runtime.x11_windows import switch_focus
+
+                with measure("scope"):
+                    prior_focus = switch_focus(app_scope, topology, sources)
             accessibility, accessibility_status, accessibility_private = [], "unavailable", {}
             native_accessibility = None
             try:
@@ -285,8 +294,13 @@ def run(request, capture=None):
             try:
                 with measure("scope"):
                     desktop = discover(app_scope, topology, sources)
-                if snapshot() != binding or capture.topology() != topology:
+                prior = desktop["focused"]
+                shell = prior and prior["window_kind"] == "shell"
+                if (snapshot() != binding or capture.topology() != topology
+                        or (binding is None or shell) and prior != prior_focus):
                     raise ValueError("application_scope_changed")
+                if shell and not desktop["blocker"]:
+                    reason = "no_focused_application"
                 if crop is None and not desktop["blocker"]:
                     focus_candidate_token = [
                         {"token": focus_token(row["scope"]), "rect": list(row["interior"]),
@@ -298,7 +312,6 @@ def run(request, capture=None):
                     with contextlib.suppress(Exception):
                         from src.computer.runtime.x11_launcher import available_apps
 
-                        prior = desktop["focused"]
                         uid = prior["process"]["uid"] if prior else None
                         desktop["open_apps"] = list(available_apps({**config, "session_uid": uid}))
             except Exception:

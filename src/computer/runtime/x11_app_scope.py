@@ -327,7 +327,7 @@ class AppScope:
             "monitors": sorted(monitors),
         }
 
-    def _snapshot(self, monitor, *, candidate=None, allow_unfocused=False):
+    def _snapshot(self, monitor, *, candidate=None, allow_unfocused=False, for_switch=False):
         from Xlib import X  # type: ignore[import-untyped]
 
         version = self.connection.res_query_version(1, 2)
@@ -378,11 +378,41 @@ class AppScope:
             self._atom("_NET_WM_WINDOW_TYPE_" + kind)
             for kind in ("NORMAL", "DIALOG", *MENU_KINDS, "UTILITY")
         }
-        if any(value not in allowed_types for value in types):
-            raise ScopeFailure("application_scope_unavailable")
         transient = self._values(target, "WM_TRANSIENT_FOR")
+        # A shell surface is prior-focus evidence for a WM transition only.
+        # Never extend allowed_types: candidates, input, transient parents and
+        # recovery must all continue to reject desktops and panels.
+        shell = False
+        if any(value not in allowed_types for value in types):
+            if (
+                not for_switch or candidate is not None or actual_focus != _xid(focused)
+                or len(types) != 1 or not types[0]
+                or types[0] not in {
+                    self._atom("_NET_WM_WINDOW_TYPE_DESKTOP"),
+                    self._atom("_NET_WM_WINDOW_TYPE_DOCK"),
+                }
+                or attrs.override_redirect or transient
+                or self._atom("_NET_WM_STATE_MODAL") in states
+                or self._atom("_NET_WM_STATE_HIDDEN") in states
+            ):
+                raise ScopeFailure("application_scope_unavailable")
+            # A same-process widget may own keyboard focus. A nested client,
+            # popup or prompt is not proof of an unobstructed shell surface.
+            for child in ancestors[:len(path) - 1]:
+                child_attrs = child.get_attributes()
+                if (
+                    child_attrs.map_state != X.IsViewable or child_attrs.override_redirect
+                    or self._values(child, "WM_TRANSIENT_FOR")
+                    or self._values(child, "_NET_WM_WINDOW_TYPE")
+                    or self._values(child, "_NET_WM_STATE")
+                    or self._values(child, "WM_STATE")
+                ):
+                    raise ScopeFailure("application_scope_unavailable")
+            shell = True
         window_kind = (
-            "menu"
+            "shell"
+            if shell
+            else "menu"
             if any(self._atom("_NET_WM_WINDOW_TYPE_" + kind) in types for kind in MENU_KINDS)
             else "dialog"
             if self._atom("_NET_WM_WINDOW_TYPE_DIALOG") in types
@@ -584,6 +614,13 @@ class AppScope:
 
     def snapshot(self, monitor):
         return self.inspect(monitor)[0]
+
+    def switch_focus(self, monitor):
+        """Private prior focus, including non-input shell surfaces, never an input binding."""
+        try:
+            return self._snapshot(monitor, for_switch=True)
+        except Exception:
+            return None
 
     def window_inventory(self, expected, *, crop=None):
         """Complete bounded native map-state sample, separate from input scope.

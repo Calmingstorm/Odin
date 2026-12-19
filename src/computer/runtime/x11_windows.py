@@ -68,6 +68,15 @@ def _stack(root, deadline):
     return stack
 
 
+def switch_focus(scope, topology, sources):
+    """Prior keyboard owner on a granted monitor, not an input mapping."""
+    for src in sources:
+        current = scope.switch_focus(topology.monitors[src["index"]])
+        if current is not None:
+            return current
+    return None
+
+
 def discover(scope, topology, sources):
     """Private only. Managed viewable clients in stacking order on granted sources.
 
@@ -85,18 +94,16 @@ def discover(scope, topology, sources):
     if not clients and focus > 1:
         raise ScopeFailure("application_scope_unavailable")
     stack = _stack(root, deadline)
-    focused = None
-    for src in sources:
-        current = scope.snapshot(topology.monitors[src["index"]])
-        if current is not None:
-            if current["focus_window"] != focus:
-                raise ScopeFailure("application_scope_changed")
-            focused = current
-            break
+    focused = switch_focus(scope, topology, sources)
+    if focused and focused["focus_window"] != focus:
+        raise ScopeFailure("application_scope_changed")
+    shell = bool(focused and focused["window_kind"] == "shell")
     blocker = None
-    if focused is None and focus > 1:
+    if (focused is None and focus > 1) or (
+        shell and (focused["window"] not in clients or focused["ancestor_path"][-1] not in stack)
+    ):
         blocker = "focus_unavailable_or_outside_grant"
-    elif focused and (focused["modal"] or focused["window_kind"] != "normal"):
+    elif focused and (focused["modal"] or focused["window_kind"] not in {"normal", "shell"}):
         blocker = "dismiss_or_handle_focused_dialog_first"
     rows = []
     blocked = set()
@@ -111,6 +118,8 @@ def discover(scope, topology, sources):
             continue
         parents = scope._values(client, "WM_TRANSIENT_FOR")
         blocked.update(parents)
+        if shell and wid == focused["window"]:
+            continue
         for src in sources:
             monitor = topology.monitors[src["index"]]
             try:
@@ -140,11 +149,18 @@ def discover(scope, topology, sources):
                     "source": src,
                     "scope": snap,
                     "active": active,
-                    "interior": _uncovered(interior, above),
+                    # A shell is a WM-switch origin only. Do not grant a
+                    # pointer fallback that cannot re-prove its identity.
+                    "interior": None if shell else _uncovered(interior, above),
                 }
             )
             if len(rows) > MAX_CHOICES:
                 raise ScopeFailure("application_scope_unavailable")
+    if shell:
+        if switch_focus(scope, topology, sources) != focused:
+            raise ScopeFailure("application_scope_changed")
+        if focused["window"] in blocked:
+            blocker = "transient_open"
     if (
         time.monotonic() > deadline
         or _xid(scope.connection.get_input_focus().focus) != focus
@@ -189,8 +205,16 @@ def _delivered(rect, frame):
 def project(backend, data, epoch):
     """Mint choices only for this frame. Never expose XIDs, paths, titles or PIDs."""
     frame = backend._frame
-    public = {"focused_app": _app(data["focused"]), "blocker": data["blocker"], "windows": []}
-    if not data["blocker"] and frame.crop is None and epoch is not None:
+    prior = data["focused"]
+    shell = bool(prior and prior.get("window_kind") == "shell")
+    public = {
+        "focused_app": None if shell else _app(prior),
+        "blocker": data["blocker"],
+        "windows": [],
+    }
+    if shell and not public["blocker"] and not backend._incarnation_intact(epoch, prior):
+        public["blocker"] = "window_continuity_unavailable"
+    if not public["blocker"] and frame.crop is None and epoch is not None:
         public["open_apps"] = data.get("open_apps", [])
     choices = {}
     for row in data["windows"]:
@@ -202,7 +226,7 @@ def project(backend, data, epoch):
             "app": _app(snap),
             "focused": row["active"],
             "source_rect": _local(snap["rect"], snap),
-            "blocker": row["blocker"],
+            "blocker": row["blocker"] or public["blocker"],
             "safe_interior_source": interior,
         }
         if sid == frame.source.source_id and interior:
@@ -225,6 +249,6 @@ def project(backend, data, epoch):
                     "prior_focus": data["focused"],
                 }
         if interior is None:
-            entry["click_blocker"] = "no_exposed_safe_interior"
+            entry["click_blocker"] = "activation_required" if shell else "no_exposed_safe_interior"
         public["windows"].append(entry)
     return public, choices
