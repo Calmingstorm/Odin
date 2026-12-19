@@ -64,9 +64,6 @@ CODEX_API_URL = "https://chatgpt.com/backend-api/codex/responses"
 ODIN_ORIGINATOR = "odin"
 ODIN_USER_AGENT = f"odin ({platform.system()}; {platform.machine()})"
 
-_INPUT_IMAGE_DETAIL_ENV = "ODIN_CODEX_INPUT_IMAGE_DETAIL"
-_INPUT_IMAGE_DETAILS = ("auto", "low", "high")
-
 # Streaming transport timeouts (config-overridable via the ctor).
 # request_timeout is a generous whole-request backstop — high-effort
 # reasoning turns legitimately stream past the old 600s total cap, which
@@ -982,11 +979,6 @@ class CodexChatClient(ClientLifecycle):
         request_timeout: int = DEFAULT_REQUEST_TIMEOUT,
         stream_stall_timeout: int = DEFAULT_STREAM_STALL_TIMEOUT,
     ) -> None:
-        # Unset preserves the historical wire shape: no detail field at all.
-        detail = os.environ.get(_INPUT_IMAGE_DETAIL_ENV)
-        if detail is not None and detail not in _INPUT_IMAGE_DETAILS:
-            raise ValueError(f"{_INPUT_IMAGE_DETAIL_ENV} must be one of: auto, low, high")
-        self._input_image_detail = detail
         self.auth = auth
         self.model = model
         self.audio_enabled: Callable[[], bool] = lambda: True
@@ -1268,8 +1260,6 @@ class CodexChatClient(ClientLifecycle):
         media_type = source.get("media_type", "image/png")
         data = source.get("data", "")
         part = {"type": "input_image", "image_url": f"data:{media_type};base64,{data}"}
-        if self._input_image_detail is not None:
-            part["detail"] = self._input_image_detail
         return part
 
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
