@@ -52,18 +52,18 @@ This describes the normal authenticated deployment. With no configured tokens (i
 | POST | /api/chat/stop | [src.web.api.sessions&#95;chat](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/sessions_chat.py#L429) | No | Stop a running chat turn cooperatively (docs/chat-steering.md). |
 | POST | /api/chat/uploads | [src.web.api.sessions&#95;chat](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/sessions_chat.py#L502) | No | Stage one file for a chat question (multipart, one &#96;&#96;file&#96;&#96; part). |
 | POST | /api/execute | [src.web.api.sessions&#95;chat](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/sessions_chat.py#L545) | No | Stateless prompt execution — no session history, no persistence. |
-| GET | /api/computer | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/stop | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/pause | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/observe | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| GET | /api/computer/evidence/&#123;id&#125; | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/export | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| GET | /api/computer/download/&#123;id&#125; | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/enabled | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/recover | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/release&#95;owned&#95;input | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/acknowledge&#95;legacy | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
-| POST | /api/computer/reconcile | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L595) | Yes | — |
+| GET | /api/computer | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/stop | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/pause | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/observe | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| GET | /api/computer/evidence/&#123;id&#125; | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/export | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| GET | /api/computer/download/&#123;id&#125; | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/enabled | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/recover | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/release&#95;owned&#95;input | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/acknowledge&#95;legacy | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
+| POST | /api/computer/reconcile | [src.web.api.computer](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/computer.py#L614) | Yes | — |
 | GET | /api/sessions | [src.web.api.sessions&#95;chat](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/sessions_chat.py#L628) | No | — |
 | GET | /api/sessions/token-usage | [src.web.api.sessions&#95;chat](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/sessions_chat.py#L663) | Yes + local | — |
 | GET | /api/sessions/activity | [src.web.api.sessions&#95;chat](https://github.com/Calmingstorm/Odin/blob/72023158d38ccebc6cf25d22919a588c670c4f9d/src/web/api/sessions_chat.py#L671) | Yes + local | — |

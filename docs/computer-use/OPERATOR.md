@@ -107,7 +107,7 @@ do not provision storage or start desktop helpers.
 Verify both service and worker interpreters. Isolated
 workers use system Python; installing extras only in a venv is insufficient.
 
-Configure the target in **System > Computer > Computer provisioning** before an
+Configure the target in **System > Computer > Settings > Desktop setup** before an
 operator-authorized service restart. Review the changed fields and save the draft;
 the panel reports pending restart settings. Computer provisioning is no longer in
 Config Center. Saving does not install dependencies, change enablement, attach to
@@ -123,7 +123,9 @@ is reported as **not applied**; a lost mutation response remains **outcome
 unknown**. Preserved fields never preserve input authority, frame access, or
 consent. Refresh status independently before another operation. No failed or
 partially completed action is automatically replayed. Emergency Pause and Stop
-remain separate, server-authenticated revocation requests.
+remain separate, server-authenticated revocation requests. The **Advanced**
+section holds session IDs, diagnostics, export and recovery controls. Expanding
+it does not capture a screenshot or start a recovery.
 
 * **Isolated X11:** an owned disposable desktop launches a fixed Drawing or Xed
   profile. Provision systemd/bubblewrap/Xvfb/Openbox/D-Bus and native application
@@ -142,6 +144,15 @@ remain separate, server-authenticated revocation requests.
   Blank
   Xauthority means `/dev/null`, not cookie discovery. Never use `xhost +` or
   publish cookies. Native X11 libraries and XTEST/XInput/XRes/RandR are required.
+  **App launch policy:** `computer.open_app_allowlist` applies only to `open_app`
+  on existing-session X11. Use `["*"]` (the default) to offer all eligible
+  registrations, `[]` to disable app launches, or list up to 64 unique, exact,
+  case-sensitive desktop IDs (for example, `[org.kde.krita.desktop]`). `"*"` must
+  be used alone. In the provisioning panel, enter `*` alone, leave the field
+  blank to disable app launches, or enter one desktop ID per line. Listing an ID
+  does not make an ineligible registration launchable. This policy requires an
+  Odin restart, does not restrict activation of existing windows, and never
+  overrides `computer.enabled`.
   **Residual focus race:** the unfocused-window list is a read-only stacking
   snapshot, not a reservation of the top window. Focus acquisition chooses the
   top listed candidate at the anchor, then the guardian checks the native
@@ -198,7 +209,7 @@ available. See [RECOVERY.md](RECOVERY.md) for interpreting outcome evidence.
 1. Check service health and independent running-version evidence after authorized
    deployment. An installed package or checkout SHA alone is not proof.
 2. Sign in as the same authorized owner used for the foreground task. Open
-   **System > Computer**, keeping Stop and administrator Disable visible. The
+   **System > Computer**, keeping Stop and the Allow computer use switch visible. The
    owner and scoped credentials need local-host and all three computer-tool
    permissions; administrator status alone does not bypass them.
 3. Enable and read back lifecycle status. Enable must not itself capture or start
@@ -242,6 +253,10 @@ eligible applications on granted monitors, not every window on the desktop.
 `safe_interior_delivered` refers to the current image. Never transfer a point
 between monitors. A missing token, blocker or modal is not permission to guess.
 
+When the desktop or a panel has focus, the map can show `focused_app: null`
+and still offer switches. Use `activate_window`, not a click or keystroke, to
+move to a listed application. An unknown focus owner is still a blocker.
+
 * To switch windows, prefer `computer_act` with `operation: activate_window`
   and that overview's `window_token`. This asks the window manager to activate
   the window without clicking its content. If necessary, `focus` is the single
@@ -249,10 +264,19 @@ between monitors. A missing token, blocker or modal is not permission to guess.
   It is a real click and can affect the application.
 * Only on explicit request to launch, use `operation: open_app` with one exact
   `desktop_id` from `window_map.open_apps`. No executable, file, URL, arguments
-  or shell expression is accepted. The launcher rechecks the system registration
-  and local session user. It polls for a window, **not** for permission to retry
-  the launch. If a window is missing or unfocused, inspect an overview before
-  considering activation. Do not launch again to resolve uncertainty.
+  or shell expression is accepted. System registrations in `/usr/local/share/applications`
+  take precedence over `/usr/share/applications`. The session user's own entries
+  can hide a system ID but never provide code. Hidden, terminal, desktop-specific
+  and custom working-directory entries are excluded. The main `Exec` must be one
+  trusted program, optionally followed by `%f`, `%F`, `%u` or `%U` for an absent file
+  or URL. No field code is expanded. Bare names use `/usr/local/bin:/usr/bin:/bin`.
+  The registration and program (including scripts and link targets) must be
+  root-owned and protected from group and other writes. The launcher rechecks
+  eligibility and runs as the verified local session user, never as root.
+  It looks for a visible window for up to five seconds using process lineage,
+  a startup ID, or a newly visible or newly focused matching window class.
+  If a window is missing or unfocused, inspect the overview before considering
+  activation. Do not launch again to resolve uncertainty.
 * Both operations are standalone. Supply the current observation, session,
   consent and source binding, a unique action ID and `expect: {type: visual_change}`.
   A request sent to the window manager or launcher does not prove focus. Inspect
@@ -270,9 +294,13 @@ source pixels rather than enlarging the old PNG. Use the new binding and image
 coordinates. Pass the returned `return_to_overview` arguments to `computer_observe`
 to go back to the same monitor. Explicit `crop` still uses source pixels.
 
-The optional `ODIN_CODEX_INPUT_IMAGE_DETAIL` setting accepts `auto`, `low` or
-`high`. Unset omits the wire field. It changes neither the capture nor its input
-transform. A session may reuse a read-only worker; pause, close and turn end
+If small text is still unreadable, `computer_observe` accepts `image_detail: high`
+alongside either a full view or a native crop. It costs more tokens. The default
+`auto` omits the Codex `detail` field. `high` marks only that observation's
+image part, including when the same frame is retained and sent again. It does
+not carry over to later captures, change coordinates, or affect other images.
+
+A session may reuse a read-only worker; pause, close and turn end
 revoke that channel. Its timings and `capture_counts` are diagnostic, not proof
 of current identity, permission to inject, or successful release.
 
@@ -304,6 +332,18 @@ it rather than repeating the click. A verified `window_gone` can survive focus
 handoff without granting input to the new foreground window. A verified return
 from a dialog to its observed transient parent also ends the current plan. No
 suffix is sent across a window transition.
+
+If an expected repaint or window close has not happened yet, the attached X11
+backend may take up to three more read-only samples within 450 ms after the first
+sample. For a newly opened safe application dialog it allows up to 800 ms for
+two consecutive views to agree on geometry and pixels. It preserves the opening
+transition and discards an unsettled cached view rather than reusing it. Neither
+path repeats input.
+
+After a verified sequence step, a nearby repaint can leave the next control
+untouched. A stationary native control or a solid swatch with four distinct
+edges must still match exactly across the control, its rim and the click center
+to use this exception. An unchanged center alone is not enough.
 
 A measured new same-application dialog at the end of a sequence can complete that
 step and return its image. No later step may operate inside the newly opened dialog
