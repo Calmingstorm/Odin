@@ -289,6 +289,10 @@ _AUDIT_REASON_CODES = frozenset(
         "focus_transition_unavailable",
         "focus_not_obtained",
         "focus_requires_new_observation",
+        "open_app_preflight_refused",
+        "app_started_window_not_located",
+        "app_window_unfocused",
+        "detail_focused_window_unavailable",
         "hyprland_resource_absence_unproven",
         "hyprland_plugin_approved_tuple_required",
         "hyprland_plugin_artifact_untrusted",
@@ -730,6 +734,14 @@ def guidance(
             if reason == "user_active" else
             f"Movement, resize or changed pixels were not rebased. {inspect} before replanning."
         )
+    elif not terminal and reason == "app_started_window_not_located":
+        next_action = "observe_fresh_target"
+        instruction = ("The launch was sent. Do not launch again. Observe an overview and "
+                       "inspect the granted window map; never infer focus from startup.")
+    elif not terminal and reason == "open_app_preflight_refused":
+        next_action = "observe_fresh_target"
+        instruction = ("Launch refused before dispatch. Check the blocker and the current "
+                       "overview's offered desktop IDs. Do not supply an executable or arguments.")
     elif not terminal and reason in {"focus_not_obtained", "focus_requires_new_observation"}:
         next_action = "observe_fresh"
         instruction = (

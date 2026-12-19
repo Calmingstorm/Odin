@@ -238,7 +238,9 @@ _DEFINITIONS = [
         "completed shape at a meaningful visual checkpoint. Stroke receipts report executed "
         "input and localized path-raster evidence, not semantic proof that the intended mark "
         "was painted; inspect the delivered final view before claiming the drawing succeeded. "
-        "On an attached X11 desktop, operation=focus is a separate single-action "
+        "On an attached X11 overview prefer activate_window with a window_map window_token. "
+        "Only when requested, open_app with an offered desktop_id; never retry a launch. "
+        "Both use visual_change. operation=focus is a separate single-action "
         "transition for an explicitly approved, freshly observed unfocused window. "
         "It accepts only x,y and expect={type:visual_change}; click on safe interior "
         "content, never a tab strip or close affordance. It cannot type or batch. "
@@ -276,6 +278,8 @@ _DEFINITIONS = [
                 "type": "string",
                 "enum": [
                     "focus",
+                    "activate_window",
+                    "open_app",
                     "click",
                     "double_click",
                     "right_click",
@@ -293,6 +297,14 @@ _DEFINITIONS = [
             "consent_generation": {"type": "integer", "minimum": 1},
             "source_id": {"type": "string"},
             "source_revision": {"type": "integer", "minimum": 1},
+            "window_token": {
+                "type": "string", "pattern": "^[0-9a-f]{32}$",
+                "description": "Opaque choice from this overview's window_map.windows.",
+            },
+            "desktop_id": {
+                "type": "string", "maxLength": 119,
+                "description": "Exact ID from this overview's window_map.open_apps; no arguments.",
+            },
             "x": {
                 "type": "integer",
                 "minimum": 0,
@@ -420,6 +432,8 @@ _DEFINITIONS = [
 
 _ACTION_FIELDS = {
     "focus": {"x", "y"},
+    "activate_window": {"window_token"},
+    "open_app": {"desktop_id"},
     "click": {"x", "y"},
     "double_click": {"x", "y"},
     "right_click": {"x", "y"},
@@ -500,7 +514,9 @@ for _case, (_operation, _fields) in zip(
         _case["oneOf"][1]["properties"]["expect"] = _expect_schema([
             "visual_change", "region_changed", "dialog_appeared", "menu_appeared", "window_gone"
         ])
-    if _operation == "focus":
+    if _operation in {"activate_window", "open_app"}:
+        _case["properties"]["expected_modal"] = False
+    if _operation in {"focus", "activate_window", "open_app"}:
         _case["properties"]["modifiers"] = False
         _case["properties"]["count"] = False
         _case["properties"]["region"] = False
@@ -522,12 +538,15 @@ _STEP_SCHEMA = {
     "required": ["action_id", "operation", "expect"],
     "oneOf": deepcopy(_ACTION_SCHEMA["oneOf"]),
 }
-_STEP_SCHEMA["properties"]["operation"]["enum"].remove("replace_field_pixels")
-_STEP_SCHEMA["properties"]["operation"]["enum"].remove("focus")
+_SINGLE_ONLY = {"replace_field_pixels", "focus", "activate_window", "open_app"}
+for _single in _SINGLE_ONLY:
+    _STEP_SCHEMA["properties"]["operation"]["enum"].remove(_single)
+for _key in ("desktop_id", "window_token"):
+    _STEP_SCHEMA["properties"].pop(_key)
 _STEP_SCHEMA["oneOf"] = [
     case
     for case in _STEP_SCHEMA["oneOf"]
-    if case["properties"]["operation"]["const"] not in {"replace_field_pixels", "focus"}
+    if case["properties"]["operation"]["const"] not in _SINGLE_ONLY
 ]
 _ACTION_SCHEMA["properties"].update(
     {
@@ -639,7 +658,11 @@ def computer_definitions(settings=None):
     )
 
     def narrow_actions(schema, *, steps=False):
-        unsupported = ({"focus"} if platform != "x11" or not existing else set())
+        unsupported = set()
+        if platform != "x11" or not existing:
+            unsupported.update({"focus", "activate_window", "open_app"})
+            for key in ("desktop_id", "window_token"):
+                schema["properties"].pop(key, None)
         if platform == "wayland":
             unsupported.add("replace_field")
         schema["properties"]["operation"]["enum"] = [
@@ -658,6 +681,8 @@ def computer_definitions(settings=None):
             narrow_actions(schema["properties"]["steps"]["items"], steps=True)
 
     narrow_actions(definitions[2]["input_schema"])
+    if platform != "x11" or not existing:
+        definitions[1]["input_schema"]["properties"].pop("detail", None)
     backend = "Hyprland" if hyprland else "Wayland portal" if platform == "wayland" else "X11"
     definitions[0]["description"] = (
         f"Manage the configured {backend} desktop task. "
@@ -682,6 +707,9 @@ def computer_definitions(settings=None):
         "not between stroke vertices. Crop uses source pixels; actions use delivered-image pixels."
         + (" Omitted source follows the focused application's granted monitor."
            if platform == "x11" else "")
+        + (" For a native detail, supply detail with the delivered observation_id and a "
+           "delivered region or preset=focused_window. Use return_to_overview for a fresh "
+           "binding on that monitor." if platform == "x11" and existing else "")
     )
     definitions[2]["description"] = (
         f"Perform bounded grounded input on {backend} using a fresh observation "
@@ -696,8 +724,10 @@ def computer_definitions(settings=None):
         "Visual change is not semantic success. replace_field_pixels is "
         "single-action visual fallback; empty text clears. "
         "Never operate terminals, security prompts or Odin's control plane."
-        + (" Focus is a separate safe-interior click; inspect its new focused binding "
-           "before typing."
+        + (" From an overview prefer activate_window with window_token from window_map.windows; "
+           "focus is the safe-interior click fallback. Only if asked to launch, open_app with "
+           "desktop_id from window_map.open_apps; never retry a launch. Use the CURRENT view's "
+           "binding and visual_change, then inspect the new focused view before typing."
            if platform == "x11" and existing else "")
         + (" Dialog transitions use visual_change, then inspect the new modal binding. "
            + HYPRLAND_RELEASE_LIMITATION if hyprland else "")

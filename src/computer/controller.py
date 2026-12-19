@@ -2733,8 +2733,64 @@ class ComputerController:
             live, grant, current, image
         )}
 
+    async def _desktop_result(self, live, grant, inp, candidate):
+        """Settle an already reserved WM/launch action, not a key or button injection."""
+        operation = inp["operation"]
+        opening = operation == "open_app"
+        raw = await _bounded(
+            live.backend.desktop_transition(
+                operation, inp["desktop_id" if opening else "window_token"], candidate
+            ),
+            min(14 if opening else MAX_ACTION_RPC_SECONDS, live.deadline - self.monotonic()),
+        )
+        sent = raw["attempted"]
+        execution = {"injected": False, "sent": sent, "released": True,
+                     "operation": operation}
+        if not sent:
+            self.store.refund_no_dispatch(grant.session_id, inp["action_id"], {
+                "status": "unavailable", **execution,
+            })
+            reason = ("user_active" if raw["status"] == "user_active" else
+                      "open_app_preflight_refused" if opening else "focus_preflight_refused")
+            return {"status": "unavailable", "reason": reason, "execution": execution,
+                    "verification": {"status": "unavailable", "blocker": raw["status"]}}, None
+        if live.task_context is not None:
+            live.task_context.acted()
+        if not raw["dispatched"]:
+            return {"status": "interrupted", "reason": "effect_unknown_reconcile_no_replay",
+                    "execution": {**execution, "sent": None},
+                    "verification": {"status": "unavailable"}}, None
+        evidence = {"status": "unavailable", "window_located": False,
+                    "focus_confirmed": False, "next_action": "observe_fresh_target"}
+        if opening:
+            evidence.update(launch_started=True, relaunch_permitted=False)
+        result = {"status": "not_satisfied", "execution": execution,
+                  "reason": "app_started_window_not_located" if opening else "focus_not_obtained",
+                  "verification": evidence}
+        if raw["status"] == "user_active":
+            result["reason"] = "user_active"
+            evidence["next_action"] = "wait_for_human"
+        if not raw.get("located"):
+            return result, None
+        try:
+            fresh, image = await self._capture(grant, window_map=True)
+            focused = raw["located"]["active"] is True
+            if (not live.backend.desktop_matches(raw) or fresh.modal is not None
+                    or not opening and not focused or focused and not fresh.focused):
+                return result, None
+            view = self._observation_response(live, grant, fresh, image)
+        except Exception:
+            # A failed or stale post-dispatch capture never warrants another exec.
+            return result, None
+        evidence.update(status="observed", window_located=True, focus_confirmed=focused,
+                        next_action="inspect_new_observation" if focused else
+                        "inspect_window_map_and_activate_before_typing")
+        result.update(status="executed", reason="focus_requires_new_observation" if focused
+                      else "app_window_unfocused")
+        return result, view
+
     async def _acquire_x11_focus(self, context, inp, boundary=None):
-        """One freshly grounded focus-only action on an approved X11 candidate."""
+        """One desktop transition, independently charged and never part of a plan."""
         from .error_guidance import InputBoundaryError
 
         def preflight(code, state):
@@ -2756,7 +2812,9 @@ class ComputerController:
                 return existing
             grant = self._grant(context, inp)
             live = self._active(grant)
-            acquire = getattr(live.backend, "focus_acquire", None)
+            desktop = inp["operation"] in {"activate_window", "open_app"}
+            acquire = getattr(live.backend, "desktop_transition" if desktop else
+                              "focus_acquire", None)
             if boundary is not None:
                 boundary["state"] = grant.state
             if (grant.environment != "existing_session" or grant.platform != "x11"
@@ -2769,9 +2827,15 @@ class ComputerController:
             if self._delivered_observations.get(grant.session_id) != inp["observation_id"]:
                 raise preflight("observation_not_delivered", grant.state)
             original = live.observations.get(inp["observation_id"])
-            candidate = self._x11_focus_candidates.get(grant.session_id)
-            if (original is None or candidate is None or candidate[0] != original.observation_id
-                    or not self._focus_available(live, grant, original)):
+            if desktop:
+                choose = getattr(live.backend, "desktop_candidate", None)
+                target = inp.get("desktop_id", inp.get("window_token"))
+                candidate = choose(inp["operation"], target) if callable(choose) else None
+            else:
+                candidate = self._x11_focus_candidates.get(grant.session_id)
+            if (original is None or original.modal is not None or candidate is None
+                    or not desktop and (candidate[0] != original.observation_id
+                                        or not self._focus_available(live, grant, original))):
                 raise preflight("focus_candidate_unavailable", grant.state)
             if original.frame_metadata is None or original.frame_metadata.crop is not None:
                 raise preflight("focus_full_observation_required", grant.state)
@@ -2784,32 +2848,32 @@ class ComputerController:
                 live
             ):
                 raise preflight("stale_observation", grant.state)
-            for key, bound in (("x", original.width), ("y", original.height)):
-                if inp[key] >= bound:
-                    raise preflight("invalid_target", grant.state)
-            current, _ = await self._capture(grant, window_map=True)
-            if (current.geometry != original.geometry or current.modal is not None
-                    or self._x11_focus_candidates.get(grant.session_id) !=
-                    (current.observation_id, candidate[1])
-                    or not 0 <= self.monotonic() - current.captured_at <= FRAME_FRESH_SECONDS):
-                raise preflight("focus_candidate_changed", grant.state)
-            # A clock or unrelated caret may redraw between captures. Require
-            # stable pixels at the *requested anchor*; native identity/geometry
-            # and pointer-hit admission are independently checked by the backend.
-            if current.image_sha256 != original.image_sha256:
-                from .grounding import pointer_target_stable
+            if not desktop:
+                for key, bound in (("x", original.width), ("y", original.height)):
+                    if inp[key] >= bound:
+                        raise preflight("invalid_target", grant.state)
+                current, _ = await self._capture(grant, window_map=True)
+                if (current.geometry != original.geometry or current.modal is not None
+                        or self._x11_focus_candidates.get(grant.session_id) !=
+                        (current.observation_id, candidate[1])
+                        or not 0 <= self.monotonic() - current.captured_at <= FRAME_FRESH_SECONDS):
+                    raise preflight("focus_candidate_changed", grant.state)
+                # Only the click fallback has a pixel anchor. The non-pointer
+                # worker instead re-proves the map and prior focus at dispatch.
+                if current.image_sha256 != original.image_sha256:
+                    from .grounding import pointer_target_stable
 
-                before, _ = self.store.read_evidence(context, original.evidence_id)
-                after, _ = self.store.read_evidence(context, current.evidence_id)
-                if not pointer_target_stable(before, after, inp["x"], inp["y"]):
-                    raise preflight("focus_visual_target_changed", grant.state)
+                    before, _ = self.store.read_evidence(context, original.evidence_id)
+                    after, _ = self.store.read_evidence(context, current.evidence_id)
+                    if not pointer_target_stable(before, after, inp["x"], inp["y"]):
+                        raise preflight("focus_visual_target_changed", grant.state)
+                payload = {"type": "focus", "x": inp["x"], "y": inp["y"],
+                           "source_id": current.source.source_id,
+                           "source_revision": current.source.source_revision,
+                           "consent_generation": current.source.consent_generation,
+                           "expected": {"type": "visual_change"}}
             await self._auth(context)
             self._active(grant)
-            payload = {"type": "focus", "x": inp["x"], "y": inp["y"],
-                       "source_id": current.source.source_id,
-                       "source_revision": current.source.source_revision,
-                       "consent_generation": current.source.consent_generation,
-                       "expected": {"type": "visual_change"}}
             existing = self.store.begin_action(grant, inp["action_id"], digest, MAX_ACTIONS)
             if existing is not None:
                 return existing
@@ -2825,11 +2889,20 @@ class ComputerController:
             self._delivered_observations.pop(grant.session_id, None)
             live.observations.clear()
             self._x11_focus_candidates.pop(grant.session_id, None)
-            released = False
+            released = desktop  # Neither WM activation nor launch holds a key/button.
             injected = None
             try:
                 if boundary is not None:
                     boundary["dispatched"] = True
+                if desktop:
+                    result, view = await self._desktop_result(live, grant, inp, candidate)
+                    self._note_interruption(live, result)
+                    await self._auth(context)
+                    self._active(grant)
+                    receipt = self._finish_action(
+                        live.capabilities, grant.session_id, inp["action_id"], result
+                    )
+                    return {**receipt, "next_observation": view} if view is not None else receipt
                 raw = await _bounded(acquire(payload, expected_candidate=candidate[1]),
                                      min(MAX_ACTION_RPC_SECONDS, live.deadline - self.monotonic()))
                 self._note_input(live, raw)
@@ -2915,7 +2988,9 @@ class ComputerController:
         boundary: dict[str, bool | str] = {"dispatched": False, "state": "unstarted"}
         timing_token = _ACTION_TIMINGS.set({"started": time.perf_counter()})
         try:
-            if type(inp) is dict and inp.get("operation") == "focus":
+            if type(inp) is dict and inp.get("operation") in (
+                "focus", "activate_window", "open_app"
+            ):
                 return await self._acquire_x11_focus(context, inp, boundary)
             if (
                 type(inp) is dict
