@@ -220,3 +220,43 @@ async def test_wrong_binding_or_unoffered_target_never_reaches_worker_or_budget(
             await controller.act(ctx, {**action, **patch})
     assert controller.store.get_session(action["session_id"]).actions == 0
     backend.desktop_transition.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("expired", "stale_observation"),
+        ("missing_metadata", "focus_full_observation_required"),
+        ("disabled", "focus_transition_unavailable"),
+    ],
+)
+async def test_observation_and_adapter_requirements_precede_reservation(desktop, fault, reason):
+    controller, backend, ctx, action = desktop
+    sid, oid = action["session_id"], action["observation_id"]
+    observations = controller._live[sid].observations
+    if fault == "expired":
+        observations[oid] = replace(observations[oid], captured_at=controller.monotonic() - 3600)
+    elif fault == "missing_metadata":
+        observations[oid] = replace(observations[oid], frame_metadata=None)
+    else:
+        backend.desktop_transition = None
+    with pytest.raises(InputBoundaryError, match=reason):
+        await controller.act(ctx, action)
+    assert controller.store.receipt(sid, action["action_id"], canonical_hash(action)) is None
+    assert controller.store.get_session(sid).actions == 0
+
+
+async def test_revoked_budget_after_reservation_persists_no_dispatch(desktop, monkeypatch):
+    controller, backend, ctx, action = desktop
+
+    def revoked(*args):
+        raise ComputerError("grant_revoked_or_limit")
+
+    monkeypatch.setattr(controller.store, "charge_dispatch", revoked)
+    with pytest.raises(InputBoundaryError, match="grant_revoked_or_limit"):
+        await controller.act(ctx, action)
+    replay = await controller.act(ctx, action)
+    assert replay["reason"] == "grant_revoked_or_limit"
+    assert input_outcome(replay) == "not_dispatched"
+    assert controller.store.get_session(action["session_id"]).actions == 0
+    backend.desktop_transition.assert_not_awaited()
