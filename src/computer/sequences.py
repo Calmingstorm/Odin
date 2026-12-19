@@ -52,7 +52,7 @@ MAX_SEQUENCE_TEXT = 1024
 MAX_SEQUENCE_STROKE_SECONDS = 8.0
 
 
-class _VisualTargetChanged(ComputerError):
+class _VisualTargetChangedError(ComputerError):
     def __init__(self, diagnostics: dict):
         super().__init__("sequence_visual_target_changed")
         self.diagnostics = diagnostics
@@ -149,7 +149,7 @@ def _stable_target(controller, context, original, current, step, *, attached_key
     ):
         return
     if step["operation"] not in POINTER_OPERATIONS:
-        raise _VisualTargetChanged({
+        raise _VisualTargetChangedError({
             "anchor": None,
             "reference_basis": None,
             "comparison": {"status": "non_pointer_operation"},
@@ -162,9 +162,11 @@ def _stable_target(controller, context, original, current, step, *, attached_key
     x, y = pointer_anchor(step)
     comparison = {}
     if not pointer_target_stable(before, after, x, y, diagnostics=comparison):
-        raise _VisualTargetChanged({
+        raise _VisualTargetChangedError({
             "anchor": {"x": x, "y": y, "space": "delivered_image"},
-            "reference_basis": "original_with_accepted_ink" if reference is not None else "original",
+            "reference_basis": (
+                "original_with_accepted_ink" if reference is not None else "original"
+            ),
             "comparison": comparison,
         })
 
@@ -701,7 +703,7 @@ async def _execute_sequence(controller, context, inp, state):
                 if isinstance(exc, ComputerError)
                 else "sequence_interrupted"
             )
-            if isinstance(exc, _VisualTargetChanged):
+            if isinstance(exc, _VisualTargetChangedError):
                 # This veto precedes dispatch of the current step. Settled here
                 # counts only attempted steps, not the unsent receipts below.
                 visual_target_change = {
