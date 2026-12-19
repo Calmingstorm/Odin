@@ -275,7 +275,7 @@ async def test_fresh_crop_survives_model_planning_and_maps_click_exactly(tmp_pat
 
         async def capture(operation, **kwargs):
             reply = await read(operation, **kwargs)
-            if operation != "capture":
+            if operation not in {"capture", "capture_map"}:
                 return reply
             crops.append(kwargs.get("crop"))
             with Image.open(BytesIO(state["image"])) as image:
