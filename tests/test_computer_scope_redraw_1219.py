@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw
 
 from src.computer.geometry import AffineTransform
 from src.computer.grounding import (
+    StationaryControl,
     accept_own_ink,
     control_redraw,
     pointer_anchor,
@@ -118,8 +119,150 @@ def test_native_selection_bounds_round_outward_and_focus_only_is_not_explanatory
     before = observation(old, transform=transform)
     focus_only = observation(old | {"states": ACTIONABLE + [12]}, transform=transform)
     selected = observation(old | {"states": ACTIONABLE + [12, 23]}, transform=transform)
-    assert control_redraw(before, focus_only, 15, 25) is None
+    assert control_redraw(before, focus_only, 15, 25) == StationaryControl((10, 21, 24, 31))
     assert control_redraw(before, selected, 15, 25) == (10, 21, 24, 31)
+
+
+def palette(*, drawn=False, case="tile"):
+    image = Image.new("RGB", (240, 160), "white")
+    draw = ImageDraw.Draw(image)
+    if case != "blank":
+        # Adjacent colours have similar luminance, not necessarily similar RGB.
+        draw.rectangle((0, 60, 239, 80), fill=(0, 50, 0))
+    if case not in {"blank", "strip"}:
+        dx = int(drawn and case == "moved")
+        draw.rectangle((110 + dx, 60, 130 + dx, 80), fill="blue")
+    if case == "incomplete":
+        draw.point((109, 63), fill="blue")
+    if case == "hole":
+        draw.point((112, 63), fill="white")
+    if drawn:
+        draw.rectangle((10, 10, 80, 40), fill="gray")
+        # Exactly 113 pixels of status redraw inside r24 and outside r8.
+        draw.rectangle((109, 87, 124, 93), fill="black")
+        draw.point((125, 93), fill="black")
+        if case == "replacement":
+            draw.rectangle((110, 60, 130, 80), fill="purple")
+        if case == "overlay":
+            draw.point((130, 69), fill=(0, 0, 254))
+        if case == "rim":
+            draw.point((109, 69), fill="gray")
+    stream = BytesIO()
+    image.save(stream, "PNG")
+    return stream.getvalue()
+
+
+def test_flat_swatch_reproduces_b9_counts_and_needs_clean_plan_start():
+    original, after = palette(), palette(drawn=True)
+    comparison = {}
+    assert not pointer_target_stable(original, after, *ANCHOR, diagnostics=comparison)
+    assert comparison == {
+        "status": "threshold_exceeded",
+        "changed_pixels": 113,
+        "allowed_changed_pixels": 48,
+        "center_radius_pixels": 8,
+        "center_changed_pixels": 0,
+        "center_pixels": 289,
+        "surround_changed_pixels": 113,
+        "surround_pixels": 2112,
+    }
+    assert pointer_target_stable(original, after, *ANCHOR, plan_start=original)
+    assert not pointer_target_stable(original, after, *ANCHOR, plan_start=after)
+    assert not pointer_target_stable(original, after, *ANCHOR, plan_start=palette(case="hole"))
+
+
+@pytest.mark.parametrize(
+    "case", ["blank", "strip", "incomplete", "hole", "moved", "replacement", "overlay", "rim"]
+)
+def test_unchanged_centre_is_not_identity_or_proof_of_fixed_edges(case):
+    original, after = palette(case=case), palette(case=case, drawn=True)
+    assert not pointer_target_stable(original, after, *ANCHOR, plan_start=original)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tile",
+        "native",
+        "moved",
+        "replaced",
+        "password",
+        "disabled",
+        "unknown",
+        "ambiguous",
+        "invalid-space",
+        "native-overlay",
+        "changed-before-drag",
+        "unverified",
+    ],
+)
+async def test_rectangle_drag_then_stationary_control(tmp_path, monkeypatch, case):
+    async with rig(tmp_path, monkeypatch) as (controller, backend, ctx, binding, pixels):
+        node = native_field(
+            role="push button",
+            capabilities=["invoke"],
+            bounds={"x": 110, "y": 60, "width": 21, "height": 21},
+        )
+        nodes = [] if case in {"tile", "unverified"} else [node]
+        if case == "ambiguous":
+            nodes.append(node | {"node_identity": "another"})
+        node.update(
+            {
+                "password": {"role": "password text"},
+                "disabled": {"states": [25, 30]},
+                "unknown": {"ancestor_identity": ""},
+                "invalid-space": {"bounds_space": "screen"},
+            }.get(case, {})
+        )
+        capture = backend.observe
+
+        async def observe(**kwargs):
+            return replace(await capture(**kwargs), accessibility=tuple(n.copy() for n in nodes))
+
+        backend.observe = observe
+        # Native proof should work even when there is no pixel landmark.
+        shape = "blank" if case == "native" else "tile"
+        pixels["image"] = palette(case=shape)
+        frame = await controller.observe(
+            ctx, {"session_id": binding["session_id"], "generation": 1}
+        )
+        binding["observation_id"] = frame["observation_id"]
+        obs = controller._live[binding["session_id"]].observations[frame["observation_id"]]
+        await controller.validate_observation_delivery(ctx, obs.frame_metadata, obs.image_sha256)
+        if case == "changed-before-drag":
+            node["node_identity"] = "predispatch-replacement"
+
+        async def perform(payload):
+            if payload.get("ordinary_drag"):
+                if case == "moved":
+                    node["bounds"] = node["bounds"] | {"x": 111}
+                if case == "replaced":
+                    node["node_identity"] = "replacement"
+                if case == "changed-before-drag":
+                    node["node_identity"] = "native-widget"
+                pixels["image"] = palette(
+                    drawn=True, case="overlay" if case == "native-overlay" else shape
+                )
+            return changed(payload, change=case != "unverified")
+
+        backend.hook = perform
+        drag = {
+            "action_id": "rectangle",
+            "operation": "drag",
+            "points": [[10, 10], [80, 40]],
+            "duration": 0.1,
+            "expect": {"type": "visual_change"},
+        }
+        request = plan(binding, drag, click("rect-blue", *ANCHOR))
+        result = await controller.act(ctx, request)
+        if case in {"tile", "native"}:
+            assert result["execution"]["verified_steps"] == 2
+        elif case == "unverified":
+            assert result["reason"] == "sequence_step_not_verified"
+        else:
+            assert result["reason"] == "sequence_visual_target_changed"
+        await controller.act(ctx, request)
+        assert len(backend.calls) == (2 if case in {"tile", "native"} else 1)
 
 
 @pytest.mark.parametrize(

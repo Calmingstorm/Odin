@@ -27,6 +27,7 @@ from .grounding import (
     OWN_STROKE_MAX_RADIUS,
     OWN_STROKE_RADIUS,
     POINTER_OPERATIONS,
+    StationaryControl,
     accept_own_ink,
     control_redraw,
     native_keyboard_focus_trusted,
@@ -168,7 +169,8 @@ def _stable_target(controller, context, original, current, step, *, attached_key
     if plan_start is not None:
         first, first_image = plan_start
         redraw = control_redraw(original, current, x, y)
-        if control_redraw(original, first, x, y) is not None:
+        initial = control_redraw(original, first, x, y)
+        if initial is not None and not isinstance(initial, StationaryControl):
             # The target had already changed before this plan injected anything.
             redraw = False
     if redraw is False:

@@ -5,6 +5,7 @@ the intended point; allow only a small changed-pixel footprint there, such as a
 caret blink. This is visual stability evidence, not element semantics.
 """
 
+from dataclasses import dataclass
 from io import BytesIO
 from math import ceil, floor
 
@@ -24,8 +25,8 @@ POINTER_OPERATIONS = frozenset(
     }
 )
 TARGET_RADIUS = 24
-# Inner square used only to describe a refused anchor, never to decide it.
-DIAGNOSTIC_CENTER_RADIUS = 8
+# Minimum protected area for an untouched control, also reported on refusal.
+CENTER_RADIUS = 8
 LANDMARK_RADIUS = 5
 MAX_CHANGED_FRACTION = 0.02
 MAX_CHANGED_PIXELS = 48
@@ -204,8 +205,12 @@ def _control_at(observation, x, y):
     hits = []
     for node in observation.accessibility:
         role = node.get("role")
-        if node.get("bounds_space") != "source" or role in REDRAW_CONTAINER_ROLES:
+        if role in REDRAW_CONTAINER_ROLES:
             continue
+        if node.get("bounds_space") != "source":
+            # Cannot rule out a hit. Never treat unlocatable metadata as a
+            # pixel-only target (in particular, a disabled or password field).
+            return False
         bounds = node["bounds"]
         if (
             bounds["x"] <= sx < bounds["x"] + bounds["width"]
@@ -229,6 +234,13 @@ def _control_at(observation, x, y):
     ):
         return False
     return hits[0]
+
+
+@dataclass(frozen=True)
+class StationaryControl:
+    """Native extent to protect, NOT permission to ignore its interior."""
+
+    bounds: tuple[int, int, int, int]
 
 
 def control_redraw(original, current, x, y):
@@ -258,16 +270,13 @@ def control_redraw(original, current, x, y):
     changed = before ^ after
     if fixed(old) != fixed(new) or changed - {4, 12, 23}:
         return False
-    if old.get("text") != new.get("text"):
-        if (
-            "replace_field" not in old.get("capabilities", ())
-            or old.get("text_complete") is not True
-        ):
-            return False
-    elif not changed & {4, 23}:
-        return None
-    # A value/selection change explains only the control, not an overlay
-    # across its surroundings. Round its source bounds out to delivered pixels.
+    value_changed = old.get("text") != new.get("text")
+    if value_changed and (
+        "replace_field" not in old.get("capabilities", ()) or old.get("text_complete") is not True
+    ):
+        return False
+    # Round source bounds out to delivered pixels. A value/selection change
+    # explains only the interior. Otherwise protect it against ANY change.
     bounds = old["bounds"]
     transform = original.delivered_to_source.inverse()
     corners = [
@@ -276,7 +285,8 @@ def control_redraw(original, current, x, y):
         for j in (bounds["y"], bounds["y"] + bounds["height"])
     ]
     xs, ys = zip(*corners, strict=True)
-    return floor(min(xs)), floor(min(ys)), ceil(max(xs)), ceil(max(ys))
+    extent = floor(min(xs)), floor(min(ys)), ceil(max(xs)), ceil(max(ys))
+    return extent if value_changed or changed & {4, 23} else StationaryControl(extent)
 
 
 def _inside_control(maximum, box, control, allowed):
@@ -344,6 +354,72 @@ def _stationary_interior(old, new, maximum, cx, cy):
     return maximum.crop((left, top, right, bottom)).getextrema()[1] <= CHANNEL_TOLERANCE
 
 
+def _solid_tile(image, cx, cy):
+    """Locate a flat landmark by four complete, contrasting RGB edges.
+
+    A swatch has no glyph. Find the extent of its colour on the two centre
+    lines, then verify the whole rectangle and each adjacent row/column.
+    Blank space, strips, incomplete outlines and clipped tiles do not count.
+    """
+    pixels = image.load()
+    colour = pixels[cx, cy]
+
+    def edge(dx, dy):
+        x, y = cx, cy
+        while 0 <= x < image.width and 0 <= y < image.height and pixels[x, y] == colour:
+            x, y = x + dx, y + dy
+        return x if dx else y
+
+    left, right = edge(-1, 0), edge(1, 0)
+    top, bottom = edge(0, -1), edge(0, 1)
+    if (
+        left < 0
+        or top < 0
+        or right >= image.width
+        or bottom >= image.height
+        or min(cx - left, right - cx, cy - top, bottom - cy) <= LANDMARK_RADIUS
+    ):
+        return None
+    interior = image.crop((left + 1, top + 1, right, bottom))
+    if any(low != high for low, high in interior.getextrema()):
+        return None
+
+    def contrast(x, y):
+        channels = zip(colour, pixels[x, y], strict=True)
+        return any(abs(a - b) > CHANNEL_TOLERANCE for a, b in channels)
+
+    if all(contrast(x, y) for x in (left, right) for y in range(top + 1, bottom)) and all(
+        contrast(x, y) for y in (top, bottom) for x in range(left + 1, right)
+    ):
+        return left + 1, top + 1, right, bottom
+    return None
+
+
+def _untouched_control(original, maximum, box, cx, cy, native):
+    """Keep the whole stationary control, a one-pixel rim and the centre exact."""
+    if native is None:
+        extent = _solid_tile(original, cx, cy)
+        if extent is None:
+            return False
+        left, top, right, bottom = extent
+    else:
+        x1, y1, x2, y2 = native.bounds
+        left, top, right, bottom = x1 - box[0], y1 - box[1], x2 - box[0], y2 - box[1]
+    protected = (
+        min(left - 1, cx - CENTER_RADIUS),
+        min(top - 1, cy - CENTER_RADIUS),
+        max(right + 1, cx + CENTER_RADIUS + 1),
+        max(bottom + 1, cy + CENTER_RADIUS + 1),
+    )
+    return (
+        protected[0] >= 0
+        and protected[1] >= 0
+        and protected[2] <= maximum.width
+        and protected[3] <= maximum.height
+        and maximum.crop(protected).getbbox() is None
+    )
+
+
 def pointer_target_stable(
     before: bytes,
     after: bytes,
@@ -352,7 +428,7 @@ def pointer_target_stable(
     *,
     diagnostics: dict | None = None,
     plan_start: bytes | None = None,
-    native_redraw: tuple | None = None,
+    native_redraw: tuple | StationaryControl | None = None,
 ) -> bool:
     """Optionally describe a refusal using the same diff that decided it."""
     from PIL import Image, ImageChops
@@ -392,15 +468,21 @@ def pointer_target_stable(
             ):
                 # Native proof restricts where the measured redraw can be. A
                 # visual landmark cannot excuse changes outside that control.
-                explained = (
-                    _stationary_interior(original, current, maximum, cx, cy)
-                    if native_redraw is None
-                    else _inside_control(maximum, box, native_redraw, allowed)
-                )
-                if explained:
+                if isinstance(native_redraw, tuple):
+                    if _inside_control(maximum, box, native_redraw, allowed):
+                        return True
+                elif _stationary_interior(original, current, maximum, cx, cy):
                     return True
+                elif _untouched_control(original, maximum, box, cx, cy, native_redraw):
+                    # Unlike a general anchor check, even one pre-existing
+                    # changed pixel can hide a shifted tile or control edge.
+                    if plan_start == before:
+                        return True
+                    with Image.open(BytesIO(plan_start)) as first:
+                        if first.crop(box).convert("RGB") == original:
+                            return True
             if diagnostics is not None:
-                radius = DIAGNOSTIC_CENTER_RADIUS
+                radius = CENTER_RADIUS
                 center = maximum.crop(
                     (
                         max(0, cx - radius),
