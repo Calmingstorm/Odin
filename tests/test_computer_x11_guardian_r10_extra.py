@@ -197,6 +197,11 @@ def test_action_translation_releases_chords_in_reverse():
     [
         ("ok", None),
         ("popup", None),
+        ("modified_click", None),
+        ("repeated_click", None),
+        ("ordinary_drag", None),
+        ("ordinary_drag_replaced", None),
+        ("painted_stroke", None),
         ("stale", "stale_source"),
         ("topology", "stale_source"),
         ("invalid", "invalid_point"),
@@ -240,6 +245,16 @@ def test_execute_revalidates_application_and_always_closes(monkeypatch, case, re
         steps = [("move", 101, 2)]
     if case == "pointer_move":
         steps = [("move", 10, 20), ("move", 11, 21)]
+    if case in {"ordinary_drag", "ordinary_drag_replaced", "painted_stroke"}:
+        steps = [
+            ("move", 10, 20),
+            ("button", 1, True),
+            ("wait", 0.1),
+            ("move", 11, 21),
+            ("button", 1, False),
+        ]
+    if case == "ordinary_drag_replaced":
+        scope.assert_drag_destination.side_effect = g.GuardianFailure("pointer_scope_changed")
     monkeypatch.setattr(g, "input_steps", lambda *a: steps)
 
     class Exerciser:
@@ -252,6 +267,8 @@ def test_execute_revalidates_application_and_always_closes(monkeypatch, case, re
                 connection.topology.return_value = None
             for step in actual:
                 self.validate(step)
+                if step[0] == "move" and case in {"ordinary_drag", "painted_stroke"}:
+                    n.pointer.return_value = step[1:]
             return {"status": "executed"}
 
     monkeypatch.setattr(g, "Guardian", Exerciser)
@@ -265,6 +282,14 @@ def test_execute_revalidates_application_and_always_closes(monkeypatch, case, re
     )
     if case == "drag_outside":
         request["action"] = {"type": "polyline", "points": [[10, 20], [70, 80]], "duration": 0.1}
+    if case in {"ordinary_drag", "ordinary_drag_replaced", "painted_stroke"}:
+        request["action"] = {"type": "polyline", "points": [[10, 20], [11, 21]], "duration": 0.1}
+        if case != "painted_stroke":
+            request["action"]["ordinary_drag"] = True
+    if case == "modified_click":
+        request["action"]["modifiers"] = ["ctrl"]
+    if case == "repeated_click":
+        request["action"]["count"] = 2
     authorize = Mock()
     if case in {"stale", "drag_outside"}:
         receipt = g.execute(request, authorize=authorize)
@@ -282,6 +307,14 @@ def test_execute_revalidates_application_and_always_closes(monkeypatch, case, re
     elif reason:
         with pytest.raises(g.GuardianFailure, match=reason):
             g.execute(request, authorize=authorize)
+    elif case == "ordinary_drag_replaced":
+        with pytest.raises(g.GuardianFailure, match="pointer_scope_changed"):
+            g.execute(request, authorize=authorize)
+        authorize.assert_called_once_with(helper)
+        scope.assert_drag_destination.assert_called_once_with(request["scope"], (11, 21))
+        assert not any(
+            call.kwargs.get("point") == (11, 21) for call in scope.assert_snapshot.call_args_list
+        )
     else:
         assert g.execute(request, authorize=authorize) == {"status": "executed"}
         authorize.assert_called_once_with(helper)
@@ -292,7 +325,33 @@ def test_execute_revalidates_application_and_always_closes(monkeypatch, case, re
                 topology.monitors[0],
                 point=(70, 80),
                 pointer_query=n.query_pointer,
+                allow_decoration=True,
             )
+        if case in {"modified_click", "repeated_click"}:
+            scope.assert_snapshot.assert_called_with(
+                request["scope"],
+                topology.monitors[0],
+                point=(10, 20),
+                pointer_query=n.query_pointer,
+            )
+        if case in {"ordinary_drag", "painted_stroke"}:
+            pointer_checks = [
+                call.kwargs
+                for call in scope.assert_snapshot.call_args_list
+                if "point" in call.kwargs
+            ]
+            assert [
+                (call["point"], call.get("held_drag"), call.get("allow_decoration"))
+                for call in pointer_checks
+            ] == [
+                ((10, 20), None, None),
+                ((10, 20), True if case == "ordinary_drag" else None, None),
+                ((11, 21), None, None),
+            ]
+            if case == "ordinary_drag":
+                scope.assert_drag_destination.assert_called_once_with(request["scope"], (11, 21))
+            else:
+                scope.assert_drag_destination.assert_not_called()
     connection.close.assert_called_once()
     if case != "stale":
         n.close.assert_called_once()
