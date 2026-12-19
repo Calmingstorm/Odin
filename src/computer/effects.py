@@ -353,6 +353,18 @@ def effect_receipt(raw, observation, expected, target=None):
         result["verification"]["native_transition"] = {
             key: transition[key] for key in ("method", "appeared", "kind")
         }
+    if type(raw) is dict and raw.get("post_release_settle_interrupted") is True:
+        # A later view can still be delivered for inspection, but it cannot
+        # verify this effect across the sampled identity/safety boundary.
+        if result["status"] not in {"unknown", "interrupted", "unavailable"}:
+            result["status"] = "executed"
+        result["verification"].update(
+            status="unavailable",
+            type=kind,
+            target_application_matches=False,
+            reason="target_changed_observe_again",
+        )
+        return result
     if kind == "visual_change":
         if (
             result["status"] == "verified"
@@ -750,19 +762,7 @@ def region_effect(result, expected, before, after, *, binding_matches):
         or result.get("verification", {}).get("target_application_matches") is not True
     ):
         return
-    from PIL import Image, ImageChops
-
-    x, y, width, height = (expected[k] for k in ("x", "y", "width", "height"))
-    with Image.open(BytesIO(before)) as old, Image.open(BytesIO(after)) as new:
-        if old.size != new.size or x + width > old.width or y + height > old.height:
-            raise ComputerError("postcondition_region_changed_geometry")
-        box = (x, y, x + width, y + height)
-        changed = (
-            ImageChops.difference(
-                old.crop(box).convert("RGB"), new.crop(box).convert("RGB")
-            ).getbbox()
-            is not None
-        )
+    changed = delivered_region_changed(expected, before, after)
     result["status"] = "verified" if changed else "not_satisfied"
     result["verification"].update(
         type="region_changed",
@@ -770,3 +770,17 @@ def region_effect(result, expected, before, after, *, binding_matches):
         method="delivered_region_pixels_after_release",
         scope="region_raster_change_only",
     )
+
+
+def delivered_region_changed(expected, before, after):
+    """Shared delivered-pixel test for verification and optional repaint settling."""
+    from PIL import Image, ImageChops
+
+    x, y, width, height = (expected[k] for k in ("x", "y", "width", "height"))
+    with Image.open(BytesIO(before)) as old, Image.open(BytesIO(after)) as new:
+        if old.size != new.size or x + width > old.width or y + height > old.height:
+            raise ComputerError("postcondition_region_changed_geometry")
+        box = (x, y, x + width, y + height)
+        return ImageChops.difference(
+            old.crop(box).convert("RGB"), new.crop(box).convert("RGB")
+        ).getbbox() is not None

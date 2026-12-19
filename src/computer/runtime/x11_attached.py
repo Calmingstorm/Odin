@@ -26,6 +26,9 @@ MAX_REPLY = 3 * 1024 * 1024
 # fails closed: its target must be observed again.
 INCARNATION_HISTORY = 1024
 CAPTURE_TIMEOUT = 5.0
+POST_RELEASE_SETTLE_SECONDS = 0.45
+POST_RELEASE_SETTLE_INTERVAL = 0.05
+POST_RELEASE_RESAMPLES = 3
 CLEANUP_TIMEOUT = 9.0
 INPUT_BLOCKER = "existing_x11_input_not_enabled"
 
@@ -2058,6 +2061,7 @@ class X11AttachedBackend:
             if self.creates_devices:
                 request["session_prefix"] = self._session_prefix
                 request["session_lease_fd"] = self._session_lease_fd
+            dispatch_state = self._post_release_state()
             self._frame = None  # Consume before dispatch; lost replies are not retryable.
             self._accessibility_private = {}
             receipt = await self._input_worker(request)
@@ -2126,108 +2130,249 @@ class X11AttachedBackend:
                             target_window_matches=measured["target_window_matches"],
                         )
                 return receipt
-            if (
-                receipt.get("released") is True
-                and receipt.get("status") == "executed"
-                and not self._closed
-                and not self._paused
-            ):
-                try:
-                    crop = (
-                        dict(zip(("x", "y", "width", "height"), frame.crop, strict=True))
-                        if frame.crop
-                        else None
-                    )
-                    incarnation_before = await self._incarnation_barrier()
-                    state_before = self._post_release_state()
-                    captured_at = time.monotonic()
-                    after = await self._read_worker(
-                        "capture", selected=monitor, crop=crop, verify_scope=self._scope
-                    )
-                    incarnation_after = await self._incarnation_barrier()
-                    # Preserve every sampled target transition for finite plans.
-                    # Same-app effect verification may accept a dialog opening,
-                    # but a later sample returning to the original target must
-                    # not erase the interruption observed here.
-                    receipt["sampled_target_changed"] = after.get("input_scope") != self._scope
-                    if after.get("crop") != (list(frame.crop) if frame.crop else None):
-                        raise AttachedFailure("postcondition_crop_mismatch")
-                    if after.get("raster_version") != frame.raster_version:
-                        raise AttachedFailure("postcondition_raster_mismatch")
-                    data = base64.b64decode(after["image"], validate=True)
-                    evidence = receipt["postcondition"]
-                    evidence.update(
-                        status="observed",
-                        method="raster_digest_after_release",
-                        target_application_matches=same_application_scope(
-                            self._scope, after.get("input_scope")
-                        ),
-                        actual={
-                            "before_sha256": hashlib.sha256(frame.image_bytes).hexdigest(),
-                            "after_sha256": hashlib.sha256(data).hexdigest(),
-                        },
-                    )
-                    after_scope = after.get("input_scope")
-                    prior_target_state = after.get("prior_target_state")
-                    dialog_return = None
-                    if type(after_scope) is dict:
-                        from .x11_appearance import (
-                            appearance_transition,
-                            dialog_return_transition,
-                            same_application_appearance,
-                        )
-
-                        dialog_return = dialog_return_transition(
-                            self._window_inventory,
-                            after.get("window_inventory"),
-                            self._scope,
-                            after_scope,
-                            prior_target_state,
-                        )
-                        transition = dialog_return or appearance_transition(
-                            self._window_inventory,
-                            after.get("window_inventory"),
-                            self._scope,
-                            after_scope,
-                        )
-                        same_app = (
-                            dialog_return is not None
-                            or same_application_scope(self._scope, after_scope)
-                            or same_application_appearance(self._scope, after_scope, transition)
-                        )
-                        evidence["target_application_matches"] = same_app
-                        if transition is not None and same_app:
-                            evidence["transition"] = transition
-                    if prior_target_state in {"destroyed", "unmapped", "viewable"}:
-                        evidence.update(
-                            target_state=prior_target_state,
-                            target_state_method="native_window_state_after_release",
-                        )
-                    if prior_target_state in {"destroyed", "unmapped"}:
-                        evidence["target_disappeared"] = True
-                    if (incarnation_before is not None
-                            and incarnation_before == incarnation_after
-                            and state_before == self._post_release_state()
-                            and not self._closed and not self._paused
-                            and not self._release_failed and not self._topology_error
-                            and self._power_status != "display_asleep"):
-                        self._post_release_frame = {
-                            "action": copy.deepcopy(action), "reply": after,
-                            "captured_at": captured_at, "crop": crop,
-                            "state": state_before,
-                        }
-                        if dialog_return is not None and self._incarnation_intact(
-                            self._frame_incarnation_epoch, after_scope, through=incarnation_after
-                        ):
-                            # The dialog is expected to vanish; it is the parent's
-                            # identity that must survive from before dispatch.
-                            receipt["dialog_return_checkpoint"] = {
-                                "incarnation_epoch": incarnation_after,
-                                "fingerprint": after_scope["fingerprint"],
-                            }
-                except Exception:
-                    pass  # Actual input receipt stays; verification explicitly unavailable.
+            if (receipt.get("released") is True and receipt.get("status") == "executed"
+                    and not self._closed and not self._paused):
+                await self._verify_post_release(action, receipt, frame, monitor, dispatch_state)
             return receipt
+
+    def _post_release_active(self):
+        return not (self._closed or self._paused or self._release_failed or self._topology_error
+                    or self._power_status == "display_asleep")
+
+    async def _verify_post_release(self, action, receipt, frame, monitor, dispatch_state):
+        from ..effects import delivered_region_changed
+        from .x11_appearance import (
+            appearance_transition,
+            dialog_return_transition,
+            same_application_appearance,
+        )
+
+        crop = (
+            dict(zip(("x", "y", "width", "height"), frame.crop, strict=True))
+            if frame.crop
+            else None
+        )
+        before_digest = hashlib.sha256(frame.image_bytes).hexdigest()
+        expected = action["expected"]
+        kind = expected["type"]
+        evidence = receipt["postcondition"]
+        scope = self._scope
+
+        def state_at_source(state):
+            # Exact source/consent/topology/revision; the window epoch has its
+            # own per-target proof and can move for unrelated windows.
+            return state[:4] + state[5:]
+
+        async def sample():
+            epoch = await self._incarnation_barrier()
+            state = self._post_release_state()
+            if not self._post_release_active():
+                raise AttachedFailure("capture_revoked")
+            captured_at = time.monotonic()
+            reply = await self._read_worker(
+                "capture", selected=monitor, crop=crop, verify_scope=scope
+            )
+            after_scope = reply.get("input_scope")
+            if after_scope != scope:
+                receipt["sampled_target_changed"] = True
+            end_epoch = await self._incarnation_barrier()
+            end_state = self._post_release_state()
+            if reply.get("crop") != (list(frame.crop) if frame.crop else None):
+                raise AttachedFailure("postcondition_crop_mismatch")
+            if reply.get("raster_version") != frame.raster_version:
+                raise AttachedFailure("postcondition_raster_mismatch")
+            data = base64.b64decode(reply["image"], validate=True)
+            native_state = reply.get("prior_target_state")
+            # The X11 worker calls IsViewable 'present'; the effect contract
+            # calls the same measurement 'viewable'.
+            if native_state == "present":
+                native_state = "viewable"
+            inventory = reply.get("window_inventory")
+            returned = dialog_return_transition(
+                self._window_inventory, inventory, scope, after_scope, native_state
+            )
+            transition = returned or appearance_transition(
+                self._window_inventory, inventory, scope, after_scope
+            )
+            same_app = (returned is not None or same_application_scope(scope, after_scope)
+                        or same_application_appearance(scope, after_scope, transition))
+            measured = {
+                "status": "observed",
+                "method": "raster_digest_after_release",
+                "target_application_matches": same_app,
+                "actual": {
+                    "before_sha256": before_digest,
+                    "after_sha256": hashlib.sha256(data).hexdigest(),
+                },
+            }
+            if same_app and transition is not None:
+                measured["transition"] = transition
+            if native_state in {"destroyed", "unmapped", "viewable"}:
+                measured.update(target_state=native_state,
+                                target_state_method="native_window_state_after_release")
+            if native_state in {"destroyed", "unmapped"}:
+                measured["target_disappeared"] = True
+            checkpoint = {"reply": reply, "captured_at": captured_at, "crop": crop,
+                          "state": end_state}
+            return measured, checkpoint, data, native_state, epoch, end_epoch, state
+
+        def retain(checkpoint, start_state, epoch, end_epoch, measured):
+            if (epoch is not None and epoch == end_epoch
+                    and start_state == checkpoint["state"] == self._post_release_state()
+                    and self._post_release_active()):
+                self._post_release_frame = {**checkpoint, "action": copy.deepcopy(action)}
+                transition = measured.get("transition", {})
+                after_scope = checkpoint["reply"].get("input_scope")
+                if (transition.get("returned_to_transient_parent") is True
+                        and self._incarnation_intact(self._frame_incarnation_epoch, after_scope,
+                                                     through=end_epoch)):
+                    receipt["dialog_return_checkpoint"] = {
+                        "incarnation_epoch": end_epoch,
+                        "fingerprint": after_scope["fingerprint"],
+                    }
+
+        def same_raster_geometry(reply):
+            return (reply.get("power_status") != "display_asleep"
+                    and (reply.get("source_width"), reply.get("source_height"))
+                    == (frame.source.pixel_width, frame.source.pixel_height)
+                    and (reply.get("width"), reply.get("height")) == (frame.width, frame.height)
+                    and reply.get("delivered_to_source") == frame.delivered_to_source.public())
+
+        def stable_reply(reply):
+            return (reply.get("input_scope") == scope and not reply.get("input_scope_reason")
+                    and same_raster_geometry(reply))
+
+        def changed(measured, data):
+            if kind == "window_gone":
+                return measured.get("target_disappeared") is True
+            if measured["actual"]["after_sha256"] == before_digest:
+                return False
+            return kind != "region_changed" or delivered_region_changed(
+                expected, frame.image_bytes, data
+            )
+
+        def transition_observed(measured):
+            transition = measured.get("transition", {})
+            return any(transition.get(flag) is True for flag in (
+                "appeared", "returned_to_transient_parent", "menu_visible"
+            ))
+
+        def stop_at_change():
+            receipt["sampled_target_changed"] = True
+            receipt["post_release_settle_interrupted"] = True
+            self._post_release_frame = None
+
+        def target_still_mapped(state):
+            # A stable exact scope also proves viewability. An unavailable
+            # target query is not disappearance and can be sampled again.
+            return state in {None, "viewable", "unavailable"}
+
+        try:
+            receipt["sampled_target_changed"] = False
+            first, checkpoint, data, state, epoch, first_end, initial_state = await sample()
+            evidence.update(first)
+            retain(checkpoint, initial_state, epoch, first_end, first)
+            if (kind not in {"visual_change", "region_changed", "window_gone"}
+                    or not first["target_application_matches"]
+                    or transition_observed(first) or changed(first, data)
+                    or not target_still_mapped(state) or not stable_reply(checkpoint["reply"])
+                    or state_at_source(dispatch_state) != state_at_source(initial_state)
+                    or state_at_source(initial_state) != state_at_source(checkpoint["state"])
+                    or not self._incarnation_intact(epoch, scope, through=first_end)
+                    or not self._incarnation_intact(self._frame_incarnation_epoch, scope,
+                                                    through=first_end)):
+                return
+        except Exception:
+            return  # Input/release evidence does not depend on capture.
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + POST_RELEASE_SETTLE_SECONDS
+        closing = kind == "window_gone" or (kind == "visual_change" and frame.modal is not None)
+        source_state = state_at_source(initial_state)
+        for _ in range(POST_RELEASE_RESAMPLES):
+            await asyncio.sleep(min(POST_RELEASE_SETTLE_INTERVAL, max(0, deadline - loop.time())))
+            if (not self._post_release_active()
+                    or source_state != state_at_source(self._post_release_state())):
+                stop_at_change()
+                return
+            if loop.time() >= deadline:
+                return
+            # An explicit close may displace the original window; don't use a
+            # replaced target for raster settling. The next capture can prove
+            # native disappearance or a valid dialog return, never rebind input.
+            target_intact = self._incarnation_intact(first_end, scope)
+            if not target_intact and not closing:
+                stop_at_change()
+                return
+            read = asyncio.create_task(sample())
+            try:
+                # Do not make a known input receipt wait on worker teardown.
+                # The read's _work owner still fences and reaps a cancelled pipe.
+                done, _ = await asyncio.wait({read}, timeout=max(0, deadline - loop.time()))
+                if not done:
+                    if receipt["sampled_target_changed"] or not self._incarnation_intact(
+                        first_end, scope
+                    ):
+                        stop_at_change()
+                    return
+                later, checkpoint, data, state, epoch, end_epoch, start_state = read.result()
+                if (not self._post_release_active() or end_epoch is None
+                        or source_state != state_at_source(checkpoint["state"])
+                        or checkpoint["state"] != self._post_release_state()
+                        or start_state[4] != epoch or checkpoint["state"][4] != end_epoch):
+                    stop_at_change()
+                    return
+                returned = later.get("transition", {}).get("returned_to_transient_parent") is True
+                parent_intact = returned and self._incarnation_intact(
+                    self._frame_incarnation_epoch, checkpoint["reply"].get("input_scope"),
+                    through=end_epoch,
+                )
+                intact = self._incarnation_intact(first_end, scope, through=end_epoch)
+                # Unmapping does not change the watched incarnation. If an XID
+                # was also recreated or reparented, don't accept its map state.
+                disappeared = state == "destroyed" or (state == "unmapped" and intact)
+                proved_close = kind == "window_gone" and disappeared
+                measured_return = (
+                    kind == "visual_change"
+                    and disappeared
+                    and parent_intact
+                    and changed(later, data)
+                )
+                if same_raster_geometry(checkpoint["reply"]) and (proved_close or measured_return):
+                    # A positive native close supersedes only the previously
+                    # non-transition sample. Bind any return to this exact raster.
+                    receipt["sampled_target_changed"] = True
+                    evidence.update(later)
+                    if "transition" not in later:
+                        evidence.pop("transition", None)
+                    self._post_release_frame = None
+                    retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
+                    return
+                if (not intact or not stable_reply(checkpoint["reply"])
+                        or not target_still_mapped(state) or transition_observed(later)):
+                    stop_at_change()
+                    return
+                # Preserve the first sample's target/application/transition
+                # facts. Only update its raster when the binding stayed exact.
+                evidence["actual"] = later["actual"]
+                retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
+                if changed(later, data):
+                    return
+            except (AttachedFailure, ComputerError):
+                stop_at_change()
+                return
+            except Exception:
+                if receipt["sampled_target_changed"] or not self._incarnation_intact(
+                    first_end, scope
+                ):
+                    stop_at_change()
+                return
+            finally:
+                if not read.done():
+                    read.cancel()
+                read.add_done_callback(
+                    lambda task: task.exception() if not task.cancelled() else None
+                )
 
     async def _resume_text(self, request, receipt):
         """Type the rest of a long entry in fresh leases, as one action.
