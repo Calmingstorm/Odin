@@ -481,7 +481,14 @@ if __name__ == "__main__":
             authorize_recovery(read_gate)
 
         with contextlib.redirect_stdout(sys.stderr):
-            reply = execute(request, authorize=authorize)
+            if request.get("operation") in {"activate_window", "open_app"}:
+                # Same privileged identity/EOF gates, but no recovery retries and
+                # no input injector. Desktop effects never use the read channel.
+                from src.computer.runtime.x11_desktop import execute_transition
+
+                reply = execute_transition(request, authorize=authorize)
+            else:
+                reply = execute(request, authorize=authorize)
     except Exception:
         reply = {"ok": True, "status": "unavailable", "focus_requested": False,
                  "released": True, "attempts": 0}

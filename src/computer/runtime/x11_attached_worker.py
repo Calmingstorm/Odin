@@ -294,6 +294,13 @@ def run(request, capture=None):
                         for row in desktop["windows"] if row["source"] == selected
                         and not row["blocker"] and row["interior"]
                     ] or None
+                    # Catalog only. No launch, logind or authority on a read worker.
+                    with contextlib.suppress(Exception):
+                        from src.computer.runtime.x11_launcher import available_apps
+
+                        prior = desktop["focused"]
+                        uid = prior["process"]["uid"] if prior else None
+                        desktop["open_apps"] = list(available_apps({**config, "session_uid": uid}))
             except Exception:
                 desktop = {"windows": [], "focused": None, "blocker": "window_map_unavailable"}
         elif app_scope and crop is None and binding is None:

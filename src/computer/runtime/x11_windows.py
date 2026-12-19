@@ -167,6 +167,8 @@ def project(backend, data, epoch):
     """Mint choices only for this frame. Never expose XIDs, paths, titles or PIDs."""
     frame = backend._frame
     public = {"focused_app": _app(data["focused"]), "blocker": data["blocker"], "windows": []}
+    if not data["blocker"] and frame.crop is None and epoch is not None:
+        public["open_apps"] = data.get("open_apps", [])
     choices = {}
     for row in data["windows"]:
         snap = row["scope"]
