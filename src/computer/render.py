@@ -96,6 +96,13 @@ def compact_sequence_receipt(receipt: dict) -> dict:
             )
             if key in measured
         }
+        transition = measured.get("native_transition")
+        if type(transition) is dict and transition.get("returned_to_transient_parent") is True:
+            summary["verification"]["native_transition"] = {
+                key: transition[key]
+                for key in ("method", "kind", "appeared", "returned_to_transient_parent")
+                if key in transition
+            }
         if (measured.get("type") == "visual_change" and "path_evidence" in measured
                 and step.get("status") == "verified"):
             summary["verification"]["path_evidence"] = {
