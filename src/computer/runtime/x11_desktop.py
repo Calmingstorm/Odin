@@ -28,19 +28,23 @@ def _activate(scope, window):
     if not atom or atom not in scope._values(root, "_NET_SUPPORTED"):
         raise RuntimeError("activation_unavailable")
     # Explicit user-directed switch: source 2 (pager), never SetInputFocus.
-    message = ClientMessage(
-        window=window, client_type=atom, data=(32, [2, X.CurrentTime, 0, 0, 0])
-    )
+    message = ClientMessage(window=window, client_type=atom, data=(32, [2, X.CurrentTime, 0, 0, 0]))
     return root, message, X.SubstructureRedirectMask | X.SubstructureNotifyMask
 
 
 def _preflight(request, desktop):
-    if (desktop["blocker"] or desktop["focused"] != request["prior_focus"]
-            or desktop["keyboard_focus"] != request["keyboard_focus"]):
+    if (
+        desktop["blocker"]
+        or desktop["focused"] != request["prior_focus"]
+        or desktop["keyboard_focus"] != request["keyboard_focus"]
+    ):
         raise RuntimeError("target_changed")
     if request["operation"] == "activate_window" and not any(
-        not row["blocker"] and not row["active"] and row["source"] == request["selected"]
-        and row["scope"] == request["scope"] for row in desktop["windows"]
+        not row["blocker"]
+        and not row["active"]
+        and row["source"] == request["selected"]
+        and row["scope"] == request["scope"]
+        for row in desktop["windows"]
     ):
         raise RuntimeError("target_changed")
 
@@ -56,10 +60,22 @@ def _locate(request, desktop, uid):
             if row["source"] != request["selected"] or not row["active"]:
                 continue
             expected = request["scope"]
-            if any(snap[key] != expected[key] for key in (
-                "window", "process", "window_rect", "rect", "source_rect", "topology",
-                "transient_chain", "transient_processes", "wm_class", "types", "ancestor_path",
-            )):
+            if any(
+                snap[key] != expected[key]
+                for key in (
+                    "window",
+                    "process",
+                    "window_rect",
+                    "rect",
+                    "source_rect",
+                    "topology",
+                    "transient_chain",
+                    "transient_processes",
+                    "wm_class",
+                    "types",
+                    "ancestor_path",
+                )
+            ):
                 continue
         elif snap["process"]["uid"] != uid or not matches_window(
             request["desktop_id"], snap["process"]
@@ -83,15 +99,23 @@ def execute_transition(request, *, authorize, controller_fd=0):
     opening = operation == "open_app"
 
     def result(status, row=None):
-        return {"ok": True, "released": True, "status": status,
-                "attempted": attempted, "dispatched": dispatched, "located": row}
+        return {
+            "ok": True,
+            "released": True,
+            "status": status,
+            "attempted": attempted,
+            "dispatched": dispatched,
+            "located": row,
+        }
 
     try:
-        config = attachment_configuration(request["display_name"], request["xauthority"],
-                                          request["monitor_names"])
+        config = attachment_configuration(
+            request["display_name"], request["xauthority"], request["monitor_names"]
+        )
         if operation not in {"activate_window", "open_app"}:
             return result("unavailable")
         with ExitStack() as resources:
+
             def own(obj):
                 return resources.enter_context(closing(obj))
 
@@ -112,14 +136,19 @@ def execute_transition(request, *, authorize, controller_fd=0):
 
             def guard():
                 nonlocal epoch
-                if (lifecycle.REVOKED or time.monotonic() >= deadline
-                        or select.select([controller_fd], [], [], 0)[0]):
+                if (
+                    lifecycle.REVOKED
+                    or time.monotonic() >= deadline
+                    or select.select([controller_fd], [], [], 0)[0]
+                ):
                     raise RuntimeError("desktop_revoked")
-                if (connection.power_status() == "display_asleep"
-                        or connection.topology() != topology
-                        or json.loads(json.dumps(native.identity())) !=
-                        request["expected_device_identity"]
-                        or any(native.owned_release_state().values())):
+                if (
+                    connection.power_status() == "display_asleep"
+                    or connection.topology() != topology
+                    or json.loads(json.dumps(native.identity()))
+                    != request["expected_device_identity"]
+                    or any(native.owned_release_state().values())
+                ):
                     raise RuntimeError("target_changed")
                 if watched:
                     current = watch.drain()
@@ -173,10 +202,15 @@ def execute_transition(request, *, authorize, controller_fd=0):
         # Only bounded diagnostics cross the private pipe, never native messages.
         blocker = str(exc)
         if blocker not in {
-            "user_active", "target_changed", "activation_unavailable",
-            "desktop_session_unverified", "desktop_session_user_mismatch",
-            "desktop_app_not_available", "desktop_session_bus_unverified",
-            "desktop_authority_unverified", "desktop_session_environment_unverified",
+            "user_active",
+            "target_changed",
+            "activation_unavailable",
+            "desktop_session_unverified",
+            "desktop_session_user_mismatch",
+            "desktop_app_not_available",
+            "desktop_session_bus_unverified",
+            "desktop_authority_unverified",
+            "desktop_session_environment_unverified",
         }:
             blocker = "unavailable"
         return result(blocker)

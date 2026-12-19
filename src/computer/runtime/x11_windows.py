@@ -33,14 +33,20 @@ def _uncovered(rect, blockers):
                 continue
             x, y, w, h = piece
             a, b, c, d = overlap
-            new.extend(p for p in (
-                (x, y, w, b-y), (x, b+d, w, y+h-b-d),
-                (x, b, a-x, d), (a+c, b, x+w-a-c, d),
-            ) if p[2] > 0 and p[3] > 0)
+            new.extend(
+                p
+                for p in (
+                    (x, y, w, b - y),
+                    (x, b + d, w, y + h - b - d),
+                    (x, b, a - x, d),
+                    (a + c, b, x + w - a - c, d),
+                )
+                if p[2] > 0 and p[3] > 0
+            )
         if not new or len(new) > 128:
             return None
         pieces = new
-    return max(pieces, key=lambda p: p[2]*p[3], default=None)
+    return max(pieces, key=lambda p: p[2] * p[3], default=None)
 
 
 def _stack(root, deadline):
@@ -114,28 +120,43 @@ def discover(scope, topology, sources):
             if snap["window"] != wid or snap["ancestor_path"][-1] not in stack:
                 continue
             active = bool(focused and wid == focused["window"])
-            if not active and (snap["modal"] or snap["window_kind"] != "normal"
-                               or snap.get("keyboard_focus") != focus):
+            if not active and (
+                snap["modal"]
+                or snap["window_kind"] != "normal"
+                or snap.get("keyboard_focus") != focus
+            ):
                 continue
             if focused and snap["process"]["uid"] != focused["process"]["uid"]:
                 continue
             x, y, w, h = snap["window_rect"]
-            interior = _intersection(snap["rect"], (x+24, y+80, w-48, h-104))
+            interior = _intersection(snap["rect"], (x + 24, y + 80, w - 48, h - 104))
             above = []
             for frame, bounds in stack.items():
                 if frame == snap["ancestor_path"][-1]:
                     break
                 above.append(bounds)
-            rows.append({"source": src, "scope": snap, "active": active,
-                         "interior": _uncovered(interior, above)})
+            rows.append(
+                {
+                    "source": src,
+                    "scope": snap,
+                    "active": active,
+                    "interior": _uncovered(interior, above),
+                }
+            )
             if len(rows) > MAX_CHOICES:
                 raise ScopeFailure("application_scope_unavailable")
-    if (time.monotonic() > deadline or _xid(scope.connection.get_input_focus().focus) != focus
-            or scope._values(root, "_NET_CLIENT_LIST_STACKING") != clients):
+    if (
+        time.monotonic() > deadline
+        or _xid(scope.connection.get_input_focus().focus) != focus
+        or scope._values(root, "_NET_CLIENT_LIST_STACKING") != clients
+    ):
         raise ScopeFailure("application_scope_changed")
     for row in rows:
-        row["blocker"] = ("already_focused" if row["active"] else blocker
-                          or ("transient_open" if row["scope"]["window"] in blocked else None))
+        row["blocker"] = (
+            "already_focused"
+            if row["active"]
+            else blocker or ("transient_open" if row["scope"]["window"] in blocked else None)
+        )
     return {"windows": rows, "focused": focused, "keyboard_focus": focus, "blocker": blocker}
 
 
@@ -148,18 +169,20 @@ def _app(snap):
 
 def _local(rect, snap):
     x, y, w, h = rect
-    return [x-snap["source_origin"][0], y-snap["source_origin"][1], w, h]
+    return [x - snap["source_origin"][0], y - snap["source_origin"][1], w, h]
 
 
 def _delivered(rect, frame):
     tx = frame.delivered_to_source.inverse()
     x, y, w, h = rect
-    corners = [tx.map_point(i, j) for i in (x, x+w) for j in (y, y+h)]
+    corners = [tx.map_point(i, j) for i in (x, x + w) for j in (y, y + h)]
     left, top = (max(0, math.ceil(min(axis))) for axis in zip(*corners, strict=True))
-    right, bottom = (min(limit, math.floor(max(axis))) for axis, limit in
-                     zip(zip(*corners, strict=True), (frame.width, frame.height), strict=True))
+    right, bottom = (
+        min(limit, math.floor(max(axis)))
+        for axis, limit in zip(zip(*corners, strict=True), (frame.width, frame.height), strict=True)
+    )
     if left < right and top < bottom:
-        return {"x": left, "y": top, "width": right-left, "height": bottom-top}
+        return {"x": left, "y": top, "width": right - left, "height": bottom - top}
     return None
 
 
@@ -174,9 +197,14 @@ def project(backend, data, epoch):
         snap = row["scope"]
         sid = next(key for key, src in backend._sources.items() if src == row["source"])
         interior = _local(row["interior"], snap) if row["interior"] else None
-        entry = {"source_id": sid, "app": _app(snap), "focused": row["active"],
-                 "source_rect": _local(snap["rect"], snap), "blocker": row["blocker"],
-                 "safe_interior_source": interior}
+        entry = {
+            "source_id": sid,
+            "app": _app(snap),
+            "focused": row["active"],
+            "source_rect": _local(snap["rect"], snap),
+            "blocker": row["blocker"],
+            "safe_interior_source": interior,
+        }
         if sid == frame.source.source_id and interior:
             entry["safe_interior_delivered"] = _delivered(interior, frame)
         if not entry["blocker"]:
@@ -188,9 +216,13 @@ def project(backend, data, epoch):
                 choice = uuid.uuid4().hex
                 entry["window_token"] = choice
                 choices[choice] = {
-                    "scope": snap, "generation": backend._generation, "source_id": sid,
-                    "selected": row["source"], "topology_epoch": backend._topology_epoch,
-                    "incarnation_epoch": epoch, "prior_focus": data["focused"],
+                    "scope": snap,
+                    "generation": backend._generation,
+                    "source_id": sid,
+                    "selected": row["source"],
+                    "topology_epoch": backend._topology_epoch,
+                    "incarnation_epoch": epoch,
+                    "prior_focus": data["focused"],
                 }
         if interior is None:
             entry["click_blocker"] = "no_exposed_safe_interior"

@@ -7,8 +7,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 
-_WORKER_PHASES = ("connection", "scope", "inventory", "accessibility", "image_read",
-                  "resize", "encode")
+_WORKER_PHASES = (
+    "connection",
+    "scope",
+    "inventory",
+    "accessibility",
+    "image_read",
+    "resize",
+    "encode",
+)
 
 
 @dataclass
@@ -61,6 +68,7 @@ def publish(target):
 
 def timed_capture(method):
     """Publish standalone views here; durable actions publish at settlement."""
+
     @wraps(method)
     async def timed(*args, **kwargs):
         with collect() as costs:

@@ -61,44 +61,57 @@ class _ChildIdentity(TypedDict, total=False):
 # never expanded. Calc here is GNOME Calculator; soffice.bin cannot distinguish
 # LibreOffice Calc from Writer and the other LibreOffice applications. All IDs
 # are flat and contain no hyphens, so a nested path cannot map to one of them.
-_APPS = MappingProxyType({
-    "org.x.editor.desktop": _App("xed %U", Path("/usr/bin/xed")),
-    "nemo.desktop": _App("nemo %U", Path("/usr/bin/nemo")),
-    "org.kde.krita.desktop": _App("krita %F", Path("/usr/bin/krita")),
-    "org.gnome.Calculator.desktop": _App(
-        "gnome-calculator", Path("/usr/bin/gnome-calculator"),
-    ),
-    "org.inkscape.Inkscape.desktop": _App(
-        "inkscape %F", Path("/usr/bin/inkscape"),
-    ),
-    # Mint's registered /usr/bin/firefox is a shell script that sets one
-    # variable and execs the native program. Do that directly, without a shell.
-    "firefox.desktop": _App(
-        "firefox %u", Path("/usr/lib/firefox/firefox"),
-        (Path("/usr/lib/firefox/firefox"), Path("/usr/lib/firefox/firefox-bin")),
-        registered_launcher=Path("/usr/bin/firefox"),
-        environment=(("MOZ_APP_LAUNCHER", "/usr/bin/firefox"), ("MOZ_ENABLE_WAYLAND", "0")),
-    ),
-})
+_APPS = MappingProxyType(
+    {
+        "org.x.editor.desktop": _App("xed %U", Path("/usr/bin/xed")),
+        "nemo.desktop": _App("nemo %U", Path("/usr/bin/nemo")),
+        "org.kde.krita.desktop": _App("krita %F", Path("/usr/bin/krita")),
+        "org.gnome.Calculator.desktop": _App(
+            "gnome-calculator",
+            Path("/usr/bin/gnome-calculator"),
+        ),
+        "org.inkscape.Inkscape.desktop": _App(
+            "inkscape %F",
+            Path("/usr/bin/inkscape"),
+        ),
+        # Mint's registered /usr/bin/firefox is a shell script that sets one
+        # variable and execs the native program. Do that directly, without a shell.
+        "firefox.desktop": _App(
+            "firefox %u",
+            Path("/usr/lib/firefox/firefox"),
+            (Path("/usr/lib/firefox/firefox"), Path("/usr/lib/firefox/firefox-bin")),
+            registered_launcher=Path("/usr/bin/firefox"),
+            environment=(("MOZ_APP_LAUNCHER", "/usr/bin/firefox"), ("MOZ_ENABLE_WAYLAND", "0")),
+        ),
+    }
+)
 
-_LOCAL_APPS = MappingProxyType({
-    # Mint's installed local registration shadows the distro build. Preserve
-    # the wrapper's fixed environment and invoke the native AppRun directly.
-    # In this bundle AppRun is 0775 root:root; only this ELF may be group-writable.
-    "org.kde.krita.desktop": _App(
-        "/usr/local/bin/krita %F", _KRITA_BUNDLE / "AppRun",
-        (_KRITA_BUNDLE / "usr/bin/krita",),
-        registered_launcher=Path("/usr/local/bin/krita"),
-        environment=(("APPDIR", str(_KRITA_BUNDLE)),
-                     ("PYTHONHOME", str(_KRITA_BUNDLE / "usr")),
-                     ("FONTCONFIG_PATH", "/etc/fonts")),
-        root_group_writable=True,
-    ),
-})
+_LOCAL_APPS = MappingProxyType(
+    {
+        # Mint's installed local registration shadows the distro build. Preserve
+        # the wrapper's fixed environment and invoke the native AppRun directly.
+        # In this bundle AppRun is 0775 root:root; only this ELF may be group-writable.
+        "org.kde.krita.desktop": _App(
+            "/usr/local/bin/krita %F",
+            _KRITA_BUNDLE / "AppRun",
+            (_KRITA_BUNDLE / "usr/bin/krita",),
+            registered_launcher=Path("/usr/local/bin/krita"),
+            environment=(
+                ("APPDIR", str(_KRITA_BUNDLE)),
+                ("PYTHONHOME", str(_KRITA_BUNDLE / "usr")),
+                ("FONTCONFIG_PATH", "/etc/fonts"),
+            ),
+            root_group_writable=True,
+        ),
+    }
+)
 
 
 def _root_owned(
-    path: Path, *, directory: bool = False, root_group_writable: bool = False,
+    path: Path,
+    *,
+    directory: bool = False,
+    root_group_writable: bool = False,
 ) -> os.stat_result:
     """No links or non-root-writable components in a system trust path."""
     for parent in reversed(path.parents):
@@ -127,7 +140,10 @@ def _forbid_xattr(path: Path, name: str) -> None:
 
 
 def _executable(
-    path: Path, *, native: bool = True, root_group_writable: bool = False,
+    path: Path,
+    *,
+    native: bool = True,
+    root_group_writable: bool = False,
 ) -> None:
     mode = _root_owned(path, root_group_writable=root_group_writable).st_mode
     if not mode & stat.S_IXOTH or mode & (stat.S_ISUID | stat.S_ISGID):
@@ -154,8 +170,10 @@ def _registered(path: Path, app: _App) -> bool:
             parser.defaults()
             or entry.get("Type") != "Application"
             or entry.get("Exec") != app.desktop_exec
-            or any(entry.get(key, "false") != "false"
-                   for key in ("Hidden", "NoDisplay", "Terminal", "DBusActivatable"))
+            or any(
+                entry.get(key, "false") != "false"
+                for key in ("Hidden", "NoDisplay", "Terminal", "DBusActivatable")
+            )
             or any(key in entry for key in ("Path", "OnlyShowIn", "NotShowIn"))
             or entry.get("TryExec", str(registered_exe))
             not in {str(registered_exe), registered_exe.name}
@@ -234,9 +252,7 @@ def _attachment(config: Mapping[str, object]) -> tuple[str, str]:
     if not isinstance(display, str) or not re.fullmatch(r":[0-9]{1,5}", display):
         raise LauncherError("explicit_local_display_required")
     if not isinstance(authority, str) or (
-        authority and (
-            not authority.startswith("/") or any(ord(c) < 32 for c in authority)
-        )
+        authority and (not authority.startswith("/") or any(ord(c) < 32 for c in authority))
     ):
         raise LauncherError("explicit_authority_path_required")
     return display, authority
@@ -278,9 +294,13 @@ def matches_window(desktop_id: str, process: dict) -> bool:
 
     The caller independently checks session UID, visibility, and focus.
     """
-    if (type(desktop_id) is not str or desktop_id not in _APPS
-            or not isinstance(process, dict) or process.get("trusted_executable") is not True
-            or process.get("script_identity") is not None):
+    if (
+        type(desktop_id) is not str
+        or desktop_id not in _APPS
+        or not isinstance(process, dict)
+        or process.get("trusted_executable") is not True
+        or process.get("script_identity") is not None
+    ):
         return False
     _, app = _system_registration(desktop_id)
     if app is not None:
@@ -291,17 +311,26 @@ def matches_window(desktop_id: str, process: dict) -> bool:
                 except (OSError, LauncherError):
                     return False
                 identity = process.get("exe_identity")
-                return (isinstance(identity, (list, tuple)) and len(identity) == 2
-                        and all(type(value) is int for value in identity)
-                        and tuple(identity) == (info.st_dev, info.st_ino))
+                return (
+                    isinstance(identity, (list, tuple))
+                    and len(identity) == 2
+                    and all(type(value) is int for value in identity)
+                    and tuple(identity) == (info.st_dev, info.st_ino)
+                )
     return False
 
 
 def _logind(*args: str) -> str:
     result = subprocess.run(
         [str(_LOGINCTL), "--no-pager", "--no-ask-password", *args],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        close_fds=True, check=True, timeout=1.0, cwd="/", env=_ENV,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        check=True,
+        timeout=1.0,
+        cwd="/",
+        env=_ENV,
     )
     if len(result.stdout) > 65536:
         raise LauncherError("desktop_session_unverified")
@@ -310,9 +339,12 @@ def _logind(*args: str) -> str:
 
 def _session_ids(output: str) -> list[str]:
     ids = [line.split()[0] for line in output.splitlines() if line.strip()]
-    if not 1 <= len(ids) <= 64 or len(ids) != len(set(ids)) or any(
-        not re.fullmatch(r"[a-zA-Z0-9]{1,32}", item) or item in {"self", "auto"}
-        for item in ids
+    if (
+        not 1 <= len(ids) <= 64
+        or len(ids) != len(set(ids))
+        or any(
+            not re.fullmatch(r"[a-zA-Z0-9]{1,32}", item) or item in {"self", "auto"} for item in ids
+        )
     ):
         raise LauncherError("desktop_session_unverified")
     return ids
@@ -340,13 +372,18 @@ def _parse_session_uid(display: str, ids: list[str], output: str) -> int:
         raise LauncherError("desktop_session_unverified")
     session = matches[0]
     if (
-        session["Type"] != "x11" or session["Class"] != "user"
-        or session["Remote"] != "no" or session["Active"] != "yes"
+        session["Type"] != "x11"
+        or session["Class"] != "user"
+        or session["Remote"] != "no"
+        or session["Active"] != "yes"
         or not re.fullmatch(r"seat[a-zA-Z0-9_-]{1,64}", session.get("Seat", ""))
         or not 0 < int(session["User"]) < 2**32 - 1
-        or any(row is not session and row["User"] == session["User"]
-               and (row.get("Display") or row["Type"] in {"x11", "wayland", "mir"})
-               for row in sessions)
+        or any(
+            row is not session
+            and row["User"] == session["User"]
+            and (row.get("Display") or row["Type"] in {"x11", "wayland", "mir"})
+            for row in sessions
+        )
     ):
         raise LauncherError("desktop_session_unverified")
     return int(session["User"])
@@ -358,15 +395,21 @@ def session_uid(config: Mapping[str, object]) -> int:
     try:
         _executable(_LOGINCTL)
         ids = _session_ids(_logind("--full", "--no-legend", "list-sessions"))
-        output = _logind("--all", *(f"--property={key}" for key in _SESSION_KEYS),
-                         "show-session", *ids)
+        output = _logind(
+            "--all", *(f"--property={key}" for key in _SESSION_KEYS), "show-session", *ids
+        )
         return _parse_session_uid(display, ids, output)
     except (OSError, ValueError, subprocess.SubprocessError):
         raise LauncherError("desktop_session_unverified") from None
 
 
 def _launch_context(
-    display: str, authority: str, uid: int, account: pwd.struct_passwd, home: Path, app: _App,
+    display: str,
+    authority: str,
+    uid: int,
+    account: pwd.struct_passwd,
+    home: Path,
+    app: _App,
 ) -> tuple[dict[str, str], _ChildIdentity]:
     uids = os.getresuid()
     if uids not in {(0, 0, 0), (uid, uid, uid)}:
@@ -389,32 +432,48 @@ def _launch_context(
         bus = runtime / "bus"
         runtime_info, bus_info = runtime.lstat(), bus.lstat()
         if (
-            not stat.S_ISDIR(runtime_info.st_mode) or runtime_info.st_uid != uid
+            not stat.S_ISDIR(runtime_info.st_mode)
+            or runtime_info.st_uid != uid
             or stat.S_IMODE(runtime_info.st_mode) != 0o700
-            or not stat.S_ISSOCK(bus_info.st_mode) or bus_info.st_uid != uid
+            or not stat.S_ISSOCK(bus_info.st_mode)
+            or bus_info.st_uid != uid
         ):
             raise LauncherError("desktop_session_bus_unverified")
         if authority and authority != "/dev/null":
             info = Path(authority).lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, uid}
-                    or info.st_mode & 0o022):
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid not in {0, uid}
+                or info.st_mode & 0o022
+            ):
                 raise LauncherError("desktop_authority_unverified")
     except (KeyError, OSError, ValueError, OverflowError):
         raise LauncherError("desktop_session_environment_unverified") from None
 
     env = {
-        **_ENV, "HOME": str(home), "USER": account.pw_name, "LOGNAME": account.pw_name,
-        "DISPLAY": display, "XAUTHORITY": authority or "/dev/null",
-        "XDG_RUNTIME_DIR": str(runtime), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}",
-        "XDG_DATA_HOME": str(home / ".local/share"), "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
-        "XDG_SESSION_TYPE": "x11", "GDK_BACKEND": "x11", "QT_QPA_PLATFORM": "xcb",
+        **_ENV,
+        "HOME": str(home),
+        "USER": account.pw_name,
+        "LOGNAME": account.pw_name,
+        "DISPLAY": display,
+        "XAUTHORITY": authority or "/dev/null",
+        "XDG_RUNTIME_DIR": str(runtime),
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}",
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
+        "XDG_SESSION_TYPE": "x11",
+        "GDK_BACKEND": "x11",
+        "QT_QPA_PLATFORM": "xcb",
         **dict(app.environment),
     }
     return env, identity
 
 
 def launch(
-    config: Mapping[str, object], desktop_id: str, *, before_effect: Callable[[], object],
+    config: Mapping[str, object],
+    desktop_id: str,
+    *,
+    before_effect: Callable[[], object],
     expected_uid: int | None = None,
 ) -> None:
     """Dispatch once. A successful spawn is not proof that a window opened.
@@ -445,9 +504,17 @@ def launch(
     before_effect()
     try:
         subprocess.Popen(
-            argv, cwd="/", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True, shell=False,
-            umask=0o077, **identity,
+            argv,
+            cwd="/",
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            start_new_session=True,
+            shell=False,
+            umask=0o077,
+            **identity,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         raise LauncherError("desktop_app_dispatch_failed") from None
