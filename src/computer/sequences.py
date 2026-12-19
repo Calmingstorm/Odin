@@ -12,6 +12,7 @@ from dataclasses import asdict, replace
 
 from .actions import _REQUIRED
 from .effects import (
+    confirm_dialog_return,
     effect_receipt,
     human_yield_attempt,
     human_yield_retryable,
@@ -385,12 +386,14 @@ async def _execute_sequence(controller, context, inp, state):
         attempted: int | None = None
         # The model's view plus this plan's accepted ink, built from checkpoints.
         reference_image: bytes | None = None
+        plan_start = None
         completed_steps, review_required = 0, False
         review_menu = False
         recovery_count = 0
         post_release_recovery_count = 0
         latest, latest_image = None, None
         reason, cancelled, stop_required, effect_uncertain = None, False, False, False
+        dialog_returned = False
         visual_target_change = None
 
         def remaining():
@@ -563,8 +566,11 @@ async def _execute_sequence(controller, context, inp, state):
                 # This is not a retry of the dispatched prefix. Only aggregate
                 # and never-dispatched suffix reservations may remain pending.
                 disappeared = measured_disappearance(result)
+                dialog_returned = (
+                    not effect_uncertain and confirm_dialog_return(result, raw, current, latest)
+                )
                 recovered = None
-                if not disappeared:
+                if not (disappeared or dialog_returned):
                     recovered = await controller._post_release_x11_recovery(
                         context, grant, current, latest,
                         execution=result.get("execution", {}),
@@ -622,8 +628,16 @@ async def _execute_sequence(controller, context, inp, state):
                         ),
                     )
                 if (
-                    latest.modal is not None
-                    and latest.modal != current.modal
+                    latest.modal != current.modal
+                    and (
+                        latest.modal is not None
+                        or (
+                            not disappeared
+                            and grant.platform == "x11"
+                            and grant.environment == "existing_session"
+                        )
+                    )
+                    and not dialog_returned
                     and not (
                         latest.modal_kind == "safe_application" and measured_appearance(result)
                     )
@@ -688,9 +702,9 @@ async def _execute_sequence(controller, context, inp, state):
                     )
                 if index + 1 < len(steps):
                     # These are NEXT-input vetoes, not retroactive failures of
-                    # a verified final step. A new dialog must be delivered and
-                    # inspected by the model before any action inside it.
-                    if disappeared or (
+                    # a verified final step. Returning to a parent still changes
+                    # the input target; deliver it for inspection, not the suffix.
+                    if disappeared or dialog_returned or (
                         isinstance(raw, dict) and raw.get("sampled_target_changed") is True
                         and not (exact_post_release_recovery and stroke_completed)
                     ):
@@ -836,6 +850,7 @@ async def _execute_sequence(controller, context, inp, state):
             and latest.modal is not None
             and latest.modal != original.modal
             and not stop_required
+            and not dialog_returned
         ):
             # Preserve ordinary-action unexpected-modal policy. Pausing revokes
             # the old generation, so do not publish its frame as actionable.

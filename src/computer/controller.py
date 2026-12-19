@@ -12,6 +12,7 @@ from dataclasses import asdict, replace
 
 from .app_profiles import application_profile
 from .effects import (
+    confirm_dialog_return,
     effect_receipt,
     execution_receipt,
     human_yield_attempt,
@@ -3361,8 +3362,9 @@ class ComputerController:
                     disappeared = (
                         grant.environment == "existing_session" and measured_disappearance(result)
                     )
+                    dialog_returned = confirm_dialog_return(result, raw, current, after)
                     post_recovery = None
-                    if not disappeared:
+                    if not (disappeared or dialog_returned):
                         post_recovery = await self._post_release_x11_recovery(
                             context, grant, current, after, execution=result["execution"],
                             reserved_only=frozenset({inp["action_id"]}))
@@ -3472,6 +3474,7 @@ class ComputerController:
                         after.modal != current.modal
                         and post_recovery is None
                         and not expected_transition
+                        and not dialog_returned
                         and inp["expect"]["type"] != "window_gone"
                     ):
                         if result["status"] != "interrupted":

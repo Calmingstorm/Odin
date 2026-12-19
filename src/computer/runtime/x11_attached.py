@@ -1975,8 +1975,8 @@ class X11AttachedBackend:
                         if frame.crop
                         else None
                     )
-                    state_before = self._post_release_state()
                     incarnation_before = await self._incarnation_barrier()
+                    state_before = self._post_release_state()
                     captured_at = time.monotonic()
                     after = await self._read_worker(
                         "capture", selected=monitor, crop=crop, verify_scope=self._scope
@@ -2005,35 +2005,43 @@ class X11AttachedBackend:
                         },
                     )
                     after_scope = after.get("input_scope")
+                    prior_target_state = after.get("prior_target_state")
+                    dialog_return = None
                     if type(after_scope) is dict:
                         from .x11_appearance import (
                             appearance_transition,
+                            dialog_return_transition,
                             same_application_appearance,
                         )
 
-                        transition = appearance_transition(
+                        dialog_return = dialog_return_transition(
+                            self._window_inventory,
+                            after.get("window_inventory"),
+                            self._scope,
+                            after_scope,
+                            prior_target_state,
+                        )
+                        transition = dialog_return or appearance_transition(
                             self._window_inventory,
                             after.get("window_inventory"),
                             self._scope,
                             after_scope,
                         )
-                        same_app = same_application_scope(
-                            self._scope, after_scope
-                        ) or same_application_appearance(self._scope, after_scope, transition)
+                        same_app = (
+                            dialog_return is not None
+                            or same_application_scope(self._scope, after_scope)
+                            or same_application_appearance(self._scope, after_scope, transition)
+                        )
                         evidence["target_application_matches"] = same_app
                         if transition is not None and same_app:
                             evidence["transition"] = transition
-                    if after.get("prior_target_state") in {"destroyed", "unmapped", "viewable"}:
+                    if prior_target_state in {"destroyed", "unmapped", "viewable"}:
                         evidence.update(
-                            target_state=after["prior_target_state"],
+                            target_state=prior_target_state,
                             target_state_method="native_window_state_after_release",
                         )
-                    if after.get("prior_target_state") in {"destroyed", "unmapped"}:
-                        evidence.update(
-                            target_disappeared=True,
-                            target_state=after["prior_target_state"],
-                            target_state_method="native_window_state_after_release",
-                        )
+                    if prior_target_state in {"destroyed", "unmapped"}:
+                        evidence["target_disappeared"] = True
                     if (incarnation_before is not None
                             and incarnation_before == incarnation_after
                             and state_before == self._post_release_state()
@@ -2045,6 +2053,15 @@ class X11AttachedBackend:
                             "captured_at": captured_at, "crop": crop,
                             "state": state_before,
                         }
+                        if dialog_return is not None and self._incarnation_intact(
+                            self._frame_incarnation_epoch, after_scope, through=incarnation_after
+                        ):
+                            # The dialog is expected to vanish; it is the parent's
+                            # identity that must survive from before dispatch.
+                            receipt["dialog_return_checkpoint"] = {
+                                "incarnation_epoch": incarnation_after,
+                                "fingerprint": after_scope["fingerprint"],
+                            }
                 except Exception:
                     pass  # Actual input receipt stays; verification explicitly unavailable.
             return receipt
