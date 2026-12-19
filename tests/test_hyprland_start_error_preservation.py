@@ -43,7 +43,8 @@ def rig(tmp_path):
 async def test_classified_capture_retains_active_without_observations(rig, error, caplog):
     controller, _, _, context = rig
 
-    async def capture(grant):
+    async def capture(grant, *, window_map):
+        assert window_map is True
         controller._live[grant.session_id].observations["stale"] = object()
         controller._delivered_observations[grant.session_id] = object()
         raise error
@@ -86,7 +87,8 @@ async def test_unsafe_errors_keep_reason_and_phase_but_stop(rig, phase, error, c
 @pytest.mark.asyncio
 async def test_revoked_transient_does_not_retain_attachment(rig):
     controller, _, _, context = rig
-    async def capture(grant):
+    async def capture(grant, *, window_map):
+        assert window_map is True
         controller._fence(grant.session_id)
         raise ComputerError("hyprland_fresh_observation_required")
     controller._capture.side_effect = capture

@@ -445,7 +445,9 @@ async def test_rejected_post_action_image_keeps_single_failed_receipt(tmp_path, 
         result = await runner._run_one_tool(st, block(tool="computer_act"))
     finally:
         reset_turn(token)
-    assert "already settled; do not replay" in result["content"]
+    assert result["content"].count("Next step:") == 1
+    assert "Stop input; have the operator inspect safety and release state" in result["content"]
+    assert "observe" not in result["content"].lower()
     assert '"action_id": "stroke-1"' in result["content"]
     assert st.pending_image_blocks == []
     assert st._computer_frame_error
@@ -464,6 +466,8 @@ async def test_post_action_image_preserves_private_audit_metadata(tmp_path, deli
         "reason": "target_changed_observe_again"}, "execution": {"released": True}}
     image = {"__computer_frame__": {}, "__image_block__": {"type": "image"},
              "__prompt__": "Inspect the changed target", "__computer_action_receipt__": receipt,
+             "__computer_action_receipt_without_view__": {
+                 **receipt, "next_action": "observe_fresh"},
              "__computer_audit_metadata__": {"computer_reason_code": "target_changed_observe_again",
                                              "computer_input_outcome": "released_verified"}}
     runner._native_tools.dispatch.return_value = (
@@ -472,7 +476,12 @@ async def test_post_action_image_preserves_private_audit_metadata(tmp_path, deli
         validate_delivery=AsyncMock(return_value=None if delivery_ok else None,
                                     side_effect=None if delivery_ok else ValueError("expired")),
         reserves_tool=lambda _: False)
-    await runner._run_one_tool(st, block(tool="computer_act"))
+    result = await runner._run_one_tool(st, block(tool="computer_act"))
+    if not delivery_ok:
+        assert '"next_action": "observe_fresh"' in result["content"]
+        assert "No current view was delivered" in result["content"]
+        assert "do not replay" in result["content"]
+        assert "Inspect the changed target" not in result["content"]
     rows = await runner._audit.search()
     terminal = next(row for row in rows if row.get("type") == "tool_end")
     assert terminal["audit_metadata"] == image["__computer_audit_metadata__"]
