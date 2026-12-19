@@ -72,7 +72,7 @@ def timed_capture(method):
     return timed
 
 
-def record_read(spawn_ns, reply):
+def record_read(start_ns, reply, *, reused=False):
     """Measure through interpreter imports and the optional worker identity gate.
 
     The local Linux worker and parent share CLOCK_MONOTONIC. Accept only
@@ -85,11 +85,12 @@ def record_read(spawn_ns, reply):
     costs = _CURRENT.get()
     if costs is None:
         return
-    costs.counts["read_workers"] += 1
+    costs.counts["read_worker_reuses" if reused else "read_workers"] += 1
     now = time.monotonic_ns()
-    if type(ready) is not int or not spawn_ns <= ready <= now:
+    if type(ready) is not int or not start_ns <= ready <= now:
         return
-    costs.ms["spawn"] += (ready - spawn_ns) / 1_000_000
+    # A warm pipe round-trip isn't interpreter startup.
+    costs.ms["spawn"] += 0 if reused else (ready - start_ns) / 1_000_000
     costs.counts["timed_workers"] += 1
     if type(phases) is dict:
         for name in _WORKER_PHASES:

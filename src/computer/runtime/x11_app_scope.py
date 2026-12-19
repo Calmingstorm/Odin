@@ -19,6 +19,7 @@ from typing import Any
 MAX_DEPTH = 32
 MAX_PROPERTY = 4096
 MAX_INVENTORY_WINDOWS = 2048
+INVENTORY_BATCH = 64
 INVENTORY_SECONDS = 0.25
 # EWMH menu window types. COMBO is a combo box's popup list (Qt's QComboBox).
 MENU_KINDS = ("MENU", "DROPDOWN_MENU", "POPUP_MENU", "COMBO")
@@ -44,6 +45,33 @@ class ScopeFailure(RuntimeError):  # noqa: N818 - Scope adapter failure API.
 
 def _xid(window):
     return int(getattr(window, "id", window))
+
+
+def _inventory_batch(batch):
+    """Pipeline both X requests per window, without caching any map state.
+
+    python-xlib's ordinary Window methods wait for each reply before sending
+    the next request. Queue a bounded batch first. Every reply (including a
+    BadWindow) still has to succeed for this inventory to prove absence.
+    """
+    from Xlib.protocol import request  # type: ignore[import-untyped]
+    from Xlib.xobject.drawable import Window  # type: ignore[import-untyped]
+
+    if not isinstance(batch[0][0], Window):
+        # Alternate display adapters need not expose the wire protocol.
+        for window, depth in batch:
+            yield window, depth, window.get_attributes(), window.query_tree().children
+        return
+    pending = [
+        (window, depth,
+         request.GetWindowAttributes(display=window.display, window=window.id, defer=True),
+         request.QueryTree(display=window.display, window=window.id, defer=True))
+        for window, depth in batch
+    ]
+    for window, depth, attributes, tree in pending:
+        attributes.reply()
+        tree.reply()
+        yield window, depth, attributes, tree.children
 
 
 def _field(value, name):
@@ -582,28 +610,25 @@ class AppScope:
 
         guard()
         pending = [(root, 0)]
+        discovered = 1
         states: dict[int, int] = {}
         popups = []
         while pending:
             if time.monotonic() >= deadline:
                 raise ScopeFailure("application_scope_unavailable")
-            window, depth = pending.pop()
-            identity = _xid(window)
-            if identity in states or len(states) >= MAX_INVENTORY_WINDOWS:
-                raise ScopeFailure("application_scope_unavailable")
-            attributes = window.get_attributes()
-            state = attributes.map_state
-            if state not in {X.IsUnmapped, X.IsUnviewable, X.IsViewable}:
-                raise ScopeFailure("application_scope_unavailable")
-            states[identity] = state
-            if state == X.IsViewable and attributes.override_redirect:
-                popups.append(window)
-            children = window.query_tree().children
-            if len(states) + len(pending) + len(children) > MAX_INVENTORY_WINDOWS or (
-                children and depth >= MAX_DEPTH
-            ):
-                raise ScopeFailure("application_scope_unavailable")
-            pending.extend((child, depth + 1) for child in children)
+            batch = [pending.pop() for _ in range(min(INVENTORY_BATCH, len(pending)))]
+            for window, depth, attributes, children in _inventory_batch(batch):
+                identity = _xid(window)
+                state = attributes.map_state
+                discovered += len(children)  # Includes outstanding requests in this batch.
+                if (time.monotonic() >= deadline or identity in states
+                        or state not in {X.IsUnmapped, X.IsUnviewable, X.IsViewable}
+                        or discovered > MAX_INVENTORY_WINDOWS or (children and depth >= MAX_DEPTH)):
+                    raise ScopeFailure("application_scope_unavailable")
+                states[identity] = state
+                if state == X.IsViewable and attributes.override_redirect:
+                    popups.append(window)
+                pending.extend((child, depth + 1) for child in children)
         # Menus that never take input focus (a Qt combo list or popup menu),
         # bound to this target: transient for the target window or its chain,
         # visible on the captured source, owned by the same process. A popup
