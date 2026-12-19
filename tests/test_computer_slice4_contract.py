@@ -53,6 +53,8 @@ BASE = dict(session_id="s1", generation=1, consent_generation=1, source_id="src1
 REGION = dict(x=0, y=0, width=1, height=1)
 OPERATIONS = {
     "focus": dict(x=0, y=0),
+    "activate_window": dict(window_token="ab" * 16),
+    "open_app": dict(desktop_id="org.example.Editor.desktop"),
     "click": dict(x=0, y=0), "double_click": dict(x=0, y=0),
     "right_click": dict(x=0, y=0), "middle_click": dict(x=0, y=0),
     "scroll": dict(x=0, y=0, direction="down", count=1),
@@ -68,8 +70,11 @@ SINGLES = [dict(BASE, operation=op, expect=(
 SINGLES += [dict(BASE, operation=op, expect=dict(type="region_changed", **REGION), region=REGION)
             for op in ("click", "double_click", "right_click", "middle_click")]
 SINGLES += [dict(BASE, operation="click", x=0, y=0, expect=dict(type="pointer_at", x=0, y=0))]
-STEPS = [{key: value for key, value in inp.items() if key not in BASE or key == "action_id"}
-         for inp in SINGLES if inp["operation"] not in {"focus", "replace_field_pixels"}]
+STEPS = [
+    {key: value for key, value in inp.items() if key not in BASE or key == "action_id"}
+    for inp in SINGLES
+    if inp["operation"] not in {"focus", "activate_window", "open_app", "replace_field_pixels"}
+]
 PLANS = [dict(BASE, operation="sequence", steps=[dict(step, action_id=f"step{i}")
                                                for i, step in enumerate(STEPS[:8])]),
          dict(BASE, operation="strokes", strokes=[
@@ -132,13 +137,18 @@ def test_observe_every_property_present_and_dummy_mutations(padding):
     canonical = computer_definitions()[1]["input_schema"]
     inp = dict(session_id="s1", generation=1, source_id="src1", crop=REGION,
                task_context=dict(goal="draw", tool="brush", color="black", brush="basic"))
+    detail = dict(session_id="s1", generation=1, detail=dict(observation_id="o1", region=REGION))
+    detailed_wire = complete(detail, schema)
+    assert detailed_wire["crop"] is None
+    assert adapter.accept("computer_observe", detailed_wire) == detail
     wire = complete(inp, schema)
+    assert wire["detail"] is None
     assert adapter.accept("computer_observe", wire) == inp
     for key in schema["properties"]:
         candidate = dict(wire, **{key: padding})
         expected = dict(inp)
         if padding is None and key not in canonical["required"]:
-            expected.pop(key)
+            expected.pop(key, None)  # Optional detail is already absent on a source crop.
         else:
             expected[key] = padding
         valid = (Draft202012Validator(schema).is_valid(candidate)
@@ -178,7 +188,7 @@ def test_expectation_shapes(kind, fields):
 
 @pytest.mark.parametrize("padding", ["", 0, None])
 def test_blank_zero_null_are_not_universal_omission_sentinels(padding):
-    """Probe all 18 action and 12 session wire alternatives with blanket padding.
+    """Probe all 20 action and 12 session wire alternatives with blanket padding.
 
     Absent fields are intentionally filled with each provider-style dummy value.
     Null is legal only for optionals; '' and 0 are never silently stripped.
@@ -186,7 +196,7 @@ def test_blank_zero_null_are_not_universal_omission_sentinels(padding):
     adapter = catalog()
     for name in ("computer_act", "computer_session"):
         branches = wire_schema(adapter, name)["properties"]["payload"]["anyOf"]
-        assert len(branches) == (18 if name == "computer_act" else 12)
+        assert len(branches) == (20 if name == "computer_act" else 12)
         for branch in branches:
             inp = {key: padding for key in branch["properties"]}
             inp["operation"] = branch["properties"]["operation"]["const"]
@@ -237,7 +247,7 @@ def test_every_property_mutation_probe_with_other_fields_valid(padding):
                     with pytest.raises(ValueError):
                         adapter.accept(name, candidate)
                 probes += 1
-    assert probes == 281  # All fields of 19 action fixtures and 13 session fixtures.
+    assert probes == 301  # All fields of 21 action fixtures and 13 session fixtures.
 
 
 @pytest.mark.parametrize("bad", [
