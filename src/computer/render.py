@@ -96,7 +96,14 @@ def compact_sequence_receipt(receipt: dict) -> dict:
             )
             if key in measured
         }
-        if continued_stroke:
+        if (measured.get("type") == "visual_change" and "path_evidence" in measured
+                and step.get("status") == "verified"):
+            summary["verification"]["path_evidence"] = {
+                key: measured["path_evidence"][key]
+                for key in ("changed_pixels", "path_changed_pixels", "outside_path_changed_pixels")
+                if key in measured["path_evidence"]
+            }
+        elif continued_stroke:
             summary["verification"]["path_evidence"] = {
                 key: measured["path_evidence"][key]
                 for key in (

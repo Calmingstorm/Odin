@@ -519,7 +519,13 @@ def stroke_effect(result, action, before, after, *, binding_matches,
     )
     if evidence is not None:
         verification["path_evidence"] = evidence
-    if verification.get("type") == "region_changed":
+    # A drag requests a selection, slider or shape just as often as a line.
+    # Its visual_change contract is the ordinary bound raster verdict, not
+    # ink along a corridor. Never promote a failed or unmeasured comparison.
+    if verification.get("type") == "region_changed" or (
+        action.get("operation", action.get("type")) == "drag"
+        and verification.get("type") == "visual_change"
+    ):
         return
     result["status"] = "executed"
     verification.update(
