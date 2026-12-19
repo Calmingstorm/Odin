@@ -294,9 +294,11 @@ async def test_pause_during_pending_spawn_owns_returned_child_before_settlement(
         await b.detach()
 
 
-async def test_unverified_privileged_idle_exit_refuses_to_spawn_replacement(monkeypatch):
+@pytest.mark.parametrize("failure", ["idle_exit", "bad_reply"])
+async def test_unverified_privileged_reader_exit_refuses_to_spawn_replacement(monkeypatch, failure):
     child = ReaderChild()
-    spawn = install(monkeypatch, child)
+    replacement = ReaderChild()
+    spawn = install(monkeypatch, child, replacement)
     b = backend(runtime_sudo=True)
     ready = AsyncMock()
     monkeypatch.setattr(b, "_worker_ready", ready)
@@ -304,13 +306,29 @@ async def test_unverified_privileged_idle_exit_refuses_to_spawn_replacement(monk
     try:
         await b._read_worker("sources")
         ready.assert_awaited_once_with(child, "capture")
-        child.exit(1)
-        with pytest.raises(attached.AttachedFailure, match="capture_worker_failed_or_revoked"):
-            await b._read_worker("sources")
-        assert child.closed and len(child.writes) == 1
+        if failure == "idle_exit":
+            child.exit(1)
+        else:
+            child.respond = lambda request: b'{"ok":true}\n'
+
+            async def settle_wrapper():
+                # The wrapper exits after delivering the bad record. Absence of
+                # its privileged descendant remains unproven.
+                child.exit(1)
+                return 1
+
+            monkeypatch.setattr(child, "wait", settle_wrapper)
+            with pytest.raises(attached.AttachedFailure, match="capture_unavailable"):
+                await b._read_worker("scope", selected=SOURCE)
+        # A failed first attempt must not clear the fence for all later requests.
+        for _ in range(2):
+            with pytest.raises(attached.AttachedFailure, match="capture_worker_failed_or_revoked"):
+                await b._read_worker("sources")
+        assert child.closed and len(child.writes) == (1 if failure == "idle_exit" else 2)
         assert b._read_child is None and child in b._children and b._release_failed
         assert spawn.await_count == 1
     finally:
+        replacement.exit(0)
         assert (await b.detach())["state"] == "quarantined"
 
 

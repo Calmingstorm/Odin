@@ -240,6 +240,7 @@ class X11AttachedBackend:
         self._reapers = {}
         self._read_lock = asyncio.Lock()
         self._read_child = None
+        self._read_release_unverified = False  # Separate from input-only release evidence.
         self._release_failed = False
         self._persistent_devices = False
         self._device_state = "not_created"
@@ -735,12 +736,13 @@ class X11AttachedBackend:
             if child is not None and child.returncode is not None:
                 self._revoke_reader()
                 await self._reap(child)
-                if child in self._children:
-                    raise AttachedFailure("capture_worker_failed_or_revoked")
+                self._read_release_unverified = child in self._children
             if self._closed or self._paused or revoked.is_set():
                 raise AttachedFailure("capture_revoked")
             if self._topology_error:
                 raise ComputerError(self._topology_error)
+            if self._read_release_unverified:
+                raise AttachedFailure("capture_worker_failed_or_revoked")
             return await self._read_exchange(revoked, request)
 
     async def _read_exchange(self, revoked, request):
@@ -823,6 +825,7 @@ class X11AttachedBackend:
                 self._read_child = None
                 child.stdin.close()
                 await self._reap(child)
+                self._read_release_unverified = child in self._children
 
     async def _start_device_lifecycle(self):
         ready = asyncio.get_running_loop().create_future()
