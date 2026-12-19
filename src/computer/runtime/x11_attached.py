@@ -27,6 +27,7 @@ MAX_REPLY = 3 * 1024 * 1024
 INCARNATION_HISTORY = 1024
 CAPTURE_TIMEOUT = 5.0
 POST_RELEASE_SETTLE_SECONDS = 0.45
+POST_RELEASE_DIALOG_SETTLE_SECONDS = 0.8
 POST_RELEASE_SETTLE_INTERVAL = 0.05
 POST_RELEASE_RESAMPLES = 3
 CLEANUP_TIMEOUT = 9.0
@@ -2163,7 +2164,7 @@ class X11AttachedBackend:
             # own per-target proof and can move for unrelated windows.
             return state[:4] + state[5:]
 
-        async def sample():
+        async def sample(check_reply=None):
             epoch = await self._incarnation_barrier()
             state = self._post_release_state()
             if not self._post_release_active():
@@ -2175,6 +2176,8 @@ class X11AttachedBackend:
             after_scope = reply.get("input_scope")
             if after_scope != scope:
                 receipt["sampled_target_changed"] = True
+            if check_reply is not None and not check_reply(reply):
+                raise AttachedFailure("dialog_settle_target_changed")
             end_epoch = await self._incarnation_barrier()
             end_state = self._post_release_state()
             if reply.get("crop") != (list(frame.crop) if frame.crop else None):
@@ -2267,28 +2270,81 @@ class X11AttachedBackend:
             # target query is not disappearance and can be sampled again.
             return state in {None, "viewable", "unavailable"}
 
+        def dialog_identity(binding):
+            if type(binding) is not dict:
+                return None
+            # The native fingerprint includes the animated geometry. Ignore
+            # only those fields here; reuse and input require the exact scope.
+            return {
+                key: value for key, value in binding.items()
+                if key not in {"rect", "window_rect", "fingerprint"}
+            }
+
+        def safe_dialog_reply(reply):
+            inventory = reply.get("window_inventory")
+            return (
+                not reply.get("input_scope_reason")
+                and same_raster_geometry(reply)
+                and reply.get("power_status") == first_reply.get("power_status")
+                and reply.get("prior_target_state") in {None, "present", "viewable", "unavailable"}
+                and dialog_identity(reply.get("input_scope")) == opened_identity
+                and type(inventory) is dict and inventory.get("complete") is True
+                and not inventory.get("menus", [])
+            )
+
         try:
             receipt["sampled_target_changed"] = False
             first, checkpoint, data, state, epoch, first_end, initial_state = await sample()
             evidence.update(first)
             retain(checkpoint, initial_state, epoch, first_end, first)
-            if (kind not in {"visual_change", "region_changed", "window_gone"}
-                    or not first["target_application_matches"]
-                    or transition_observed(first) or changed(first, data)
-                    or not target_still_mapped(state) or not stable_reply(checkpoint["reply"])
-                    or state_at_source(dispatch_state) != state_at_source(initial_state)
+            if (state_at_source(dispatch_state) != state_at_source(initial_state)
                     or state_at_source(initial_state) != state_at_source(checkpoint["state"])
                     or not self._incarnation_intact(epoch, scope, through=first_end)
                     or not self._incarnation_intact(self._frame_incarnation_epoch, scope,
                                                     through=first_end)):
                 return
+            first_reply = checkpoint["reply"]
+            opened = first_reply.get("input_scope") or {}
+            opened_identity = dialog_identity(opened)
+            transition = first.get("transition", {})
+            settling_dialog = (
+                kind in {"visual_change", "dialog_appeared"}
+                and receipt.get("injected") is True
+                and transition.get("kind") == "dialog" and transition.get("appeared") is True
+                and opened.get("focused") is True and opened.get("modal") is True
+                and opened.get("modal_kind") == "safe_application"
+                and self._post_release_frame is not None
+                and safe_dialog_reply(first_reply)
+            )
+            if not settling_dialog and (
+                kind not in {"visual_change", "region_changed", "window_gone"}
+                or not first["target_application_matches"]
+                or transition_observed(first) or changed(first, data)
+                or not target_still_mapped(state) or not stable_reply(first_reply)
+            ):
+                return
         except Exception:
             return  # Input/release evidence does not depend on capture.
 
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + POST_RELEASE_SETTLE_SECONDS
+        settle_seconds = (
+            POST_RELEASE_DIALOG_SETTLE_SECONDS if settling_dialog else POST_RELEASE_SETTLE_SECONDS
+        )
+        deadline = loop.time() + settle_seconds
         closing = kind == "window_gone" or (kind == "visual_change" and frame.modal is not None)
         source_state = state_at_source(initial_state)
+        previous_scope = opened
+        previous_digest = first["actual"]["after_sha256"]
+        if settling_dialog:
+            # An opening raster is not a settled checkpoint. If the budget
+            # expires, let normal observation take fresh pixels for review.
+            self._post_release_frame = None
+
+        def targets_intact(*, through=None):
+            return (self._incarnation_intact(first_end, scope, through=through)
+                    and (not settling_dialog or self._incarnation_intact(
+                        first_end, opened, through=through)))
+
         for _ in range(POST_RELEASE_RESAMPLES):
             await asyncio.sleep(min(POST_RELEASE_SETTLE_INTERVAL, max(0, deadline - loop.time())))
             if (not self._post_release_active()
@@ -2300,28 +2356,42 @@ class X11AttachedBackend:
             # An explicit close may displace the original window; don't use a
             # replaced target for raster settling. The next capture can prove
             # native disappearance or a valid dialog return, never rebind input.
-            target_intact = self._incarnation_intact(first_end, scope)
-            if not target_intact and not closing:
+            if not targets_intact() and (settling_dialog or not closing):
                 stop_at_change()
                 return
-            read = asyncio.create_task(sample())
+            read = asyncio.create_task(sample(safe_dialog_reply if settling_dialog else None))
             try:
                 # Do not make a known input receipt wait on worker teardown.
                 # The read's _work owner still fences and reaps a cancelled pipe.
                 done, _ = await asyncio.wait({read}, timeout=max(0, deadline - loop.time()))
                 if not done:
-                    if receipt["sampled_target_changed"] or not self._incarnation_intact(
-                        first_end, scope
-                    ):
+                    if ((not settling_dialog and receipt["sampled_target_changed"])
+                            or not targets_intact() or not self._post_release_active()
+                            or source_state != state_at_source(self._post_release_state())):
                         stop_at_change()
                     return
                 later, checkpoint, data, state, epoch, end_epoch, start_state = read.result()
                 if (not self._post_release_active() or end_epoch is None
+                        or source_state != state_at_source(start_state)
                         or source_state != state_at_source(checkpoint["state"])
                         or checkpoint["state"] != self._post_release_state()
                         or start_state[4] != epoch or checkpoint["state"][4] != end_epoch):
                     stop_at_change()
                     return
+                if settling_dialog:
+                    if (not targets_intact(through=end_epoch)
+                            or later.get("transition") != transition):
+                        stop_at_change()
+                        return
+                    current_scope = checkpoint["reply"].get("input_scope")
+                    digest = later["actual"]["after_sha256"]
+                    if current_scope == previous_scope and digest == previous_digest:
+                        # Publish the settled pixels only. The first transition,
+                        # raster and focus evidence still belong to the action.
+                        retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
+                        return
+                    previous_scope, previous_digest = current_scope, digest
+                    continue
                 returned = later.get("transition", {}).get("returned_to_transient_parent") is True
                 parent_intact = returned and self._incarnation_intact(
                     self._frame_incarnation_epoch, checkpoint["reply"].get("input_scope"),
@@ -2362,9 +2432,7 @@ class X11AttachedBackend:
                 stop_at_change()
                 return
             except Exception:
-                if receipt["sampled_target_changed"] or not self._incarnation_intact(
-                    first_end, scope
-                ):
+                if receipt["sampled_target_changed"] or not targets_intact():
                     stop_at_change()
                 return
             finally:
