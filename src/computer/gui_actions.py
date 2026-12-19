@@ -194,7 +194,7 @@ def reconcile_accessible_action(inp, original, current):
     return result
 
 
-def action_payload(inp, observation):
+def action_payload(inp, observation, *, attached_x11=False):
     inp = dict(inp)
     if "region" in inp:
         region = crop_arguments(inp["region"], observation.width, observation.height)
@@ -244,6 +244,10 @@ def action_payload(inp, observation):
             type={"drag": "polyline"}.get(inp["operation"], inp["operation"]),
             expected=dict(inp["expect"]),
         )
+        if attached_x11 and inp["operation"] == "drag":
+            # Only an ordinary drag may encounter an XDND icon. Paint strokes
+            # use the same native steps but never get this exception.
+            payload["ordinary_drag"] = True
         for key in (
             "text",
             "target",

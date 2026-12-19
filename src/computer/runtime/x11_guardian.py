@@ -841,6 +841,8 @@ def _execute(request, *, controller_fd=0, authorize=None):
                 else "not_created",
             }
         pointer: list[tuple[int, int] | None] = [None]
+        ordinary_drag = (request["action"]["type"] == "polyline"
+                         and request["action"].get("ordinary_drag") is True)
 
         def validate(step):
             if connection.power_status() == "display_asleep":
@@ -868,6 +870,8 @@ def _execute(request, *, controller_fd=0, authorize=None):
                     if not (rx <= x < rx + rw and ry <= y < ry + rh):
                         raise GuardianFailure("point_outside_application")
                 scope.assert_snapshot(expected, monitor)
+                if ordinary_drag and pointer[0] is not None:
+                    scope.assert_drag_destination(expected, (x, y))
                 pointer[0] = (x, y)
             else:
                 if pointer[0] is not None:
@@ -881,6 +885,12 @@ def _execute(request, *, controller_fd=0, authorize=None):
                         **(
                             {"require_focused_window": True}
                             if request["action"]["type"] == "replace_field_pixels"
+                            else {"held_drag": True}
+                            if ordinary_drag and step[0] == "wait"
+                            else {"allow_decoration": True}
+                            if (step[0] == "button" and request["action"]["type"] == "click"
+                                and request["action"].get("count", 1) == 1
+                                and not request["action"].get("modifiers"))
                             else {}
                         ),
                     )

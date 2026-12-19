@@ -708,8 +708,123 @@ class AppScope:
         except Exception:
             return None, "application_scope_unavailable"
 
+    def _own_decoration(self, current, hit, point):
+        """Only WM-owned chrome on this exact reparented client, not a WM overlay."""
+        root = self.connection.screen().root
+        client = self._window(current["window"])
+        ancestry = self._ancestors(client, root)
+        if len(ancestry) < 2 or [_xid(w) for w in ancestry] != current["ancestor_path"][
+            current["ancestor_path"].index(current["window"]):
+        ]:
+            return False
+        branch = self._ancestors(hit, root)
+        if not branch or _xid(branch[-1]) != _xid(ancestry[-1]):
+            return False
+        x, y = point
+        left, top, width, height = current["window_rect"]
+        if left <= x < left + width and top <= y < top + height:
+            return False
+        # The root and supporting window must agree, and the frame, hit path
+        # and ICCCM manager selection must all belong to that WM via XRes.
+        check = self._values(root, "_NET_SUPPORTING_WM_CHECK")
+        if len(check) != 1 or check[0] <= 1:
+            return False
+        wm = self._window(check[0])
+        if self._values(wm, "_NET_SUPPORTING_WM_CHECK") != check:
+            return False
+        owner = self.connection.get_selection_owner(
+            self._atom(f"WM_S{self.connection.get_default_screen()}")
+        )
+        pid = self._pid(wm)
+        identity = _process_identity(pid)
+        if (not owner or pid == current["process"]["pid"]
+                or identity["uid"] != current["process"]["uid"]
+                or any(self._pid(w) != pid for w in [owner, *ancestry[1:], *branch])):
+            return False
+        extents = self._values(client, "_NET_FRAME_EXTENTS")
+        if extents and (len(extents) != 4 or max(extents) > 512 or not (
+            left - extents[0] <= x < left + width + extents[1]
+            and top - extents[2] <= y < top + height + extents[3]
+        )):
+            return False
+        return _process_identity(pid) == identity
+
+    def _drag_hit(self, current, point):
+        """Resolve the next held move BEFORE sending it, even the final drop.
+
+        A single root-level XDND icon may obscure the real hit. Walk the stack
+        down to the *first* mapped rectangle, never search for a convenient
+        same-app window below an obstruction. Ambiguous shaped overlays veto.
+        """
+        from Xlib import X  # type: ignore[import-untyped]
+
+        root = self.connection.screen().root
+        x, y = point
+        left, top, width, height = current["rect"]
+        if not (left <= x < left + width and top <= y < top + height):
+            raise ValueError
+        expected = current["ancestor_path"][-1]
+        children = root.query_tree().children
+        if len(children) > MAX_INVENTORY_WINDOWS:
+            raise ValueError
+        icon = None
+        for child in reversed(children):
+            attrs = child.get_attributes()
+            if attrs.map_state != X.IsViewable:
+                continue
+            geo = child.get_geometry()
+            border = geo.border_width
+            if not (geo.x <= x < geo.x + geo.width + 2 * border
+                    and geo.y <= y < geo.y + geo.height + 2 * border):
+                continue
+            if _xid(child) == expected:
+                window = child
+                break
+            dnd = self._atom("_NET_WM_WINDOW_TYPE_DND")
+            if (icon is not None or not dnd or not attrs.override_redirect
+                    or self._values(child, "_NET_WM_WINDOW_TYPE") != [dnd]
+                    or self._pid(child) != current["process"]["pid"]):
+                raise ValueError
+            icon = _xid(child)
+        else:
+            raise ValueError
+        # Require a real unbroken input and bounding shape down the frame
+        # into the exact client. TranslateCoords alone cannot prove the point
+        # wasn't in a hole in the top-level's input shape.
+        from Xlib.ext import shape  # type: ignore[import-untyped]
+
+        path = []
+        for _ in range(MAX_DEPTH):
+            path.append(_xid(window))
+            translated = window.translate_coords(root, x, y)
+            if not translated.same_screen:
+                raise ValueError
+            for kind in (shape.SK.Bounding, shape.SK.Input):
+                pieces = window.shape_get_rectangles(kind).rectangles
+                if len(pieces) > MAX_INVENTORY_WINDOWS or not any(
+                    r.x <= translated.x < r.x + r.width and r.y <= translated.y < r.y + r.height
+                    for r in pieces
+                ):
+                    raise ValueError
+            if current["window"] in path and self._pid(window) != current["process"]["pid"]:
+                raise ValueError
+            if not translated.child:
+                if current["window"] not in path:
+                    raise ValueError
+                return icon, path
+            window = self._window(translated.child)
+        raise ValueError
+
+    def assert_drag_destination(self, expected, point):
+        try:
+            if self._drag_hit(expected, point) != self._drag_hit(expected, point):
+                raise ValueError
+        except Exception:
+            raise ScopeFailure("pointer_scope_changed") from None
+
     def assert_snapshot(
-        self, expected, monitor, point=None, *, pointer_query=None, require_focused_window=False
+        self, expected, monitor, point=None, *, pointer_query=None, require_focused_window=False,
+        held_drag=False, allow_decoration=False,
     ):
         current = self.snapshot(monitor)
         if (
@@ -745,6 +860,24 @@ class AppScope:
                     window = self._window(query.child)
                 else:
                     raise ValueError
+                if held_drag:
+                    icon, path = self._drag_hit(current, point)
+                    actual = self._ancestors(window, self.connection.screen().root)
+                    if not actual or ([_xid(w) for w in reversed(actual)] != path and not (
+                        icon and _xid(actual[-1]) == icon
+                        and all(self._pid(w) == current["process"]["pid"] for w in actual)
+                    )):
+                        raise ValueError
+                    if (self._drag_hit(current, point) != (icon, path)
+                            or self.snapshot(monitor) != current):
+                        raise ValueError
+                    return current
+                if (allow_decoration and not require_focused_window
+                        and self._own_decoration(current, window, point)):
+                    if (self.snapshot(monitor) != current
+                            or not self._own_decoration(current, window, point)):
+                        raise ValueError
+                    return current
                 target = self._snapshot(monitor, candidate=window)
                 # Compound pixel field input cannot click another same-process
                 # window and then send keys to the old keyboard focus.

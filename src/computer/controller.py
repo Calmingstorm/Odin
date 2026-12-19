@@ -3168,7 +3168,10 @@ class ComputerController:
                             {**recovery_info, "status": "target_changed"},
                         )
                     raise ComputerError("visual_target_changed")
-            payload, target = action_payload(dispatch_inp, current)
+            payload, target = action_payload(
+                dispatch_inp, current,
+                attached_x11=grant.platform == "x11" and grant.environment == "existing_session",
+            )
             before_image = (
                 self.store.read_evidence(context, current.evidence_id)[0]
                 if (inp["expect"]["type"] == "region_changed" or payload["type"] == "polyline")

@@ -1660,6 +1660,8 @@ class X11AttachedBackend:
             )
             if type(action) is dict and action.get("type") in {"scroll", "polyline"}:
                 optional.add("modifiers")
+                if action["type"] == "polyline" and action.get("ordinary_drag") is True:
+                    optional.add("ordinary_drag")
             if (
                 type(action) is not dict
                 or type(action.get("type")) is not str
@@ -1706,6 +1708,8 @@ class X11AttachedBackend:
             ):
                 raise AttachedFailure("unsupported_postcondition")
             payload = {"type": action["type"]}
+            if action.get("ordinary_drag") is True:
+                payload["ordinary_drag"] = True
             if action["type"] in clicks:
                 from ..policy import integer
 

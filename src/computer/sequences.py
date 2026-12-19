@@ -467,7 +467,11 @@ async def _execute_sequence(controller, context, inp, state):
                 observation_input(grant, live, latest)
                 bound_step = {**step, "source_revision": original.source.source_revision}
                 dispatch_step = reconcile_accessible_action(bound_step, original, latest)
-                payload, target = action_payload(dispatch_step, latest)
+                payload, target = action_payload(
+                    dispatch_step, latest,
+                    attached_x11=(grant.platform == "x11"
+                                  and grant.environment == "existing_session"),
+                )
                 await authorize()
                 if not 0 <= controller.monotonic() - latest.captured_at <= FRAME_FRESH_SECONDS:
                     raise ComputerError("stale_observation")
