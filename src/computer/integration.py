@@ -17,6 +17,7 @@ from ..tools.output_authorization import tool_scope_allows
 from ..tools.result_validator import ToolResult
 from .error_guidance import (
     FAILED_RECEIPT_STATUSES,
+    action_next_step,
     audit_outcome_code,
     audit_reason_code,
     exception_reason,
@@ -278,14 +279,16 @@ class ComputerIntegration:
             )
             if result is None:
                 result = await method(grant.context, values)
-            if isinstance(result, dict) and (
-                result.get("status") in {"unknown", "interrupted", "unavailable", "not_satisfied", "rejected", "failed"}
+            needs_guidance = isinstance(result, dict) and (
+                result.get("status") in FAILED_RECEIPT_STATUSES
                 or safety_terminal(result)
                 or (result.get("status") == "executed"
                     and result.get("reason") == "focus_requires_new_observation")
                 or result.get("uncertain_outcome") is True
                 or (isinstance(result.get("cleanup"), dict) and result["cleanup"].get("complete") is not True)
-            ):
+            )
+            raw_result = result
+            if needs_guidance:
                 result = failure_guidance(result)
             clean_interruption = (
                 isinstance(result, dict)
@@ -301,13 +304,12 @@ class ComputerIntegration:
                 # Only the controller's newly captured frame enters this path.
                 # A stored receipt replay has no next_observation and cannot
                 # reissue pixels or authorize a subsequent action.
-                observation = result["next_observation"]
+                observation = raw_result["next_observation"]
                 receipt = {k: v for k, v in result.items() if k != "next_observation"}
                 if clean_interruption:
-                    # The existing image-delivery loop treats every interrupted
-                    # transport status as unknown. Publish a settled failure at
-                    # that boundary, retaining the native status and evidence.
-                    receipt = {**receipt, "status": "not_satisfied", "native_status": "interrupted"}
+                    # Image delivery treats interrupted as unknown. Publish a
+                    # settled failure there, retaining the native evidence.
+                    receipt.update(status="not_satisfied", native_status="interrupted")
                 try:
                     image = self.output_image(observation)
                 except (ValueError, TypeError, KeyError):
@@ -315,6 +317,16 @@ class ComputerIntegration:
                     # must not rewrite it as unknown or invite an action replay.
                     result = receipt
                 else:
+                    # The outer delivery gate may still reject the frame. Keep
+                    # the no-view receipt separate from view-specific advice.
+                    image["__computer_action_receipt_without_view__"] = receipt
+                    if needs_guidance:
+                        receipt = failure_guidance(
+                            {k: v for k, v in raw_result.items() if k != "next_observation"},
+                            view_returned=True,
+                        )
+                        if clean_interruption:
+                            receipt.update(status="not_satisfied", native_status="interrupted")
                     image["__computer_action_receipt__"] = receipt
                     image["__computer_audit_metadata__"] = {
                         "computer_call_id": grant.call_id,
@@ -326,11 +338,9 @@ class ComputerIntegration:
                         "computer_input_outcome": input_outcome(receipt),
                     }
                     image["__prompt__"] += (
-                        "\nAction receipt (effect status is independent of image delivery): "
+                        "\nNext step: " + action_next_step(receipt, observation)
+                        + "\nAction receipt (effect status is independent of image delivery): "
                         + json.dumps(receipt, ensure_ascii=True, separators=(",", ":"))
-                        + "\nThis is the current view. Use its observation_id and binding "
-                        "for the next action only after inspecting these pixels. Do not replay "
-                        "the previous action. Obtain a fresh observation if this view is stale."
                     )
                     grant.images.append(image)
                     return image
@@ -369,6 +379,8 @@ class ComputerIntegration:
             }
             rejected = rejected and not capability_refusal
             safe_reason = audit_outcome_code(result, succeeded=not (unknown or rejected))
+            if name == "computer_act" and isinstance(result, dict):
+                result = {**result, "next_step": action_next_step(result)}
             return ToolResult(
                 json.dumps(result, ensure_ascii=True, separators=(",", ":")),
                 ok=not (unknown or rejected),
@@ -401,6 +413,8 @@ class ComputerIntegration:
                 if isinstance(exc, InputBoundaryError):
                     rejection.update(execution=exc.execution, state=exc.state)
                 rejection = failure_guidance(rejection)
+                if name == "computer_act":
+                    rejection["next_step"] = action_next_step(rejection)
                 if isinstance(exc, InputAdmissionError):
                     rejection["input_admission"] = exc.admission.public()
                 return ToolResult(
