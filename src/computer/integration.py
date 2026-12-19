@@ -518,6 +518,12 @@ class ComputerIntegration:
         ):
             raise VisionError("Observation render binding mismatch")
         image = observation_image(result["image_bytes"], metadata)
+        if "return_to_overview" in result:
+            image["__prompt__"] += (
+                "\nUse this crop's NEW observation binding and delivered-image coordinates. "
+                "For a fresh overview of this monitor, call computer_observe with the "
+                "return_to_overview arguments below."
+            )
         public = {k: v for k, v in result.items() if k != "image_bytes"}
         image["__prompt__"] += "\n" + json.dumps(public, ensure_ascii=True, separators=(",", ":"))
         return image
