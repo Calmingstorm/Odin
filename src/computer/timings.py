@@ -95,7 +95,9 @@ def record_read(start_ns, reply, *, reused=False):
     if type(phases) is dict:
         for name in _WORKER_PHASES:
             value = phases.get(name)
-            if type(value) in (int, float) and 0 <= value <= (now - ready) / 1_000_000:
+            if (type(value) is int or type(value) is float) and (
+                0 <= value <= (now - ready) / 1_000_000
+            ):
                 costs.ms[name] += value
 
 

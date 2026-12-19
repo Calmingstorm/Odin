@@ -361,6 +361,7 @@ def effect_receipt(raw, observation, expected, target=None):
                 "kind": "dialog",
                 "appeared": False,
             }
+            and type(transition) is dict
             and transition.get("returned_to_transient_parent") is True
         ):
             # The sampled raster changed, but the close is not yet verified
