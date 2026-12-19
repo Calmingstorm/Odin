@@ -50,6 +50,7 @@ from .policy import (
 from .runtime.hyprland_scope import HyprlandScopeFailure
 from .store import FRAME_MAX_PIXELS, ComputerStore, canonical_hash
 from .task_context import TaskContext, context_arguments
+from .timings import measure, publish, timed_capture
 
 
 def _text(value, maximum=4096) -> str:
@@ -1348,6 +1349,7 @@ class ComputerController:
             "input_limits": deepcopy(limits),
         }
 
+    @timed_capture
     async def session(self, context: RequestContext, inp: dict) -> dict:
         """Attach non-dispatch evidence only before lifecycle, cleanup or input steps."""
         from .error_guidance import InputBoundaryError
@@ -1974,11 +1976,13 @@ class ComputerController:
             rotation=raw.rotation,
             resize_scale=raw.resize_scale,
             resize_rounding=raw.resize_rounding,
+            raster_version=raw.raster_version,
         )
         if metadata.delivered_to_source != raw.delivered_to_source:
             raise ComputerError("capture_render_mapping_mismatch")
         _validate_png(raw.image_bytes, metadata)
-        evidence = self.store.put_evidence(grant.session_id, raw.image_bytes, kind="frame")
+        with measure("evidence_write"):
+            evidence = self.store.put_evidence(grant.session_id, raw.image_bytes, kind="frame")
         binding = getattr(live.backend, "recovery_binding", None)
         recovery_binding = (
             deepcopy(binding()) if grant.platform == "x11"
@@ -2032,6 +2036,7 @@ class ComputerController:
             live.modal_identity = obs.modal
         return obs, raw.image_bytes
 
+    @timed_capture
     async def observe(self, context, inp):
         """Attach non-dispatch evidence only before recovery or cleanup can act."""
         from .error_guidance import InputBoundaryError
@@ -2244,6 +2249,7 @@ class ComputerController:
             result["verification"]["phase_timings_ms"]["total"] = round(
                 (time.perf_counter() - timings["started"]) * 1000, 3
             )
+            publish(result["verification"])
         return self.store.finish_action(session_id, action_id, result)
 
     def _operator_grant(self, context, *, lifecycle=False, session_id=None, generation=None):
@@ -2848,6 +2854,7 @@ class ComputerController:
                     raise
                 return self.store.receipt(grant.session_id, inp["action_id"], digest)
 
+    @timed_capture
     async def act(self, context, inp):
         """Attach non-dispatch evidence only before the backend action boundary."""
         from .error_guidance import InputBoundaryError

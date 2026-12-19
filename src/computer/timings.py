@@ -1,10 +1,11 @@
 """Request-local capture costs. Measurements are never input or capture evidence."""
 
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import wraps
 
 _WORKER_PHASES = ("connection", "scope", "inventory", "accessibility", "image_read",
                   "resize", "encode")
@@ -12,7 +13,7 @@ _WORKER_PHASES = ("connection", "scope", "inventory", "accessibility", "image_re
 
 @dataclass
 class CaptureTimings:
-    ms: Counter[str] = field(default_factory=Counter)
+    ms: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     counts: Counter[str] = field(default_factory=Counter)
 
     def publish(self, target):
@@ -58,25 +59,38 @@ def publish(target):
         costs.publish(target)
 
 
+def timed_capture(method):
+    """Publish standalone views here; durable actions publish at settlement."""
+    @wraps(method)
+    async def timed(*args, **kwargs):
+        with collect() as costs:
+            result = await method(*args, **kwargs)
+            if isinstance(result, dict) and "image_bytes" in result:
+                costs.publish(result)
+            return result
+
+    return timed
+
+
 def record_read(spawn_ns, reply):
     """Measure through interpreter imports and the optional worker identity gate.
 
     The local Linux worker and parent share CLOCK_MONOTONIC. Accept only
     bounded durations and known labels; never reflect worker fields wholesale.
     """
+    if type(reply) is not dict:
+        return
+    ready = reply.pop("read_ready_ns", None)
+    phases = reply.pop("read_timings_ms", None)
     costs = _CURRENT.get()
     if costs is None:
         return
     costs.counts["read_workers"] += 1
-    if type(reply) is not dict:
-        return
     now = time.monotonic_ns()
-    ready = reply.pop("read_ready_ns", None)
     if type(ready) is not int or not spawn_ns <= ready <= now:
         return
     costs.ms["spawn"] += (ready - spawn_ns) / 1_000_000
     costs.counts["timed_workers"] += 1
-    phases = reply.pop("read_timings_ms", None)
     if type(phases) is dict:
         for name in _WORKER_PHASES:
             value = phases.get(name)

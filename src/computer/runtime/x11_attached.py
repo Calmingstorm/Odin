@@ -18,6 +18,7 @@ from typing import Any
 
 from ..geometry import AffineTransform, SourceGeometry
 from ..models import BackendCapabilities, BackendObservation, CaptureScope, ComputerError
+from ..timings import record_read, record_reuse
 from .profile import validate_session
 
 MAX_REPLY = 3 * 1024 * 1024
@@ -715,6 +716,7 @@ class X11AttachedBackend:
             if self._closed or self._paused or revoked.is_set():
                 raise AttachedFailure("capture_revoked")
             self._record_spawn()
+            spawn_ns = time.monotonic_ns()
             child = await asyncio.create_subprocess_exec(
                 *self._worker_argv("x11_attached_worker.py"),
                 stdin=asyncio.subprocess.PIPE,
@@ -749,6 +751,7 @@ class X11AttachedBackend:
             if self._closed or self._paused or revoked.is_set():
                 raise AttachedFailure("capture_worker_failed_or_revoked")
             reply = json.loads(output)
+            record_read(spawn_ns, reply)
             if type(reply) is dict and reply.get("error") in {
                 "display_asleep",
                 "display_power_unavailable",
@@ -1115,29 +1118,41 @@ class X11AttachedBackend:
             # No incarnation evidence is published until both sides of raster
             # capture are covered by the enduring event subscription.
             incarnation_before = await self._incarnation_barrier()
-            reuse = (retained is not None and _post_release_action is not None
-                    and retained["action"] == _post_release_action
-                    and retained["state"] == self._post_release_state()
-                    and incarnation_before is not None
-                    and not self._release_failed
-                    and retained["crop"] == crop
-                    and 0 <= time.monotonic() - retained["captured_at"] <= 5)
-            if reuse:
-                assert retained is not None  # reuse is only ever set from a retained frame
+            miss = None
+            if _post_release_action is None:
+                miss = "not_requested"
+            elif retained is None:
+                miss = "no_retained_frame"
+            elif retained["action"] != _post_release_action:
+                miss = "action"
+            elif retained["state"] != self._post_release_state():
+                miss = "state"
+            elif incarnation_before is None or self._release_failed:
+                miss = "guard"
+            elif retained["crop"] != crop:
+                miss = "crop"
+            elif not 0 <= time.monotonic() - retained["captured_at"] <= 5:
+                miss = "age"
+            else:
                 try:
                     proof = await self._read_worker("scope", selected=monitor)
                     incarnation_after = await self._incarnation_barrier()
-                    reuse = ("input_scope" in proof
-                             and proof["input_scope"] == retained["reply"].get("input_scope")
-                             and proof.get("power_status") != "display_asleep"
-                             and incarnation_before == incarnation_after
-                             and retained["state"] == self._post_release_state()
-                             and 0 <= time.monotonic() - retained["captured_at"] <= 5
-                             and not self._paused and not self._closed
-                             and not self._topology_error
-                             and not self._release_failed)
+                    if ("input_scope" not in proof
+                            or proof["input_scope"] != retained["reply"].get("input_scope")):
+                        miss = "scope"
+                    elif (proof.get("power_status") == "display_asleep"
+                          or incarnation_before != incarnation_after
+                          or retained["state"] != self._post_release_state()
+                          or self._paused or self._closed or self._topology_error
+                          or self._release_failed):
+                        miss = "guard_changed"
+                    elif not 0 <= time.monotonic() - retained["captured_at"] <= 5:
+                        miss = "age"
                 except Exception:
-                    reuse = False
+                    miss = "proof_failed"
+            reuse = miss is None
+            if _post_release_action is not None:
+                record_reuse(miss)
             if self._closed or self._paused or generation != self._generation:
                 raise AttachedFailure("capture_revoked")
             if self._topology_error:
@@ -1239,6 +1254,7 @@ class X11AttachedBackend:
                     modal=self._modal_id,
                     modal_kind=(binding.get("modal_kind") if binding else None),
                     resize_scale=tuple(reply["resize_scale"]),
+                    raster_version=reply.get("raster_version"),
                     crop=tuple(expected_crop) if expected_crop else None,
                     accessibility=tuple(reply.get("accessibility", [])),
                     captured_at=captured_at if reuse else None,
@@ -1889,6 +1905,8 @@ class X11AttachedBackend:
                     receipt["sampled_target_changed"] = after.get("input_scope") != self._scope
                     if after.get("crop") != (list(frame.crop) if frame.crop else None):
                         raise AttachedFailure("postcondition_crop_mismatch")
+                    if after.get("raster_version") != frame.raster_version:
+                        raise AttachedFailure("postcondition_raster_mismatch")
                     data = base64.b64decode(after["image"], validate=True)
                     evidence = receipt["postcondition"]
                     evidence.update(

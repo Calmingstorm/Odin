@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from ..geometry import SourceGeometry
 from ..models import BackendObservation, CaptureScope
 from ..render import MAX_SOURCE_BYTES, render_frame, source_allocation_bytes
+from ..timings import measure
 from ..vision import FrameCrop
 from .x11_topology import RandRRevision, display_power
 
@@ -292,7 +293,8 @@ class X11MonitorCapture:
         capture_budget(monitor.width, monitor.height, self._connection.bits, self._connection.pad)
         started = time.monotonic_ns()
         try:
-            pixels = self._connection.image(monitor)
+            with measure("image_read"):
+                pixels = self._connection.image(monitor)
         except Exception:
             raise CaptureError("capture_failed") from None
         if self.topology() != topology:
@@ -329,6 +331,7 @@ class X11MonitorCapture:
             meta.delivered_to_source,
             rendered.png,
             resize_scale=meta.resize_scale,
+            raster_version=meta.raster_version,
             crop=(crop.x, crop.y, crop.width, crop.height) if crop else None,
         )
 
