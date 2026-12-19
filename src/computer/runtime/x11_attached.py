@@ -213,6 +213,7 @@ class X11AttachedBackend:
         app_profile="drawing",
         input_enabled=False,
         runtime_sudo=False,
+        open_app_allowlist=("*",),
     ):
         self.enabled = enabled
         self._config = attachment_configuration(
@@ -224,6 +225,7 @@ class X11AttachedBackend:
         if type(runtime_sudo) is not bool:
             raise AttachedFailure("invalid_runtime_privilege_configuration")
         self._runtime_sudo = runtime_sudo
+        self._open_app_allowlist = tuple(open_app_allowlist)
         self.input_supported = False  # Probed at startup, never a configured lifecycle claim.
         self.input_readiness = "not_checked"
         self.input_blocker = None if self._input_enabled else INPUT_BLOCKER
@@ -1180,7 +1182,15 @@ class X11AttachedBackend:
         )
 
     def desktop_map(self):
-        return copy.deepcopy(self._desktop) if self._frame is not None else None
+        if self._frame is None or self._desktop is None:
+            return None
+        public = copy.deepcopy(self._desktop)
+        if "open_apps" in public:
+            public["open_apps"] = [app for app in public["open_apps"] if self._allows_open_app(app)]
+        return public
+
+    def _allows_open_app(self, desktop_id):
+        return self._open_app_allowlist == ("*",) or desktop_id in self._open_app_allowlist
 
     def window_choice(self, token):
         if self._frame is None or self._closed or self._paused or self._topology_error:
@@ -1590,7 +1600,11 @@ class X11AttachedBackend:
                 return None
             return {**copy.deepcopy(binding), "scope": choice["scope"],
                     "selected": choice["selected"]}
-        if operation == "open_app" and target in self._desktop.get("open_apps", ()):
+        if (
+            operation == "open_app"
+            and self._allows_open_app(target)
+            and target in self._desktop.get("open_apps", ())
+        ):
             return {**copy.deepcopy(binding), "scope": None, "desktop_id": target,
                     "selected": copy.deepcopy(self._sources[self._selected])}
         return None

@@ -158,6 +158,7 @@ class ComputerIntegration:
                 monitor_names=self.settings.monitor_names,
                 input_enabled=True,
                 runtime_sudo=bool(self.settings.runtime_sudo),
+                open_app_allowlist=self.settings.open_app_allowlist,
             )
         from .runtime.backend import LinuxDesktopBackend
 
