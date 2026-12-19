@@ -258,6 +258,7 @@ class X11AttachedBackend:
         self._frame = self._scope = self._fingerprint = None
         self._window_inventory = None
         self._desktop = None
+        self._desktop_binding = None
         self._window_choices = {}
         self._modal_id = None
         self._modal_material = self._modal_material_id = None
@@ -1186,7 +1187,7 @@ class X11AttachedBackend:
     async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None,
                       _map=False, _detail_source=None, _detail_window=None):
         async with self._lock:
-            self._desktop, self._window_choices = None, {}
+            self._desktop, self._desktop_binding, self._window_choices = None, None, {}
             retained, self._post_release_frame = self._post_release_frame, None
             if not self._started or self._closed or self._paused or self._selected is None:
                 raise AttachedFailure("capture_not_active")
@@ -1408,6 +1409,15 @@ class X11AttachedBackend:
                     self._desktop, self._window_choices = project(
                         self, reply["desktop"], incarnation_before
                     )
+                    desktop = reply["desktop"]
+                    if (not desktop["blocker"] and frame.crop is None
+                            and incarnation_before is not None and incarnation_after is not None):
+                        self._desktop_binding = {
+                            "prior_focus": desktop["focused"],
+                            "keyboard_focus": desktop["keyboard_focus"],
+                            "incarnation_epoch": incarnation_before,
+                            "topology_epoch": topology_epoch, "generation": generation,
+                        }
                 return frame
             except Exception:
                 raise AttachedFailure("invalid_capture_reply") from None
@@ -1559,6 +1569,76 @@ class X11AttachedBackend:
                 return {**reply, "status": "unavailable"}
             return reply
 
+    def desktop_candidate(self, operation, target):
+        """Private authority is observation-local, never the desktop ID or XID alone."""
+        frame, binding = self._frame, self._desktop_binding
+        if (not self._input_enabled or not self._started or self._closed or self._paused
+                or self._release_failed or self._topology_error or self._device_identity is None
+                or self._device_state != "not_created" or not binding or not self._desktop
+                or frame is None or frame.crop is not None or frame.modal is not None
+                or binding["generation"] != self._generation
+                or binding["topology_epoch"] != self._topology_epoch):
+            return None
+        if operation == "activate_window":
+            choice = self.window_choice(target)
+            if not choice or any(choice[key] != binding[key] for key in (
+                "incarnation_epoch", "topology_epoch", "generation", "prior_focus"
+            )):
+                return None
+            return {**copy.deepcopy(binding), "scope": choice["scope"],
+                    "selected": choice["selected"]}
+        if operation == "open_app" and target in self._desktop.get("open_apps", ()):
+            return {**copy.deepcopy(binding), "scope": None, "desktop_id": target,
+                    "selected": copy.deepcopy(self._sources[self._selected])}
+        return None
+
+    async def desktop_transition(self, operation, target, candidate):
+        """Consume one map choice. A successful dispatch is not a focus proof."""
+        refused = {"attempted": False, "dispatched": False, "status": "target_changed"}
+        async with self._lock:
+            if not candidate or self.desktop_candidate(operation, target) != candidate:
+                return refused
+            request = {**self._config, **candidate, "operation": operation,
+                       "expected_device_identity": copy.deepcopy(self._device_identity)}
+            self._frame = self._post_release_frame = self._desktop_binding = None
+            self._window_choices = {}
+            reply = await self._work("desktop", self._recovery_worker_owned, request)
+            located = reply.get("located")
+            if not located:
+                return reply
+            epoch = await self._incarnation_barrier()
+            source = next((sid for sid, src in self._sources.items()
+                           if src == located["source"]), None)
+            if (self._closed or self._paused or self._topology_error or not source
+                    or epoch is None or self._generation != candidate["generation"]
+                    or self._topology_epoch != candidate["topology_epoch"]):
+                return {**reply, "located": None}
+            if operation == "activate_window":
+                if (not located["active"] or located["source"] != candidate["selected"]
+                        or self._binding_token(located["scope"]) !=
+                        self._binding_token(candidate["scope"])
+                        or not self._incarnation_intact(candidate["incarnation_epoch"],
+                                                        candidate["scope"], through=epoch)):
+                    return {**reply, "located": None}
+            self._select_source(source)
+            return {**reply, "proof_epoch": epoch, "source_id": source}
+
+    def desktop_matches(self, proof):
+        """Compare the resulting native window to a *new* captured map and focus."""
+        row = proof["located"]
+        if (not self._desktop_binding or not self._frame or self._paused or self._closed
+                or self._topology_error or self._selected != proof["source_id"]
+                or not self._incarnation_intact(proof["proof_epoch"], row["scope"])):
+            return False
+        expected = self._binding_token(row["scope"])
+        if row["active"]:
+            return bool(self._scope and self._scope["focused"] and self._frame.focused
+                        and self._frame.modal is None and self._frame_incarnation_epoch is not None
+                        and self._binding_token(self._scope) == expected)
+        return any(choice["source_id"] == self._selected
+                   and self._binding_token(choice["scope"]) == expected
+                   for choice in self._window_choices.values())
+
     async def _recovery_worker_owned(self, revoked, request):
         child = None
         # A structure change naming this target revokes the job. Before this
@@ -1591,9 +1671,15 @@ class X11AttachedBackend:
                 # Worker subscription now overlaps the enduring watcher. Only
                 # authorize after a synchronized old-stream proof.
                 epoch = await self._incarnation_barrier()
-                if (epoch is None
-                        or not self._incarnation_intact(request.get("incarnation_epoch"),
-                                                        request.get("scope"), through=epoch)
+                scopes = [] if request.get("operation") == "open_app" else [request.get("scope")]
+                if request.get("prior_focus") is not None:
+                    scopes.append(request["prior_focus"])
+                if (epoch is None or self._topology_error
+                        or any(not self._incarnation_intact(request.get("incarnation_epoch"),
+                                                            scope, through=epoch)
+                               for scope in scopes)
+                        or request.get("topology_epoch", self._topology_epoch)
+                        != self._topology_epoch
                         or self._closed or self._paused or revoked.is_set()):
                     raise AttachedFailure("recovery_revoked")
                 child.stdin.write(b'{"proceed":true}\n')
@@ -1601,6 +1687,16 @@ class X11AttachedBackend:
                 line = await asyncio.wait_for(child.stdout.readline(), 33)
             await asyncio.wait_for(child.wait(), 1)
             reply = json.loads(line)
+            if request.get("operation") in {"activate_window", "open_app"}:
+                if (child.returncode != 0 or type(reply) is not dict
+                        or reply.get("ok") is not True or reply.get("released") is not True
+                        or type(reply.get("attempted")) is not bool
+                        or type(reply.get("dispatched")) is not bool
+                        or reply["dispatched"] and not reply["attempted"]
+                        or reply.get("located") is not None and not reply["dispatched"]
+                        or self._closed or self._paused or revoked.is_set()):
+                    raise AttachedFailure("invalid_desktop_reply")
+                return reply
             if (child.returncode != 0 or type(reply) is not dict
                     or reply.get("ok") is not True or reply.get("released") is not True
                     or reply.get("status") not in {
