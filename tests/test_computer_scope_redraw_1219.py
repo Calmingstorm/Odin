@@ -8,7 +8,12 @@ import pytest
 from PIL import Image, ImageDraw
 
 from src.computer.geometry import AffineTransform
-from src.computer.grounding import control_redraw, pointer_target_stable
+from src.computer.grounding import (
+    accept_own_ink,
+    control_redraw,
+    pointer_anchor,
+    pointer_target_stable,
+)
 from src.computer.models import ComputerError
 from tests.test_computer_gui_actions_r5 import changed
 from tests.test_computer_identity_sequences_r21 import field
@@ -134,6 +139,25 @@ def test_redraw_invalid_rasters_keep_explicit_diagnostics(before, after, point, 
     assert diagnostics == {"status": reason}
     with pytest.raises(ComputerError, match="visual_target_unavailable"):
         pointer_target_stable(before, b"not PNG", *point)
+
+
+def test_edge_anchor_without_room_for_a_landmark_cannot_explain_a_redraw():
+    original = controls()
+    assert not pointer_target_stable(original, controls(surround=True), 3, 70, plan_start=original)
+
+
+def test_ink_reference_refuses_a_checkpoint_of_a_different_size():
+    stream = BytesIO()
+    Image.new("RGB", (22, 22)).save(stream, "PNG")
+    with pytest.raises(ComputerError, match="visual_target_unavailable"):
+        accept_own_ink(controls(), controls(), stream.getvalue(), [[2, 2], [3, 3]], 1)
+
+
+def test_region_and_drag_use_the_original_dispatch_anchor():
+    assert pointer_anchor({"operation": "drag", "points": [[10, 12], [30, 40]]}) == [10, 12]
+    assert pointer_anchor(
+        {"operation": "click", "region": {"x": 10, "y": 12, "width": 4, "height": 7}}
+    ) == (11, 15)
 
 
 @pytest.mark.parametrize(

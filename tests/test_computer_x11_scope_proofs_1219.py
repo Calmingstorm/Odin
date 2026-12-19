@@ -7,9 +7,11 @@ from Xlib import X
 from Xlib.ext import shape
 
 from src.computer.runtime import x11_app_scope as scope
+from src.computer.runtime import x11_guardian as guardian
 from src.computer.runtime.x11_accessibility import AttachedAccessibility
 from tests.test_computer_qt_accessibility_r19 import Node, guard, setup
 from tests.test_computer_x11_app_scope_r5 import Display, Window
+from tests.test_computer_x11_lifecycle_coverage_r11 import Native, _execute_environment
 from tests.test_computer_x11_lifecycle_fixes_r21 import text_property
 
 APP_PID, WM_PID = 101, 202
@@ -368,3 +370,53 @@ def test_xdnd_held_pointer_requires_verified_hit_and_stable_stack(drag_stack, fa
         display.root.query_tree = lambda: SimpleNamespace(children=next(stacks))
     with pytest.raises(scope.ScopeFailure, match="^pointer_scope_changed$"):
         checker.assert_snapshot(original, monitor, DESTINATION, held_drag=True)
+
+
+@pytest.mark.parametrize("action", ["drag", "paint", "blocked-drop", "chrome", "counted-click"])
+def test_native_guardian_limits_exceptions_and_checks_final_drop_before_move(monkeypatch, action):
+    native = Native()
+    request, _, proofs = _execute_environment(monkeypatch, native, mode="shared")
+    events = []
+
+    def verify_hit(
+        _expected, _monitor, *, point=None, held_drag=False, allow_decoration=False, **_kw
+    ):
+        if point is not None:
+            events.append(("hit", point, held_drag, allow_decoration))
+
+    def verify_destination(_expected, point):
+        assert native.held()["buttons"] == {1}
+        assert native.pointer() != point
+        events.append(("destination", point))
+        if action == "blocked-drop":
+            raise scope.ScopeFailure("pointer_scope_changed")
+
+    proofs.assert_snapshot.side_effect = verify_hit
+    proofs.assert_drag_destination = verify_destination
+    if action in {"drag", "paint", "blocked-drop"}:
+        request["action"] = {"type": "polyline", "points": [[10, 20], [30, 40]], "duration": 0}
+        if action != "paint":
+            request["action"]["ordinary_drag"] = True
+    elif action == "counted-click":
+        request["action"]["count"] = 2
+    result = guardian.execute(request, controller_fd=None)
+    assert result["released"] is True
+    assert native.held()["buttons"] == set()
+    if action in {"drag", "blocked-drop"}:
+        assert events == [
+            ("hit", (10, 20), False, False),
+            ("hit", (10, 20), True, False),
+            ("destination", (30, 40)),
+        ]
+    elif action == "paint":
+        assert events == [("hit", (10, 20), False, False)] * 2
+    if action == "blocked-drop":
+        assert ("move", 30, 40) not in native.calls
+        assert ("button", 1, True) in native.calls
+        assert result["reason"] == "pointer_scope_changed"
+    else:
+        assert result["status"] == "executed"
+        if action == "chrome":
+            assert events == [("hit", (10, 20), False, True)]
+        if action == "counted-click":
+            assert events == [("hit", (10, 20), False, False)] * 3
