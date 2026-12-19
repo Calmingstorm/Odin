@@ -17,8 +17,8 @@ def test_dynamic_computer_definition_parity():
     # Pin their complete schemas/descriptions separately, including release limits.
     expected = {
         "computer_session": "ab9debdf4a7ca905",
-        "computer_observe": "ebe1f7f46cf44d8f",
-        "computer_act": "9964758dbe6db3df",
+        "computer_observe": "80efd511f7ed13b8",
+        "computer_act": "37c5063ddd46a440",
     }
     assert {
         tool["name"]: hashlib.sha256(
@@ -26,6 +26,21 @@ def test_dynamic_computer_definition_parity():
         ).hexdigest()[:16]
         for tool in computer_definitions()
     } == expected
+
+
+def test_attached_x11_catalog_exposes_desktop_choices_only_at_single_action_boundary():
+    config = Config(discord={"token": "fixture"})
+    config.computer.enabled = True
+    config.computer.environment = "existing_session"
+    config.computer.platform = "x11"
+    tools = {tool["name"]: tool for tool in catalog(config).merged_definitions()}
+    assert "detail" in tools["computer_observe"]["input_schema"]["properties"]
+    action = tools["computer_act"]
+    assert "never retry a launch" in action["description"]
+    props = action["input_schema"]["properties"]
+    choices = {"activate_window", "open_app"}
+    assert choices <= set(props["operation"]["enum"])
+    assert choices.isdisjoint(props["steps"]["items"]["properties"]["operation"]["enum"])
 
 
 def test_hyprland_release_limitation_is_visible_at_both_lifecycle_and_action_boundary():

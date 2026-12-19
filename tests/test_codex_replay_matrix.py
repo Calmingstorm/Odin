@@ -223,6 +223,8 @@ EXPECT = {"type": "visual_change"}
 REGION = {"x": 0, "y": 0, "width": 10, "height": 10}
 OPERATIONS = {
     "focus": {"x": 0, "y": 0, "expect": EXPECT},
+    "activate_window": {"window_token": "ab" * 16, "expect": EXPECT},
+    "open_app": {"desktop_id": "org.example.Editor.desktop", "expect": EXPECT},
     "click": {"x": 0, "y": 0, "count": 1, "modifiers": [], "expect": EXPECT},
     "double_click": {"x": 0, "y": 0, "expect": EXPECT},
     "right_click": {"x": 0, "y": 1, "expect": EXPECT},
@@ -276,7 +278,9 @@ def _cases():
         "session_id": "s", "generation": 1, "crop": REGION, "task_context": {"goal": "fixture"},
     }))
     for operation, fields in OPERATIONS.items():
-        if operation in {"focus", "replace_field_pixels", "sequence", "strokes"}:
+        if operation in {
+            "focus", "activate_window", "open_app", "replace_field_pixels", "sequence", "strokes",
+        }:
             continue
         expected = COMMON | {"operation": "sequence", "steps": [
             {"action_id": "step", "operation": operation} | fields,
