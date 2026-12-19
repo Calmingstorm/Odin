@@ -5,6 +5,7 @@ import pytest
 
 from src.computer.models import AffineTransform
 from src.computer.runtime import x11_attached_worker as worker
+from src.computer.vision import BOX_RASTER_VERSION
 
 
 @pytest.mark.parametrize(
@@ -38,6 +39,7 @@ def test_capture_discards_raced_pixels_without_weakening_binding(
             height=100,
             delivered_to_source=AffineTransform(),
             resize_scale=(1, 1),
+            raster_version=BOX_RASTER_VERSION,
             image_bytes=bytes([n]),
             crop=None,
         )
@@ -65,6 +67,7 @@ def test_capture_discards_raced_pixels_without_weakening_binding(
 
         assert base64.b64decode(reply["image"]) == frames[expected_captures - 1].image_bytes
         assert reply["input_scope"] == snapshots[-1]
+        assert reply["raster_version"] == BOX_RASTER_VERSION
     else:
         with pytest.raises(ValueError, match="application changed during capture"):
             worker.run(request)
