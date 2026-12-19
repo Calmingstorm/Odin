@@ -75,8 +75,9 @@ raster, PNG, or native block dictionary.
    bytes to this helper. Bound native buffers, stride/format conversions, concurrency,
    retention and process resources. This helper cannot undo an upstream allocation.
 3. Supply a trustworthy capture timestamp/clock basis and fresh immutable bytes.
-   Render time is not capture time. Matching overview/detail must come from the
-   same capture with identical binding, including raster rotation.
+   Render time is not capture time. A detail recapture gets its own observation ID
+   and timestamp. Its relationship to the overview comes from the verified source
+   binding, not from reusing or enlarging the older raster.
 4. Keep input reach separate: source-pixel transforms do not grant source-local
    input mapping. No global origin or multi-monitor action surface is created.
 5. Handle dependency/resource failures, evidence TTL/quota, privacy and provider
@@ -84,6 +85,26 @@ raster, PNG, or native block dictionary.
    maintain one current source overview plus one matching detail at most.
 6. Integrate the helper into a separately verified capture backend only after the
    parent integration decision. This module does not activate any runtime path.
+
+## Attached X11 detail navigation
+
+Use `computer_observe` with `detail: {observation_id, region}` to recapture a
+rectangle described in the latest delivered view's pixels. The four rectangle
+corners map through the exact delivered-to-source edge transform. The minimum
+edges round down, and the maximum edges round up, to include every touched
+source pixel. Out-of-bounds rectangles are refused, not clipped. Unlike `detail`,
+the top-level `crop` takes source-pixel coordinates directly. Do not combine
+`detail` with `source_id` or `crop`.
+
+Use `detail: {observation_id, preset: "focused_window"}` for the intersection
+of a verified focused application window or safe application dialog with the
+bound monitor. The backend recaptures that region from the same source and refuses
+the request if it can no longer verify the source or required window identity.
+The resulting detail remains subject to the delivered size and PNG limits; it is
+1:1 when it fits. Use the new binding and the new image's coordinates for input.
+When a crop or its post-action frame includes `return_to_overview`, pass those
+arguments to `computer_observe` to recapture the full bound monitor without
+following focus to a different source.
 
 ## Offline evidence
 
@@ -93,9 +114,12 @@ sampling including rounded dimensions, random RGBA forcing byte-cap resampling,
 source preflight and strict rejection, bounded retries/sink, optional imports,
 and actual render output in final serialized native Codex/Ollama HTTP request
 bodies (mocked transport, no network). This is real pixel rendering evidence,
-not evidence of capture freshness, GUI operation, or a supported live backend.
-Old assertions about nearest-neighbor colors or Pillow seeing only the delivered
-raster need revised expectations for BOX; the 1:1 and geometry contracts remain.
+not evidence of live GUI operation. The BOX tests also check an aliased
+checkerboard, premultiplied alpha, exact transparent bytes at 1:1, whole-raster
+BOX comparisons distinct from center sampling, and strided crop decoding.
+`tests/test_computer_detail_raster_1219.py` exercises native-pixel recapture,
+outward mapping and overview return through the controller and attached backend
+with fake native transport, including refusal when the bound target changes.
 
 Recorded development validation (2026-09-07): renderer suite **45 passed**;
 targeted Ruff check for both new Python files passed; import/availability probe
