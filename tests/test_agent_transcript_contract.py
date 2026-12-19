@@ -47,7 +47,8 @@ def agent():
 
 def convert(messages, provider):
     if provider == "responses":
-        return CodexChatClient._convert_messages_with_tools(None, messages)
+        client = CodexChatClient(auth=object(), model="test")
+        return client._convert_messages_with_tools(messages)
     cls = KimiClient if provider == "kimi" else OllamaClient
     return cls._convert_messages(None, messages, "")
 

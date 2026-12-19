@@ -108,7 +108,8 @@ async def test_tool_result_identity_preserved(original):
 def _wire(provider: str, messages: list[dict]) -> tuple[list[str], list[str]]:
     """(tool result texts, native image payloads) as each provider serializes them."""
     if provider == "codex":
-        wire = CodexChatClient._convert_messages_with_tools(None, messages)
+        client = CodexChatClient(auth=object(), model="test")
+        wire = client._convert_messages_with_tools(messages)
         outputs = [x["output"] for x in wire if x.get("type") == "function_call_output"]
         images = [part["image_url"].rsplit(",", 1)[1] for x in wire
                   if isinstance(x.get("content"), list) for part in x["content"]

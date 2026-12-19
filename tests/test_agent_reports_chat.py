@@ -450,7 +450,8 @@ class TestCompressionAndWire:
     def test_both_wire_converters_carry_the_envelope_and_drop_metadata(self):
         messages = _transcript_with_report()
         envelope = messages[4]["content"]
-        codex = CodexChatClient._convert_messages_with_tools(None, messages)
+        client = CodexChatClient(auth=object(), model="test")
+        codex = client._convert_messages_with_tools(messages)
         user_texts = [
             item["content"][0]["text"]
             for item in codex

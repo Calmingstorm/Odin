@@ -428,8 +428,9 @@ class TestRetentionHelpers:
             *_cycle(1, wrapped)[1:],
         ]
         system = f"You are Odin. {text}"
+        client = CodexChatClient(auth=object(), model="gpt-6.1-sol")
         body = {"model": "gpt-6.1-sol", "instructions": system,
-                "input": CodexChatClient._convert_messages_with_tools(None, messages),
+                "input": client._convert_messages_with_tools(messages),
                 "tools": compile_catalog(TOOLS).wire_tools, "tool_choice": "auto",
                 "store": False, "stream": True, "reasoning": {"effort": "xhigh"}}
         (sent,) = [item for item in body["input"] if item.get("type") == "function_call"]
@@ -441,8 +442,9 @@ class TestRetentionHelpers:
 
 
     def _minimal_body_bytes(self, messages: list[dict]) -> int:
+        client = CodexChatClient(auth=object(), model="gpt-6.1-sol")
         body = {"model": "gpt-6.1-sol", "instructions": "sys",
-                "input": CodexChatClient._convert_messages_with_tools(None, messages),
+                "input": client._convert_messages_with_tools(messages),
                 "tools": [], "tool_choice": "auto", "store": False, "stream": True}
         return max(len(json.dumps(body, ensure_ascii=True).encode()),
                    len(json.dumps(body, ensure_ascii=False).encode("utf-8")))
