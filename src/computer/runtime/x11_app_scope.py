@@ -166,30 +166,43 @@ class AppScope:
         return [int(value) for value in prop.value]
 
     def _text(self, window, name):
+        """Return optional display text and a private change detector.
+
+        COMPOUND_TEXT is not UTF-8 or Latin-1. Don't guess at it, pass its
+        escape sequences to AT-SPI, or let it veto a native application.
+        Keep distinct unreadable modal titles/classes distinct in snapshots.
+        Property bounds, X errors and structural _values reads remain strict.
+        """
         prop = self._property(window, name)
         if prop is None:
-            return ""
-        if prop.format != 8:
-            raise ScopeFailure("application_scope_unavailable")
-        if prop.property_type == self._atom("UTF8_STRING"):
+            return "", b""
+        raw = bytes(prop.value)
+        encoding = None
+        if prop.format == 8 and prop.property_type == self._atom("UTF8_STRING"):
             encoding = "utf-8"
-        elif name != "_NET_WM_NAME" and prop.property_type == self._atom("STRING"):
+        elif (prop.format == 8 and name != "_NET_WM_NAME"
+              and prop.property_type == self._atom("STRING")):
             encoding = "latin-1"
-        else:
-            raise ScopeFailure("application_scope_unavailable")
-        return bytes(prop.value).decode(encoding, errors="strict").replace("\x00", " ").strip()
+        if encoding:
+            try:
+                text = raw.decode(encoding).replace("\x00", " ").strip()
+                if name != "WM_CLASS" or not any(ord(c) < 32 for c in text):
+                    return text, text.encode()
+            except UnicodeDecodeError:
+                pass
+        return "", b"\xff" + f"{prop.format}:{prop.property_type}:".encode() + raw
 
     def _metadata(self, window):
-        modern_title = self._text(window, "_NET_WM_NAME")
-        legacy_title = self._text(window, "WM_NAME")
-        title = modern_title or legacy_title
-        wm_class = self._text(window, "WM_CLASS")
+        title, title_key = self._text(window, "_NET_WM_NAME")
+        if not title:
+            title, legacy_key = self._text(window, "WM_NAME")
+            title_key = legacy_key or title_key
+        wm_class, class_key = self._text(window, "WM_CLASS")
         # Titles/classes are provenance, never an application permission list.
         # Task authorization is not inferred from a name or this native binding.
         # Harmless document title changes (dirty asterisk) are not source changes.
         # Modal titles are bound separately.
-        digest = hashlib.sha256(wm_class.encode()).hexdigest()
-        return title, wm_class, digest
+        return title, wm_class, hashlib.sha256(class_key).hexdigest(), title_key
 
     def _window(self, value):
         return self.connection.create_resource_object("window", _xid(value))
@@ -316,7 +329,7 @@ class AppScope:
                 raise ScopeFailure("application_scope_unavailable")
             if _xid(window) == _xid(target):
                 break
-        title, wm_class, metadata_digest = self._metadata(target)
+        _, wm_class, metadata_digest, title_key = self._metadata(target)
         attrs = target.get_attributes()
         if attrs.map_state != X.IsViewable:
             raise ScopeFailure("application_scope_unavailable")
@@ -373,7 +386,7 @@ class AppScope:
                 if _xid(actual) != _xid(cursor):
                     raise ScopeFailure("application_scope_unavailable")
             chain_processes.append(_process_identity(self._pid(cursor)))
-            parent_title, parent_class, parent_digest = self._metadata(cursor)
+            _, _, parent_digest, parent_title_key = self._metadata(cursor)
             parent_types = self._values(cursor, "_NET_WM_WINDOW_TYPE")
             parent_states = self._values(cursor, "_NET_WM_STATE")
             if not group_leader and (cursor.get_attributes().map_state != X.IsViewable or any(
@@ -382,7 +395,7 @@ class AppScope:
                 raise ScopeFailure("application_scope_unavailable")
             parent_digest = hashlib.sha256(
                 json.dumps(
-                    [parent_digest, parent_title, parent_types, parent_states],
+                    [parent_digest, parent_title_key.hex(), parent_types, parent_states],
                     separators=(",", ":"),
                 ).encode()
             ).hexdigest()
@@ -414,7 +427,7 @@ class AppScope:
             "modal": modal,
             "window_kind": window_kind,
             "modal_kind": (None if not modal else "safe_application"),
-            "modal_title_digest": (hashlib.sha256(title.encode()).hexdigest() if modal else None),
+            "modal_title_digest": (hashlib.sha256(title_key).hexdigest() if modal else None),
             "transient_chain": chain,
             "process": process,
             "transient_processes": chain_processes,
