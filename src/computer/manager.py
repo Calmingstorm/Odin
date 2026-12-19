@@ -347,7 +347,7 @@ class ComputerLifecycle:
         restart = [
             name
             for name, value in self.settings.model_dump().items()
-            if name not in {"enabled", "image_detail"} and getattr(desired, name) != value
+            if name != "enabled" and getattr(desired, name) != value
         ]
         # Pure declarations: do not open a display or probe application processes
         # from operator status, including disabled startup. Eligibility is not

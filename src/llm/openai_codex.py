@@ -978,7 +978,6 @@ class CodexChatClient(ClientLifecycle):
         request_timeout: int = DEFAULT_REQUEST_TIMEOUT,
         stream_stall_timeout: int = DEFAULT_STREAM_STALL_TIMEOUT,
     ) -> None:
-        self.computer_image_detail: Callable[[], str] = lambda: "default"
         self.auth = auth
         self.model = model
         self.audio_enabled: Callable[[], bool] = lambda: True
@@ -1253,21 +1252,6 @@ class CodexChatClient(ClientLifecycle):
                 result.append({"type": "message", "role": "user", "content": parts})
         return result
 
-    def _convert_image_block(self, block: dict) -> dict[str, str] | None:
-        source = block.get("source", {})
-        if not isinstance(source, dict) or source.get("type") != "base64":
-            return None
-        media_type = source.get("media_type", "image/png")
-        data = source.get("data", "")
-        part = {"type": "input_image", "image_url": f"data:{media_type};base64,{data}"}
-        # Only the native observation tag selects this preference. Neither the
-        # private tag nor a detail choice supplied in image content goes on wire.
-        if isinstance(block.get("__computer_frame__"), dict):
-            detail = self.computer_image_detail()
-            if detail in ("auto", "low", "high"):
-                part["detail"] = detail
-        return part
-
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
         """Convert internal message format to Codex Responses API format."""
         codex_messages = []
@@ -1282,9 +1266,16 @@ class CodexChatClient(ClientLifecycle):
                         if block.get("type") == "text":
                             text_parts.append(block.get("text", ""))
                         elif block.get("type") == "image":
-                            part = self._convert_image_block(block)
-                            if part is not None:
-                                image_parts.append(part)
+                            source = block.get("source", {})
+                            if isinstance(source, dict) and source.get("type") == "base64":
+                                media_type = source.get("media_type", "image/png")
+                                data = source.get("data", "")
+                                image_parts.append(
+                                    {
+                                        "type": "input_image",
+                                        "image_url": f"data:{media_type};base64,{data}",
+                                    }
+                                )
                         elif block.get("type") == "tool_use":
                             text_parts.append(f"[Used tool: {block.get('name', 'unknown')}]")
                         elif block.get("type") == "tool_result":
@@ -1448,9 +1439,17 @@ class CodexChatClient(ClientLifecycle):
                     )
 
                 elif btype == "image":
-                    part = self._convert_image_block(block)
-                    if part is not None:
-                        image_parts.append(part)
+                    # Convert internal base64 image to OpenAI input_image format
+                    source = block.get("source", {})
+                    if isinstance(source, dict) and source.get("type") == "base64":
+                        media_type = source.get("media_type", "image/png")
+                        data = source.get("data", "")
+                        image_parts.append(
+                            {
+                                "type": "input_image",
+                                "image_url": f"data:{media_type};base64,{data}",
+                            }
+                        )
 
             # Flush remaining text/image parts
             if text_parts or image_parts:

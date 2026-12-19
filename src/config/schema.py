@@ -1568,7 +1568,6 @@ class ComputerUseConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
-    image_detail: Literal["default", "auto", "low", "high"] = "default"
     storage_dir: str = "/var/lib/odin/computer"
     # Explicit operator provisioning, never inferred from root/sudo availability.
     runtime_sudo: bool = False
@@ -1707,21 +1706,6 @@ class ComputerUseConfig(BaseModel):
         ):
             raise ValueError("computer.monitor_names must be unique bounded monitor names")
         return value
-
-    @field_validator("image_detail", mode="wrap")
-    @classmethod
-    def validate_image_detail(cls, value, handler, info: ValidationInfo):
-        try:
-            return handler(value)
-        except ValidationError:
-            if not (info.context or {}).get("startup"):
-                raise
-            from ..odin_log import get_logger
-
-            get_logger("config").warning(
-                "Invalid computer.image_detail; using default without rewriting configuration"
-            )
-            return "default"
 
     @field_validator("open_app_allowlist")
     @classmethod

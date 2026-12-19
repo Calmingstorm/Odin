@@ -107,26 +107,6 @@ async def test_deferred_provisioning_persists_but_keeps_startup_snapshot_and_sec
     factory.assert_not_called()
 
 
-async def test_screenshot_detail_is_live_without_enabling_or_restarting(provisioning):
-    bot, manager, factory, path, app = provisioning
-    async with TestClient(TestServer(app)) as client:
-        response = await client.put("/api/config", json={"computer": {"image_detail": "high"}})
-        assert response.status == 200
-        assert bot.config.computer.image_detail == "high"
-        assert manager.snapshot()["restart_required"] == []
-        meta = await (await client.get("/api/config/meta")).json()
-        record = next(f for f in meta["fields"] if f["path"] == "computer.image_detail")
-        assert record["desired"] == record["effective"] == "high"
-        assert record["apply_mode"] == "live_read" and not record["pending_restart"]
-        saved = path.read_text()
-        assert "image_detail: high" in saved
-        response = await client.put("/api/config", json={"computer": {"image_detail": "typo"}})
-        assert response.status == 400
-        assert path.read_text() == saved and bot.config.computer.image_detail == "high"
-    assert not manager.enabled
-    factory.assert_not_called()
-
-
 async def test_configured_auth_denies_anonymous_provisioning_before_validation(provisioning):
     bot, manager, factory, path, app = provisioning
     bot.config.web.api_token = "test-only-auth-value"

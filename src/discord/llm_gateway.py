@@ -301,10 +301,6 @@ class LLMGateway:
     def wire_callbacks(self) -> None:
         """Attach LLM-backed compaction and reflection callbacks using the active provider."""
         codex = self.codex_client
-        if codex is not None and hasattr(codex, "computer_image_detail"):
-            # Config saves replace the root, not the serving client. Read the
-            # current setting when converting tagged frames, including on reload.
-            codex.computer_image_detail = lambda: self.get_config().computer.image_detail
         if codex is not None and hasattr(codex, "audio_enabled"):
             # A pinned generation can outlive a provider switch or pool swap.
             codex.audio_enabled = lambda: self.active_client is codex

@@ -802,7 +802,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                     {
                         "error": "computer.enabled is read-only on this route",
                         "detail": "Use POST /api/computer/enabled to activate or revoke. "
-                        "Screenshot detail applies live. Desktop setup changes require a restart.",
+                        "Other computer settings may be saved here and require a restart.",
                     },
                     status=409,
                 )

@@ -432,13 +432,6 @@ FIELDS: dict[str, FieldSpec] = {
         apply_handler="POST /api/computer/enabled",
         description="Explicit opt-in. Disable revokes desktop sessions before removing the tools.",
     ),
-    "computer.image_detail": FieldSpec(
-        label="Screenshot detail",
-        apply_mode="live_read",
-        owner="computer",
-        description="How Codex reads computer-use screenshots on the next request. "
-        "Default sends no detail preference. Other images are unchanged.",
-    ),
     "computer.storage_dir": FieldSpec(
         label="Private storage directory",
         description="Absolute directory for computer state and evidence. Provision it outside "

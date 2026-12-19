@@ -111,7 +111,6 @@ sessions:
 
 # Optional computer-use settings (System > Computer). This does not enable access.
 # computer:
-#   image_detail: default  # Codex screenshots only: default omits detail; auto, low or high.
 #   open_app_allowlist: ["*"]  # Attached X11: all eligible apps, [] for none, or exact desktop IDs.
 
 tools:
