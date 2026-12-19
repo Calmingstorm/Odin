@@ -4,7 +4,6 @@ import errno
 import os
 import stat
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -13,8 +12,9 @@ import pytest
 
 from src.computer.runtime import x11_launcher as launcher
 
-EDITOR = "org.x.editor.desktop"
-KRITA = "org.kde.krita.desktop"
+EDITOR = "org.example.Editor.desktop"
+PAINT = "Example-Paint.desktop"
+PAINT_ONLY = {PAINT: ("examplepaint",)}
 UID, GID = 4123, 4124
 SESSION_REFUSAL = "desktop_session_unverified"
 USER_REFUSAL = "desktop_session_user_mismatch"
@@ -88,37 +88,16 @@ def install(tmp_path, monkeypatch):
     )
     for directory in (home, system, local, binaries):
         directory.mkdir(mode=0o755)
-    editor, krita, bundle, window, wrapper, logind = (
-        binaries / name
-        for name in (
-            "xed",
-            "krita",
-            "AppRun",
-            "bundle-krita",
-            "krita-launcher",
-            "loginctl",
-        )
+    editor, paint, wrapper, logind = (
+        binaries / name for name in ("editor", "paint", "wrapper", "loginctl")
     )
-    for exe in (editor, krita, bundle, window, logind):
+    for exe in (editor, paint, logind):
         exe.write_bytes(b"\x7fELFtest fixture, not an executable")
         exe.chmod(0o755)
-    wrapper.write_text("not a native program")
+    wrapper.write_text("#!/bin/sh\nexit 1\n")
     wrapper.chmod(0o755)
-    bundle.chmod(0o775)
-    apps = {
-        EDITOR: replace(launcher._APPS[EDITOR], executable=editor),
-        KRITA: replace(launcher._APPS[KRITA], executable=krita),
-    }
-    local_apps = {
-        KRITA: replace(
-            launcher._LOCAL_APPS[KRITA],
-            executable=bundle,
-            window_paths=(window,),
-            registered_launcher=wrapper,
-        ),
-    }
-    for desktop_id, app in apps.items():
-        _registration(system / desktop_id, app.desktop_exec)
+    _registration(system / EDITOR, "editor %U")
+    _registration(system / PAINT, "paint %F", "StartupWMClass=ExamplePaint\n")
     account = SimpleNamespace(pw_uid=UID, pw_gid=GID, pw_dir=str(home), pw_name="fixture")
 
     def getxattr(path, name, *, follow_symlinks):
@@ -136,8 +115,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "Path", FixturePath)
     monkeypatch.setattr(launcher, "_APPLICATIONS", system)
     monkeypatch.setattr(launcher, "_LOCAL_APPLICATIONS", local)
-    monkeypatch.setattr(launcher, "_APPS", apps)
-    monkeypatch.setattr(launcher, "_LOCAL_APPS", local_apps)
+    monkeypatch.setattr(launcher, "_SYSTEM_PATH", (binaries,))
     monkeypatch.setattr(launcher, "_LOGINCTL", logind)
     api = SimpleNamespace(**vars(os))
     api.getxattr = getxattr
@@ -155,8 +133,8 @@ def install(tmp_path, monkeypatch):
         local=local,
         binaries=binaries,
         info=info,
-        apps=apps,
-        local_apps=local_apps,
+        editor=editor,
+        wrapper=wrapper,
         xattrs=xattrs,
         account=account,
         logind=logind,
@@ -184,20 +162,22 @@ def test_catalog_launch_and_session_disallow_implicit_or_remote_attachment(chang
 
 
 def test_filesystem_catalog_honors_shadows_without_reading_user_entries(install, monkeypatch):
-    assert launcher.available_apps(CONFIG) == {EDITOR: ("xed",), KRITA: ("krita",)}
+    assert launcher.available_apps(CONFIG) == {
+        EDITOR: ("editor", "org.example.editor"),
+        **PAINT_ONLY,
+    }
     user = install.home / ".local/share/applications"
     user.mkdir(parents=True)
     (user / EDITOR).symlink_to(user / "missing")
-    (install.local / KRITA).write_text("unexpected local registration")
+    (install.local / PAINT).write_text("unexpected local registration")
     assert launcher.available_apps(CONFIG) == {}
     monkeypatch.setenv("XDG_DATA_HOME", str(install.home / "other-data-location"))
-    _registration(
-        install.local / KRITA, install.local_apps[KRITA].desktop_exec, "TryExec=krita-launcher\n"
-    )
-    assert launcher.available_apps(CONFIG) == {KRITA: ("bundle-krita",)}
+    _registration(install.local / PAINT, "wrapper %f", "TryExec=paint\n")
+    paint = {PAINT: ("wrapper", "example-paint")}
+    assert launcher.available_apps(CONFIG) == paint
     launcher.os.geteuid = lambda: 0
-    assert launcher.available_apps(CONFIG) == {EDITOR: ("xed",), KRITA: ("bundle-krita",)}
-    assert launcher.available_apps({**CONFIG, "session_uid": UID}) == {KRITA: ("bundle-krita",)}
+    assert launcher.available_apps(CONFIG) == {EDITOR: ("editor", "org.example.editor"), **paint}
+    assert launcher.available_apps({**CONFIG, "session_uid": UID}) == paint
 
 
 def test_unverifiable_account_or_home_does_not_fall_back_to_system(install):
@@ -220,44 +200,112 @@ def test_unverifiable_account_or_home_does_not_fall_back_to_system(install):
     assert launcher.available_apps(scoped) == {}
 
 
-def test_unreadable_local_entry_still_masks_system_registration(install, monkeypatch):
-    original = launcher.os.stat
+def test_untrusted_or_broken_local_entry_still_masks_system_registration(install):
+    path = install.local / EDITOR
+    path.symlink_to("missing")
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
+    path.unlink()
+    _registration(path, "editor")
+    install.info[path] = _stat(stat.S_IFREG | 0o644, uid=UID)
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
+    install.info[path] = _stat(stat.S_IFREG | 0o664)
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
 
-    def inaccessible(path, **kwargs):
-        if path == install.local / EDITOR:
-            raise PermissionError(errno.EACCES, "fixture")
-        return original(path, **kwargs)
 
-    monkeypatch.setattr(launcher.os, "stat", inaccessible)
-    assert launcher.available_apps(CONFIG) == {KRITA: ("krita",)}
+def test_nested_ids_and_nonunique_layer_collisions_also_mask(install):
+    folder = install.system / "Example"
+    folder.mkdir()
+    _registration(folder / "Paint.desktop", "editor")
+    assert PAINT not in launcher.available_apps(CONFIG)
+    (install.system / PAINT).unlink()
+    assert launcher.available_apps(CONFIG)[PAINT] == ("editor", "example-paint")
+    user = install.home / ".local/share/applications/Example"
+    user.mkdir(parents=True)
+    os.mkfifo(user / "Paint.desktop")
+    assert PAINT not in launcher.available_apps(CONFIG)
+    (user / "Paint.desktop").unlink()
+    user.rmdir()
+    user.symlink_to(install.system, target_is_directory=True)
+    assert PAINT not in launcher.available_apps(CONFIG)
+
+
+def test_catalog_bounded_and_restricted_to_actionable_desktop_ids(install, monkeypatch):
+    for name in (
+        ".hidden.desktop",
+        "trailing.desktop ",
+        "unusable app.desktop",
+        "x" * 112 + ".desktop",
+    ):
+        _registration(install.system / name, "editor")
+    assert set(launcher.available_apps(CONFIG)) == {EDITOR, PAINT}
+    monkeypatch.setattr(launcher, "_MAX_ENTRIES", 1)
+    assert not launcher.available_apps(CONFIG)
 
 
 @pytest.mark.parametrize(
     "entry",
     [
         b"\n" * 65537,
-        b"[Desktop Entry]\nType=Application\nExec=xed %U\nName=bad\x00name",
-        b"[Desktop Entry]\nType=Application\nExec=xed %U\nName=bad\xffname",
-        b"[Default]\nExec=xed %U\n",
-        b"[DEFAULT]\nExec=xed %U\n[Desktop Entry]\nType=Application\n",
-        b"[Desktop Entry]\nType=Link\nExec=xed %U\n",
-        b"[Desktop Entry]\nType=Application\nExec=xed %U\nExec=xed %U\n",
-        b"[Desktop Entry]\nType=Application\nExec=xed %U; other\n",
-        b"[Desktop Entry]\nType=Application\nexec=xed %U\n",
+        b"[Desktop Entry]\nType=Application\nExec=editor %U\nName=bad\x00name",
+        b"[Desktop Entry]\nType=Application\nExec=editor %U\nName=bad\xffname",
+        b"[Default]\nExec=editor %U\n",
+        b"[DEFAULT]\nExec=editor %U\n[Desktop Entry]\nType=Application\n",
+        b"[Desktop Entry]\nType=Link\nExec=editor %U\n",
+        b"[Desktop Entry]\nType=Application\nExec=editor %U\nExec=editor %U\n",
+        b"[Desktop Entry]\nType=Application\nExec=editor %U; other\n",
+        b"[Desktop Entry]\nType=Application\nexec=editor %U\n",
         *(
-            f"[Desktop Entry]\nType=Application\nExec=xed %U\n{key}=true\n".encode()
-            for key in ("Hidden", "NoDisplay", "Terminal", "DBusActivatable")
+            f"[Desktop Entry]\nType=Application\nExec=editor %U\n{key}=true\n".encode()
+            for key in ("Hidden", "NoDisplay", "Terminal")
         ),
         *(
-            f"[Desktop Entry]\nType=Application\nExec=xed %U\n{key}=\n".encode()
-            for key in ("Path", "OnlyShowIn", "NotShowIn")
+            f"[Desktop Entry]\nType=Application\nExec=editor %U\n{setting}\n".encode()
+            for setting in (
+                "Path=/tmp",
+                "OnlyShowIn=Example;",
+                "NotShowIn=Example;",
+                "Categories=System;TerminalEmulator;",
+                "TryExec=another",
+                "TryExec=paint %u",
+            )
         ),
-        b"[Desktop Entry]\nType=Application\nExec=xed %U\nTryExec=another\n",
     ],
 )
 def test_unapproved_registration_bytes_remove_offer(install, entry):
     (install.system / EDITOR).write_bytes(entry)
-    assert launcher.available_apps(CONFIG) == {KRITA: ("krita",)}
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "",
+        "missing",
+        "./editor",
+        "../editor",
+        "dir/editor",
+        "editor --new",
+        "editor %F %U",
+        "editor %z",
+        "editor %i",
+        "editor %c",
+        "editor %k",
+        "editor %%",
+        "editor %ufile",
+        "editor%f",
+        "editor '%f'",
+        'editor "%u"',
+        'sh -c "editor"',
+        "editor | paint",
+        "editor;paint",
+        "`editor`",
+        "$(editor)",
+        "env A=B editor",
+    ],
+)
+def test_unsupported_exec_does_not_drop_fixed_arguments_or_expand_field_codes(install, command):
+    _registration(install.system / EDITOR, command)
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
 
 
 @pytest.mark.parametrize(
@@ -271,74 +319,67 @@ def test_unapproved_registration_bytes_remove_offer(install, entry):
     ],
 )
 def test_untrusted_native_executable_removes_offer(install, mode):
-    install.info[install.binaries / "xed"] = _stat(mode)
-    assert launcher.available_apps(CONFIG) == {KRITA: ("krita",)}
+    install.info[install.editor] = _stat(mode)
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
 
 
-def test_executable_requires_trusted_ancestor_elf_and_no_file_capabilities(install):
-    binary = install.binaries / "xed"
+def test_executable_requires_trusted_ancestor_format_and_no_file_capabilities(install):
+    binary = install.editor
     install.info[install.binaries] = _stat(stat.S_IFDIR | 0o775)
     assert launcher.available_apps(CONFIG) == {}
     del install.info[install.binaries]
     binary.write_bytes(b"no ELF")
-    assert launcher.available_apps(CONFIG) == {KRITA: ("krita",)}
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
     binary.write_bytes(b"\x7fELFfixture")
     key = binary, "security.capability"
     for xattr in (b"capability", PermissionError(errno.EACCES, "fixture")):
         install.xattrs[key] = xattr
-        assert launcher.available_apps(CONFIG) == {KRITA: ("krita",)}
+        assert launcher.available_apps(CONFIG) == PAINT_ONLY
     for xattr in (OSError(errno.ENOTSUP, "fixture"), b""):
         install.xattrs[key] = xattr
-        assert launcher.available_apps(CONFIG)[EDITOR] == ("xed",)
+        assert launcher.available_apps(CONFIG)[EDITOR] == ("editor", "org.example.editor")
 
 
-def test_local_bundle_exception_is_narrow_and_wrapper_is_never_a_window(install):
-    app = install.local_apps[KRITA]
-    _registration(install.local / KRITA, app.desktop_exec)
-    assert launcher.available_apps(CONFIG)[KRITA] == ("bundle-krita",)
-    info = app.registered_launcher.stat()
-    assert not launcher.matches_window(
-        KRITA,
-        {
-            "exe": str(app.registered_launcher),
-            "exe_identity": [info.st_dev, info.st_ino],
-            "trusted_executable": True,
-        },
+def test_symlinks_must_be_trusted_all_the_way_through(install):
+    link = install.binaries / "alias"
+    link.symlink_to(install.wrapper)
+    _registration(install.system / EDITOR, "alias %F")
+    assert launcher.available_apps(CONFIG)[EDITOR][0] == "alias"
+    install.info[install.wrapper] = _stat(stat.S_IFREG | 0o775)
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
+    del install.info[install.wrapper]
+    link.unlink()
+    (install.home / "middle").symlink_to(install.wrapper)
+    link.symlink_to(install.home / "middle")
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
+    link.unlink()
+    link.symlink_to("alias")
+    assert launcher.available_apps(CONFIG) == PAINT_ONLY
+
+
+def test_first_path_match_is_decisive_and_ambient_path_is_never_used(install, monkeypatch):
+    monkeypatch.setenv("PATH", str(install.home))
+    _registration(install.system / EDITOR, "editor")
+    (install.home / "editor").touch()
+    assert EDITOR in launcher.available_apps(CONFIG)
+    monkeypatch.setattr(launcher, "_SYSTEM_PATH", (install.home, install.binaries))
+    assert EDITOR not in launcher.available_apps(CONFIG)
+
+
+def test_launch_session_uses_xres_start_time_and_session_not_command_name(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        launcher, "Path", lambda value: tmp_path if value == "/proc" else pytest.fail()
     )
-    install.xattrs[app.executable, "system.posix_acl_access"] = b"ACL"
-    assert KRITA not in launcher.available_apps(CONFIG)
-    install.xattrs.clear()
-    install.info[app.executable] = _stat(stat.S_IFREG | 0o775, gid=GID)
-    assert KRITA not in launcher.available_apps(CONFIG)
-    del install.info[app.executable]
-    app.window_paths[0].unlink()
-    assert KRITA not in launcher.available_apps(CONFIG)
-
-
-def test_window_match_requires_exact_trusted_native_path_and_inode(install):
-    exe = install.binaries / "xed"
-    info = exe.stat()
-    identity = [info.st_dev, info.st_ino]
-    proof = {"exe": str(exe), "exe_identity": identity, "trusted_executable": True}
-    assert launcher.matches_window(EDITOR, proof)
-    assert launcher.matches_window(EDITOR, {**proof, "exe_identity": tuple(identity)})
-    for change in (
-        {"exe": "/other/path/xed"},
-        {"exe_identity": [info.st_dev, info.st_ino + 1]},
-        {"exe_identity": [True, info.st_ino]},
-        {"exe_identity": str(identity)},
-        {"exe_identity": identity[:1]},
-        {"trusted_executable": 1},
-        {"script_identity": {}},
-    ):
-        assert not launcher.matches_window(EDITOR, {**proof, **change})
-    assert not launcher.matches_window(EDITOR, None)
-    assert not launcher.matches_window("other.desktop", proof)
-    (install.local / EDITOR).symlink_to(install.local / "missing")
-    assert not launcher.matches_window(EDITOR, proof)
-    (install.local / EDITOR).unlink()
-    exe.unlink()
-    assert not launcher.matches_window(EDITOR, proof)
+    leader = launcher.Launch(SimpleNamespace(pid=77), "fixture", ())
+    process = {"pid": 123, "start_ticks": 99}
+    proc = tmp_path / "123"
+    proc.mkdir()
+    assert not launcher.in_launch_session(leader, process)
+    (proc / "stat").write_bytes(b"123 (name ) with spaces) S 111 88 77 " + b"0 " * 15 + b"99\n")
+    assert launcher.in_launch_session(leader, process)
+    assert not launcher.in_launch_session(leader, {**process, "start_ticks": 100})
+    leader.child.pid = 88
+    assert not launcher.in_launch_session(leader, process)
 
 
 def test_logind_lists_then_verifies_every_session_with_fixed_environment(
@@ -469,30 +510,34 @@ def test_launch_dispatches_one_fixed_argv_in_clean_environment_after_guard(
 ):
     fixture = launcher_session
     stage = []
-    fixture.spawn.side_effect = lambda *args, **kwargs: stage.append("spawn")
+    child = SimpleNamespace(pid=937)
+    fixture.spawn.side_effect = lambda *args, **kwargs: stage.append("spawn") or child
     monkeypatch.setenv("LD_PRELOAD", "ambient-hook")
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "ambient-bus")
     if root_worker:
         launcher.os.getresuid = lambda: (0, 0, 0)
-        app = fixture.local_apps[KRITA]
-        _registration(fixture.local / KRITA, app.desktop_exec)
+        executable = fixture.wrapper
+        _registration(fixture.local / PAINT, f'"{executable}" %F', "StartupWMClass=CustomApp\n")
         config = {**CONFIG, "xauthority": "/authority-fixture", "session_uid": UID}
-        launcher.launch(
-            config, KRITA, expected_uid=UID, before_effect=lambda: stage.append("guard")
+        launched = launcher.launch(
+            config, PAINT, expected_uid=UID, before_effect=lambda: stage.append("guard")
         )
         identity = {"user": UID, "group": GID, "extra_groups": [GID, 49]}
-        variables = dict(app.environment)
+        assert launched.classes == ("customapp",)
     else:
-        app = fixture.apps[EDITOR]
+        executable = fixture.editor
         config = CONFIG
-        launcher.launch(config, EDITOR, before_effect=lambda: stage.append("guard"))
-        identity, variables = {}, {}
+        launched = launcher.launch(config, EDITOR, before_effect=lambda: stage.append("guard"))
+        identity = {}
+        assert launched.classes == ("editor", "org.example.editor")
+    assert launched.child is child
+    assert launched.startup_id.startswith("odin-") and launched.startup_id.endswith("_TIME0")
     assert stage == ["guard", "spawn"]
     fixture.spawn.assert_called_once_with(
-        [str(app.executable)],
+        [str(executable)],
         cwd="/",
         env={
-            "PATH": "/usr/bin",
+            "PATH": str(fixture.binaries),
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
             "HOME": str(fixture.home),
@@ -507,7 +552,7 @@ def test_launch_dispatches_one_fixed_argv_in_clean_environment_after_guard(
             "XDG_SESSION_TYPE": "x11",
             "GDK_BACKEND": "x11",
             "QT_QPA_PLATFORM": "xcb",
-            **variables,
+            "DESKTOP_STARTUP_ID": launched.startup_id,
         },
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -518,6 +563,33 @@ def test_launch_dispatches_one_fixed_argv_in_clean_environment_after_guard(
         umask=0o077,
         **identity,
     )
+
+
+@pytest.mark.parametrize("field", ["", " %u", " %U", " %f", " %F"])
+def test_new_registration_dispatches_only_the_program_even_with_actions(launcher_session, field):
+    fixture = launcher_session
+    executable = fixture.binaries / "New Application"
+    executable.symlink_to("wrapper")
+    app = "new-app.desktop"
+    _registration(
+        fixture.local / app,
+        f'"{executable}"{field}',
+        "TryExec=wrapper\n[Desktop Action Edit]\nExec=editor --edit\n",
+    )
+    assert app in launcher.available_apps(CONFIG)
+    fixture.spawn.side_effect = None
+    launcher.launch(CONFIG, app, before_effect=lambda: None)
+    assert fixture.spawn.call_count == 1
+    assert fixture.spawn.call_args.args == ([str(executable)],)
+    assert fixture.spawn.call_args.kwargs["shell"] is False
+
+
+@pytest.mark.parametrize("bad", [None, "../foo.desktop", "A.desktop\n", "A.desktop --launch"])
+def test_invalid_id_never_probes_session_or_dispatches(subprocess_boundary, bad):
+    with pytest.raises(launcher.LauncherError, match="^desktop_app_not_available$"):
+        launcher.launch(CONFIG, bad, before_effect=Mock(side_effect=AssertionError))
+    subprocess_boundary.run.assert_not_called()
+    subprocess_boundary.Popen.assert_not_called()
 
 
 @pytest.mark.parametrize(

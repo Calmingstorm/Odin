@@ -9,7 +9,7 @@ from Xlib import X
 
 from src.computer.runtime import x11_attached_worker, x11_owned_device
 from src.computer.runtime import x11_desktop as desktop
-from src.computer.runtime.x11_launcher import LauncherError
+from src.computer.runtime.x11_launcher import Launch, LauncherError
 
 UID = 4123
 APP = "org.x.editor.desktop"
@@ -22,7 +22,7 @@ def _scope(window, uid=UID, **changes):
         "window": window,
         "focus_window": window + 1,
         "focus_path": [window + 1, window],
-        "process": {"uid": uid, "exe": "/usr/bin/xed"},
+        "process": {"uid": uid, "exe": "/usr/bin/editor", "trusted_executable": True, "pid": 87},
         "window_rect": [5, 5, 20, 20],
         "rect": [5, 5, 20, 20],
         "source_rect": [0, 0, 100, 100],
@@ -72,6 +72,8 @@ def worker(monkeypatch):
         connection=display,
         _atom=Mock(return_value=activation_atom),
         _values=Mock(return_value=[activation_atom]),
+        _window=lambda wid: wid,
+        _property=Mock(return_value=None),
     )
     topology = {"fixture": "topology"}
     conn = SimpleNamespace(
@@ -137,11 +139,12 @@ def worker(monkeypatch):
         assert desktop_id == APP and expected_uid == UID
         before_effect()
         spawn()
+        return Launch(SimpleNamespace(pid=87), "fixture-startup-id", ("editor",))
 
     launch_adapter = Mock(side_effect=launch)
     monkeypatch.setattr(desktop, "launch", launch_adapter)
-    matches = Mock(side_effect=lambda app, process: app == APP and process["exe"] == "/usr/bin/xed")
-    monkeypatch.setattr(desktop, "matches_window", matches)
+    matches = Mock(side_effect=lambda launched, process: launched.child.pid == process["pid"])
+    monkeypatch.setattr(desktop, "in_launch_session", matches)
     prior, target = _scope(20), _scope(30)
     request = {
         "operation": "activate_window",
@@ -443,6 +446,52 @@ def test_launch_only_reports_an_unfocused_window_near_deadline_when_no_focus_arr
     assert w.run() == _receipt("located", attempted=True, dispatched=True, located=first)
     assert 4.7 <= w.clock.now - 100.0 < 5
     assert not first["active"]
+    w.spawn.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "match",
+    ["startup", "leader", "class", "handoff", "stale", "spoof", "other", "ambiguous", "unreadable"],
+)
+def test_single_instance_requires_new_launch_evidence_and_no_ambiguous_class(worker, match):
+    w = worker
+    _open(w)
+    snap = _scope(45, client_leader=906)
+    snap["process"]["pid"] = 90
+    if match == "spoof":
+        snap["process"]["trusted_executable"] = False
+    active = match != "ambiguous"
+    row = _row(snap, active=active, blocker="already_focused" if active else None)
+    if match in {"stale", "handoff"}:
+        w.before["windows"].append(_row(snap, active=match == "stale"))
+    after = _inventory(row)
+    if match == "ambiguous":
+        after["windows"].append(_row({**snap, "window": 46}))
+
+    def property_for(wid, name):
+        if match == "unreadable":
+            raise OSError("gone")
+        if name == "WM_CLASS":
+            value = (
+                b"tool\0Editor\0"
+                if match not in {"other", "leader", "startup"}
+                else b"tool\0other-Editor\0"
+            )
+        else:
+            value = (
+                b"fixture-startup-id"
+                if (match, wid) in {("startup", 45), ("leader", 906)}
+                else b"different"
+            )
+        return SimpleNamespace(format=8, value=value)
+
+    w.app_scope._property.side_effect = property_for
+    w.discover.side_effect = lambda *args: w.before if w.discover.call_count == 1 else after
+    if match in {"startup", "leader", "class", "handoff"}:
+        assert w.run() == _receipt("located", attempted=True, dispatched=True, located=row)
+    else:
+        assert w.run() == _receipt("not_located", attempted=True, dispatched=True)
+        assert 5 <= w.clock.now - 100 < 5.1
     w.spawn.assert_called_once_with()
 
 

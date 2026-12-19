@@ -1,4 +1,4 @@
-"""Launch only installed, allowlisted applications on an attached local X11 session.
+"""Launch a trusted system desktop registration on an attached local X11 session.
 
 The caller owns authorization, effect accounting and all window/focus checks.
 User entries can mask a system registration but never supply executable code.
@@ -11,19 +11,21 @@ import errno
 import os
 import pwd
 import re
+import secrets
 import stat
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import TypedDict
 
 _APPLICATIONS = Path("/usr/share/applications")
 _LOCAL_APPLICATIONS = Path("/usr/local/share/applications")
 _LOGINCTL = Path("/usr/bin/loginctl")
-_KRITA_BUNDLE = Path("/opt/krita/krita-5.3.3-extracted")
+_SYSTEM_PATH = (Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"))
+_DESKTOP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop")
+_MAX_ENTRIES = 4096
 _ENV = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 _SESSION_KEYS = ("Id", "User", "Display", "Seat", "Type", "Class", "Remote", "Active")
 
@@ -34,16 +36,17 @@ class LauncherError(RuntimeError):
 
 @dataclass(frozen=True)
 class _App:
-    desktop_exec: str
     executable: Path
-    window_paths: tuple[Path, ...] = ()
-    registered_launcher: Path | None = None
-    environment: tuple[tuple[str, str], ...] = ()
-    root_group_writable: bool = False
+    classes: tuple[str, ...]
 
-    @property
-    def windows(self) -> tuple[Path, ...]:
-        return self.window_paths or (self.executable,)
+
+@dataclass(frozen=True)
+class Launch:
+    """Private evidence for one dispatch. Keep the session leader unreaped while locating."""
+
+    child: subprocess.Popen[bytes]
+    startup_id: str
+    classes: tuple[str, ...]
 
 
 class _DesktopParser(configparser.ConfigParser):
@@ -57,75 +60,30 @@ class _ChildIdentity(TypedDict, total=False):
     extra_groups: list[int]
 
 
-# Match the main Exec exactly; field codes stand for absent arguments and are
-# never expanded. Calc here is GNOME Calculator; soffice.bin cannot distinguish
-# LibreOffice Calc from Writer and the other LibreOffice applications. All IDs
-# are flat and contain no hyphens, so a nested path cannot map to one of them.
-_APPS = MappingProxyType(
-    {
-        "org.x.editor.desktop": _App("xed %U", Path("/usr/bin/xed")),
-        "nemo.desktop": _App("nemo %U", Path("/usr/bin/nemo")),
-        "org.kde.krita.desktop": _App("krita %F", Path("/usr/bin/krita")),
-        "org.gnome.Calculator.desktop": _App(
-            "gnome-calculator",
-            Path("/usr/bin/gnome-calculator"),
-        ),
-        "org.inkscape.Inkscape.desktop": _App(
-            "inkscape %F",
-            Path("/usr/bin/inkscape"),
-        ),
-        # Mint's registered /usr/bin/firefox is a shell script that sets one
-        # variable and execs the native program. Do that directly, without a shell.
-        "firefox.desktop": _App(
-            "firefox %u",
-            Path("/usr/lib/firefox/firefox"),
-            (Path("/usr/lib/firefox/firefox"), Path("/usr/lib/firefox/firefox-bin")),
-            registered_launcher=Path("/usr/bin/firefox"),
-            environment=(("MOZ_APP_LAUNCHER", "/usr/bin/firefox"), ("MOZ_ENABLE_WAYLAND", "0")),
-        ),
-    }
-)
-
-_LOCAL_APPS = MappingProxyType(
-    {
-        # Mint's installed local registration shadows the distro build. Preserve
-        # the wrapper's fixed environment and invoke the native AppRun directly.
-        # In this bundle AppRun is 0775 root:root; only this ELF may be group-writable.
-        "org.kde.krita.desktop": _App(
-            "/usr/local/bin/krita %F",
-            _KRITA_BUNDLE / "AppRun",
-            (_KRITA_BUNDLE / "usr/bin/krita",),
-            registered_launcher=Path("/usr/local/bin/krita"),
-            environment=(
-                ("APPDIR", str(_KRITA_BUNDLE)),
-                ("PYTHONHOME", str(_KRITA_BUNDLE / "usr")),
-                ("FONTCONFIG_PATH", "/etc/fonts"),
-            ),
-            root_group_writable=True,
-        ),
-    }
-)
-
-
-def _root_owned(
-    path: Path,
-    *,
-    directory: bool = False,
-    root_group_writable: bool = False,
-) -> os.stat_result:
-    """No links or non-root-writable components in a system trust path."""
-    for parent in reversed(path.parents):
-        info = parent.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise LauncherError("untrusted_system_path")
-    info = path.lstat()
-    check_type = stat.S_ISDIR if directory else stat.S_ISREG
-    forbidden = 0o002 if root_group_writable and info.st_gid == 0 else 0o022
-    if not check_type(info.st_mode) or info.st_uid != 0 or info.st_mode & forbidden:
+def _root_owned(path: Path, *, directory: bool = False) -> Path:
+    """Check every traversed component, including intermediate symlink targets."""
+    if not path.is_absolute():
         raise LauncherError("untrusted_system_path")
-    if root_group_writable and info.st_mode & 0o020:
-        _forbid_xattr(path, "system.posix_acl_access")
-    return info
+    pending = list(reversed(path.parts))
+    current = Path("/")
+    links = 0
+    while pending:
+        part = pending.pop()
+        current = current.parent if part == ".." else current / part
+        info = current.lstat()
+        if info.st_uid != 0:
+            raise LauncherError("untrusted_system_path")
+        if stat.S_ISLNK(info.st_mode):
+            links += 1
+            if links > 32:
+                raise LauncherError("untrusted_system_path")
+            pending.extend(reversed(current.readlink().parts))
+            current = current.parent
+            continue
+        check_type = stat.S_ISDIR if pending or directory else stat.S_ISREG
+        if not check_type(info.st_mode) or info.st_mode & 0o022:
+            raise LauncherError("untrusted_system_path")
+    return current
 
 
 def _forbid_xattr(path: Path, name: str) -> None:
@@ -139,55 +97,72 @@ def _forbid_xattr(path: Path, name: str) -> None:
             raise LauncherError("untrusted_launcher_executable")
 
 
-def _executable(
-    path: Path,
-    *,
-    native: bool = True,
-    root_group_writable: bool = False,
-) -> None:
-    mode = _root_owned(path, root_group_writable=root_group_writable).st_mode
+def _executable(path: Path, *, native: bool = True) -> None:
+    path = _root_owned(path)
+    mode = path.lstat().st_mode
     if not mode & stat.S_IXOTH or mode & (stat.S_ISUID | stat.S_ISGID):
         raise LauncherError("untrusted_launcher_executable")
     _forbid_xattr(path, "security.capability")
-    if native:
-        with path.open("rb") as stream:
-            if stream.read(4) != b"\x7fELF":
-                raise LauncherError("untrusted_launcher_executable")
+    with path.open("rb") as stream:
+        header = stream.read(4)
+    if header != b"\x7fELF" and (native or not header.startswith(b"#!")):
+        raise LauncherError("untrusted_launcher_executable")
 
 
-def _registered(path: Path, app: _App) -> bool:
+def _resolve(value: str, *, exec_line: bool = False) -> Path:
+    """A single program, optionally followed by one absent file/URL operand.
+
+    This is intentionally not a shell parser. Neither arguments nor expansions
+    (including %i, %c, %k, embedded codes and environment assignments) are safe.
+    """
+    operand = r"(?:[ \t]+%[fFuU])?" if exec_line else ""
+    match = re.fullmatch(r'([A-Za-z0-9_./+@-]+|"[A-Za-z0-9_./+@ -]+")' + operand, value)
+    if not match:
+        raise LauncherError("invalid_desktop_program")
+    name = match[1].strip('"')
+    path = Path(name)
+    if not path.name or ".." in path.parts or (not path.is_absolute() and path.name != name):
+        raise LauncherError("invalid_desktop_program")
+    for candidate in (path,) if path.is_absolute() else (base / path for base in _SYSTEM_PATH):
+        if _presence(candidate):
+            # Preserve argv[0] of a trusted link. Never skip an untrusted shadow.
+            _executable(candidate, native=False)
+            return candidate
+    raise LauncherError("missing_desktop_program")
+
+
+def _registered(path: Path, desktop_id: str) -> _App | None:
     try:
-        _root_owned(path)
+        path = _root_owned(path)
         with path.open("rb") as stream:
             data = stream.read(65537)
         if len(data) > 65536 or b"\0" in data:
-            return False
+            return None
         parser = _DesktopParser(interpolation=None, delimiters=("=",))
         parser.read_string(data.decode("utf-8"))
         entry = parser["Desktop Entry"]
-        registered_exe = app.registered_launcher or app.executable
         if (
             parser.defaults()
             or entry.get("Type") != "Application"
-            or entry.get("Exec") != app.desktop_exec
             or any(
-                entry.get(key, "false") != "false"
-                for key in ("Hidden", "NoDisplay", "Terminal", "DBusActivatable")
+                entry.get(key, "false") != "false" for key in ("Hidden", "NoDisplay", "Terminal")
             )
-            or any(key in entry for key in ("Path", "OnlyShowIn", "NotShowIn"))
-            or entry.get("TryExec", str(registered_exe))
-            not in {str(registered_exe), registered_exe.name}
+            or "TerminalEmulator" in entry.get("Categories", "").split(";")
+            # No inherited desktop identity or registration-provided cwd.
+            or any(key in entry for key in ("OnlyShowIn", "NotShowIn"))
+            or entry.get("Path")
         ):
-            return False
-        _executable(app.executable, root_group_writable=app.root_group_writable)
-        for path in app.window_paths:
-            if path != app.executable:
-                _executable(path)
-        if app.registered_launcher is not None:
-            _executable(app.registered_launcher, native=False)
-        return True
+            return None
+        if "TryExec" in entry:
+            _resolve(entry["TryExec"])
+        executable = _resolve(entry["Exec"], exec_line=True)
+        wm_class = entry.get("StartupWMClass")
+        classes = (
+            (wm_class,) if wm_class else (executable.name, desktop_id.removesuffix(".desktop"))
+        )
+        return _App(executable, tuple(name.casefold() for name in classes))
     except (OSError, UnicodeError, configparser.Error, KeyError, LauncherError):
-        return False
+        return None
 
 
 def _home(account: pwd.struct_passwd) -> Path:
@@ -230,20 +205,64 @@ def _applications_home(home: Path, uid: int) -> Iterator[int | None]:
         yield current
 
 
-def _selected_app(desktop_id: str, user_entries: int | None) -> _App | None:
-    if desktop_id not in _APPS:
+def _user_masked(desktop_id: str, directory: int, *, depth: int = 0) -> bool:
+    """XDG flattens subdirectories with '-'. Probe names only, never follow user links."""
+    if depth > 12 or _presence(desktop_id, dir_fd=directory):
+        return True
+    for dash in re.finditer("-", desktop_id):
+        prefix = desktop_id[: dash.start()]
+        if prefix in {"", ".", ".."}:
+            continue
+        try:
+            fd = os.open(prefix, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        try:
+            if _user_masked(desktop_id[dash.end() :], fd, depth=depth + 1):
+                return True
+        finally:
+            os.close(fd)
+    return False
+
+
+def _registrations() -> dict[str, Path | None]:
+    """System XDG precedence, *before* checking visibility, validity or trust.
+
+    Two relative paths mapping to the same ID in one tree are ambiguous. Neither
+    an ambiguous nor a broken local entry can expose the lower-priority program.
+    """
+    registrations: dict[str, Path | None] = {}
+    remaining = _MAX_ENTRIES
+    for base in (_APPLICATIONS, _LOCAL_APPLICATIONS):
+        if not _presence(base):
+            continue
+        layer: dict[str, Path | None] = {}
+        pending = [(base, "")]
+        while pending:
+            directory, prefix = pending.pop()
+            _root_owned(directory, directory=True)
+            with os.scandir(directory) as entries:
+                for item in entries:
+                    remaining -= 1
+                    if remaining < 0:
+                        raise LauncherError("desktop_catalog_too_large")
+                    name = prefix + item.name
+                    if len(name) > 119:
+                        continue
+                    if _DESKTOP_ID.fullmatch(name):
+                        layer[name] = None if name in layer else directory / item.name
+                    if item.is_dir(follow_symlinks=False):
+                        pending.append((directory / item.name, name + "-"))
+        registrations.update(layer)
+    return registrations
+
+
+def _selected_app(desktop_id: str, path: Path | None, user_entries: int | None) -> _App | None:
+    if path is None or (user_entries is not None and _user_masked(desktop_id, user_entries)):
         return None
-    if user_entries is not None and _presence(desktop_id, dir_fd=user_entries):
-        return None  # Do not open or parse an untrusted desktop file.
-    path, app = _system_registration(desktop_id)
-    return app if app is not None and _registered(path, app) else None
-
-
-def _system_registration(desktop_id: str) -> tuple[Path, _App | None]:
-    local = _LOCAL_APPLICATIONS / desktop_id
-    if _presence(local):
-        return local, _LOCAL_APPS.get(desktop_id)
-    return _APPLICATIONS / desktop_id, _APPS.get(desktop_id)
+    return _registered(path, desktop_id)
 
 
 def _attachment(config: Mapping[str, object]) -> tuple[str, str]:
@@ -259,22 +278,22 @@ def _attachment(config: Mapping[str, object]) -> tuple[str, str]:
 
 
 def available_apps(config: Mapping[str, object]) -> dict[str, tuple[str, ...]]:
-    """Return installed registrations and exact XRes/proc executable basenames.
+    """Return installed registrations with private WM class hints, not launch authority.
 
     This is a filesystem-only catalog, not proof of runtime launch eligibility.
     With a trusted worker-provided session_uid, check only that account's default
-    XDG entries. A root worker without a UID can list the system shortlist only.
+    XDG entries. A root worker without a UID can list system entries only.
     """
     _attachment(config)
     euid = os.geteuid()
     uid = config.get("session_uid")
     if uid is None:
         uid = euid or None
-    if uid is None:
-        return _catalog(None)
-    if type(uid) is not int or not 0 < uid < 2**32 - 1 or euid not in {0, uid}:
-        return {}
     try:
+        if uid is None:
+            return _catalog(None)
+        if type(uid) is not int or not 0 < uid < 2**32 - 1 or euid not in {0, uid}:
+            return {}
         with _applications_home(_home(pwd.getpwuid(uid)), uid) as user_entries:
             return _catalog(user_entries)
     except (KeyError, OSError, LauncherError):
@@ -283,41 +302,24 @@ def available_apps(config: Mapping[str, object]) -> dict[str, tuple[str, ...]]:
 
 def _catalog(user_entries: int | None) -> dict[str, tuple[str, ...]]:
     return {
-        desktop_id: tuple(dict.fromkeys(path.name for path in app.windows))
-        for desktop_id in _APPS
-        if (app := _selected_app(desktop_id, user_entries)) is not None
+        desktop_id: app.classes
+        for desktop_id, path in sorted(_registrations().items())
+        if (app := _selected_app(desktop_id, path, user_entries)) is not None
     }
 
 
-def matches_window(desktop_id: str, process: dict) -> bool:
-    """Verify AppScope's trusted native executable path and device/inode proof.
+def in_launch_session(launch: Launch, process: dict) -> bool:
+    """The child starts a new POSIX session, inherited across wrapper execs/forks.
 
-    The caller independently checks session UID, visibility, and focus.
+    Compare /proc session and start ticks in one read to the XRes process proof.
+    An unrelated existing instance needs separate startup or window evidence.
     """
-    if (
-        type(desktop_id) is not str
-        or desktop_id not in _APPS
-        or not isinstance(process, dict)
-        or process.get("trusted_executable") is not True
-        or process.get("script_identity") is not None
-    ):
+    try:
+        data = (Path("/proc") / str(process["pid"]) / "stat").read_bytes()
+        fields = data[data.rindex(b")") + 2 :].split()
+        return int(fields[3]) == launch.child.pid and int(fields[19]) == process["start_ticks"]
+    except (OSError, KeyError, IndexError, ValueError):
         return False
-    _, app = _system_registration(desktop_id)
-    if app is not None:
-        for path in app.windows:
-            if process.get("exe") == str(path):
-                try:
-                    info = _root_owned(path)
-                except (OSError, LauncherError):
-                    return False
-                identity = process.get("exe_identity")
-                return (
-                    isinstance(identity, (list, tuple))
-                    and len(identity) == 2
-                    and all(type(value) is int for value in identity)
-                    and tuple(identity) == (info.st_dev, info.st_ino)
-                )
-    return False
 
 
 def _logind(*args: str) -> str:
@@ -409,7 +411,6 @@ def _launch_context(
     uid: int,
     account: pwd.struct_passwd,
     home: Path,
-    app: _App,
 ) -> tuple[dict[str, str], _ChildIdentity]:
     uids = os.getresuid()
     if uids not in {(0, 0, 0), (uid, uid, uid)}:
@@ -452,6 +453,7 @@ def _launch_context(
 
     env = {
         **_ENV,
+        "PATH": os.pathsep.join(map(str, _SYSTEM_PATH)),
         "HOME": str(home),
         "USER": account.pw_name,
         "LOGNAME": account.pw_name,
@@ -464,7 +466,6 @@ def _launch_context(
         "XDG_SESSION_TYPE": "x11",
         "GDK_BACKEND": "x11",
         "QT_QPA_PLATFORM": "xcb",
-        **dict(app.environment),
     }
     return env, identity
 
@@ -475,14 +476,14 @@ def launch(
     *,
     before_effect: Callable[[], object],
     expected_uid: int | None = None,
-) -> None:
+) -> Launch:
     """Dispatch once. A successful spawn is not proof that a window opened.
 
     The callback must raise to refuse dispatch. Once entered, the caller must
     account for a possible effect even if no successful reply is delivered.
     """
     display, authority = _attachment(config)
-    if type(desktop_id) is not str or desktop_id not in _APPS:
+    if type(desktop_id) is not str or not _DESKTOP_ID.fullmatch(desktop_id):
         raise LauncherError("desktop_app_not_available")
     uid = session_uid(config)
     for claimed_uid in (expected_uid, config.get("session_uid")):
@@ -494,16 +495,18 @@ def launch(
         account = pwd.getpwuid(uid)
         home = _home(account)
         with _applications_home(home, uid) as user_entries:
-            app = _selected_app(desktop_id, user_entries)
+            app = _selected_app(desktop_id, _registrations().get(desktop_id), user_entries)
     except (KeyError, OSError, ValueError):
         raise LauncherError("desktop_session_entries_unverified") from None
     if app is None:
         raise LauncherError("desktop_app_not_available")
-    env, identity = _launch_context(display, authority, uid, account, home, app)
+    env, identity = _launch_context(display, authority, uid, account, home)
+    startup_id = "odin-" + secrets.token_hex(16) + "_TIME0"
+    env["DESKTOP_STARTUP_ID"] = startup_id
     argv = [str(app.executable)]
     before_effect()
     try:
-        subprocess.Popen(
+        child = subprocess.Popen(
             argv,
             cwd="/",
             env=env,
@@ -518,3 +521,4 @@ def launch(
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         raise LauncherError("desktop_app_dispatch_failed") from None
+    return Launch(child, startup_id, app.classes)

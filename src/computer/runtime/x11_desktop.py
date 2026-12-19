@@ -14,7 +14,7 @@ from contextlib import ExitStack, closing
 
 from . import x11_worker_lifecycle as lifecycle
 from .x11_app_scope import AppScope
-from .x11_launcher import launch, matches_window, session_uid
+from .x11_launcher import in_launch_session, launch, session_uid
 from .x11_recovery import IncarnationWatch, scope_windows
 from .x11_windows import discover
 
@@ -49,9 +49,42 @@ def _preflight(request, desktop):
         raise RuntimeError("target_changed")
 
 
-def _locate(request, desktop, uid):
-    """Prefer focus. An unfocused launch window can be shown but not typed into."""
-    visible = None
+def _launch_match(scope, launched, snap, changed):
+    """Rank native lineage above startup notification and single-instance handoff.
+
+    WM properties are correlation hints, never input authority. A class by itself
+    must not turn an unchanged, already-open window into a successful launch.
+    """
+    process = snap["process"]
+    if process.get("trusted_executable") is not True:
+        return 0
+    if in_launch_session(launched, process):
+        return 3
+    try:
+        for wid in (snap["window"], snap.get("client_leader")):
+            if wid:
+                prop = scope._property(scope._window(wid), "_NET_STARTUP_ID")
+                if (
+                    prop is not None
+                    and prop.format == 8
+                    and bytes(prop.value) == launched.startup_id.encode()
+                ):
+                    return 2
+        if changed and process.get("script_identity") is None:
+            prop = scope._property(scope._window(snap["window"]), "WM_CLASS")
+            if prop is not None and prop.format == 8:
+                names = bytes(prop.value).rstrip(b"\0").decode("latin-1").split("\0")
+                if len(names) == 2 and any(name.casefold() in launched.classes for name in names):
+                    return 1
+    except Exception:
+        # The client disappeared or its metadata is unreadable. Keep polling.
+        return 0
+    return 0
+
+
+def _locate(request, desktop, uid, scope, launched, before):
+    """An unfocused launch window can be shown but not typed into."""
+    matches = []
     for row in desktop["windows"]:
         snap = row["scope"]
         if snap["modal"] or snap["window_kind"] != "normal":
@@ -77,15 +110,19 @@ def _locate(request, desktop, uid):
                 )
             ):
                 continue
-        elif snap["process"]["uid"] != uid or not matches_window(
-            request["desktop_id"], snap["process"]
-        ):
-            continue
-        if row["active"]:
             return row
-        if not row["blocker"] and visible is None:
-            visible = row
-    return visible
+        if snap["process"]["uid"] != uid or (row["blocker"] and not row["active"]):
+            continue
+        changed = snap["window"] not in before or (row["active"] and not before[snap["window"]])
+        rank = _launch_match(scope, launched, snap, changed)
+        if rank:
+            matches.append(((rank, row["active"]), row))
+    if not matches:
+        return None
+    score, best = max(matches, key=lambda entry: entry[0])
+    if score[0] == 1 and len({row["scope"]["window"] for s, row in matches if s == score}) > 1:
+        return None
+    return best
 
 
 def execute_transition(request, *, authorize, controller_fd=0):
@@ -159,21 +196,30 @@ def execute_transition(request, *, authorize, controller_fd=0):
                 if native.physical_events(include_motion=True) or held["keys"] or held["buttons"]:
                     raise RuntimeError("user_active")
 
+            before = {}
+
             def before_effect():
                 nonlocal attempted
                 guard()
                 if attempted:
                     raise RuntimeError("duplicate_effect")
-                _preflight(request, discover(scope, topology, sources))
+                current = discover(scope, topology, sources)
+                _preflight(request, current)
+                if opening:
+                    before.update(
+                        (row["scope"]["window"], row["active"]) for row in current["windows"]
+                    )
                 guard()
                 attempted = True
 
-            uid = None
+            uid = launched = None
             if opening:
                 uid = session_uid(config)
                 if prior and prior["process"]["uid"] != uid:
                     return result("target_changed")
-                launch(config, request["desktop_id"], expected_uid=uid, before_effect=before_effect)
+                launched = launch(
+                    config, request["desktop_id"], expected_uid=uid, before_effect=before_effect
+                )
             else:
                 root, message, mask = _activate(scope, request["scope"]["window"])
                 before_effect()
@@ -192,7 +238,7 @@ def execute_transition(request, *, authorize, controller_fd=0):
                 except Exception:
                     desktop = None
                 if desktop is not None and not desktop["blocker"]:
-                    row = _locate(request, desktop, uid)
+                    row = _locate(request, desktop, uid, scope, launched, before)
                     if row is not None and (row["active"] or time.monotonic() + 0.3 >= until):
                         guard()
                         return result("located", row)
