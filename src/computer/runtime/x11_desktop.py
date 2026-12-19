@@ -196,7 +196,7 @@ def execute_transition(request, *, authorize, controller_fd=0):
                 if native.physical_events(include_motion=True) or held["keys"] or held["buttons"]:
                     raise RuntimeError("user_active")
 
-            before = {}
+            before: dict[int, bool] = {}
 
             def before_effect():
                 nonlocal attempted
