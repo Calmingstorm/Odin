@@ -103,8 +103,11 @@ def compact_sequence_receipt(receipt: dict) -> dict:
                 for key in ("method", "kind", "appeared", "returned_to_transient_parent")
                 if key in transition
             }
-        if (measured.get("type") == "visual_change" and "path_evidence" in measured
-                and step.get("status") == "verified"):
+        if (
+            measured.get("type") == "visual_change"
+            and "path_evidence" in measured
+            and step.get("status") == "verified"
+        ):
             summary["verification"]["path_evidence"] = {
                 key: measured["path_evidence"][key]
                 for key in ("changed_pixels", "path_changed_pixels", "outside_path_changed_pixels")
@@ -219,11 +222,13 @@ def _sample(pixels, mode, frame, image_module):
         image = image_module.frombytes(mode, (r.width, r.height), view, "raw", mode, stride, 1)
     if frame.rotation:
         try:
-            turned = image.transpose({
-                90: image_module.Transpose.ROTATE_270,
-                180: image_module.Transpose.ROTATE_180,
-                270: image_module.Transpose.ROTATE_90,
-            }[frame.rotation])
+            turned = image.transpose(
+                {
+                    90: image_module.Transpose.ROTATE_270,
+                    180: image_module.Transpose.ROTATE_180,
+                    270: image_module.Transpose.ROTATE_90,
+                }[frame.rotation]
+            )
         finally:
             image.close()
         image = turned

@@ -99,8 +99,11 @@ def action_arguments(inp):
             raise ComputerError("postcondition_target_mismatch")
     if operation in {"activate_window", "open_app"}:
         target = inp.get("window_token", inp.get("desktop_id"))
-        pattern = (r"[0-9a-f]{32}" if operation == "activate_window"
-                   else r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop")
+        pattern = (
+            r"[0-9a-f]{32}"
+            if operation == "activate_window"
+            else r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop"
+        )
         if "expected_modal" in inp or type(target) is not str or not re.fullmatch(pattern, target):
             raise ComputerError("invalid_target")
     elif operation in {"focus", "click", "double_click", "right_click", "middle_click", "scroll"}:

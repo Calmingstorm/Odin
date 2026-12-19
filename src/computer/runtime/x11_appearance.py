@@ -57,8 +57,10 @@ def _states(inventory, scope):
         result[row[0]] = row[1]
     root, target = inventory.get("root"), scope.get("window")
     if (
-        type(root) is not int or root not in result
-        or type(target) is not int or result.get(target) != 2
+        type(root) is not int
+        or root not in result
+        or type(target) is not int
+        or result.get(target) != 2
     ):
         return None
     return result
@@ -170,16 +172,18 @@ def appearance_transition(before, after, before_scope, after_scope):
         # menu that appeared. A missing list is no menu evidence, as before.
         def menus(inventory, mapped):
             rows = inventory.get("menus", [])
-            if type(rows) is not list or len(rows) > len(mapped) or any(
-                type(row) is not int or mapped.get(row) != 2 for row in rows
+            if (
+                type(rows) is not list
+                or len(rows) > len(mapped)
+                or any(type(row) is not int or mapped.get(row) != 2 for row in rows)
             ):
                 return None
             return set(rows)
 
         before_menus, after_menus = menus(before, old), menus(after, new)
-        visible = (
-            kind == "menu" and after.get("focused_menu_in_view") is True
-        ) or bool(after_menus)
+        visible = (kind == "menu" and after.get("focused_menu_in_view") is True) or bool(
+            after_menus
+        )
         if (
             before_menus is not None
             and after_menus is not None

@@ -132,11 +132,14 @@ def delivered_crop_to_source(
         raise GeometryError("outside_delivered_image")
     if type(delivered_to_source) is not AffineTransform:
         raise GeometryError("invalid_capture_transform")
-    xs, ys = zip(*(
-        delivered_to_source.map_point(edge_x, edge_y)
-        for edge_x in (x, x + width)
-        for edge_y in (y, y + height)
-    ), strict=True)
+    xs, ys = zip(
+        *(
+            delivered_to_source.map_point(edge_x, edge_y)
+            for edge_x in (x, x + width)
+            for edge_y in (y, y + height)
+        ),
+        strict=True,
+    )
     left, top = math.floor(min(xs)), math.floor(min(ys))
     right, bottom = math.ceil(max(xs)), math.ceil(max(ys))
     if not (0 <= left < right <= sw and 0 <= top < bottom <= sh):
