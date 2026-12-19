@@ -28,6 +28,7 @@ from .grounding import (
     OWN_STROKE_RADIUS,
     POINTER_OPERATIONS,
     accept_own_ink,
+    control_redraw,
     native_keyboard_focus_trusted,
     pointer_anchor,
     pointer_target_stable,
@@ -121,7 +122,7 @@ def sequence_arguments(inp):
 
 
 def _stable_target(controller, context, original, current, step, *, attached_keyboard=False,
-                   reference=None, original_image=None, current_image=None):
+                   reference=None, original_image=None, current_image=None, plan_start=None):
     """Exact original binding plus original target pixels, never new authority.
 
     reference, when given, is the model's view plus this plan's accepted ink:
@@ -141,7 +142,7 @@ def _stable_target(controller, context, original, current, step, *, attached_key
         return
     # With accepted ink, matching the model's ORIGINAL view is not matching the
     # reference: reverting the plan's own ink is a change too.
-    if reference is None and current.image_sha256 == original.image_sha256:
+    if reference is None and plan_start is None and current.image_sha256 == original.image_sha256:
         return
     # A native focused editable node can tolerate selection/text changes without
     # accepting a different widget. No name-only or bounds-only rebinding.
@@ -162,14 +163,28 @@ def _stable_target(controller, context, original, current, step, *, attached_key
              else controller.store.read_evidence(context, current.evidence_id)[0])
     x, y = pointer_anchor(step)
     comparison = {}
-    if not pointer_target_stable(before, after, x, y, diagnostics=comparison):
-        raise _VisualTargetChangedError({
-            "anchor": {"x": x, "y": y, "space": "delivered_image"},
-            "reference_basis": (
-                "original_with_accepted_ink" if reference is not None else "original"
-            ),
-            "comparison": comparison,
-        })
+    redraw = None
+    first_image = None
+    if plan_start is not None:
+        first, first_image = plan_start
+        redraw = control_redraw(original, current, x, y)
+        if control_redraw(original, first, x, y) is not None:
+            # The target had already changed before this plan injected anything.
+            redraw = False
+    if redraw is False:
+        comparison["status"] = "native_control_changed"
+    elif pointer_target_stable(
+        before, after, x, y, diagnostics=comparison,
+        plan_start=first_image, native_redraw=redraw,
+    ):
+        return
+    raise _VisualTargetChangedError({
+        "anchor": {"x": x, "y": y, "space": "delivered_image"},
+        "reference_basis": (
+            "original_with_accepted_ink" if reference is not None else "original"
+        ),
+        "comparison": comparison,
+    })
 
 
 def _own_stroke_radius(evidence):
@@ -431,6 +446,9 @@ async def _execute_sequence(controller, context, inp, state):
                 reference=reference_image,
                 original_image=original_image,
                 current_image=latest_image,
+                plan_start=(plan_start if step["operation"] in {
+                    "click", "double_click", "middle_click", "right_click"
+                } and not recovery_count and not post_release_recovery_count else None),
             )
 
         async def prepare_step(index, step):
@@ -480,6 +498,8 @@ async def _execute_sequence(controller, context, inp, state):
                     raise ComputerError("stale_observation")
                 budget = min(action_rpc_seconds(payload), remaining())
                 current, preimage = latest, latest_image  # what this dispatch was checked on
+                if index == 0:
+                    plan_start = (current, preimage)
                 current_image = preimage  # a yield retry replaces preimage, never this
                 latest, latest_image = None, None
                 controller.store.charge_dispatch(grant, step["action_id"], MAX_ACTIONS)
@@ -687,6 +707,14 @@ async def _execute_sequence(controller, context, inp, state):
                     raise ComputerError("sequence_step_not_verified")
                 completed_steps += 1
                 review_required |= stroke_completed or key_noop
+                # No redraw exemption after uncertain input, a human yield,
+                # accepted ink, a scroll or a native binding excursion.
+                if (human_yield or result["status"] != "verified"
+                        or step["operation"] in {"polyline", "scroll"}
+                        or latest.geometry != current.geometry
+                        or result["execution"].get("released") is not True
+                        or result["execution"].get("injected") is not True):
+                    plan_start = None
                 if (step["operation"] == "polyline" and latest_image is not None
                         and preimage is not None
                         and result.get("execution", {}).get("released") is True):
