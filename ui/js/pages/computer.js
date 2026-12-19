@@ -1,26 +1,26 @@
 /** Private operator inspector and admin lifecycle controls. No direct input or automatic capture. */
-import { computed, onMounted, onUnmounted, onActivated, onDeactivated, ref } from 'vue';
+import { computed, onMounted, onUnmounted, onActivated, onDeactivated, ref, watch } from 'vue';
 import { api } from '../api.js';
 import ComputerProvisioning from '../components/computer-provisioning.js';
-import DiscordIdentity from '../discord-identity.js';
+import DiscordIdentity, { lookupDiscordIdentity } from '../discord-identity.js';
 
 export default {
   components: { ComputerProvisioning, DiscordIdentity },
   template: `
     <div class="p-6 page-fade-in computer-page" role="region" aria-labelledby="computer-title">
       <header class="page-header mb-4">
-        <div class="page-header-copy">
-          <h1 id="computer-title" class="text-xl font-semibold">Computer operator</h1>
-          <p class="page-lede">Private session inspection. This page never presses keys or buttons; emergency recovery may explicitly release held input.</p>
+        <div class="page-header-copy action-row">
+          <h1 id="computer-title" class="text-xl font-semibold">Computer use</h1>
+          <span class="badge" :class="adminReady && status.runtime_enabled ? 'badge-success' : 'badge-info'" role="status">{{ powerLabel }}</span>
         </div>
         <div class="page-header-actions" aria-label="Emergency session controls">
           <button class="btn btn-ghost btn-touch" @click="control('pause')" :disabled="pausing" aria-label="Pause and revoke agent input">
             <odin-icon name="pause" :size="15" />
-            {{ pausing ? 'Pausing…' : 'Pause / revoke input' }}
+            {{ pausing ? 'Pausing…' : 'Pause' }}
           </button>
           <button class="btn btn-danger btn-touch" @click="control('stop')" :disabled="stopping" aria-label="Stop computer session">
             <odin-icon name="error" :size="15" />
-            {{ stopping ? 'Stopping…' : 'Stop session' }}
+            {{ stopping ? 'Stopping…' : 'Stop' }}
           </button>
         </div>
       </header>
@@ -29,57 +29,92 @@ export default {
         <p class="text-red-400">{{ error }}</p>
         <p v-if="remedy" class="text-amber-300">Operator action: {{ remedy }}</p>
       </div>
-      <div class="hm-card computer-status-card mb-4" role="status" aria-live="polite">
-        <div>
-          <div class="section-eyebrow">{{ adminReady ? 'Current session' : 'Last-known session (not current)' }}</div>
-          <div class="computer-state">{{ status.state || 'unknown' }}</div>
-        </div>
-        <span class="badge badge-info">{{ loading ? 'Checking status' : adminReady ? 'Session status' : 'Status not current' }}</span>
-      </div>
-      <div v-if="adminReady && Array.isArray(status.sessions) && status.sessions.length" class="hm-card mb-4">
-        <label for="computer-host-session" class="block text-sm font-semibold">Host sessions</label>
-        <select id="computer-host-session" class="hm-input w-full mt-2" :value="status.session_id || ''" @change="selectSession($event.target.value)" :disabled="loading || stopping || pausing || recovering || toggling">
-          <option v-for="session in status.sessions" :key="session.session_id" :value="session.session_id">{{ session.state }} · {{ session.owner_id }} · {{ session.session_id }}</option>
-        </select>
-        <p class="page-lede">Any host administrator can view, pause, stop, export and recover every session on this host, whoever started it. This page never sends mouse or keyboard input.</p>
-      </div>
-      <p v-if="!adminReady" class="page-lede mb-4" role="status">{{ checkedAt ? 'Last successful status check: ' + new Date(checkedAt).toISOString() + '. ' : 'No successful status check. ' }}Preserved details are read-only history, not current readiness, consent or session authority. Refresh status independently before further operations. Emergency Pause / Stop only request revocation and remain independently authenticated by the server.</p>
       <div class="space-y-4">
-      <section class="hm-card" aria-labelledby="computer-lifecycle-title">
-        <div class="section-card-header">
+      <section class="hm-card computer-status-card" aria-labelledby="computer-status-title">
+        <div class="computer-row">
           <div>
-            <h2 id="computer-lifecycle-title" class="text-sm font-semibold text-gray-300">Administrator lifecycle controls</h2>
-            <p class="page-lede">Configuration and runtime state are separate. Changes here never restart Odin.</p>
+            <h2 id="computer-status-title" class="section-eyebrow">{{ adminReady ? 'Session' : checkedAt ? 'Last-known session (not current)' : 'Session status' }}</h2>
+            <div class="action-row mt-2">
+              <strong class="computer-state" :title="status.session_id">{{ sessionTitle }}</strong>
+              <span v-if="status.session_id" class="badge" :class="adminReady && status.state === 'active' ? 'badge-success' : 'badge-warning'">{{ stateLabel(status.state) }}</span>
+            </div>
+            <div v-if="status.session_id" class="action-row mt-2 text-sm text-gray-300">
+              <span :title="status.owner_id">{{ ownerLabel(status.owner_id) }}</span>
+              <span v-if="elapsed" class="text-gray-400" :title="status.started_at">· Started {{ elapsed }} ago</span>
+            </div>
+          </div>
+          <div v-if="adminReady && sessions.length > 1" class="computer-picker">
+            <label for="computer-host-session" class="field-label">Host sessions</label>
+            <select id="computer-host-session" class="hm-input w-full mt-1" :value="status.session_id || ''" @change="selectSession($event.target.value)" :disabled="loading || stopping || pausing || recovering || toggling">
+              <option v-for="(session, index) in sessions" :key="session.session_id" :value="session.session_id" :title="session.owner_id + ' · ' + session.session_id">{{ index + 1 }}. {{ ownerLabel(session.owner_id) }} · {{ appLabel(session) }} · {{ stateLabel(session.state) }}</option>
+            </select>
           </div>
         </div>
-        <dl class="detail-grid mb-4">
-          <div><dt>Configured</dt><dd>{{ enabledLabel(status.configured_enabled ?? status.enabled) }}</dd></div>
-          <div><dt>Runtime lifecycle</dt><dd>{{ enabledLabel(status.runtime_enabled) }}</dd></div>
-          <div><dt>Runtime generation</dt><dd>{{ status.generation ?? 'Unknown' }}</dd></div>
-          <div><dt>Backend platform / environment</dt><dd>{{ status.backend?.platform || 'Unknown' }} / {{ status.backend?.environment || 'Unknown' }}</dd></div>
-          <div><dt>Restart-required settings</dt><dd>{{ restartSettings }}</dd></div>
+        <p v-if="!adminReady" class="page-lede mt-3" role="status">{{ checkedAt ? 'Last checked ' + new Date(checkedAt).toLocaleString() + '. Refresh before relying on these details.' : 'Waiting for a successful status check.' }} Pause and Stop can only revoke access.</p>
+        <dl class="computer-facts" aria-live="polite">
+          <div><dt>Mouse &amp; keyboard</dt><dd :class="inputReady ? 'text-green-400' : 'text-amber-300'">{{ inputLabel }}</dd></div>
+          <div><dt>Desktop</dt><dd>{{ desktopLabel }}</dd></div>
+          <div><dt>Monitors</dt><dd>{{ monitorLabel }}</dd></div>
         </dl>
-        <div v-if="adminReady" class="action-row mb-3">
-          <button class="btn btn-primary btn-touch" @click="setEnabled(true)" :disabled="toggling || stopping || pausing || (status.configured_enabled ?? status.enabled) === true">Enable computer use</button>
-          <button class="btn btn-danger btn-touch" @click="setEnabled(false)" :disabled="toggling || stopping || pausing">Disable computer use</button>
+        <p v-if="inputReady" class="page-lede">Odin checks consent and the target before each action.</p>
+        <p v-if="adminReady && status.backend?.input_blocker" class="page-lede text-amber-300">{{ blockerLabel }}</p>
+        <p v-if="adminReady && status.state === 'paused'" class="page-lede">Input is revoked. Resuming requires renewed permission and a fresh view.</p>
+        <p v-if="adminReady && status.state === 'unknown'" class="page-lede text-amber-300">Outcome unknown. Refresh status; do not replay the last action.</p>
+        <p v-if="adminReady && (status.state === 'quarantined' || status.recovery?.complete === false)" class="text-sm text-amber-300 mt-2" role="status">Cleanup is not verified. Check Advanced before continuing.</p>
+        <p v-if="status.backend?.native_backend === 'hyprland'" class="page-lede text-amber-300">Hyprland may leave keys or buttons held after a crash. See Advanced for release risks and recovery.</p>
+        <div class="computer-row computer-divider">
+          <div class="action-row">
+            <button class="btn btn-ghost btn-touch" @click="refresh" :disabled="loading"><odin-icon name="refresh" :size="15" /> Refresh status</button>
+            <button class="btn btn-ghost btn-touch" @click="observe" :disabled="observing || !adminReady || !status.available"><odin-icon name="eye" :size="15" /> {{ observing ? 'Capturing…' : 'View screenshot' }}</button>
+            <button v-if="frameUrl" class="btn btn-ghost btn-touch" @click="clearFrame">Hide frame</button>
+          </div>
+          <p class="page-lede">Only View screenshot captures an image. Nothing is posted.</p>
         </div>
-        <p v-else class="page-lede">Lifecycle controls require a successful authenticated administrator status check.</p>
-        <p v-if="toggling" class="text-sm text-amber-400" role="status">Applying lifecycle change and checking status…</p>
-        <p class="page-lede">Enabling does not prove backend readiness or start a session. Session startup checks capabilities. Unavailable input remains unavailable.</p>
-        <p v-if="status.backend?.input_supported === false" class="page-lede">Input unavailable: this backend cannot act. Enabling computer use does not grant mouse or keyboard control.</p>
-        <p v-else-if="status.backend?.input_supported !== true" class="page-lede">Input capability is unknown. Do not assume this backend can act.</p>
-        <p v-else class="page-lede">Backend reports input support; session authorization and startup checks still apply.</p>
-        <p v-if="status.backend?.input_blocker" class="page-lede text-break">Readiness: {{ status.backend.readiness }}. Input blocker: {{ status.backend.input_blocker }}.</p>
-        <p v-if="['application_uid_mismatch', 'application_process_unreadable'].includes(status.backend?.input_blocker)" class="page-lede">Display capture access is not application inspection access. Provision the worker under the desktop user's identity, or explicitly configure runtime_sudo and its restricted worker permissions. This page does not elevate privileges.</p>
-        <p class="text-xs text-gray-500 mt-3">Runtime settings are generation-pinned. Pending restart-required settings are not live; this page does not restart Odin.</p>
+        <figure v-if="frameUrl" class="evidence-figure mt-3">
+          <figcaption class="text-xs text-gray-500 mb-3">{{ freshness }} · Captured {{ frame.captured_at }} · Private evidence expires {{ frame.expires_at }}</figcaption>
+          <img class="evidence-frame" :src="frameUrl" alt="Requested frame from the authorized application; read-only" />
+        </figure>
+        <p v-else-if="frameExpired" class="text-sm text-amber-400" role="status">Screenshot expired. Request another for a current view.</p>
       </section>
-      <computer-provisioning v-if="adminReady" @saved="refresh" />
+      <section class="hm-card" aria-labelledby="computer-settings-title">
+        <h2 id="computer-settings-title" class="text-sm font-semibold">Settings</h2>
+        <div class="computer-row mt-3">
+          <div>
+            <h3 class="text-sm font-semibold">Allow computer use</h3>
+            <p class="page-lede">Turning this on doesn't start a session. Turning it off revokes access for all sessions.</p>
+          </div>
+          <button v-if="adminReady" class="computer-switch" role="switch" aria-label="Allow computer use" :aria-checked="switchOn" @click="setEnabled(!switchOn)" :disabled="toggling || stopping || pausing || recovering">
+            {{ switchOn ? 'On' : 'Off' }}<span aria-hidden="true"></span>
+          </button>
+        </div>
+        <p v-if="!adminReady" class="page-lede" role="status">{{ toggling ? 'Applying change and checking status…' : 'Refresh status as a host administrator to edit settings.' }}</p>
+        <p v-else-if="configured !== status.runtime_enabled" class="text-sm text-amber-300" role="status">Saved setting: {{ enabledLabel(configured) }}. Running now: {{ enabledLabel(status.runtime_enabled) }}. Check the desktop setup.</p>
+        <computer-provisioning v-if="adminReady || (checkedAt && !error)" :authorized="authorized" :locked="!adminReady" @saved="refresh" />
+      </section>
+      <details class="hm-card computer-disclosure computer-advanced">
+      <summary>Advanced <span>Recovery, export &amp; diagnostics</span></summary>
+      <div class="space-y-4 mt-3">
+      <p class="page-lede">Host administrators can view, pause, stop, export and recover anyone's session. This page never sends mouse or keyboard input. Recovery can release held input.</p>
       <section v-if="status.backend?.native_backend === 'hyprland'" class="hm-card" aria-labelledby="hyprland-input-title">
         <h2 id="hyprland-input-title" class="text-sm font-semibold text-amber-300">Hyprland native input: best-effort</h2>
         <p class="page-lede">A hard guardian SIGKILL can leave owned input held. Releasing Odin's button may clobber the physical user's simultaneous same-button hold. Cooperative release acknowledgments are not receiver-side proof. These accepted residuals apply only to Hyprland.</p>
         <p class="page-lede">Native capture is limited to the explicitly consented output. There is no portal fallback. Recovery revokes input and capture, leaves the session paused, and requires renewed consent and a fresh observation.</p>
         <button class="btn btn-danger btn-touch mt-3" @click="releaseOwnedInput" :disabled="!adminReady || recovering || !status.session_id">{{ recovering ? 'Requesting owned release…' : 'Release owned input' }}</button>
         <p v-if="status.owned_input_recovery" class="page-lede" role="status">{{ status.owned_input_recovery.released ? 'Cooperative release acknowledged; receiver-side release is not verified.' : 'Release not confirmed. Inspect the desktop and use documented operator recovery; do not resume input.' }}</p>
+      </section>
+      <details class="computer-disclosure computer-diagnostics">
+      <summary>Desktop diagnostics <span>Input, apps &amp; accessibility</span></summary>
+      <section class="hm-card" aria-labelledby="computer-lifecycle-title">
+        <h2 id="computer-lifecycle-title" class="text-sm font-semibold mb-3">Desktop status</h2>
+        <dl class="detail-grid">
+          <div><dt>Saved / running</dt><dd>{{ enabledLabel(configured) }} / {{ enabledLabel(status.runtime_enabled) }}</dd></div>
+          <div><dt>Runtime generation</dt><dd>{{ status.generation ?? 'Unknown' }}</dd></div>
+          <div><dt>Platform / environment</dt><dd>{{ status.backend?.platform || 'Unknown' }} / {{ status.backend?.environment || 'Unknown' }}</dd></div>
+          <div><dt>Waiting for restart</dt><dd>{{ restartSettings }}</dd></div>
+          <div><dt>Input support</dt><dd>{{ status.backend?.input_supported === true ? 'Supported' : status.backend?.input_supported === false ? 'Input unavailable' : 'Input capability is unknown' }}</dd></div>
+          <div><dt>Readiness / blocker</dt><dd>{{ status.backend?.readiness || 'Unknown' }} / {{ status.backend?.input_blocker || 'None reported' }}</dd></div>
+        </dl>
+        <p v-if="['application_uid_mismatch', 'application_process_unreadable'].includes(status.backend?.input_blocker)" class="page-lede">Display capture access is not application inspection access. Provision the worker under the desktop user's identity, or explicitly configure runtime_sudo and its restricted worker permissions. This page does not elevate privileges.</p>
       </section>
       <section class="hm-card" aria-labelledby="computer-accessibility-title">
         <div class="section-card-header">
@@ -125,7 +160,7 @@ export default {
         <div class="section-card-header">
           <h2 id="computer-attached-title" class="text-sm font-semibold text-gray-300">Attached application</h2>
         </div>
-        <p class="page-lede">Focus the application you want help with, then ask in ordinary chat. There is no application allowlist. Normal dialogs, file pickers, menus and document open/new/close/reopen are ordinary use. Session Stop only detaches input; applications stay open.</p>
+        <p class="page-lede">Focus the application you want help with, then ask in chat. The X11 launch list limits opening apps, not working in open windows. Normal dialogs, file pickers, menus and document open/new/close/reopen are ordinary use. Stop detaches input and leaves applications open.</p>
         <p class="page-lede">Denied classes remain blocked: terminals, shells, authentication and password prompts, polkit, keyring, sudo and Odin control-plane windows. Session authorization, current target checks and input-release checks still apply.</p>
         <dl class="detail-grid mt-4 mb-3">
           <div><dt>Observed executable</dt><dd>{{ status.application_provenance?.exe_basename || 'Not observed' }}</dd></div>
@@ -140,9 +175,7 @@ export default {
         <p class="page-lede">Provenance describes the last observed target, not application approval or task success. Untrusted executable metadata is evidence, not an application refusal. Focus within one window may be shared even with an independent pointer. Unknown capabilities are not proof of independence.</p>
         <p v-if="inputLimits" class="page-lede">Per-call input bounds: {{ inputLimits }}. These limits are not application restrictions.</p>
       </section>
-      <div v-if="status.state === 'unavailable'" class="hm-card border-amber-900 text-sm text-amber-300" role="status">Disabled or unavailable. Check configured state, lifecycle state and backend prerequisites separately.</div>
-      <div v-if="status.state === 'paused'" class="hm-card border-amber-900 text-sm text-amber-300" role="status">{{ adminReady ? 'Agent input is revoked.' : 'Last-known session was paused; this is not current evidence of revocation.' }} This inspector does not provide remote mouse or keyboard control. Resume requires a renewed generation and fresh evidence.</div>
-      <div v-if="adminReady && status.state === 'unknown'" class="hm-card border-amber-900 text-sm text-amber-300" role="status">Outcome is unknown. Refresh status; do not replay the last action.</div>
+      </details>
       <section v-if="status.recovery" class="hm-card" aria-labelledby="computer-recovery-title">
         <div class="section-card-header">
           <h2 id="computer-recovery-title" class="text-sm font-semibold text-gray-300">Recovery evidence</h2>
@@ -165,29 +198,12 @@ export default {
         <dl class="detail-grid">
           <div><dt>Owner</dt><dd><discord-identity v-if="status.owner_id" :user-id="status.owner_id" /><span v-else>—</span></dd></div>
           <div><dt>Session</dt><dd class="text-break">{{ status.session_id || '—' }}</dd></div>
+          <div><dt>Started</dt><dd>{{ status.started_at || 'Not reported' }}</dd></div>
+          <div><dt>Session generation</dt><dd>{{ status.session_generation ?? 'Unknown' }}</dd></div>
           <div v-if="status.release_proof_scope === 'recorded_synthetic_devices_only'"><dt>Cleanup proof</dt><dd>Recorded synthetic devices were all-up and owned workers settled. Physical input and application effects are not proven; the interrupted action remains unknown.</dd></div>
           <div v-if="!attached"><dt>Application</dt><dd>{{ status.app || '—' }}</dd></div>
           <div><dt>Last action / verification</dt><dd>{{ status.last_action || '—' }} / {{ status.last_verification || 'unavailable' }}</dd></div>
         </dl>
-      </section>
-
-      <section class="hm-card" aria-labelledby="computer-evidence-title">
-        <div class="section-card-header">
-          <div>
-            <h2 id="computer-evidence-title" class="text-sm font-semibold text-gray-300">Visual evidence</h2>
-            <p class="page-lede">Frames are captured only on request. Opening or refreshing this view never captures or posts an image.</p>
-          </div>
-          <div class="action-row">
-            <button class="btn btn-ghost btn-touch" @click="refresh" :disabled="loading"><odin-icon name="refresh" :size="15" /> Refresh status</button>
-            <button class="btn btn-primary btn-touch" @click="observe" :disabled="observing || !adminReady || !status.available"><odin-icon name="eye" :size="15" /> {{ observing ? 'Observing…' : 'Observe / view frame' }}</button>
-            <button v-if="frameUrl" class="btn btn-ghost btn-touch" @click="clearFrame">Hide frame</button>
-          </div>
-        </div>
-        <figure v-if="frameUrl" class="evidence-figure">
-          <figcaption class="text-xs text-gray-500 mb-3">{{ freshness }} · Captured {{ frame.captured_at }} · Private evidence expires {{ frame.expires_at }}</figcaption>
-          <img class="evidence-frame" :src="frameUrl" alt="Requested frame from the authorized application; read-only" />
-        </figure>
-        <p v-else-if="frameExpired" class="text-sm text-amber-400" role="status">Frame expired. Observe again for current evidence.</p>
       </section>
 
       <section class="hm-card" aria-labelledby="computer-export-title">
@@ -210,6 +226,8 @@ export default {
         </div>
       </section>
       </div>
+      </details>
+      </div>
     </div>`,
 
   setup() {
@@ -227,6 +245,77 @@ export default {
     let checkedToken = null, pollingSuspended = false;
     const enabledLabel = value => value === true ? 'Enabled' : value === false ? 'Disabled' : 'Unknown';
     const attached = computed(() => status.value.backend?.environment === 'existing_session');
+    const configured = computed(() => status.value.configured_enabled ?? status.value.enabled);
+    // If the running state disagrees with the saved setting, always offer revocation first.
+    const switchOn = computed(() => configured.value === true || status.value.runtime_enabled === true);
+    const powerLabel = computed(() => !adminReady.value ? (loading.value ? 'Checking' : 'Unknown')
+      : status.value.runtime_enabled === true ? 'On' : status.value.runtime_enabled === false ? 'Off' : 'Unknown');
+    const sessions = computed(() => Array.isArray(status.value.sessions) ? status.value.sessions : []);
+    const owners = computed(() => [...new Set([status.value.owner_id, ...sessions.value.map(s => s.owner_id)].filter(Boolean))]);
+    const names = ref(new Map());
+    // Resolve only when the roster changes, not at every status poll. Use the
+    // same cached, admin-only lookup as the full identity in session details.
+    watch(() => JSON.stringify(owners.value), (_, __, onCleanup) => {
+      let retired = false;
+      onCleanup(() => { retired = true; });
+      names.value = new Map();
+      for (const id of owners.value) {
+        lookupDiscordIdentity(id).then(user => {
+          if (!retired && user && String(user.id) === id) names.value.set(id, user.display_name || user.username);
+        });
+      }
+    });
+    const ownerLabel = id => names.value.get(id) || (id ? 'Operator ' + (owners.value.indexOf(id) + 1) : 'Unknown operator');
+    const stateLabel = state => state === 'quarantined' ? 'Needs review' : state ? state[0].toUpperCase() + state.slice(1) : 'Unknown';
+    function appLabel(session) {
+      if (attached.value) return session.application_provenance?.exe_basename || session.application_provenance?.wm_class || 'Existing desktop';
+      return applicationProfiles.value.find(p => p.id === session.app)?.label || session.app || 'Application unknown';
+    }
+    const sessionTitle = computed(() => {
+      const s = status.value;
+      if (s.session_id) return appLabel(s);
+      if (!adminReady.value) return loading.value ? 'Checking status…' : 'Status unavailable';
+      if (s.state === 'quarantined') return 'Cleanup needs review';
+      return s.state === 'unavailable' && !s.error ? 'No active session' : 'Session unavailable';
+    });
+    const elapsed = computed(() => {
+      const start = Date.parse(status.value.started_at || '');
+      const minutes = Math.floor(((adminReady.value ? now.value : checkedAt.value) - start) / 60000);
+      if (!Number.isFinite(minutes) || minutes < 0 || !adminReady.value) return '';
+      if (minutes < 1) return 'less than a minute';
+      if (minutes < 60) return minutes + ' min';
+      if (minutes < 1440) return Math.floor(minutes / 60) + ' h ' + minutes % 60 + ' min';
+      return Math.floor(minutes / 1440) + ' d ' + Math.floor(minutes % 1440 / 60) + ' h';
+    });
+    const desktopLabel = computed(() => {
+      const backend = status.value.backend;
+      const platform = backend?.native_backend === 'hyprland' ? 'Hyprland' : ({ x11: 'X11', wayland: 'Wayland' })[backend?.platform];
+      const target = ({ existing_session: 'Existing', isolated: 'Isolated' })[backend?.environment];
+      return [platform, target].filter(Boolean).join(' · ') || 'Unknown';
+    });
+    const monitorLabel = computed(() => {
+      const count = status.value.monitor_count;
+      if (!adminReady.value) return 'Unknown';
+      return Number.isInteger(count) && count >= 0 ? count + ' granted' : 'Not reported';
+    });
+    const inputLabel = computed(() => {
+      const s = status.value, b = s.backend;
+      if (!adminReady.value) return 'Not current';
+      if (s.runtime_enabled === false) return 'Off';
+      if (s.state === 'paused') return 'Paused';
+      if (!s.available || s.state !== 'active' || !s.session_id) return 'Inactive';
+      if (b?.input_blocker || s.monitor_count === 0 || s.input_admission?.state === 'refused' || b?.input_supported === false) return 'Blocked';
+      if (s.runtime_enabled !== true || b?.input_supported !== true || s.input_admission?.state === 'pending'
+        || ['inactive', 'not_checked', 'no_input_target', 'observation_required'].includes(b.readiness)) return 'Not confirmed';
+      return 'Available';
+    });
+    const inputReady = computed(() => inputLabel.value === 'Available');
+    const blockerLabel = computed(() => {
+      const reason = status.value.backend?.input_blocker;
+      return ({ fresh_observation_required: 'Odin needs a fresh view of the desktop.', session_not_active: 'This session is not active.',
+        application_uid_mismatch: 'The app and desktop worker run as different users.', application_process_unreadable: 'Odin cannot inspect the app process.'
+      })[reason] || 'Input blocked: ' + String(reason).replaceAll('_', ' ') + '.';
+    });
     const accessibilityFresh = computed(() => {
       const checked = Date.parse(status.value.accessibility?.checked_at || '');
       return adminReady.value && Number.isFinite(checked) && now.value - checked < 15000 && now.value >= checked - 5000;
@@ -484,6 +573,7 @@ export default {
     }
     function cleanup() { active = false; clearInterval(timer); timer = null; invalidate(); adminReady.value = false; }
     onMounted(start); onActivated(start); onDeactivated(cleanup); onUnmounted(cleanup);
-    return { status, checkedAt, remedy, loading, observing, stopping, pausing, exporting, downloading, error, frame, frameUrl, frameExpired, freshness, name, artifact, refresh, selectSession, control, observe, clearFrame, exportFile, download, toggling, adminReady, enabledLabel, restartSettings, setEnabled, recovering, recover, reconcile, releaseOwnedInput, reconciliationAck, applicationProfiles, attached, scriptIdentity, inputLimits, accessibilityLabel, accessibilityDetail };
+    return { status, checkedAt, remedy, loading, observing, stopping, pausing, exporting, downloading, error, frame, frameUrl, frameExpired, freshness, name, artifact, refresh, selectSession, control, observe, clearFrame, exportFile, download, toggling, adminReady, enabledLabel, restartSettings, setEnabled, recovering, recover, reconcile, releaseOwnedInput, reconciliationAck, applicationProfiles, attached, scriptIdentity, inputLimits, accessibilityLabel, accessibilityDetail,
+      authorized, configured, switchOn, powerLabel, sessions, ownerLabel, stateLabel, appLabel, sessionTitle, elapsed, desktopLabel, monitorLabel, inputLabel, inputReady, blockerLabel };
   },
 };

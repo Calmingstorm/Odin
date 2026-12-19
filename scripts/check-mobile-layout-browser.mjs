@@ -158,7 +158,7 @@ const cases = [
   }, '.hm-card.border-red-900'],
   ['health', '.health-card', null, '.health-card-detail'],
   ['internals', '.hm-card code', null, '.hm-card code'],
-  ['computer', '#computer-recovery-title', null, '[aria-labelledby="computer-recovery-title"] p'],
+  ['computer', '#computer-recovery-title', '.computer-advanced > summary', '[aria-labelledby="computer-recovery-title"] p'],
   ['turn-state', '.ts-turn-row', null, '.ts-turn-head'],
   ['personality', '#personality-preset', null, '.hm-card p.whitespace-pre-wrap'],
   ['update', '.hm-card .text-red-400', null, '.hm-card .text-red-400'],
