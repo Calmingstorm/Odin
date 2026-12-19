@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from .geometry import AffineTransform, SourceGeometry, dimension, opaque_id
+from .vision import valid_raster_version
 
 if TYPE_CHECKING:
     from .vision import FrameMetadata
@@ -187,6 +188,7 @@ class BackendObservation:
     accessibility: tuple[dict, ...] = ()
     # Trusted capture-request start, never cache-read or receipt-arrival time.
     captured_at: float | None = field(default=None, repr=False, compare=False)
+    raster_version: str | None = None
 
     def __post_init__(self):
         dimension(self.width)
@@ -203,6 +205,7 @@ class BackendObservation:
             or type(self.delivered_to_source) is not AffineTransform
             or type(self.image_bytes) is not bytes
             or type(self.focused) is not bool
+            or not valid_raster_version(self.raster_version)
         ):
             raise ComputerError("invalid_backend_observation")
         if self.modal is not None:
@@ -256,6 +259,7 @@ class Observation:
             self.focused,
             self.modal,
             self.modal_kind,
+            None if self.frame_metadata is None else self.frame_metadata.raster_version,
         )
 
     def public(self) -> dict[str, Any]:

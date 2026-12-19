@@ -323,6 +323,7 @@ class LinuxDesktopBackend:
                 focused=result.get("focused") is True,
                 modal=result.get("modal_id"),
                 resize_scale=metadata.resize_scale,
+                raster_version=metadata.raster_version,
                 crop=tuple(crop[k] for k in ("x", "y", "width", "height"))
                 if crop is not None
                 else None,

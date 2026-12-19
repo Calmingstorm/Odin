@@ -1,7 +1,7 @@
 """Offline source-local rendering, not capture, consent or input authority.
 
 Only owned packed RGB/RGBA bytes are accepted. Lazy Pillow sees only the bounded
-DELIVERED raster, never a source-sized image or an arbitrary encoded file.
+source rectangle and delivered raster, never an arbitrary encoded file.
 """
 
 from __future__ import annotations
@@ -11,7 +11,15 @@ from io import BytesIO
 from typing import Literal, cast
 
 from .geometry import MAX_SOURCE_DIMENSION, SourceGeometry
-from .vision import MAX_FRAME_PIXELS, MAX_PNG_BYTES, FrameCrop, FrameMetadata, VisionError
+from .timings import measure
+from .vision import (
+    BOX_RASTER_VERSION,
+    MAX_FRAME_PIXELS,
+    MAX_PNG_BYTES,
+    FrameCrop,
+    FrameMetadata,
+    VisionError,
+)
 
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_ENCODE_ATTEMPTS = 3
@@ -180,40 +188,40 @@ def _scale(width, height, max_size):
     return lo, denominator
 
 
-def _sample(pixels, mode, frame):
-    """Nearest source pixel at each exact mapped delivered center (ties floor).
-
-    Direct packed-byte sampling avoids a 4-byte/pixel Pillow RGB source
-    allocation, full-source rotation, and full-source crop intermediates.
-    """
+def _sample(pixels, mode, frame, image_module):
+    """BOX v1: crop before rotation/filtering; never filter a 1:1 raster."""
     channels = len(mode)
     stride = frame.source_width * channels
     r = frame.source_rectangle
-    dw, dh = frame.width, frame.height
-
-    def forward(count, extent):
-        return [(2 * i + 1) * extent // (2 * count) for i in range(count)]
-
-    def reverse(count, extent):
-        return [(2 * count * extent - (2 * i + 1) * extent) // (2 * count) for i in range(count)]
-
-    if frame.rotation in (0, 180):
-        axis = forward if frame.rotation == 0 else reverse
-        columns = [x * channels for x in axis(dw, r.width)]
-        rows = [y * stride for y in axis(dh, r.height)]
+    start = r.y * stride + r.x * channels
+    end = start + (r.height - 1) * stride + r.width * channels
+    # Decode only the requested rectangle directly from the strided input,
+    # without copying the packed bytes or allocating a second full-source crop.
+    view = memoryview(pixels)[start:end]
+    if mode == "RGBA" and r.width == frame.source_width:
+        # Pillow can map tightly packed RGBA (unlike RGB) directly from the view.
+        image = image_module.frombuffer(mode, (r.width, r.height), view, "raw", mode, stride, 1)
     else:
-        xaxis, yaxis = (reverse, forward) if frame.rotation == 90 else (forward, reverse)
-        columns = [y * stride for y in xaxis(dw, r.height)]
-        rows = [x * channels for x in yaxis(dh, r.width)]
-    origin = r.y * stride + r.x * channels
-    delivered = bytearray(dw * dh * channels)
-    target = 0
-    for row in rows:
-        for column in columns:
-            offset = origin + row + column
-            delivered[target : target + channels] = pixels[offset : offset + channels]
-            target += channels
-    return delivered
+        image = image_module.frombytes(mode, (r.width, r.height), view, "raw", mode, stride, 1)
+    if frame.rotation:
+        try:
+            turned = image.transpose({
+                90: image_module.Transpose.ROTATE_270,
+                180: image_module.Transpose.ROTATE_180,
+                270: image_module.Transpose.ROTATE_90,
+            }[frame.rotation])
+        finally:
+            image.close()
+        image = turned
+    size = (frame.width, frame.height)
+    if image.size == size:
+        return image
+    try:
+        # Pillow BOX uses premultiplied alpha when resizing RGBA. Do not pass
+        # through that conversion for a 1:1 crop (even transparent RGB is exact).
+        return image.resize(size, image_module.Resampling.BOX)
+    finally:
+        image.close()
 
 
 def render_frame(
@@ -276,16 +284,19 @@ def render_frame(
             rotation=cast(Literal[0, 90, 180, 270], rotation),
             resize_scale=(numerator, denominator),
             resize_rounding="nearest",
+            raster_version=BOX_RASTER_VERSION,
         )
         image_module = _image_module()
         try:
-            raster = _sample(pixels, mode, frame)
-            with image_module.frombytes(mode, (dw, dh), raster) as image:
-                del raster
-                with _CappedPNG() as output:
+            with measure("resize"):
+                image = _sample(pixels, mode, frame, image_module)
+            try:
+                with measure("encode"), _CappedPNG() as output:
                     # New image has no inherited text/profile/EXIF/animation.
                     image.save(output, format="PNG", optimize=False, compress_level=6)
                     return RenderedFrame(output.getvalue(), frame, attempt)
+            finally:
+                image.close()
         except _OutputLimitError:
             # Resample ORIGINAL pixels; never enlarge or iteratively blur a retry.
             numerator //= 2

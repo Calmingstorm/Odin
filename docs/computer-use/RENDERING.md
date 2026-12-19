@@ -19,9 +19,15 @@ The development venv had Pillow 12.3.0 during implementation. Packaging is handl
 by the parent integration task, not silently installed or changed by this helper.
 
 `RenderedFrame` contains PNG bytes (excluded from repr), exact `FrameMetadata`,
-and the count of encode attempts. Use existing `observation_image(png, metadata)`
-to validate/create native transport blocks; use `frame_summary` for pixel-free
-audit, never log the original raster, PNG, or native block dictionary.
+and the count of encode attempts. The renderer stamps `raster_version="box-v1"`
+(`src.computer.vision.BOX_RASTER_VERSION`) on every frame, including 1:1 frames.
+Legacy/unstamped metadata reads as `None`, not as BOX. The version is not a caller
+option. View, preflight, release and checkpoints use the same raster recipe; do
+not compare versions or retain active bindings across a renderer change. PNG
+digests still identify the delivered bytes; cross-build PNG byte equality is not
+guaranteed if Pillow or zlib changes. Use `observation_image(png, metadata)` for
+native transport and `frame_summary` for pixel-free audit, never log the original
+raster, PNG, or native block dictionary.
 
 ## Bounds and sampling
 
@@ -31,16 +37,22 @@ audit, never log the original raster, PNG, or native block dictionary.
   conversions, retained frames, process limits, and concurrency need separate bounds.
 * Default delivered bounding box: 1600x1000, no enlargement. Every image remains
   at most **2,000,000 pixels and 2 MiB PNG**, including caller-specified boxes.
-* Pillow is never given the source: direct center sampling builds only a bounded
-  delivered bytearray (at most 8 MB), avoiding Pillow's 4-byte/pixel internal RGB
-  source allocation. Delivered Pillow/encoder working buffers and coordinate lists
-  are additional bounded intermediates. No full-source rotation or crop copy.
+* The renderer reads the source crop via a strided view of the original bytes.
+  Pillow only decodes that rectangle (the whole source for an overview); no
+  intermediate packed crop copy. Full-width RGBA can be mapped from the input
+  without decoding a copy. Each Pillow source-sized intermediate uses at most
+  four bytes per crop pixel (at most 86 MiB for accepted RGB, 64 MiB for RGBA).
+  Rotation can briefly retain two such rasters; resize may use crop-sized
+  filtering or alpha-conversion buffers and axis coefficients. These are in
+  addition to the input, delivered raster and encoder buffers, not a total RSS
+  cap. Source dimensions/bytes and delivered dimensions/pixels are checked first.
 * The uniform rational scale is selected by at most 20 binary-search steps.
-  Dimensions use metadata's half-up nearest rounding. Crop happens in source
-  coordinates, then clockwise rotation (0/90/180/270), then resize. Each delivered
-  center maps through the exact raster-edge transform; its floored source center
-  coordinate selects a pixel. This is nearest-neighbor, not an antialiasing filter:
-  small text may alias in overviews; request a native-size detail crop to read it.
+  Dimensions use metadata's half-up nearest rounding, separate from the filter.
+  Crop happens in source coordinates, then clockwise rotation (0/90/180/270),
+  then Pillow BOX resize. RGBA downscales use Pillow's premultiplied-alpha
+  behavior. A 1:1 result bypasses filtering and preserves every channel byte.
+  Input still maps the delivered center through the same exact raster-edge
+  transform, independent of which source pixels contributed to its color.
 * The requested raster rotation is explicit and does not automatically replay
   `SourceGeometry.rotation`. Capture adapters must normalize and describe their
   actual raster orientation correctly. Metadata is never a desktop-wide scale.
@@ -75,13 +87,15 @@ audit, never log the original raster, PNG, or native block dictionary.
 
 ## Offline evidence
 
-`tests/test_computer_render.py` checks actual four-color RGB/RGBA source overviews
+The original `tests/test_computer_render.py` checks four-color RGB/RGBA source overviews
 and native-size crops at 1080p/1440p/4K/7920-wide, per-pixel exact rotated/cropped
 sampling including rounded dimensions, random RGBA forcing byte-cap resampling,
 source preflight and strict rejection, bounded retries/sink, optional imports,
 and actual render output in final serialized native Codex/Ollama HTTP request
 bodies (mocked transport, no network). This is real pixel rendering evidence,
 not evidence of capture freshness, GUI operation, or a supported live backend.
+Old assertions about nearest-neighbor colors or Pillow seeing only the delivered
+raster need revised expectations for BOX; the 1:1 and geometry contracts remain.
 
 Recorded development validation (2026-09-07): renderer suite **45 passed**;
 targeted Ruff check for both new Python files passed; import/availability probe
