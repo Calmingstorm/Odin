@@ -437,6 +437,17 @@ def effect_receipt(raw, observation, expected, target=None):
     return result
 
 
+def measured_disappearance(result):
+    """A released, bound native close, never inferred from loss of focus."""
+    verification = result.get("verification", {})
+    return (
+        result.get("status") == "verified"
+        and verification.get("type") == "window_gone"
+        and verification.get("method") == "native_window_state_after_release"
+        and verification.get("target_disappeared") is True
+    )
+
+
 def measured_appearance(result):
     """Accept only newly mapped same-app native dialogs/menus, not pixel guesses.
 

@@ -17,6 +17,7 @@ from .effects import (
     human_yield_attempt,
     human_yield_retryable,
     measured_appearance,
+    measured_disappearance,
     region_effect,
     stroke_effect,
 )
@@ -3356,9 +3357,17 @@ class ComputerController:
                         )
                     await self._auth(context)
                     self._active(grant)
-                    post_recovery = await self._post_release_x11_recovery(
-                        context, grant, current, after, execution=result["execution"],
-                        reserved_only=frozenset({inp["action_id"]}))
+                    # Focus must move when the requested target goes away. Do
+                    # not try to refocus it or turn that effect into a refusal.
+                    # The new view still goes through the normal binding gates.
+                    disappeared = (
+                        grant.environment == "existing_session" and measured_disappearance(result)
+                    )
+                    post_recovery = None
+                    if not disappeared:
+                        post_recovery = await self._post_release_x11_recovery(
+                            context, grant, current, after, execution=result["execution"],
+                            reserved_only=frozenset({inp["action_id"]}))
                     post_recovered = False
                     if post_recovery is not None:
                         after, after_image, rebound, info = post_recovery
@@ -3380,11 +3389,6 @@ class ComputerController:
                             current = rebound
                     age = self.monotonic() - after.captured_at
                     binding_matches = after.geometry == current.geometry
-                    disappeared = (
-                        inp["expect"]["type"] == "window_gone"
-                        and grant.environment == "existing_session"
-                        and result["verification"].get("target_disappeared") is True
-                    )
                     if (
                         disappeared
                         or (

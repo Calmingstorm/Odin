@@ -16,6 +16,7 @@ from .effects import (
     human_yield_attempt,
     human_yield_retryable,
     measured_appearance,
+    measured_disappearance,
     region_effect,
     stroke_effect,
 )
@@ -553,14 +554,17 @@ async def _execute_sequence(controller, context, inp, state):
                 # pixels or modal metadata from a temporarily focused other app.
                 # This is not a retry of the dispatched prefix. Only aggregate
                 # and never-dispatched suffix reservations may remain pending.
-                recovered = await controller._post_release_x11_recovery(
-                    context, grant, current, latest,
-                    execution=result.get("execution", {}),
-                    reserved_only=frozenset({inp["action_id"], *(
-                        s["action_id"] for s in steps[index + 1:]
-                    )}),
-                    max_wait=remaining(),
-                )
+                disappeared = measured_disappearance(result)
+                recovered = None
+                if not disappeared:
+                    recovered = await controller._post_release_x11_recovery(
+                        context, grant, current, latest,
+                        execution=result.get("execution", {}),
+                        reserved_only=frozenset({inp["action_id"], *(
+                            s["action_id"] for s in steps[index + 1:]
+                        )}),
+                        max_wait=remaining(),
+                    )
                 if recovered is not None:
                     latest, latest_image, rebound, info = recovered
                     post_release_recovery_count += 1
@@ -668,8 +672,10 @@ async def _execute_sequence(controller, context, inp, state):
                     # These are NEXT-input vetoes, not retroactive failures of
                     # a verified final step. A new dialog must be delivered and
                     # inspected by the model before any action inside it.
-                    if (isinstance(raw, dict) and raw.get("sampled_target_changed") is True
-                            and not (exact_post_release_recovery and stroke_completed)):
+                    if disappeared or (
+                        isinstance(raw, dict) and raw.get("sampled_target_changed") is True
+                        and not (exact_post_release_recovery and stroke_completed)
+                    ):
                         raise ComputerError("sequence_sampled_target_changed")
                     # The next iteration can mechanically recover an exact
                     # target before its never-dispatched step. Changed raster
