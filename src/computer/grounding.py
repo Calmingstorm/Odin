@@ -97,8 +97,9 @@ def native_keyboard_focus_trusted(grant, live, original, current, *, now):
     )
 
 
-def accept_own_ink(reference: bytes, preimage: bytes, checkpoint: bytes, points,
-                   radius: int) -> bytes:
+def accept_own_ink(
+    reference: bytes, preimage: bytes, checkpoint: bytes, points, radius: int
+) -> bytes:
     """The plan's reference view plus exactly the pixels one stroke changed.
 
     preimage is the capture this stroke's own dispatch was validated against;
@@ -111,8 +112,11 @@ def accept_own_ink(reference: bytes, preimage: bytes, checkpoint: bytes, points,
     from PIL import Image, ImageChops, ImageDraw
 
     try:
-        with (Image.open(BytesIO(reference)) as old, Image.open(BytesIO(preimage)) as pre,
-              Image.open(BytesIO(checkpoint)) as new):
+        with (
+            Image.open(BytesIO(reference)) as old,
+            Image.open(BytesIO(preimage)) as pre,
+            Image.open(BytesIO(checkpoint)) as new,
+        ):
             if not old.size == pre.size == new.size:
                 raise ValueError("checkpoint size mismatch")
             base, before, ink = old.convert("RGB"), pre.convert("RGB"), new.convert("RGB")
@@ -150,26 +154,79 @@ def pointer_anchor(action):
     return action["x"], action["y"]
 
 
+REDRAW_CONTROL_ROLES = frozenset(
+    {
+        "push button",
+        "button",
+        "radio button",
+        "check box",
+        "toggle button",
+        "spin button",
+        "entry",
+        "text",
+        "slider",
+        "combo box",
+        "table cell",
+        "row header",
+        "column header",
+        "menu item",
+        "page tab",
+        "list item",
+    }
+)
+REDRAW_CONTAINER_ROLES = frozenset(
+    {
+        "alert",
+        "canvas",
+        "dialog",
+        "drawing area",
+        "file chooser",
+        "filler",
+        "frame",
+        "layered pane",
+        "panel",
+        "root pane",
+        "scroll pane",
+        "split pane",
+        "tool bar",
+        "viewport",
+        "window",
+    }
+)
+# AT-SPI ENABLED, SENSITIVE, SHOWING, VISIBLE; DEFUNCT and STALE invalidate a hit.
+REDRAW_REQUIRED_STATES = frozenset({8, 24, 25, 30})
+REDRAW_INVALID_STATES = frozenset({6, 27})
+
+
 def _control_at(observation, x, y):
-    """Only source-local controls, never a containing window, pane or canvas."""
+    """Classify a source-local control separately from a containing surface."""
     sx, sy = observation.delivered_to_source.map_point(x + 0.5, y + 0.5)
     hits = []
     for node in observation.accessibility:
-        if node.get("bounds_space") != "source" or node.get("role") not in {
-            "push button", "button", "radio button", "check box", "toggle button",
-            "spin button", "entry", "text", "slider", "combo box", "table cell",
-            "row header", "column header", "menu item", "page tab", "list item",
-        }:
+        role = node.get("role")
+        if node.get("bounds_space") != "source" or role in REDRAW_CONTAINER_ROLES:
             continue
         bounds = node["bounds"]
-        if (bounds["x"] <= sx < bounds["x"] + bounds["width"]
-                and bounds["y"] <= sy < bounds["y"] + bounds["height"]):
+        if (
+            bounds["x"] <= sx < bounds["x"] + bounds["width"]
+            and bounds["y"] <= sy < bounds["y"] + bounds["height"]
+        ):
+            states = set(node.get("states", ()))
+            if (
+                role not in REDRAW_CONTROL_ROLES
+                or not REDRAW_REQUIRED_STATES <= states
+                or REDRAW_INVALID_STATES & states
+            ):
+                return False
             hits.append(node)
     if not hits:
         return None
     identity = hits[0].get("node_identity")
-    if (len(hits) != 1 or not identity
-            or sum(n.get("node_identity") == identity for n in observation.accessibility) != 1):
+    if (
+        len(hits) != 1
+        or not identity
+        or sum(n.get("node_identity") == identity for n in observation.accessibility) != 1
+    ):
         return False
     return hits[0]
 
@@ -188,18 +245,24 @@ def control_redraw(original, current, x, y):
     for key in ("node_identity", "root_identity", "ancestor_identity"):
         if not isinstance(old.get(key), str) or not old[key] or old[key] != new.get(key):
             return False
+
     # AT-SPI CHECKED, FOCUSED, SELECTED. Visibility, sensitivity, etc. must stay put.
     def fixed(node):
-        return {k: v for k, v in node.items()
-                if k not in {"handle", "parent", "focused", "states", "text"}}
+        return {
+            k: v
+            for k, v in node.items()
+            if k not in {"handle", "parent", "focused", "states", "text"}
+        }
 
     before, after = (set(n.get("states", ())) for n in (old, new))
     changed = before ^ after
     if fixed(old) != fixed(new) or changed - {4, 12, 23}:
         return False
     if old.get("text") != new.get("text"):
-        if ("replace_field" not in old.get("capabilities", ())
-                or old.get("text_complete") is not True):
+        if (
+            "replace_field" not in old.get("capabilities", ())
+            or old.get("text_complete") is not True
+        ):
             return False
     elif not changed & {4, 23}:
         return None
@@ -207,9 +270,11 @@ def control_redraw(original, current, x, y):
     # across its surroundings. Round its source bounds out to delivered pixels.
     bounds = old["bounds"]
     transform = original.delivered_to_source.inverse()
-    corners = [transform.map_point(i, j)
-               for i in (bounds["x"], bounds["x"] + bounds["width"])
-               for j in (bounds["y"], bounds["y"] + bounds["height"])]
+    corners = [
+        transform.map_point(i, j)
+        for i in (bounds["x"], bounds["x"] + bounds["width"])
+        for j in (bounds["y"], bounds["y"] + bounds["height"])
+    ]
     xs, ys = zip(*corners, strict=True)
     return floor(min(xs)), floor(min(ys)), ceil(max(xs)), ceil(max(ys))
 
@@ -218,8 +283,9 @@ def _inside_control(maximum, box, control, allowed):
     left, top, right, bottom = control
     exterior = maximum.copy()
     exterior.paste(0, (left - box[0], top - box[1], right - box[0], bottom - box[1]))
-    return ((left > box[0] or top > box[1] or right < box[2] or bottom < box[3])
-            and sum(exterior.histogram()[CHANNEL_TOLERANCE + 1:]) <= allowed)
+    return (left > box[0] or top > box[1] or right < box[2] or bottom < box[3]) and sum(
+        exterior.histogram()[CHANNEL_TOLERANCE + 1 :]
+    ) <= allowed
 
 
 def _stationary_interior(old, new, maximum, cx, cy):
@@ -240,18 +306,31 @@ def _stationary_interior(old, new, maximum, cx, cy):
 
         span = range(-radius, radius + 1)
         # Contrast in multiple scan lines in both directions pins a glyph or icon.
-        if sum(any(abs(images[0][pixel(i, j)] - images[0][pixel(i - 1, j)]) >= 40
-                   for i in range(center - radius + 1, center + radius + 1))
-               for j in span) < 3:
+        if (
+            sum(
+                any(
+                    abs(images[0][pixel(i, j)] - images[0][pixel(i - 1, j)]) >= 40
+                    for i in range(center - radius + 1, center + radius + 1)
+                )
+                for j in span
+            )
+            < 3
+        ):
             return None
 
         def edge(direction, end):
             for i in range(center + direction * (radius + 1), end, direction):
                 # A one-pixel shift of a rule can leave an edge at the old
                 # coordinate, but its polarity reverses. Require the same side.
-                if any(all(sign * (image[pixel(i, j)] - image[pixel(i - direction, j)])
-                           > CHANNEL_TOLERANCE for image in images for j in span)
-                       for sign in (-1, 1)):
+                if any(
+                    all(
+                        sign * (image[pixel(i, j)] - image[pixel(i - direction, j)])
+                        > CHANNEL_TOLERANCE
+                        for image in images
+                        for j in span
+                    )
+                    for sign in (-1, 1)
+                ):
                     return i
             return end
 
@@ -266,8 +345,14 @@ def _stationary_interior(old, new, maximum, cx, cy):
 
 
 def pointer_target_stable(
-    before: bytes, after: bytes, x: int, y: int, *, diagnostics: dict | None = None,
-    plan_start: bytes | None = None, native_redraw: tuple | None = None,
+    before: bytes,
+    after: bytes,
+    x: int,
+    y: int,
+    *,
+    diagnostics: dict | None = None,
+    plan_start: bytes | None = None,
+    native_redraw: tuple | None = None,
 ) -> bool:
     """Optionally describe a refusal using the same diff that decided it."""
     from PIL import Image, ImageChops
@@ -302,18 +387,28 @@ def pointer_target_stable(
             cx, cy = x - box[0], y - box[1]
             # A change present before dispatch is not this plan's effect. Never
             # substitute a checkpoint for the model's original control pixels.
-            if (plan_start is not None
-                    and (plan_start == before or pointer_target_stable(before, plan_start, x, y))
-                    and ((native_redraw and _inside_control(maximum, box, native_redraw, allowed))
-                         or _stationary_interior(original, current, maximum, cx, cy))):
-                return True
+            if plan_start is not None and (
+                plan_start == before or pointer_target_stable(before, plan_start, x, y)
+            ):
+                # Native proof restricts where the measured redraw can be. A
+                # visual landmark cannot excuse changes outside that control.
+                explained = (
+                    _stationary_interior(original, current, maximum, cx, cy)
+                    if native_redraw is None
+                    else _inside_control(maximum, box, native_redraw, allowed)
+                )
+                if explained:
+                    return True
             if diagnostics is not None:
                 radius = DIAGNOSTIC_CENTER_RADIUS
-                center = maximum.crop((
-                    max(0, cx - radius), max(0, cy - radius),
-                    min(maximum.width, cx + radius + 1),
-                    min(maximum.height, cy + radius + 1),
-                ))
+                center = maximum.crop(
+                    (
+                        max(0, cx - radius),
+                        max(0, cy - radius),
+                        min(maximum.width, cx + radius + 1),
+                        min(maximum.height, cy + radius + 1),
+                    )
+                )
                 center_changed = sum(center.histogram()[CHANNEL_TOLERANCE + 1 :])
                 center_pixels = center.width * center.height
                 diagnostics.update(

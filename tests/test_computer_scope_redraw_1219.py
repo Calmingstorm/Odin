@@ -15,6 +15,8 @@ from tests.test_computer_identity_sequences_r21 import field
 from tests.test_computer_sequences_r19 import click, plan, rig
 
 ANCHOR = (120, 70)
+# AT-SPI ENABLED, SENSITIVE, SHOWING, VISIBLE.
+ACTIONABLE = [8, 24, 25, 30]
 
 
 def controls(*, surround=False, offset=0, landmark=True, shifted_rule=False, one_rule=False):
@@ -60,6 +62,10 @@ def observation(*nodes, transform=None):
     return SimpleNamespace(accessibility=nodes, delivered_to_source=transform or AffineTransform())
 
 
+def native_field(handle="original", **extra):
+    return field(handle) | {"states": ACTIONABLE} | extra
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -68,7 +74,7 @@ def observation(*nodes, transform=None):
         {"ancestor_identity": "different-parent"},
         {"ancestor_identity": ""},
         {"bounds": {"x": 101, "y": 60, "width": 80, "height": 20}},
-        {"states": [1, 2, 3, 24]},
+        {"states": ACTIONABLE + [5]},
         {"text_complete": False},
         {"capabilities": []},
         {"role": "password text"},
@@ -76,15 +82,15 @@ def observation(*nodes, transform=None):
     ],
 )
 def test_native_redraw_cannot_rebind_a_control(change):
-    old = field()
-    new = field("fresh") | {"text": "#123456"} | change
+    old = native_field()
+    new = native_field("fresh", text="#123456") | change
     assert control_redraw(observation(old), observation(new), *ANCHOR) is False
 
 
 def test_native_redraw_requires_unique_source_local_identity():
-    old = field()
-    new = field("fresh") | {"text": "#123456"}
-    other = field("other") | {"node_identity": "different-widget"}
+    old = native_field()
+    new = native_field("fresh", text="#123456")
+    other = native_field("other", node_identity="different-widget")
     elsewhere = old | {"bounds": {"x": 0, "y": 0, "width": 4, "height": 4}}
     assert control_redraw(observation(old, elsewhere), observation(new), *ANCHOR) is False
     assert control_redraw(observation(old), observation(new, other), *ANCHOR) is False
@@ -97,16 +103,16 @@ def test_native_redraw_requires_unique_source_local_identity():
 
 @pytest.mark.parametrize("capabilities,complete", [([], True), (["replace_field"], False)])
 def test_unverified_text_does_not_explain_native_redraw(capabilities, complete):
-    old = field() | {"capabilities": capabilities, "text_complete": complete}
+    old = native_field(capabilities=capabilities, text_complete=complete)
     assert control_redraw(observation(old), observation(old | {"text": "new"}), *ANCHOR) is False
 
 
 def test_native_selection_bounds_round_outward_and_focus_only_is_not_explanatory():
-    old = field() | {"bounds": {"x": 21, "y": 43, "width": 26, "height": 18}}
+    old = native_field(bounds={"x": 21, "y": 43, "width": 26, "height": 18})
     transform = AffineTransform(a=2, e=2)
     before = observation(old, transform=transform)
-    focus_only = observation(old | {"states": [1, 2, 3, 12]}, transform=transform)
-    selected = observation(old | {"states": [1, 2, 3, 12, 23]}, transform=transform)
+    focus_only = observation(old | {"states": ACTIONABLE + [12]}, transform=transform)
+    selected = observation(old | {"states": ACTIONABLE + [12, 23]}, transform=transform)
     assert control_redraw(before, focus_only, 15, 25) is None
     assert control_redraw(before, selected, 15, 25) == (10, 21, 24, 31)
 
@@ -135,9 +141,13 @@ def test_redraw_invalid_rasters_keep_explicit_diagnostics(before, after, point, 
     [
         ("native", "x11", "existing_session", None),
         ("pixels", "x11", "existing_session", None),
+        ("container", "x11", "existing_session", None),
         ("moved", "x11", "existing_session", "sequence_visual_target_changed"),
         ("replaced", "x11", "existing_session", "sequence_visual_target_changed"),
         ("outside", "x11", "existing_session", "sequence_visual_target_changed"),
+        ("native-and-surround", "x11", "existing_session", "sequence_visual_target_changed"),
+        ("password", "x11", "existing_session", "sequence_visual_target_changed"),
+        ("disabled", "x11", "existing_session", "sequence_visual_target_changed"),
         ("unverified", "x11", "existing_session", "sequence_step_not_verified"),
         ("predispatch", "x11", "existing_session", "sequence_visual_target_changed"),
         ("predispatch_native", "x11", "existing_session", "sequence_visual_target_changed"),
@@ -152,8 +162,16 @@ async def test_sequence_redraw_requires_verified_safe_prefix(
     async with rig(tmp_path, monkeypatch, platform=platform, environment=environment) as values:
         controller, backend, ctx, binding, pixels = values
         native = scenario in ("native", "replaced", "outside", "predispatch_native")
-        original_node = field() | {"bounds": {"x": 105, "y": 58, "width": 35, "height": 24}}
+        original_node = native_field(bounds={"x": 105, "y": 58, "width": 35, "height": 24})
         nodes = [original_node] if native else []
+        if scenario in {"container", "password", "disabled", "native-and-surround"}:
+            target = {
+                "container": {"role": "panel"},
+                "password": {"role": "password text", "capabilities": [], "text": ""},
+                "disabled": {"states": [25, 30], "capabilities": []},
+                "native-and-surround": {},
+            }[scenario]
+            nodes = [original_node | target]
         capture = backend.observe
         serial = 0
 
@@ -196,6 +214,8 @@ async def test_sequence_redraw_requires_verified_safe_prefix(
                     pixels["image"] = stream.getvalue()
                 else:
                     pixels["image"] = controls(surround=True, offset=scenario == "moved")
+                    if scenario == "native-and-surround":
+                        nodes[0] |= {"text": "after input"}
             return changed(payload, change=scenario != "unverified")
 
         backend.hook = perform
