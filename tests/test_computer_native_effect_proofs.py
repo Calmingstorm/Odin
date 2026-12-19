@@ -34,6 +34,9 @@ def test_only_same_process_direct_transient_return_is_proved(state, kind):
     "change",
     [
         "incomplete",
+        "empty",
+        "duplicate",
+        "missing_root",
         "same_process_sibling",
         "grandparent",
         "wrong_identity",
@@ -53,6 +56,12 @@ def test_no_close_from_focus_or_ambiguous_provenance(change):
     old, new, child, parent, state = closing_dialog()
     if change == "incomplete":
         new["complete"] = False
+    elif change == "empty":
+        old["windows"] = []
+    elif change == "duplicate":
+        new["windows"].append([20, 2])
+    elif change == "missing_root":
+        old["windows"].remove([2, 2])
     elif change == "same_process_sibling":
         old["windows"].append([30, 2])
         new["windows"].append([30, 2])
