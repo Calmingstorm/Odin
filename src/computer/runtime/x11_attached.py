@@ -255,6 +255,8 @@ class X11AttachedBackend:
         self._power_status = "unknown"
         self._frame = self._scope = self._fingerprint = None
         self._window_inventory = None
+        self._desktop = None
+        self._window_choices = {}
         self._modal_id = None
         self._modal_material = self._modal_material_id = None
         self._captured_at = 0.0
@@ -1098,8 +1100,21 @@ class X11AttachedBackend:
                 copy.deepcopy(self._sources.get(self._selected)),
                 self._incarnation_epoch, self._revision)
 
-    async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None):
+    async def observe_with_map(self, crop=None):
+        return await self.observe(crop=crop, _map=True)
+
+    def desktop_map(self):
+        return copy.deepcopy(self._desktop) if self._frame is not None else None
+
+    def window_choice(self, token):
+        if self._frame is None or self._closed or self._paused or self._topology_error:
+            return None
+        return copy.deepcopy(self._window_choices.get(token))
+
+    async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None,
+                      _map=False):
         async with self._lock:
+            self._desktop, self._window_choices = None, {}
             retained, self._post_release_frame = self._post_release_frame, None
             if not self._started or self._closed or self._paused or self._selected is None:
                 raise AttachedFailure("capture_not_active")
@@ -1162,7 +1177,8 @@ class X11AttachedBackend:
                 reply, captured_at = retained["reply"], retained["captured_at"]
             else:
                 captured_at = time.monotonic()
-                reply = await self._read_worker("capture", selected=monitor, crop=crop)
+                operation = "capture_map" if _map and self._input_enabled else "capture"
+                reply = await self._read_worker(operation, selected=monitor, crop=crop)
                 incarnation_after = await self._incarnation_barrier()
             # Structure changes during the capture keep the proof only when none
             # of them named the captured target's windows.
@@ -1289,6 +1305,12 @@ class X11AttachedBackend:
                 self._window_inventory = reply.get("window_inventory")
                 self._focus_candidate_token = reply.get("focus_candidate_token")
                 self._focus_source_origin = reply.get("focus_source_origin")
+                if _map and self._input_enabled and reply.get("desktop"):
+                    from .x11_windows import project
+
+                    self._desktop, self._window_choices = project(
+                        self, reply["desktop"], incarnation_before
+                    )
                 return frame
             except Exception:
                 raise AttachedFailure("invalid_capture_reply") from None
@@ -1313,8 +1335,8 @@ class X11AttachedBackend:
         if (
             not self._input_enabled or not self._started or self._closed or self._paused
             or self._release_failed or self._topology_error
-            or frame is None or frame.crop is not None or frame.focused
-            or frame.modal is not None or self._scope is not None
+            or frame is None or frame.crop is not None or frame.modal is not None
+            or ((frame.focused or self._scope is not None) and not self._window_choices)
             or not 0 <= time.monotonic() - self._captured_at <= 5
         ):
             return None
@@ -1544,8 +1566,8 @@ class X11AttachedBackend:
             frame = self._frame
             if (
                 self._closed or self._paused or self._release_failed or frame is None
-                or frame.crop is not None or frame.focused or frame.modal is not None
-                or self._scope is not None or self._topology_error
+                or frame.crop is not None or frame.modal is not None or self._topology_error
+                or ((frame.focused or self._scope is not None) and not self._window_choices)
                 or not 0 <= time.monotonic() - self._captured_at <= 5
                 or expected_candidate != await self.focus_candidate_token()
                 or self._device_state == "session_idle"

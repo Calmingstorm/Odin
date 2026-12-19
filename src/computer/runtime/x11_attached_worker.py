@@ -138,7 +138,7 @@ def run(request, capture=None):
                     {"name": source["name"], "eligible": binding is not None, "reason": reason}
                 )
             return {"ok": True, "scope_readiness": readiness, **status}
-        if request["operation"] not in {"capture", "scope"}:
+        if request["operation"] not in {"capture", "capture_map", "scope"}:
             raise ValueError("unsupported operation")
         if "topology_revision" in request and (
             type(request["topology_revision"]) is not int
@@ -278,7 +278,25 @@ def run(request, capture=None):
             except Exception:
                 target_state = "unavailable"
         focus_candidate_token = None
-        if app_scope and crop is None and binding is None:
+        desktop = None
+        if app_scope and request["operation"] == "capture_map":
+            from src.computer.runtime.x11_windows import discover
+
+            try:
+                with measure("scope"):
+                    desktop = discover(app_scope, topology, sources)
+                if snapshot() != binding or capture.topology() != topology:
+                    raise ValueError("application_scope_changed")
+                if crop is None and not desktop["blocker"]:
+                    focus_candidate_token = [
+                        {"token": focus_token(row["scope"]), "rect": list(row["interior"]),
+                         "keyboard_focus": row["scope"]["keyboard_focus"]}
+                        for row in desktop["windows"] if row["source"] == selected
+                        and not row["blocker"] and row["interior"]
+                    ] or None
+            except Exception:
+                desktop = {"windows": [], "focused": None, "blocker": "window_map_unavailable"}
+        elif app_scope and crop is None and binding is None:
             try:
                 with measure("scope"):
                     candidates = app_scope.focus_candidates(monitor)
@@ -308,6 +326,7 @@ def run(request, capture=None):
                 and type(getattr(monitor, "y", None)) is int else None
             ),
             "focus_candidate_token": focus_candidate_token,
+            "desktop": desktop,
             "window_inventory": (after_inventory if before_inventory == after_inventory else None),
             "input_scope_reason": reason,
             "prior_target_state": target_state,

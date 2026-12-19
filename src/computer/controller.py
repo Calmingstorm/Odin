@@ -1007,8 +1007,11 @@ class ComputerController:
         return False
 
     def _observation_response(self, live, grant, obs, image, hints=None):
+        desktop = getattr(live.backend, "desktop_map", None)
+        windows = desktop() if callable(desktop) else None
         return {
             **obs.public(),
+            **({"window_map": windows} if windows is not None else {}),
             "image_bytes": image,
             **self._input_status(live, grant),
             "focus_available": self._focus_available(live, grant, obs),
@@ -1617,7 +1620,7 @@ class ComputerController:
                 )
                 start_phase = "initial_capture"
                 async with self._actions:
-                    initial_obs, initial_image = await self._capture(grant)
+                    initial_obs, initial_image = await self._capture(grant, window_map=True)
             except (Exception, asyncio.CancelledError) as exc:
                 # Native errors can contain owner secrets: log no messages,
                 # traceback source lines, values, or locals.
@@ -1777,7 +1780,7 @@ class ComputerController:
                     ):
                         raise ComputerError("grant_revoked")
                     grant = self.store.set_state(grant.session_id, "active")
-                    obs, image = await self._capture(grant, acknowledge_modal=True)
+                    obs, image = await self._capture(grant, acknowledge_modal=True, window_map=True)
                     live.modal_identity = obs.modal
                 except (Exception, asyncio.CancelledError) as exc:
                     if self._hyprland_continuity_failure(live, exc):
@@ -1896,7 +1899,7 @@ class ComputerController:
         finally:
             _timing("capture", started)
 
-    async def _capture_impl(self, grant, *, acknowledge_modal=False, crop=None,
+    async def _capture_impl(self, grant, *, acknowledge_modal=False, crop=None, window_map=False,
                             strict_binding=False, boundary=None, post_release_action=None):
         from .vision import FrameCrop, FrameMetadata, _validate_png
 
@@ -1912,6 +1915,8 @@ class ComputerController:
                 else live.backend.observe
             )
             take_frame = getattr(live.backend, "take_post_release_frame", None)
+            if window_map and grant.platform == "x11" and grant.environment == "existing_session":
+                capture = getattr(live.backend, "observe_with_map", capture)
             if post_release_action is not None and callable(take_frame):
                 capture = take_frame
                 request["action"] = post_release_action
@@ -2016,7 +2021,7 @@ class ComputerController:
         if inspect.isawaitable(candidate):
             candidate = await candidate
         if (grant.environment == "existing_session" and grant.platform == "x11"
-                and not obs.focused and obs.modal is None and candidate is not None):
+                and obs.modal is None and candidate is not None):
             self._x11_focus_candidates[grant.session_id] = (obs.observation_id, candidate)
         else:
             self._x11_focus_candidates.pop(grant.session_id, None)
@@ -2096,7 +2101,9 @@ class ComputerController:
                     self._active(grant)
                     await self._auth(context)
             try:
-                obs, image = await self._capture(grant, crop=crop, boundary=boundary)
+                obs, image = await self._capture(
+                    grant, crop=crop, boundary=boundary, window_map=True
+                )
             except ComputerError as exc:
                 # A requested observation can be the first proof that a human
                 # changed focus or the scoped native geometry. With no action
@@ -2129,19 +2136,7 @@ class ComputerController:
             if not 0 <= self.monotonic() - obs.captured_at <= FRAME_FRESH_SECONDS:
                 raise ComputerError("stale_observation")
         live = self._active(grant)
-        return {
-            **obs.public(),
-            "image_bytes": image,
-            **self._input_status(live, grant),
-            "focus_available": self._focus_available(live, grant, obs),
-            "task_context": self._task_context(live, hints),
-            "sources": (
-                live.backend.sources() if callable(getattr(live.backend, "sources", None)) else []
-            ),
-            "backend_capabilities": (
-                live.capabilities.public() if live.capabilities is not None else None
-            ),
-        }
+        return self._observation_response(live, grant, obs, image, hints)
 
     async def validate_observation_delivery(self, context, metadata, digest):
         """Recheck live ownership, generation, freshness and exact pixels at delivery."""
@@ -2197,7 +2192,6 @@ class ComputerController:
             grant.state == "active"
             and grant.environment == "existing_session"
             and grant.platform == "x11"
-            and not obs.focused
             and obs.modal is None
             and callable(getattr(live.backend, "focus_acquire", None))
             and self._x11_focus_candidates.get(grant.session_id, (None,))[0]
@@ -2736,7 +2730,7 @@ class ComputerController:
             for key, bound in (("x", original.width), ("y", original.height)):
                 if inp[key] >= bound:
                     raise preflight("invalid_target", grant.state)
-            current, _ = await self._capture(grant)
+            current, _ = await self._capture(grant, window_map=True)
             if (current.geometry != original.geometry or current.modal is not None
                     or self._x11_focus_candidates.get(grant.session_id) !=
                     (current.observation_id, candidate[1])
