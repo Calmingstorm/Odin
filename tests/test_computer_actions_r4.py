@@ -19,6 +19,20 @@ def persisted_receipt(result):
     return {key: value for key, value in result.items() if key != "next_observation"}
 
 
+def assert_drag_raster_verified(result, *, path_changed=False):
+    """A drag can verify the bound visual change, never a semantic mark."""
+    assert result["status"] == "verified"
+    assert result["execution"] == {"sent": True, "injected": True, "released": True}
+    verification = result["verification"]
+    assert verification["type"] == "visual_change"
+    assert verification["status"] == "satisfied"
+    assert verification["method"] == "raster_digest_after_release"
+    assert verification["scope"] == "raster_change_only"
+    assert verification["target_application_matches"] is True
+    assert verification["semantic_mark_verified"] is False
+    assert bool(verification["path_evidence"]["path_changed_pixels"]) is path_changed
+
+
 def assert_stroke_requires_inspection(result, *, path_changed=False):
     """R19: acknowledged dispatch and raster changes never prove a painted mark."""
     assert result["status"] == "executed"

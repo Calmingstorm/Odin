@@ -17,7 +17,7 @@ from src.computer.geometry import AffineTransform
 from src.computer.models import ComputerError, RequestContext
 from src.computer.runtime.x11_attached import X11AttachedBackend
 from src.computer.store import ComputerStore
-from tests.test_computer_actions_r4 import assert_stroke_requires_inspection, persisted_receipt
+from tests.test_computer_actions_r4 import assert_drag_raster_verified, persisted_receipt
 
 
 def raster(value):
@@ -192,7 +192,7 @@ async def test_changed_pixels_keyboard_only_and_no_replay(
         if environment == "existing_session":
             result = await c.act(ctx, action)
             if operation == "drag":
-                assert_stroke_requires_inspection(result)
+                assert_drag_raster_verified(result)
             else:
                 assert result["status"] == "verified"
                 assert result["verification"]["scope"] == "raster_change_only"

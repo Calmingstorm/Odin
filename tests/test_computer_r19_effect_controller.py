@@ -3,6 +3,7 @@
 import pytest
 
 from src.computer.effects import measured_appearance
+from tests.test_computer_actions_r4 import assert_drag_raster_verified, persisted_receipt
 from tests.test_computer_keyboard_grounding_r6 import fixture
 
 
@@ -90,10 +91,15 @@ async def test_stroke_never_durably_settles_as_semantically_verified(
 
         monkeypatch.setattr(controller.store, "finish_action", settle)
         result = await controller.act(context, action)
-        assert result["status"] == "executed"
+        if operation == "drag":
+            assert_drag_raster_verified(result, path_changed=False)
+            assert statuses == ["verified"]
+        else:
+            assert result["status"] == "executed"
+            assert statuses == ["executed"]
         assert result["verification"]["semantic_mark_verified"] is False
         assert "path_evidence" in result["verification"]
         assert "next_observation" in result
         replay = await controller.act(context, action)
-        assert replay["status"] == "executed"
-        assert len(calls) == 1 and "verified" not in statuses
+        assert replay == persisted_receipt(result)
+        assert len(calls) == len(statuses) == 1

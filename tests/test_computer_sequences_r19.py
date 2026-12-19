@@ -874,13 +874,19 @@ async def test_paint_at_the_next_stroke_start_continues_the_batch(tmp_path, monk
         assert len(b.calls) == 2  # the receipt replays; no stroke is sent twice
 
 
-@pytest.mark.parametrize("operation", ["click", "drag"])
-async def test_executed_unrelated_action_cannot_continue(tmp_path, monkeypatch, operation):
+@pytest.mark.parametrize("operation,measured", [("click", False), ("drag", False), ("drag", True)])
+async def test_only_measured_drag_can_continue(tmp_path, monkeypatch, operation, measured):
     async with rig(tmp_path, monkeypatch) as (c, b, ctx, binding, state):
 
         async def execute(payload):
-            if operation == "drag":
-                return stroke_dispatch(payload, state)
+            if payload["type"] == "polyline":  # drag lowers to a native held-button stroke
+                raw = stroke_dispatch(payload, state)
+                if not measured:
+                    # Even a full line of changed pixels cannot replace a bound comparison.
+                    raw.pop("postcondition")
+                return raw
+            if measured:
+                return changed(payload)
             return {"status": "executed", "injected": True, "released": True}
 
         b.hook = execute
@@ -895,6 +901,16 @@ async def test_executed_unrelated_action_cannot_continue(tmp_path, monkeypatch, 
                 "expect": {"type": "visual_change"},
             }
         )
-        result = await c.act(ctx, plan(binding, first, click("later", 210, 145)))
-        assert result["reason"] == "sequence_step_not_verified"
-        assert len(b.calls) == 1
+        request = plan(binding, first, click("later", 210, 145))
+        result = await c.act(ctx, request)
+        step = result["verification"]["steps"][0]
+        if measured:
+            assert result["status"] == step["status"] == "verified"
+            assert step["verification"]["semantic_mark_verified"] is False
+            assert [p["type"] for p in b.calls] == ["polyline", "click"]
+        else:
+            assert step["status"] == "executed"
+            assert result["reason"] == "sequence_step_not_verified"
+            assert len(b.calls) == 1
+        await c.act(ctx, request)
+        assert len(b.calls) == (2 if measured else 1)

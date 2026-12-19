@@ -8,6 +8,7 @@ import pytest
 from src.computer.gui_actions import visual_receipt
 from src.computer.models import ComputerError, RequestContext
 from tests.test_computer_actions_r4 import (
+    assert_drag_raster_verified,
     assert_stroke_requires_inspection,
     persisted_receipt,
     setup,
@@ -55,7 +56,9 @@ async def test_new_actions_pending_before_input_no_replay(tmp_path, operation, f
 
         backend.hook = hook
         result = await controller.act(ctx, inp)
-        if operation in {"polyline", "drag"}:
+        if operation == "drag":
+            assert_drag_raster_verified(result)
+        elif operation == "polyline":
             assert_stroke_requires_inspection(result)
         else:
             assert result["status"] == "verified"
