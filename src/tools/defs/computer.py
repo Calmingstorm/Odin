@@ -26,6 +26,21 @@ def _tool(name, description, properties, required):
 
 
 _SESSION = {"type": "string", "description": "Opaque session ID from computer_session."}
+_OBSERVE_RECT = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "x": {"type": "integer", "minimum": 0, "maximum": 999999},
+        "y": {"type": "integer", "minimum": 0, "maximum": 999999},
+        "width": {"type": "integer", "minimum": 1, "maximum": 1000000},
+        "height": {"type": "integer", "minimum": 1, "maximum": 1000000},
+    },
+    "required": ["x", "y", "width", "height"],
+}
+_DETAIL_OBSERVATION = {
+    "type": "string", "minLength": 1, "maxLength": 96,
+    "description": "Latest delivered observation in this session.",
+}
 _DEFINITIONS = [
     _tool(
         "computer_session",
@@ -121,7 +136,10 @@ _DEFINITIONS = [
         "Get native pixels and source-local geometry from the configured desktop. Observation "
         "IDs bind coordinates to current geometry and focus; never act from an expired or "
         "changed frame. With no source_id, X11 follows the currently focused application's "
-        "granted monitor. Each observation lists all granted sources for explicit selection. "
+        "granted monitor unless detail binds the source. Each observation lists granted sources. "
+        "On attached X11 use detail for a native recapture based on the latest delivered "
+        "observation. Use the newly returned binding for actions. To return to the same "
+        "monitor's overview, call computer_observe with the returned return_to_overview args. "
         "Plan the composition and action sequence from this view before drawing. Observe at "
         "meaningful checkpoints (completed shape, brush/color change, focus/geometry change "
         "or uncertain result), not between individual vertices of a stroke. "
@@ -137,17 +155,41 @@ _DEFINITIONS = [
                 "Selects one monitor; never a global desktop coordinate plane.",
             },
             "crop": {
-                "type": "object",
-                "additionalProperties": False,
+                **_OBSERVE_RECT,
                 "description": "Region in selected SOURCE pixels before downsampling; must "
                 "fit the source. Action coordinates remain delivered-image pixels.",
-                "properties": {
-                    "x": {"type": "integer", "minimum": 0, "maximum": 999999},
-                    "y": {"type": "integer", "minimum": 0, "maximum": 999999},
-                    "width": {"type": "integer", "minimum": 1, "maximum": 1000000},
-                    "height": {"type": "integer", "minimum": 1, "maximum": 1000000},
-                },
-                "required": ["x", "y", "width", "height"],
+            },
+            "detail": {
+                "description": "Attached X11 only. Cannot be combined with crop or source_id. "
+                "Supply exactly one of region or preset. The crop is recaptured from native "
+                "pixels on the observation's source, never enlarged from the old image.",
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "observation_id": _DETAIL_OBSERVATION,
+                            "region": {
+                                **_OBSERVE_RECT,
+                                "description": "Rectangle in that observation's delivered pixels.",
+                            },
+                        },
+                        "required": ["observation_id", "region"],
+                    },
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "observation_id": _DETAIL_OBSERVATION,
+                            "preset": {
+                                "type": "string", "enum": ["focused_window"],
+                                "description": "Verified focused window or safe application "
+                                "dialog, limited to the bound monitor.",
+                            },
+                        },
+                        "required": ["observation_id", "preset"],
+                    },
+                ],
             },
             "task_context": {
                 "type": "object",

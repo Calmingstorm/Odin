@@ -1150,6 +1150,31 @@ class X11AttachedBackend:
     async def observe_with_map(self, crop=None):
         return await self.observe(crop=crop, _map=True)
 
+    async def observe_detail(self, source, *, crop=None, window_binding=None):
+        return await self.observe(crop=crop, _map=True, _detail_source=source,
+                                  _detail_window=window_binding)
+
+    @staticmethod
+    def _focused_window_crop(scope, monitor):
+        """Use the window intersection already proved by native AppScope."""
+        from ..gui_actions import crop_arguments
+        from .x11_recovery import recoverable_scope
+
+        if not recoverable_scope(scope) or scope.get("focused") is not True:
+            raise ComputerError("detail_focused_window_unavailable")
+        rect, source = scope.get("rect"), scope.get("source_rect")
+        if (type(rect) is not list or type(source) is not list
+                or len(rect) != 4 or len(source) != 4
+                or any(type(value) is not int for value in (*rect, *source))
+                or source[2:] != [monitor["width"], monitor["height"]]
+                or scope.get("source_origin") != source[:2]):
+            raise ComputerError("detail_focused_window_unavailable")
+        return crop_arguments(
+            {"x": rect[0] - source[0], "y": rect[1] - source[1],
+             "width": rect[2], "height": rect[3]},
+            width=monitor["width"], height=monitor["height"],
+        )
+
     def desktop_map(self):
         return copy.deepcopy(self._desktop) if self._frame is not None else None
 
@@ -1159,7 +1184,7 @@ class X11AttachedBackend:
         return copy.deepcopy(self._window_choices.get(token))
 
     async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None,
-                      _map=False):
+                      _map=False, _detail_source=None, _detail_window=None):
         async with self._lock:
             self._desktop, self._window_choices = None, {}
             retained, self._post_release_frame = self._post_release_frame, None
@@ -1180,6 +1205,20 @@ class X11AttachedBackend:
             # No incarnation evidence is published until both sides of raster
             # capture are covered by the enduring event subscription.
             incarnation_before = await self._incarnation_barrier()
+            detail_scope = None
+            if _detail_source is not None:
+                if (self._frame is None or self._frame.source != _detail_source
+                        or _detail_source.source_id != selected_id or self._release_failed):
+                    raise ComputerError("stale_source_binding")
+                detail_scope = self._scope
+                if _detail_window is not None and (
+                    incarnation_before is None or not self.recovery_matches(_detail_window)
+                ):
+                    raise ComputerError("stale_source_binding")
+                if crop is None:
+                    if _detail_window is None:
+                        raise ComputerError("detail_focused_window_unavailable")
+                    crop = self._focused_window_crop(detail_scope, monitor)
             miss = None
             if _post_release_action is None:
                 miss = "not_requested"
@@ -1230,18 +1269,29 @@ class X11AttachedBackend:
             # Structure changes during the capture keep the proof only when none
             # of them named the captured target's windows.
             captured_scope = reply.get("input_scope") if self._input_enabled else None
-            self._frame_incarnation_epoch = (
-                incarnation_after if incarnation_before is not None
-                and incarnation_after is not None
-                and (incarnation_before == incarnation_after
-                     or self._incarnation_intact(incarnation_before, captured_scope,
-                                                 through=incarnation_after))
-                else None)
             if self._paused or self._closed or generation != self._generation:
                 raise AttachedFailure("capture_revoked")
             if topology_epoch != self._topology_epoch:
                 raise ComputerError("topology_changed")
-            binding = reply.get("input_scope") if self._input_enabled else None
+            binding = captured_scope
+            if _detail_source is not None and (
+                binding != detail_scope
+                or (reply.get("source_width"), reply.get("source_height"))
+                != (_detail_source.pixel_width, _detail_source.pixel_height)
+                or (_detail_window is not None and (
+                    incarnation_after is None or not self._incarnation_intact(
+                        _detail_window.get("incarnation_epoch"), binding, through=incarnation_after
+                    )
+                ))
+            ):
+                raise ComputerError("stale_source_binding")
+            self._frame_incarnation_epoch = (
+                incarnation_after if incarnation_before is not None
+                and incarnation_after is not None
+                and (incarnation_before == incarnation_after
+                     or self._incarnation_intact(incarnation_before, binding,
+                                                 through=incarnation_after))
+                else None)
             # Publish every sampled transition. The single recovery coordinator
             # owns human-quiet waiting, never this capture path.
             fingerprint = (

@@ -23,6 +23,7 @@ from .effects import (
     region_effect,
     stroke_effect,
 )
+from .geometry import GeometryError, delivered_crop_to_source
 from .gui_actions import action_arguments, action_payload, crop_arguments
 from .models import (
     BackendCapabilities,
@@ -1010,7 +1011,7 @@ class ComputerController:
     def _observation_response(self, live, grant, obs, image, hints=None):
         desktop = getattr(live.backend, "desktop_map", None)
         windows = desktop() if callable(desktop) else None
-        return {
+        result = {
             **obs.public(),
             **({"window_map": windows} if windows is not None else {}),
             "image_bytes": image,
@@ -1024,6 +1025,14 @@ class ComputerController:
                 live.capabilities.public() if live.capabilities is not None else None
             ),
         }
+        if (grant.platform == "x11" and grant.environment == "existing_session"
+                and obs.frame_metadata is not None and obs.frame_metadata.crop is not None):
+            result["return_to_overview"] = {
+                "session_id": grant.session_id,
+                "generation": grant.generation,
+                "source_id": obs.source.source_id,
+            }
+        return result
 
     async def _stop(self, sid, state):
         self._fence(sid)
@@ -1901,7 +1910,8 @@ class ComputerController:
             _timing("capture", started)
 
     async def _capture_impl(self, grant, *, acknowledge_modal=False, crop=None, window_map=False,
-                            strict_binding=False, boundary=None, post_release_action=None):
+                            strict_binding=False, boundary=None, post_release_action=None,
+                            detail_base=None):
         from .vision import FrameCrop, FrameMetadata, _validate_png
 
         live = self._active(grant)
@@ -1921,6 +1931,11 @@ class ComputerController:
             if post_release_action is not None and callable(take_frame):
                 capture = take_frame
                 request["action"] = post_release_action
+            if detail_base is not None:
+                capture = live.backend.observe_detail
+                request.update(
+                    source=detail_base.source, window_binding=detail_base.recovery_binding
+                )
             raw = await _bounded(capture(**request), 5)
         except (ComputerError, TimeoutError, ConnectionError, HyprlandScopeFailure) as exc:
             # Failed capture never authorizes reuse of an older frame.
@@ -1962,6 +1977,8 @@ class ComputerController:
             crop[key] for key in ("x", "y", "width", "height")
         ):
             raise ComputerError("capture_crop_mismatch")
+        if detail_base is not None and (raw.crop is None or raw.source != detail_base.source):
+            raise ComputerError("stale_source_binding")
         if raw.scope.consent_generation != grant.consent_generation:
             raise ComputerError("stale_capture_consent")
         if raw.width * raw.height > FRAME_MAX_PIXELS:
@@ -2063,13 +2080,22 @@ class ComputerController:
     async def _observe(self, context, inp, boundary):
         exact_keys(
             inp,
-            {"session_id", "generation", "source_id", "crop", "task_context"},
+            {"session_id", "generation", "source_id", "crop", "detail", "task_context"},
             {"session_id", "generation"},
         )
         hints = context_arguments(inp["task_context"]) if "task_context" in inp else None
         crop = inp.get("crop")
         if "crop" in inp:
             crop = crop_arguments(crop)
+        detail = None
+        if "detail" in inp:
+            detail = inp["detail"]
+            exact_keys(detail, {"observation_id", "region", "preset"}, {"observation_id"})
+            if (("region" in detail) == ("preset" in detail) or {"crop", "source_id"} & inp.keys()
+                    or ("preset" in detail and detail["preset"] != "focused_window")
+                    or type(detail["observation_id"]) is not str
+                    or not 1 <= len(detail["observation_id"]) <= 96):
+                raise ComputerError("invalid_arguments")
         await self._auth(context)
         grant = self._grant(context, inp)
         boundary["state"] = grant.state
@@ -2079,7 +2105,11 @@ class ComputerController:
                     and live.capabilities.backend == "hyprland"):
                 self._task_context(live, hints)
                 self.store.persist_hyprland_task(grant, dict(live.task_context.hints))
-            if "source_id" in inp:
+            detail_base = None
+            if detail is not None:
+                detail_base, crop = self._detail_request(live, grant, detail)
+                self._delivered_observations.pop(grant.session_id, None)
+            elif "source_id" in inp:
                 source_id = inp["source_id"]
                 if not isinstance(source_id, str) or not 1 <= len(source_id) <= 128:
                     raise ComputerError("invalid_source_selection")
@@ -2103,7 +2133,7 @@ class ComputerController:
                     await self._auth(context)
             try:
                 obs, image = await self._capture(
-                    grant, crop=crop, boundary=boundary, window_map=True
+                    grant, crop=crop, boundary=boundary, window_map=True, detail_base=detail_base
                 )
             except ComputerError as exc:
                 # A requested observation can be the first proof that a human
@@ -2113,7 +2143,8 @@ class ComputerController:
                 # a different output/application or resumes input.
                 live = self._live.get(grant.session_id)
                 recover = (
-                    grant.environment == "existing_session"
+                    detail is None
+                    and grant.environment == "existing_session"
                     and live is not None
                     and exc.code in {"stale_source_binding", "input_focus_unavailable"}
                     and self._no_input_pending(grant.session_id)
@@ -2138,6 +2169,31 @@ class ComputerController:
                 raise ComputerError("stale_observation")
         live = self._active(grant)
         return self._observation_response(live, grant, obs, image, hints)
+
+    def _detail_request(self, live, grant, detail):
+        if (grant.platform != "x11" or grant.environment != "existing_session"
+                or not callable(getattr(live.backend, "observe_detail", None))):
+            raise ComputerError("unsupported_operation")
+        oid = detail["observation_id"]
+        base = live.observations.get(oid)
+        if (base is None or self._delivered_observations.get(grant.session_id) != oid
+                or not 0 <= self.monotonic() - base.captured_at
+                <= self._model_observation_seconds(live)):
+            raise ComputerError("stale_observation")
+        if "preset" in detail:
+            if base.recovery_binding is None:
+                raise ComputerError("detail_focused_window_unavailable")
+            return base, None
+        region = crop_arguments(detail["region"], width=base.width, height=base.height)
+        keys = ("x", "y", "width", "height")
+        try:
+            rect = delivered_crop_to_source(
+                tuple(region[key] for key in keys), base.delivered_to_source,
+                (base.width, base.height), (base.source.pixel_width, base.source.pixel_height),
+            )
+        except GeometryError as exc:
+            raise ComputerError("invalid_bounds") from exc
+        return base, dict(zip(keys, rect, strict=True))
 
     async def validate_observation_delivery(self, context, metadata, digest):
         """Recheck live ownership, generation, freshness and exact pixels at delivery."""
