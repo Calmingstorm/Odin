@@ -50,6 +50,12 @@ MAX_SEQUENCE_TEXT = 1024
 MAX_SEQUENCE_STROKE_SECONDS = 8.0
 
 
+class _VisualTargetChanged(ComputerError):
+    def __init__(self, diagnostics: dict):
+        super().__init__("sequence_visual_target_changed")
+        self.diagnostics = diagnostics
+
+
 def sequence_arguments(inp):
     """Validate the complete plan, including every later step, before input."""
     operation = inp.get("operation")
@@ -141,14 +147,24 @@ def _stable_target(controller, context, original, current, step, *, attached_key
     ):
         return
     if step["operation"] not in POINTER_OPERATIONS:
-        raise ComputerError("sequence_visual_target_changed")
+        raise _VisualTargetChanged({
+            "anchor": None,
+            "reference_basis": None,
+            "comparison": {"status": "non_pointer_operation"},
+        })
     before = (reference if reference is not None
               else original_image if original_image is not None
               else controller.store.read_evidence(context, original.evidence_id)[0])
     after = (current_image if current_image is not None
              else controller.store.read_evidence(context, current.evidence_id)[0])
-    if not pointer_target_stable(before, after, *pointer_anchor(step)):
-        raise ComputerError("sequence_visual_target_changed")
+    x, y = pointer_anchor(step)
+    comparison = {}
+    if not pointer_target_stable(before, after, x, y, diagnostics=comparison):
+        raise _VisualTargetChanged({
+            "anchor": {"x": x, "y": y, "space": "delivered_image"},
+            "reference_basis": "original_with_accepted_ink" if reference is not None else "original",
+            "comparison": comparison,
+        })
 
 
 def _own_stroke_radius(evidence):
@@ -370,6 +386,7 @@ async def _execute_sequence(controller, context, inp, state):
         post_release_recovery_count = 0
         latest, latest_image = None, None
         reason, cancelled, stop_required, effect_uncertain = None, False, False, False
+        visual_target_change = None
 
         def remaining():
             controller._active(grant)
@@ -666,6 +683,20 @@ async def _execute_sequence(controller, context, inp, state):
                 if isinstance(exc, ComputerError)
                 else "sequence_interrupted"
             )
+            if isinstance(exc, _VisualTargetChanged):
+                # This veto precedes dispatch of the current step. Settled here
+                # counts only attempted steps, not the unsent receipts below.
+                visual_target_change = {
+                    **exc.diagnostics,
+                    "blocked_step": {
+                        "action_id": step["action_id"],
+                        "index": index,  # zero-based, like the sequence itself
+                        "operation": step["operation"],
+                    },
+                    "completed_steps": completed_steps,
+                    "attempted_not_completed_steps": len(settled) - completed_steps,
+                    "unsent_steps": len(steps) - len(settled),
+                }
             stop_required |= cancelled or attempted is not None
             if attempted is not None:
                 # Set the cleanup requirement before a possibly failing write.
@@ -713,6 +744,8 @@ async def _execute_sequence(controller, context, inp, state):
                     "post_release_recoveries": post_release_recovery_count,
                     "frame_status": "available" if latest is not None else "unavailable",
                 }
+                if visual_target_change is not None:
+                    verification["visual_target_change"] = visual_target_change
                 if latest is not None:
                     verification["evidence_id"] = latest.evidence_id
                 if review_required:

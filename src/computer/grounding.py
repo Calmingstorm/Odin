@@ -23,6 +23,8 @@ POINTER_OPERATIONS = frozenset(
     }
 )
 TARGET_RADIUS = 24
+# Inner square used only to describe a refused anchor, never to decide it.
+DIAGNOSTIC_CENTER_RADIUS = 8
 MAX_CHANGED_FRACTION = 0.02
 MAX_CHANGED_PIXELS = 48
 CHANNEL_TOLERANCE = 12
@@ -146,12 +148,21 @@ def pointer_anchor(action):
     return action["x"], action["y"]
 
 
-def pointer_target_stable(before: bytes, after: bytes, x: int, y: int) -> bool:
+def pointer_target_stable(
+    before: bytes, after: bytes, x: int, y: int, *, diagnostics: dict | None = None,
+) -> bool:
+    """Optionally describe a refusal using the same diff that decided it."""
     from PIL import Image, ImageChops
 
     try:
         with Image.open(BytesIO(before)) as old, Image.open(BytesIO(after)) as new:
-            if old.size != new.size or not (0 <= x < old.width and 0 <= y < old.height):
+            if old.size != new.size:
+                if diagnostics is not None:
+                    diagnostics["status"] = "size_mismatch"
+                return False
+            if not (0 <= x < old.width and 0 <= y < old.height):
+                if diagnostics is not None:
+                    diagnostics["status"] = "anchor_out_of_bounds"
                 return False
             box = (
                 max(0, x - TARGET_RADIUS),
@@ -168,6 +179,26 @@ def pointer_target_stable(before: bytes, after: bytes, x: int, y: int) -> bool:
             allowed = min(
                 MAX_CHANGED_PIXELS, int(maximum.width * maximum.height * MAX_CHANGED_FRACTION)
             )
+            if diagnostics is not None and changed > allowed:
+                cx, cy = x - box[0], y - box[1]
+                radius = DIAGNOSTIC_CENTER_RADIUS
+                center = maximum.crop((
+                    max(0, cx - radius), max(0, cy - radius),
+                    min(maximum.width, cx + radius + 1),
+                    min(maximum.height, cy + radius + 1),
+                ))
+                center_changed = sum(center.histogram()[CHANNEL_TOLERANCE + 1 :])
+                center_pixels = center.width * center.height
+                diagnostics.update(
+                    status="threshold_exceeded",
+                    changed_pixels=changed,
+                    allowed_changed_pixels=allowed,
+                    center_radius_pixels=radius,
+                    center_changed_pixels=center_changed,
+                    center_pixels=center_pixels,
+                    surround_changed_pixels=changed - center_changed,
+                    surround_pixels=maximum.width * maximum.height - center_pixels,
+                )
             return changed <= allowed
     except (OSError, ValueError):
         raise ComputerError("visual_target_unavailable") from None
