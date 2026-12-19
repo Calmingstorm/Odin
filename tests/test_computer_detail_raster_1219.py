@@ -200,6 +200,10 @@ def region(x=2, y=1, width=3, height=2):
         ({"region": region(), "observation_id": ""}, {}),
         ({"region": region()}, {"source_id": "another"}),
         ({"preset": "focused_window"}, {"crop": region()}),
+        *[
+            ({"region": region()}, {"image_detail": bad})
+            for bad in (None, False, [], "low", "HIGH")
+        ],
     ],
 )
 async def test_conflicting_or_incomplete_detail_requests_do_not_capture(
@@ -442,6 +446,56 @@ async def test_controller_detail_returns_fresh_native_pixels_and_overview_bindin
         assert overview["frame_metadata"]["crop"] is None
         assert "return_to_overview" not in overview
         assert reads[-1] == ("capture_map", "fixture", None)
+        assert not calls
+
+
+@pytest.mark.parametrize("kind", ["region", "focused_window", "overview"])
+async def test_high_detail_belongs_only_to_requested_frame_including_resends(
+    tmp_path, monkeypatch, kind
+):
+    from src.computer.vision import plan_model_frames
+    from src.llm.openai_codex import CodexChatClient
+
+    async with detail_rig(tmp_path, monkeypatch) as (c, ctx, _, _, _, base, _, calls):
+        overview = {
+            "session_id": base["session_id"],
+            "generation": 1,
+            "source_id": base["source"]["source_id"],
+        }
+        request = overview
+        if kind != "overview":
+            opts = {"region": region()} if kind == "region" else {"preset": kind}
+            request = detail_request(base, **opts)
+        high = await c.observe(ctx, request | {"image_detail": "high"})
+        if kind != "overview":
+            assert high["return_to_overview"] == overview
+        auto = await c.observe(ctx, overview | {"image_detail": "auto"})
+        after = await c.observe(ctx, overview)
+        images = [
+            ComputerIntegration.output_image(view)["__image_block__"]
+            for view in (base, high, auto, after)
+        ]
+        ordinary = {
+            "type": "image",
+            "source": {"type": "base64", "data": "QQ==", "detail": "high"},
+            "__computer_image_detail__": "high",
+        }
+        messages = [{"role": "user", "content": [*images, ordinary]}]
+        expected = [
+            {
+                "type": "input_image",
+                "image_url": "data:image/png;base64," + block["source"]["data"],
+                **({"detail": "high"} if i == 1 else {}),
+            }
+            for i, block in enumerate([*images, ordinary])
+        ]
+        client = CodexChatClient(auth=object(), model="test")
+        for _ in range(2):
+            plan = plan_model_frames(messages)
+            assert plan.frame_count == 4
+            for convert in (client._convert_messages, client._convert_messages_with_tools):
+                assert convert(plan.messages)[0]["content"] == expected
+            messages = plan.messages
         assert not calls
 
 

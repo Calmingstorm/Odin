@@ -2081,9 +2081,13 @@ class ComputerController:
     async def _observe(self, context, inp, boundary):
         exact_keys(
             inp,
-            {"session_id", "generation", "source_id", "crop", "detail", "task_context"},
+            {"session_id", "generation", "source_id", "crop", "detail", "task_context",
+             "image_detail"},
             {"session_id", "generation"},
         )
+        image_detail = inp.get("image_detail", "auto")
+        if type(image_detail) is not str or image_detail not in ("auto", "high"):
+            raise ComputerError("invalid_arguments")
         hints = context_arguments(inp["task_context"]) if "task_context" in inp else None
         crop = inp.get("crop")
         if "crop" in inp:
@@ -2169,7 +2173,10 @@ class ComputerController:
             if not 0 <= self.monotonic() - obs.captured_at <= FRAME_FRESH_SECONDS:
                 raise ComputerError("stale_observation")
         live = self._active(grant)
-        return self._observation_response(live, grant, obs, image, hints)
+        response = self._observation_response(live, grant, obs, image, hints)
+        if image_detail == "high":
+            response["image_detail"] = "high"
+        return response
 
     def _detail_request(self, live, grant, detail):
         if (grant.platform != "x11" or grant.environment != "existing_session"

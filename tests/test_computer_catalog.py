@@ -17,7 +17,7 @@ def test_dynamic_computer_definition_parity():
     # Pin their complete schemas/descriptions separately, including release limits.
     expected = {
         "computer_session": "ab9debdf4a7ca905",
-        "computer_observe": "80efd511f7ed13b8",
+        "computer_observe": "c4fd88cb94e155d8",
         "computer_act": "37c5063ddd46a440",
     }
     assert {
@@ -35,6 +35,11 @@ def test_attached_x11_catalog_exposes_desktop_choices_only_at_single_action_boun
     config.computer.platform = "x11"
     tools = {tool["name"]: tool for tool in catalog(config).merged_definitions()}
     assert "detail" in tools["computer_observe"]["input_schema"]["properties"]
+    observe = tools["computer_observe"]["input_schema"]
+    preference = observe["properties"]["image_detail"]
+    assert preference["enum"] == ["auto", "high"]
+    assert "image_detail" not in observe["required"]
+    assert "more tokens" in preference["description"]
     action = tools["computer_act"]
     assert "never retry a launch" in action["description"]
     props = action["input_schema"]["properties"]

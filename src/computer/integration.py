@@ -270,7 +270,9 @@ class ComputerIntegration:
             # status/cleanup call or unrelated message. Do not send its old plan.
             resume_turn = getattr(self.controller, "resume_turn", None)
             resume_eligible = isinstance(values, dict) and (
-                name in {"computer_observe", "computer_act"}
+                name == "computer_act"
+                or (name == "computer_observe" and values.get("image_detail", "auto")
+                    in ("auto", "high"))
                 or (name == "computer_session" and values.get("operation") == "start"
                     and not set(values) - {"operation"})
             )
@@ -280,6 +282,10 @@ class ComputerIntegration:
             )
             if result is None:
                 result = await method(grant.context, values)
+            elif name == "computer_observe" and values.get("image_detail") == "high":
+                # An implicit resume returns a new overview instead of executing
+                # a stale crop request. The transport preference still applies.
+                result = {**result, "image_detail": "high"}
             needs_guidance = isinstance(result, dict) and (
                 result.get("status") in FAILED_RECEIPT_STATUSES
                 or safety_terminal(result)
@@ -519,6 +525,10 @@ class ComputerIntegration:
         ):
             raise VisionError("Observation render binding mismatch")
         image = observation_image(result["image_bytes"], metadata)
+        if result.get("image_detail") == "high":
+            # Keep this on the one in-memory image, outside the immutable native
+            # geometry, evidence digest and return-to-overview arguments.
+            image["__image_block__"]["__computer_image_detail__"] = "high"
         if "return_to_overview" in result:
             image["__prompt__"] += (
                 "\nUse this crop's NEW observation binding and delivered-image coordinates. "

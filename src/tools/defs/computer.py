@@ -159,6 +159,12 @@ _DEFINITIONS = [
                 "description": "Region in selected SOURCE pixels before downsampling; must "
                 "fit the source. Action coordinates remain delivered-image pixels.",
             },
+            "image_detail": {
+                "type": "string",
+                "enum": ["auto", "high"],
+                "description": "Use high only if small text is still unreadable; it costs more "
+                "tokens than the default auto.",
+            },
             "detail": {
                 "description": "Attached X11 only. Cannot be combined with crop or source_id. "
                 "Supply exactly one of region or preset. The crop is recaptured from native "
