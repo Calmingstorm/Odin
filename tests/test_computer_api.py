@@ -144,10 +144,44 @@ async def test_status_is_private_summary_without_capture():
         body = await response.json()
         assert response.status == 200
         assert "pixels" not in body and "frame" not in body
+        assert "started_at" not in body and "monitor_count" not in body
         assert "private-session" not in str(body)
         assert response.headers["Cache-Control"] == "no-store, private"
         assert controller.calls == ["status"]
         assert (await c.get("/api/computer?token=not-a-credential")).status == 401
+
+
+@pytest.mark.asyncio
+async def test_status_metadata_is_bounded_to_public_fields(monkeypatch):
+    controller = Controller()
+    original = controller.operator_status
+
+    async def status(**actor):
+        return {
+            **await original(**actor),
+            "started_at": "2026-12-19T18:21:00-05:00",
+            "monitor_count": 2,
+            "sources": [{"label": "private-monitor"}],
+            "sessions": [
+                {"session_id": "isolated-id", "session_generation": 1, "app": "xed",
+                 "started_at": "2026-12-19T23:20:00Z", "state": "paused"},
+                {"session_id": "attached-id", "session_generation": 2,
+                 "app": "private-window-title", "started_at": "not-a-date", "state": "active"},
+            ],
+        }
+
+    monkeypatch.setattr(controller, "operator_status", status)
+    async with client(controller) as c:
+        response = await c.get("/api/computer")
+        assert response.status == 200
+        body = await response.json()
+        assert body["started_at"] == "2026-12-19T23:21:00+00:00"
+        assert body["monitor_count"] == 2
+        isolated, attached = body["sessions"]
+        assert isolated["started_at"] == "2026-12-19T23:20:00+00:00"
+        assert isolated["app"] == "xed"
+        assert "app" not in attached and "started_at" not in attached
+        assert "sources" not in body and "private-monitor" not in str(body)
 
 
 @pytest.mark.asyncio

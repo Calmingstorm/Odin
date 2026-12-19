@@ -9,6 +9,7 @@ import uuid
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 
 from .app_profiles import application_profile
 from .effects import (
@@ -2336,6 +2337,23 @@ class ComputerController:
             raise ComputerError("stale_generation")
         return grant
 
+    @staticmethod
+    def _operator_session_summary(grant):
+        summary = {
+            "session_id": grant.session_id, "owner_id": grant.owner_id,
+            "state": grant.state, "session_generation": grant.generation,
+        }
+        try:
+            summary["started_at"] = datetime.fromtimestamp(grant.created_at, UTC).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            # Optional metadata must not block access to lifecycle controls.
+            pass
+        profile = application_profile(grant.app, platform=grant.platform,
+                                      environment=grant.environment)
+        if profile is not None:
+            summary["app"] = profile["id"]
+        return summary
+
     async def operator_session(self, context, operation, *, session_id=None, generation=None):
         if operation not in {"status", "pause", "stop", "cancel", "close"}:
             raise ComputerError("unsupported_operation")
@@ -2346,6 +2364,17 @@ class ComputerController:
                                      session_id=session_id, generation=generation)
         if operation == "status":
             result = self._public_session(grant)
+            summary = self._operator_session_summary(grant)
+            if "started_at" in summary:
+                result["started_at"] = summary["started_at"]
+            # Reuse the existing grant snapshot. No topology query or capture.
+            # A pending Hyprland output can appear as a zero-dimension placeholder.
+            sources = result.get("sources")
+            if (grant.state in {"active", "paused"} and isinstance(sources, list) and sources
+                    and all(isinstance(source, dict) and all(
+                        type(source.get(key)) is int and source[key] > 0
+                        for key in ("width", "height")) for source in sources)):
+                result["monitor_count"] = len(sources)
             with self.store.lock:
                 rows = self.store.db.execute(
                     "SELECT session_id FROM sessions WHERE host_id=? "
@@ -2353,9 +2382,7 @@ class ComputerController:
                     "THEN 0 ELSE 1 END, created_at DESC LIMIT 100", (context.host_id,),
                 ).fetchall()
             return {**result, "owner_id": grant.owner_id, "sessions": [
-                {"session_id": g.session_id, "owner_id": g.owner_id, "state": g.state,
-                 "session_generation": g.generation}
-                for g in (self.store.get_session(r[0]) for r in rows)]}
+                self._operator_session_summary(self.store.get_session(row[0])) for row in rows]}
         if operation == "pause":
             return await self._pause(grant.session_id)
         result = await self._stop(
