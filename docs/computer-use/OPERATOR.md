@@ -234,6 +234,48 @@ Use short bounded input chunks. Refresh evidence after topology/scale/power chan
 and obtain fresh consent where required. Never act using an old transform or replay
 unknown input. For cleanup failure, privacy and rollback, use [RECOVERY.md](RECOVERY.md).
 
+## Attached X11: choosing an application and reading detail
+
+Start without `app`. Inspect the overview's `window_map` when available. It lists
+eligible applications on granted monitors, not every window on the desktop.
+`source_rect` and `safe_interior_source` are monitor-local. Only
+`safe_interior_delivered` refers to the current image. Never transfer a point
+between monitors. A missing token, blocker or modal is not permission to guess.
+
+* To switch windows, prefer `computer_act` with `operation: activate_window`
+  and that overview's `window_token`. This asks the window manager to activate
+  the window without clicking its content. If necessary, `focus` is the single
+  unmodified click fallback on an exposed, safe interior of the observed source.
+  It is a real click and can affect the application.
+* Only on explicit request to launch, use `operation: open_app` with one exact
+  `desktop_id` from `window_map.open_apps`. No executable, file, URL, arguments
+  or shell expression is accepted. The launcher rechecks the system registration
+  and local session user. It polls for a window, **not** for permission to retry
+  the launch. If a window is missing or unfocused, inspect an overview before
+  considering activation. Do not launch again to resolve uncertainty.
+* Both operations are standalone. Supply the current observation, session,
+  consent and source binding, a unique action ID and `expect: {type: visual_change}`.
+  A request sent to the window manager or launcher does not prove focus. Inspect
+  the newly delivered pixels and focus evidence before typing. A repeated action
+  ID can return a receipt, not a new view or a second dispatch.
+
+Overviews use the versioned `box-v1` raster. Downscaling averages areas instead
+of sampling one pixel per output pixel. Action points still map by their centers.
+For small text, call `computer_observe` with the current session and generation
+and `detail: {observation_id: ID, region: {x: 80, y: 40, width: 320, height: 160}}`.
+These example numbers are **delivered-image** coordinates. Alternatively use
+`detail: {observation_id: ID, preset: focused_window}`. Do not combine detail
+with `source_id` or `crop`. The controller maps edges outwards and recaptures
+source pixels rather than enlarging the old PNG. Use the new binding and image
+coordinates. Pass the returned `return_to_overview` arguments to `computer_observe`
+to go back to the same monitor. Explicit `crop` still uses source pixels.
+
+The optional `ODIN_CODEX_INPUT_IMAGE_DETAIL` setting accepts `auto`, `low` or
+`high`. Unset omits the wire field. It changes neither the capture nor its input
+transform. A session may reuse a read-only worker; pause, close and turn end
+revoke that channel. Its timings and `capture_counts` are diagnostic, not proof
+of current identity, permission to inject, or successful release.
+
 ## Reading action and cleanup evidence
 
 Native editable-field handles bind the actual accessibility node, root and ancestry
@@ -253,6 +295,15 @@ transition stops the remainder. The result stays **executed, visual review
 required**, not a claim that the intended brush, color or artwork is correct.
 Inspect the final delivered pixels. Cursor movement, toolbar repaint and general
 raster changes are not semantic proof of a painted mark.
+
+For an ordinary `drag` with `visual_change`, the bound before/after raster
+comparison determines the verdict. Path coverage is informational: a file
+drop or object move need not leave a painted trail. `menu_visible: true` with
+`newly_mapped: false` means an attributable menu was already visible; inspect
+it rather than repeating the click. A verified `window_gone` can survive focus
+handoff without granting input to the new foreground window. A verified return
+from a dialog to its observed transient parent also ends the current plan. No
+suffix is sent across a window transition.
 
 A measured new same-application dialog at the end of a sequence can complete that
 step and return its image. No later step may operate inside the newly opened dialog

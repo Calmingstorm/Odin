@@ -128,6 +128,10 @@ The build evidence document will separate unit/contract proof, actual runtime
 measurements, and uncompleted release gates. A service returning exit 0 is not
 evidence that drawing, postcondition verification, or containment succeeded.
 
+The following R7 profile restrictions describe historical qualification, not
+the current attached X11 catalog. For current observation-bound window choices,
+explicit application launches and detail crops, see [OPERATOR.md](OPERATOR.md).
+
 R7 narrows fixed profile eligibility to the offered tasks. Isolated
 launch remains Drawing/Xed. Attached X11 profiles may target installed native
 Xed, Inkscape and LibreOffice Writer only (`app=writer`) with verified process identity;
