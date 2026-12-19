@@ -182,7 +182,7 @@ def run(request, capture=None):
                 return None
             try:
                 with measure("inventory"):
-                    return app_scope.window_inventory(binding)
+                    return app_scope.window_inventory(binding, crop=crop)
             except Exception:
                 # Inventory failure limits appearance verification only. It must
                 # not alter the input binding or invalidate unrelated app work.

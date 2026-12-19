@@ -399,6 +399,17 @@ def effect_receipt(raw, observation, expected, target=None):
                 "_appeared"
             )
             method = "native_complete_map_inventory_transition"
+            if (kind == "menu_appeared" and not transition["appeared"]
+                    and transition.get("menu_visible") is True):
+                # Hover can open a submenu before the click. Observed presence
+                # is useful evidence, not proof of appearance or permission to
+                # continue a plan through it. The checkpoint supplies the view.
+                result["status"] = "executed"
+                result["verification"].update(
+                    status="observed", method=method, menu_visible=True, newly_mapped=False,
+                    visual_review_required=True,
+                )
+                return result
     elif kind == "field_text_equals" and native_binding:
         actual = evidence.get("actual")
         if (
@@ -435,6 +446,22 @@ def effect_receipt(raw, observation, expected, target=None):
         target_application_matches=same_app,
     )
     return result
+
+
+def reconcile_menu_view(result, backend, *, binding_matches):
+    """A fallback checkpoint may no longer show the popup sampled at release."""
+    evidence = result.get("verification", {})
+    if evidence.get("menu_visible") is not True:
+        return False
+    check = getattr(backend, "menu_visible_in_frame", None)
+    if (binding_matches and result.get("status") == "executed"
+            and callable(check) and check() is True):
+        return True
+    evidence.pop("menu_visible")
+    evidence["menu_visible_at_release"] = True
+    if evidence.get("status") == "observed":
+        evidence["status"] = "unavailable"
+    return False
 
 
 def measured_disappearance(result):

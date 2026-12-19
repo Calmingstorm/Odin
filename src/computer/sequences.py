@@ -17,6 +17,7 @@ from .effects import (
     human_yield_retryable,
     measured_appearance,
     measured_disappearance,
+    reconcile_menu_view,
     region_effect,
     stroke_effect,
 )
@@ -383,6 +384,7 @@ async def _execute_sequence(controller, context, inp, state):
         # The model's view plus this plan's accepted ink, built from checkpoints.
         reference_image: bytes | None = None
         completed_steps, review_required = 0, False
+        review_menu = False
         recovery_count = 0
         post_release_recovery_count = 0
         latest, latest_image = None, None
@@ -627,6 +629,10 @@ async def _execute_sequence(controller, context, inp, state):
                     )
                 result.setdefault("verification", {}).update(evidence_id=latest.evidence_id)
                 result["observation_id"] = latest.observation_id
+                review_menu = reconcile_menu_view(
+                    result, live.backend,
+                    binding_matches=latest.geometry == current.geometry and recovered is None,
+                )
                 stroke_completed = _stroke_completed(
                     step,
                     raw,
@@ -651,6 +657,12 @@ async def _execute_sequence(controller, context, inp, state):
                 controller._finish_action(
                     live.capabilities, grant.session_id, step["action_id"], result
                 )
+                if review_menu and index + 1 == len(steps):
+                    # A visible popup is a decision point, never permission to
+                    # run an unseen suffix. Only the final step can end cleanly.
+                    completed_steps += 1
+                    review_required = True
+                    break
                 if result["status"] != "verified" and not (stroke_completed or key_noop):
                     raise ComputerError("sequence_step_not_verified")
                 completed_steps += 1
@@ -754,7 +766,12 @@ async def _execute_sequence(controller, context, inp, state):
                     verification["visual_target_change"] = visual_target_change
                 if latest is not None:
                     verification["evidence_id"] = latest.evidence_id
-                if review_required:
+                if review_menu:
+                    verification.update(
+                        visual_review_required=True, menu_visible=True, newly_mapped=False,
+                        next_action="inspect_returned_view_and_replan",
+                    )
+                elif review_required:
                     verification.update(
                         visual_review_required=True,
                         semantic_mark_verified=False,

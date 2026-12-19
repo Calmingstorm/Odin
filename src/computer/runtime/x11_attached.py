@@ -1293,6 +1293,16 @@ class X11AttachedBackend:
             except Exception:
                 raise AttachedFailure("invalid_capture_reply") from None
 
+    def menu_visible_in_frame(self):
+        """Only the latest twice-sampled, target-bound inventory, not a cached verdict."""
+        inventory = self._window_inventory
+        return bool(
+            self._scope and inventory and inventory.get("complete") is True
+            and inventory.get("target") == self._scope["window"]
+            and inventory.get("process") == self._scope["process"]
+            and (inventory.get("menus") or inventory.get("focused_menu_in_view") is True)
+        )
+
     async def focus_candidate_token(self):
         """Return opaque eligible candidates from the latest full observation.
 

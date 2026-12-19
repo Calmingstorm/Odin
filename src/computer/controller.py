@@ -18,6 +18,7 @@ from .effects import (
     human_yield_retryable,
     measured_appearance,
     measured_disappearance,
+    reconcile_menu_view,
     region_effect,
     stroke_effect,
 )
@@ -3499,6 +3500,10 @@ class ComputerController:
                                          and post_recovery is None),
                     )
                     result["observation_id"] = after.observation_id
+                    reconcile_menu_view(
+                        result, live.backend,
+                        binding_matches=binding_matches and post_recovery is None,
+                    )
                     result["verification"]["evidence_id"] = after.evidence_id
                     # Reuse the verification capture, not a second screenshot.
                     # This is transport-only: persisted/replayed receipts contain

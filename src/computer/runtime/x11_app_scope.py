@@ -557,7 +557,7 @@ class AppScope:
     def snapshot(self, monitor):
         return self.inspect(monitor)[0]
 
-    def window_inventory(self, expected):
+    def window_inventory(self, expected, *, crop=None):
         """Complete bounded native map-state sample, separate from input scope.
 
         Walk the actual tree, not _NET_CLIENT_LIST (which omits override-redirect
@@ -612,24 +612,52 @@ class AppScope:
         menu_types = {self._atom("_NET_WM_WINDOW_TYPE_" + kind) for kind in MENU_KINDS}
         family = {expected["window"], *expected.get("transient_chain", ())}
         left, top, width, height = expected["source_rect"]
-        menus = []
+        # Keep the attribution chain monitor-local even when only a child
+        # submenu intersects the delivered crop.
+        view = (left, top, width, height)
+        if crop is not None:
+            view = (left + crop.x, top + crop.y, crop.width, crop.height)
+
+        def in_view(x, y, w, h):
+            vx, vy, vw, vh = view
+            return x < vx + vw and vx < x + w and y < vy + vh and vy < y + h
+
+        # A submenu may be transient for another popup, not the main
+        # window. Admit it only through an unbroken chain of viewable,
+        # same-process menu windows back to the captured target family.
+        parents = {}
+        visible = set()
         for window in popups:
             if time.monotonic() >= deadline:
                 raise ScopeFailure("application_scope_unavailable")
             try:
                 geometry = window.get_geometry()
                 origin = root.translate_coords(window, 0, 0)
+                transient = self._values(window, "WM_TRANSIENT_FOR")
                 if (
                     menu_types.intersection(self._values(window, "_NET_WM_WINDOW_TYPE"))
-                    and family.intersection(self._values(window, "WM_TRANSIENT_FOR"))
+                    and len(transient) == 1
                     and origin.same_screen
                     and origin.x < left + width and left < origin.x + geometry.width
                     and origin.y < top + height and top < origin.y + geometry.height
                     and _process_identity(self._pid(window)) == expected["process"]
                 ):
-                    menus.append(_xid(window))
+                    parents[_xid(window)] = transient[0]
+                    if in_view(origin.x, origin.y, geometry.width, geometry.height):
+                        visible.add(_xid(window))
             except Exception:
                 continue
+        menus = []
+        for menu, parent in parents.items():
+            if menu not in visible:
+                continue
+            for _ in range(MAX_DEPTH):
+                if parent in family:
+                    menus.append(menu)
+                    break
+                if parent not in parents:
+                    break
+                parent = parents[parent]
         guard()
         if time.monotonic() >= deadline or states.get(expected["window"]) != X.IsViewable:
             raise ScopeFailure("application_scope_changed")
@@ -640,6 +668,9 @@ class AppScope:
             "target": expected["window"],
             "windows": sorted(states.items()),
             "menus": sorted(menus),
+            "focused_menu_in_view": (
+                expected.get("window_kind") == "menu" and in_view(*expected["rect"])
+            ),
         }
 
     def target_state(self, expected, monitor):
