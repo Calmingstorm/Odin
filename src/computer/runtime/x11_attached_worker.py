@@ -358,28 +358,38 @@ def safe_run(request, capture=None):
 
 
 def serve(request):
-    """Persistent mode keeps the event subscription alive between bounded calls.
-
-    The parent owns process lifetime and must compare topology before input. The
-    initial attachment is immutable; subsequent requests cannot redirect it.
-    """
+    """Keep only the read connection, never a binding, raster or input lease."""
     config = attachment_configuration(
         request["display_name"], request["xauthority"], request["monitor_names"]
     )
-    with contextlib.redirect_stdout(sys.stderr):
-        capture = X11MonitorCapture(
-            config["display_name"], enabled=True, connection_factory=AttachedConnection
-        )
-    attachment = {k: request[k] for k in ("display_name", "xauthority", "monitor_names")}
+    input_enabled = request.get("input_enabled")
+    capture = None
     try:
         while True:
             signal.alarm(5)
-            if any(request.get(k) != v for k, v in attachment.items()):
-                reply = {"ok": False, "error": "attachment_changed"}
-            else:
-                with contextlib.redirect_stdout(sys.stderr):
+            with contextlib.redirect_stdout(sys.stderr), collect() as costs:
+                ready = time.monotonic_ns()
+                if (any(request.get(k) != v for k, v in config.items())
+                        or request.get("input_enabled") is not input_enabled):
+                    reply = {"ok": False, "error": "attachment_changed"}
+                elif request.get("operation") not in {
+                    "sources", "scope_readiness", "input_capabilities", "scope",
+                    "capture", "capture_map", "topology",
+                }:
+                    reply = {"ok": False, "error": "unsupported_operation"}
+                else:
+                    if capture is None:
+                        with measure("connection"):
+                            capture = X11MonitorCapture(
+                                config["display_name"], enabled=True,
+                                connection_factory=AttachedConnection,
+                            )
                     reply = safe_run(request, capture)
+                if "read_id" in request:
+                    reply.update(read_id=request["read_id"], read_ready_ns=ready,
+                                 read_timings_ms=dict(costs.ms))
             print(json.dumps(reply, separators=(",", ":")), flush=True)
+            del reply, request
             signal.alarm(0)
             line = sys.stdin.buffer.readline(32769)
             if not line:
@@ -387,8 +397,10 @@ def serve(request):
             if len(line) > 32768 or not line.endswith(b"\n"):
                 break
             request = json.loads(line)
+            del line
     finally:
-        capture.close()
+        if capture is not None:
+            capture.close()
 
 
 def watch_topology(request):

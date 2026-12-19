@@ -238,6 +238,8 @@ class X11AttachedBackend:
         self._jobs = {}
         self._workers = {}
         self._reapers = {}
+        self._read_lock = asyncio.Lock()
+        self._read_child = None
         self._release_failed = False
         self._persistent_devices = False
         self._device_state = "not_created"
@@ -635,6 +637,7 @@ class X11AttachedBackend:
         except Exception as exc:
             if not self._closed and not self._paused and not revoked.is_set():
                 self._topology_error = "topology_monitor_unavailable"
+                self._revoke_reader()
                 self._frame = self._fingerprint = None
                 self._topology_epoch += 1
                 self._revision += 1
@@ -702,59 +705,96 @@ class X11AttachedBackend:
             if kind == "capture" and child not in self._reapers:
                 self._reapers[child] = asyncio.create_task(self._reap_owned(child))
 
+    def _revoke_reader(self):
+        # Idle between reads means no _jobs entry. Fence the pipe synchronously,
+        # without waiting for the read lock, then settle via the usual reapers.
+        child, self._read_child = self._read_child, None
+        if child is not None:
+            child.stdin.close()
+            if child not in self._reapers:
+                self._reapers[child] = asyncio.create_task(self._reap_owned(child))
+
     async def _read_worker_owned(
         self, revoked, operation, *, selected=None, crop=None, verify_scope=None
     ):
-        if self._closed or self._paused:
-            raise AttachedFailure("capture_revoked")
-        request = {**self._config, "operation": operation, "input_enabled": self._input_enabled}
+        request = {**self._config, "operation": operation, "input_enabled": self._input_enabled,
+                   "read_id": uuid.uuid4().hex}
         if selected is not None:
             request["selected"] = selected
         if crop is not None:
             request["crop"] = crop
         if verify_scope is not None:
             request["verify_scope"] = verify_scope
-        async with self._spawn_lock:
+        # One outstanding request per pipe. A cancelled waiter must not close
+        # another job's pipe, or consume a reply left over from an earlier job.
+        async with self._read_lock:
+            # A worker that exited while idle has no outstanding read to
+            # replay. Verify its exit before opening a replacement pipe.
+            child = self._read_child
+            if child is not None and child.returncode is not None:
+                self._revoke_reader()
+                await self._reap(child)
+                if child in self._children:
+                    raise AttachedFailure("capture_worker_failed_or_revoked")
             if self._closed or self._paused or revoked.is_set():
                 raise AttachedFailure("capture_revoked")
-            self._record_spawn()
-            spawn_ns = time.monotonic_ns()
-            child = await asyncio.create_subprocess_exec(
-                *self._worker_argv("x11_attached_worker.py"),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=worker_environment(self._config["xauthority"]),
-                start_new_session=True,
-                limit=MAX_REPLY + 1,
-            )
-            self._children.add(child)
-            self._workers[revoked] = child
-        assert child.stdin is not None and child.stdout is not None
+            if self._topology_error:
+                raise ComputerError(self._topology_error)
+            return await self._read_exchange(revoked, request)
+
+    async def _read_exchange(self, revoked, request):
+        child = self._read_child
+        keep = False
         try:
-            self._record_spawn(child, pending=self._runtime_sudo)
-            if self._runtime_sudo:
-                await self._worker_ready(child, "capture")
-            if self._closed or self._paused or revoked.is_set():
-                raise AttachedFailure("capture_revoked")
+            line = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+            if len(line) > 32768:
+                raise AttachedFailure("capture_request_limit")
+            reused = child is not None
+            if child is None:
+                async with self._spawn_lock:
+                    if self._closed or self._paused or revoked.is_set() or self._topology_error:
+                        raise AttachedFailure("capture_revoked")
+                    self._record_spawn()
+                    start_ns = time.monotonic_ns()
+                    child = await asyncio.create_subprocess_exec(
+                        *self._worker_argv("x11_attached_worker.py"), "--persistent",
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                        env=worker_environment(self._config["xauthority"]),
+                        start_new_session=True,
+                        limit=MAX_REPLY + 1,
+                    )
+                    self._children.add(child)
+                    self._workers[revoked] = child
+                    self._read_child = child
+                    self._record_spawn(child, pending=self._runtime_sudo)
+                    if self._runtime_sudo:
+                        await self._worker_ready(child, "capture")
+            else:
+                start_ns = time.monotonic_ns()
+                self._workers[revoked] = child
 
             async def communicate_bounded():
+                if self._closed or self._paused or revoked.is_set() or self._topology_error:
+                    raise AttachedFailure("capture_revoked")
                 assert child.stdin is not None and child.stdout is not None
-                child.stdin.write(json.dumps(request).encode() + b"\n")
+                child.stdin.write(line)
                 await child.stdin.drain()
-                child.stdin.close()
                 output = await child.stdout.readline()
                 if len(output) > MAX_REPLY or not output.endswith(b"\n"):
                     raise AttachedFailure("capture_reply_limit")
-                await child.wait()
                 return output
 
             output = await asyncio.wait_for(communicate_bounded(), CAPTURE_TIMEOUT)
-            if self._closed or self._paused or revoked.is_set():
+            if (self._closed or self._paused or revoked.is_set() or self._topology_error
+                    or child.returncode is not None):
                 raise AttachedFailure("capture_worker_failed_or_revoked")
             reply = json.loads(output)
-            record_read(spawn_ns, reply)
-            if type(reply) is dict and reply.get("error") in {
+            if type(reply) is not dict or reply.pop("read_id", None) != request["read_id"]:
+                raise AttachedFailure("capture_unavailable")
+            record_read(start_ns, reply, reused=reused)
+            if reply.get("error") in {
                 "display_asleep",
                 "display_power_unavailable",
                 "topology_changed",
@@ -764,10 +804,9 @@ class X11AttachedBackend:
                 "invalid_source_crop",
             }:
                 raise ComputerError(reply["error"])
-            if child.returncode != 0:
-                raise AttachedFailure("capture_worker_failed_or_revoked")
-            if type(reply) is not dict or reply.get("ok") is not True:
+            if reply.get("ok") is not True:
                 raise AttachedFailure("capture_unavailable")
+            keep = True
             return reply
         except asyncio.CancelledError:
             raise
@@ -776,7 +815,13 @@ class X11AttachedBackend:
         except Exception:
             raise AttachedFailure("capture_unavailable") from None
         finally:
-            await self._reap(child)
+            # The _work done callback can run after the next read starts.
+            # Drop this job's cancellation handle before releasing the lock.
+            self._workers.pop(revoked, None)
+            if not keep and child is not None:
+                self._read_child = None
+                child.stdin.close()
+                await self._reap(child)
 
     async def _start_device_lifecycle(self):
         ready = asyncio.get_running_loop().create_future()
@@ -854,6 +899,7 @@ class X11AttachedBackend:
                     break
                 self._device_state = "session_release_unverified"
                 self._paused = True
+                self._revoke_reader()
                 self.input_supported = False
             await child.wait()
             if child.returncode != 0 or (
@@ -865,6 +911,7 @@ class X11AttachedBackend:
         except Exception as exc:
             self._device_state = "session_release_unverified"
             self._paused = True
+            self._revoke_reader()
             self._frame = None
             self._revision += 1
             self.input_supported = False
@@ -1865,6 +1912,7 @@ class X11AttachedBackend:
             if receipt.get("released") is not True:
                 self._release_failed = True
                 self._paused = True
+                self._revoke_reader()
             receipt["postcondition"] = {
                 "type": (
                     "field_text_equals"
@@ -2177,6 +2225,7 @@ class X11AttachedBackend:
 
     async def _pause_owned(self):
         self._paused = True
+        self._revoke_reader()
         self._frame = None
         # Emergency pause restores physical attachments too. A removed seat is
         # terminal for this backend: fresh consent must create a fresh session.
@@ -2330,6 +2379,8 @@ class X11AttachedBackend:
         async with self._stop_lock:
             self._shared_reconciliation = None
             self._paused = self._closed = True
+            reader = self._read_child
+            self._revoke_reader()
             self.input_supported = False
             self._frame = None
             # Drain any spawn already admitted before the terminal fence. New
@@ -2348,6 +2399,8 @@ class X11AttachedBackend:
             safe_children = {self._workers.get(revoked)
                              for kind, revoked in self._jobs.values()
                              if kind in {"capture", "topology"}}
+            if reader is not None:
+                safe_children.add(reader)
             if (self._guardians
                     or any(kind not in {"capture", "topology"}
                            for kind, _ in self._jobs.values())
@@ -2390,6 +2443,7 @@ class X11AttachedBackend:
         cleanup_deadline = time.monotonic() + 18
         self._closed = True
         self._paused = True
+        self._revoke_reader()
         self._frame = None
         if self._session_lease_fd is not None:
             os.pwrite(self._session_lease_fd, b"0", 0)
