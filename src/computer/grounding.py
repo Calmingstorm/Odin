@@ -6,6 +6,7 @@ caret blink. This is visual stability evidence, not element semantics.
 """
 
 from io import BytesIO
+from math import ceil, floor
 
 from .models import ComputerError
 from .policy import FRAME_FRESH_SECONDS, observation_input
@@ -25,6 +26,7 @@ POINTER_OPERATIONS = frozenset(
 TARGET_RADIUS = 24
 # Inner square used only to describe a refused anchor, never to decide it.
 DIAGNOSTIC_CENTER_RADIUS = 8
+LANDMARK_RADIUS = 5
 MAX_CHANGED_FRACTION = 0.02
 MAX_CHANGED_PIXELS = 48
 CHANNEL_TOLERANCE = 12
@@ -148,8 +150,124 @@ def pointer_anchor(action):
     return action["x"], action["y"]
 
 
+def _control_at(observation, x, y):
+    """Only source-local controls, never a containing window, pane or canvas."""
+    sx, sy = observation.delivered_to_source.map_point(x + 0.5, y + 0.5)
+    hits = []
+    for node in observation.accessibility:
+        if node.get("bounds_space") != "source" or node.get("role") not in {
+            "push button", "button", "radio button", "check box", "toggle button",
+            "spin button", "entry", "text", "slider", "combo box", "table cell",
+            "row header", "column header", "menu item", "page tab", "list item",
+        }:
+            continue
+        bounds = node["bounds"]
+        if (bounds["x"] <= sx < bounds["x"] + bounds["width"]
+                and bounds["y"] <= sy < bounds["y"] + bounds["height"]):
+            hits.append(node)
+    if not hits:
+        return None
+    identity = hits[0].get("node_identity")
+    if (len(hits) != 1 or not identity
+            or sum(n.get("node_identity") == identity for n in observation.accessibility) != 1):
+        return False
+    return hits[0]
+
+
+def control_redraw(original, current, x, y):
+    """False vetoes a changed native target; None still requires visual proof.
+
+    Handles are capture-local. Only a measured selection or editable value
+    change on a uniquely identified control can explain an interior redraw.
+    """
+    old, new = (_control_at(obs, x, y) for obs in (original, current))
+    if old is None and new is None:
+        return None
+    if not old or not new:
+        return False
+    for key in ("node_identity", "root_identity", "ancestor_identity"):
+        if not isinstance(old.get(key), str) or not old[key] or old[key] != new.get(key):
+            return False
+    # AT-SPI CHECKED, FOCUSED, SELECTED. Visibility, sensitivity, etc. must stay put.
+    def fixed(node):
+        return {k: v for k, v in node.items()
+                if k not in {"handle", "parent", "focused", "states", "text"}}
+
+    before, after = (set(n.get("states", ())) for n in (old, new))
+    changed = before ^ after
+    if fixed(old) != fixed(new) or changed - {4, 12, 23}:
+        return False
+    if old.get("text") != new.get("text"):
+        if ("replace_field" not in old.get("capabilities", ())
+                or old.get("text_complete") is not True):
+            return False
+    elif not changed & {4, 23}:
+        return None
+    # A value/selection change explains only the control, not an overlay
+    # across its surroundings. Round its source bounds out to delivered pixels.
+    bounds = old["bounds"]
+    transform = original.delivered_to_source.inverse()
+    corners = [transform.map_point(i, j)
+               for i in (bounds["x"], bounds["x"] + bounds["width"])
+               for j in (bounds["y"], bounds["y"] + bounds["height"])]
+    xs, ys = zip(*corners, strict=True)
+    return floor(min(xs)), floor(min(ys)), ceil(max(xs)), ceil(max(ys))
+
+
+def _inside_control(maximum, box, control, allowed):
+    left, top, right, bottom = control
+    exterior = maximum.copy()
+    exterior.paste(0, (left - box[0], top - box[1], right - box[0], bottom - box[1]))
+    return ((left > box[0] or top > box[1] or right < box[2] or bottom < box[3])
+            and sum(exterior.histogram()[CHANNEL_TOLERANCE + 1:]) <= allowed)
+
+
+def _stationary_interior(old, new, maximum, cx, cy):
+    """Ignore only paint beyond a straight divider visible in BOTH rasters.
+
+    Require a fixed two-dimensional landmark near the click (not a blank
+    patch or a single rule). Grow its protected rectangle out to the first
+    separator on each side. Without a separator protect the entire extent.
+    """
+    radius = LANDMARK_RADIUS
+    if min(cx, cy, old.width - 1 - cx, old.height - 1 - cy) < radius:
+        return False
+    images = old.convert("L").load(), new.convert("L").load()
+
+    def limits(axis, center, size):
+        def pixel(i, j):
+            return (i, cy + j) if axis == 0 else (cx + j, i)
+
+        span = range(-radius, radius + 1)
+        # Contrast in multiple scan lines in both directions pins a glyph or icon.
+        if sum(any(abs(images[0][pixel(i, j)] - images[0][pixel(i - 1, j)]) >= 40
+                   for i in range(center - radius + 1, center + radius + 1))
+               for j in span) < 3:
+            return None
+
+        def edge(direction, end):
+            for i in range(center + direction * (radius + 1), end, direction):
+                # A one-pixel shift of a rule can leave an edge at the old
+                # coordinate, but its polarity reverses. Require the same side.
+                if any(all(sign * (image[pixel(i, j)] - image[pixel(i - direction, j)])
+                           > CHANNEL_TOLERANCE for image in images for j in span)
+                       for sign in (-1, 1)):
+                    return i
+            return end
+
+        return edge(-1, -1) + 1, edge(1, size)
+
+    horizontal, vertical = limits(0, cx, old.width), limits(1, cy, old.height)
+    if not horizontal or not vertical:
+        return False
+    left, right = horizontal
+    top, bottom = vertical
+    return maximum.crop((left, top, right, bottom)).getextrema()[1] <= CHANNEL_TOLERANCE
+
+
 def pointer_target_stable(
     before: bytes, after: bytes, x: int, y: int, *, diagnostics: dict | None = None,
+    plan_start: bytes | None = None, native_redraw: tuple | None = None,
 ) -> bool:
     """Optionally describe a refusal using the same diff that decided it."""
     from PIL import Image, ImageChops
@@ -170,17 +288,26 @@ def pointer_target_stable(
                 min(old.width, x + TARGET_RADIUS + 1),
                 min(old.height, y + TARGET_RADIUS + 1),
             )
-            difference = ImageChops.difference(
-                old.crop(box).convert("RGB"), new.crop(box).convert("RGB")
-            )
+            original = old.crop(box).convert("RGB")
+            current = new.crop(box).convert("RGB")
+            difference = ImageChops.difference(original, current)
             r, g, b = difference.split()
             maximum = ImageChops.lighter(ImageChops.lighter(r, g), b)
             changed = sum(maximum.histogram()[CHANNEL_TOLERANCE + 1 :])
             allowed = min(
                 MAX_CHANGED_PIXELS, int(maximum.width * maximum.height * MAX_CHANGED_FRACTION)
             )
-            if diagnostics is not None and changed > allowed:
-                cx, cy = x - box[0], y - box[1]
+            if changed <= allowed:
+                return True
+            cx, cy = x - box[0], y - box[1]
+            # A change present before dispatch is not this plan's effect. Never
+            # substitute a checkpoint for the model's original control pixels.
+            if (plan_start is not None
+                    and (plan_start == before or pointer_target_stable(before, plan_start, x, y))
+                    and ((native_redraw and _inside_control(maximum, box, native_redraw, allowed))
+                         or _stationary_interior(original, current, maximum, cx, cy))):
+                return True
+            if diagnostics is not None:
                 radius = DIAGNOSTIC_CENTER_RADIUS
                 center = maximum.crop((
                     max(0, cx - radius), max(0, cy - radius),
@@ -199,6 +326,6 @@ def pointer_target_stable(
                     surround_changed_pixels=changed - center_changed,
                     surround_pixels=maximum.width * maximum.height - center_pixels,
                 )
-            return changed <= allowed
+            return False
     except (OSError, ValueError):
         raise ComputerError("visual_target_unavailable") from None
