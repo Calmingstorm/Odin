@@ -48,14 +48,21 @@ def test_latin1_legacy_title_remains_eligible(native, modern):
     [
         ("_NET_WM_NAME", b"Caf\xe9", "UTF8_STRING"),
         ("WM_NAME", b"Caf\xe9", "UTF8_STRING"),
-        ("WM_NAME", b"title", "COMPOUND_TEXT"),
+        ("WM_NAME", b"\x1b$)B\xa4\xa2", "COMPOUND_TEXT"),
         ("_NET_WM_NAME", b"title", "STRING"),
     ],
 )
 def test_title_encoding_is_not_guessed_or_lossily_decoded(native, name, value, encoding):
     display, checker, monitor = native
+    if name == "WM_NAME":
+        fallback = ""
+    else:
+        fallback = "Untitled"
     display.target.props[name] = text_property(value, encoding)
-    assert checker.inspect(monitor) == (None, "application_scope_unavailable")
+    binding, reason = checker.inspect(monitor)
+    assert reason is None and binding["focused"] is True
+    assert checker._metadata(display.target)[0] == fallback
+    assert checker.assert_snapshot(binding, monitor, display.pointer) == binding
 
 
 class TopologyWorker:
