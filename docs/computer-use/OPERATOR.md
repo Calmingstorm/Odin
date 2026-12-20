@@ -280,8 +280,8 @@ move to a listed application. An unknown focus owner is still a blocker.
   (systemd 254+), system Python 3 and the standard cgroup v2 user hierarchy.
   A transient service under that user's `app.slice` owns the editor independently
   of Odin. If that launch fails, there is no direct-process fallback or retry.
-  The [disposable VM proof](../../scripts/computer-feasibility/x11-launch-ownership.py)
-  checks survival across controller teardown without touching a working desktop.
+  The repository script `scripts/computer-feasibility/x11-launch-ownership.py`
+  checks that the editor survives controller teardown in a disposable VM.
   Odin looks for a visible window for up to five seconds using exact unit membership,
   a startup ID, or a newly visible or newly focused matching window class.
   If a window is missing or unfocused, inspect the overview before considering
