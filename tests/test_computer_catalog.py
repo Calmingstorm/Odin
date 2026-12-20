@@ -18,7 +18,7 @@ def test_dynamic_computer_definition_parity():
     expected = {
         "computer_session": "ab9debdf4a7ca905",
         "computer_observe": "c4fd88cb94e155d8",
-        "computer_act": "37c5063ddd46a440",
+        "computer_act": "6fb391eade66ba06",
     }
     assert {
         tool["name"]: hashlib.sha256(
@@ -42,7 +42,10 @@ def test_attached_x11_catalog_exposes_desktop_choices_only_at_single_action_boun
     assert "more tokens" in preference["description"]
     action = tools["computer_act"]
     assert "never retry a launch" in action["description"]
+    assert "intermediate points and duration" in action["description"]
+    assert "toolkit's drag threshold" in action["description"]
     props = action["input_schema"]["properties"]
+    assert "window_choice" in props
     choices = {"activate_window", "open_app"}
     assert choices <= set(props["operation"]["enum"])
     assert choices.isdisjoint(props["steps"]["items"]["properties"]["operation"]["enum"])

@@ -3,6 +3,10 @@
 from copy import deepcopy
 
 COMPUTER_TOOL_NAMES = frozenset({"computer_session", "computer_observe", "computer_act"})
+_ITEM_DRAG_GUIDANCE = (
+    "To move items, use enough intermediate points and duration to cross the toolkit's "
+    "drag threshold. "
+)
 HYPRLAND_RELEASE_LIMITATION = (
     "Hyprland release_confirmed may mean only a drained guardian ledger and closed "
     "local resources without a compositor ACK; it is not compositor or receiver proof. "
@@ -257,6 +261,7 @@ _DEFINITIONS = [
         "no held keys "
         "across calls. Click variants require x,y; scroll requires x,y,direction,count; "
         "type requires text; key requires key; drag/polyline require points,duration. "
+        + _ITEM_DRAG_GUIDANCE +
         "Clicks accept count 1..3 or region instead of x,y. Clicks, scroll and drag/polyline "
         "accept modifiers held only for that action (also per step/stroke). For an application's "
         "constrained drag use modifiers=[shift]; constraint behavior is application-defined, "
@@ -725,6 +730,7 @@ def computer_definitions(settings=None):
         "Choose the operation-specific shape and expectation; clicks use either x,y or region, "
         "never both. Batch a connected shape in one polyline; use strokes for disconnected "
         "shapes, sequence for a finite plan. "
+        + _ITEM_DRAG_GUIDANCE +
         "Maximum 16 steps, 512 points, 1024 text characters, 8 seconds strokes, "
         "60 seconds wall time; each stroke <=1 second. "
         "No batches across dialogs or new targets. Unknown dispatch/release stops input. "
