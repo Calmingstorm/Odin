@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.fakes.stdlib import patch_module
+
 
 @pytest.fixture
 def driver():
@@ -83,7 +85,7 @@ def cli_args():
 
 
 def test_cli_refuses_workstation_before_constructing_harness(driver, monkeypatch, capsys):
-    monkeypatch.setattr(driver.socket, "gethostname", lambda: "workstation")
+    patch_module(monkeypatch, driver, "socket", gethostname=lambda: "workstation")
     monkeypatch.setattr(driver, "Recovery", lambda args: pytest.fail("harness constructed"))
     with pytest.raises(SystemExit) as error:
         driver.main(cli_args())
@@ -92,7 +94,7 @@ def test_cli_refuses_workstation_before_constructing_harness(driver, monkeypatch
 
 
 def test_cli_guest_enters_harness_without_native_execution(driver, monkeypatch):
-    monkeypatch.setattr(driver.socket, "gethostname", lambda: "odin-hyprland-lab")
+    patch_module(monkeypatch, driver, "socket", gethostname=lambda: "odin-hyprland-lab")
 
     class FakeRecovery:
         def __init__(self, args):
@@ -165,7 +167,7 @@ def test_image_changed_during_hash_refused(driver, image, monkeypatch, change):
                     path.chmod(0o600)
         return data
 
-    monkeypatch.setattr(driver.os, "read", read_then_change)
+    patch_module(monkeypatch, driver, "os", read=read_then_change)
     with pytest.raises(driver.narrow.Refusal, match="plugin changed while hashed"):
         driver.checked_image(path, digest, os.getuid())
 

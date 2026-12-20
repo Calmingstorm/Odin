@@ -29,6 +29,7 @@ from src.config.migrations import (
 )
 from src.config.persistence import patch_config_paths
 from src.config.schema import LEGACY_MAX_CONTEXT_CHARS, load_config
+from tests.fakes.stdlib import patch_module
 
 _LEGACY_YAML = (
     "discord:\n"
@@ -602,8 +603,7 @@ class TestAtomicMarkerPersistence:
             calls.append("replace")
             return real_replace(source, destination)
 
-        monkeypatch.setattr(migrations.os, "fsync", spy_fsync)
-        monkeypatch.setattr(migrations.os, "replace", spy_replace)
+        patch_module(monkeypatch, migrations, "os", fsync=spy_fsync, replace=spy_replace)
         _atomic_write_marker(marker, {"ok": True})
         assert calls[0] == "fsync"
         assert "replace" in calls
@@ -619,7 +619,7 @@ class TestAtomicMarkerFailures:
         def fail_replace(*args, **kwargs):
             raise OSError("replace failed")
 
-        monkeypatch.setattr(migrations.os, "replace", fail_replace)
+        patch_module(monkeypatch, migrations, "os", replace=fail_replace)
         with pytest.raises(OSError, match="replace failed"):
             _atomic_write_marker(marker, {"ok": True})
         assert not marker.exists()
@@ -670,7 +670,7 @@ class TestRemainingMigrationBranches:
                 self.closed = True
 
         broken = BrokenStream()
-        monkeypatch.setattr(migrations.os, "fdopen", lambda *args, **kwargs: broken)
+        patch_module(monkeypatch, migrations, "os", fdopen=lambda *args, **kwargs: broken)
         with pytest.raises(OSError, match="write failed"):
             _atomic_write_marker(marker, {"ok": True})
         assert broken.closed is True
@@ -690,8 +690,7 @@ class TestRemainingMigrationBranches:
             closed.append(fd)
             return real_close(fd)
 
-        monkeypatch.setattr(migrations.os, "fdopen", fail_fdopen)
-        monkeypatch.setattr(migrations.os, "close", spy_close)
+        patch_module(monkeypatch, migrations, "os", fdopen=fail_fdopen, close=spy_close)
         with pytest.raises(OSError, match="fdopen failed"):
             _atomic_write_marker(marker, {"ok": True})
         assert closed
@@ -732,8 +731,7 @@ class TestLegacyMarkerClaim:
             closed.append(fd)
             return real_close(fd)
 
-        monkeypatch.setattr(migrations.os, "fchmod", fail_fchmod)
-        monkeypatch.setattr(migrations.os, "close", spy_close)
+        patch_module(monkeypatch, migrations, "os", fchmod=fail_fchmod, close=spy_close)
         with pytest.raises(MigrationCompletionError, match="could not claim"):
             migrations._claim_legacy_marker(legacy, "a" * 64)
         assert closed
@@ -770,7 +768,7 @@ class TestLegacyMarkerClaim:
             streams.append(stream)
             return stream
 
-        monkeypatch.setattr(migrations.os, "fdopen", broken_fdopen)
+        patch_module(monkeypatch, migrations, "os", fdopen=broken_fdopen)
         with pytest.raises(MigrationCompletionError, match="could not claim"):
             migrations._claim_legacy_marker(legacy, "a" * 64)
         assert streams[0].closed is True

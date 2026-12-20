@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from src.computer import store
 from src.computer.runtime import supervisor
 from src.computer.store import ComputerStore
 from tests.test_computer_lifecycle_r5 import owner
@@ -18,16 +19,16 @@ def test_store_constructor_failure_releases_owned_resources(tmp_path, monkeypatc
     evidence = tmp_path / "evidence"
     database.write_bytes(b"not a sqlite database" if failure == "invalid_database" else b"")
     database.chmod(0o600)
-    real_open = os.open
+    real_open = store.open_private_directory
     directory_fds = []
 
-    def tracked_open(path, flags, *args, **kwargs):
-        fd = real_open(path, flags, *args, **kwargs)
+    def tracked_open(path):
+        fd = real_open(path)
         if path == evidence:
             directory_fds.append(fd)
         return fd
 
-    monkeypatch.setattr(os, "open", tracked_open)
+    monkeypatch.setattr(store, "open_private_directory", tracked_open)
     connections = []
     real_connect = sqlite3.connect
 
@@ -50,6 +51,7 @@ def test_store_constructor_failure_releases_owned_resources(tmp_path, monkeypatc
     try:
         with pytest.raises(sqlite3.DatabaseError):
             ComputerStore(database, evidence)
+        assert directory_fds
         for fd in directory_fds:
             with pytest.raises(OSError):
                 os.fstat(fd)

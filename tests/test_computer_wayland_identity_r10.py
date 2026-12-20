@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from src.computer.runtime import wayland_identity as m
+from tests.fakes.stdlib import patch_module
 
 NS = SimpleNamespace
 
@@ -16,8 +17,10 @@ def proc(monkeypatch):
     scope = dict(pid=42, uid=1000, owner=":1.2", start_ticks=10, backend="native", version="46")
     process = Mock(return_value=(10, 3, 1000))
     monkeypatch.setattr(m, "_process", process)
-    monkeypatch.setattr(m.os, "readlink", lambda p: "/usr/bin/gnome-shell")
-    monkeypatch.setattr(m.os, "stat", lambda p: NS(st_dev=0, st_ino=4))
+    patch_module(
+        monkeypatch, m, "os", readlink=lambda p: "/usr/bin/gnome-shell",
+        stat=lambda p: NS(st_dev=0, st_ino=4),
+    )
     maps = (
         "x r 0 00:00 2 /lib/libmutter-14.so\nx r 0 00:00 2 /lib/libmutter-14.so\n"
         "x r 0 00:00 3 /lib/other.so\nx r 0 0 0 [heap]\nshort"
@@ -76,7 +79,7 @@ def test_r10_capture_proc_refusal(proc, monkeypatch, case, error):
     if case == "changed":
         process.side_effect = [(10, 3, 1000), (11, 3, 1000)]
     if case == "exe":
-        monkeypatch.setattr(m.os, "readlink", lambda p: "/tmp/fake")
+        patch_module(monkeypatch, m, "os", readlink=lambda p: "/tmp/fake")
     if case == "missing":
         monkeypatch.setattr(m.Path, "read_text", lambda p: "")
     if case == "deleted":
@@ -95,7 +98,7 @@ def test_r10_process_stat_with_parentheses(monkeypatch, zombie):
     monkeypatch.setattr(
         m.Path, "read_text", lambda p: "42 (name with ) bracket) " + " ".join(fields)
     )
-    monkeypatch.setattr(m.os, "stat", lambda p: NS(st_uid=1000))
+    patch_module(monkeypatch, m, "os", stat=lambda p: NS(st_uid=1000))
     if zombie:
         with pytest.raises(m.WaylandIdentityError, match="exited"):
             m._process(42)
@@ -111,11 +114,11 @@ def test_r10_hash_verified_descriptor(monkeypatch, changed):
     after = NS(**vars(before))
     if changed:
         after.st_ctime_ns = 2
-    monkeypatch.setattr(m.os, "open", lambda *a: 100)
-    monkeypatch.setattr(m.os, "fstat", Mock(side_effect=[before, after]))
-    monkeypatch.setattr(m.os, "read", Mock(side_effect=[b"abc", b""]))
     close = Mock()
-    monkeypatch.setattr(m.os, "close", close)
+    patch_module(
+        monkeypatch, m, "os", open=lambda *a: 100, close=close,
+        fstat=Mock(side_effect=[before, after]), read=Mock(side_effect=[b"abc", b""]),
+    )
     if changed:
         with pytest.raises(m.WaylandIdentityError, match="changed"):
             m._hash_object("/lib/a", "0:0", 8, proc_path="/fake")

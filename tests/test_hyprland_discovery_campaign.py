@@ -21,6 +21,7 @@ from src.computer.runtime.hyprland_discovery import (
 )
 from src.computer.runtime.hyprland_identity import ExecutableTrust, HyprlandIdentityError
 from src.config.schema import ComputerUseConfig
+from tests.fakes.stdlib import patch_module
 
 
 def config(**updates):
@@ -293,9 +294,7 @@ def test_runtime_inventory_enumerates_real_unix_sockets_with_narrow_fake_proc(
         return real_readlink(path)
 
     monkeypatch.setattr(discovery, "stable_runtime_root", lambda _uid: str(root))
-    monkeypatch.setattr(discovery.os, "scandir", scandir)
-    monkeypatch.setattr(discovery.os, "readlink", readlink)
-    monkeypatch.setattr(discovery.os, "stat", checked_stat)
+    patch_module(monkeypatch, discovery, "os", scandir=scandir, readlink=readlink, stat=checked_stat)
     policy = HyprlandDiscoveryPolicy(
         uid, str(root), ExecutableTrust("/usr/bin/Hyprland", "a" * 64, "0.54.2", "b" * 40)
     )
@@ -334,7 +333,7 @@ def test_runtime_inventory_rejects_candidate_overflow_and_unavailable_scans(runt
     with pytest.raises(HyprlandDiscoveryError, match="candidate_limit"):
         runtime_inventory(policy, discovery.time.monotonic() + 1)
     with monkeypatch.context() as scan_patch:
-        scan_patch.setattr(discovery.os, "scandir", lambda _path: (_ for _ in ()).throw(OSError()))
+        patch_module(scan_patch, discovery, "os", scandir=lambda _path: (_ for _ in ()).throw(OSError()))
         assert runtime_inventory(policy, discovery.time.monotonic() + 1) == ()
 
 

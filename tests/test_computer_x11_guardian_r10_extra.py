@@ -12,6 +12,7 @@ import pytest
 from src.computer.runtime import x11_guardian as g
 from src.computer.runtime import x11_owned_device as devices
 from src.computer.runtime import x11_worker_lifecycle as lifecycle
+from tests.fakes.stdlib import patch_module
 
 
 def native():
@@ -40,7 +41,7 @@ def test_helper_exchange_protocol(monkeypatch, chunks, error):
     helper.sock.recv.side_effect = chunks
     helper.buffer = b""
     check = Mock()
-    monkeypatch.setattr(g.select, "select", lambda *a: ([helper.sock], [], []))
+    patch_module(monkeypatch, g, "select", select=lambda *a: ([helper.sock], [], []))
     if error:
         with pytest.raises(g.GuardianFailure, match=error):
             helper.exchange({"op": "move", "args": [1, 2]}, check)
@@ -55,7 +56,7 @@ def test_helper_exchange_protocol(monkeypatch, chunks, error):
 def test_helper_initialization_closes_child_socket(monkeypatch, fail):
     parent, child = Mock(), Mock()
     child.fileno.return_value = 19
-    monkeypatch.setattr(g.socket, "socketpair", lambda: (parent, child))
+    patch_module(monkeypatch, g, "socket", socketpair=lambda: (parent, child))
     popen = Mock(side_effect=OSError("spawn") if fail else None)
     monkeypatch.setattr(g.subprocess, "Popen", popen)
     if fail:
@@ -363,7 +364,7 @@ def test_execute_revalidates_application_and_always_closes(monkeypatch, case, re
 def test_injector_protocol_and_resource_closure(monkeypatch, op):
     n = native()
     monkeypatch.setattr(lifecycle, "REVOKED", False)
-    monkeypatch.setattr(g.select, "select", lambda *args: ([], [], []))
+    patch_module(monkeypatch, g, "select", select=lambda *args: ([], [], []))
     stream = Mock()
     stream.readline.side_effect = [
         b'{"display_name":":fake"}\n',
@@ -372,14 +373,14 @@ def test_injector_protocol_and_resource_closure(monkeypatch, op):
     ]
     sock = Mock()
     sock.makefile.return_value = stream
-    monkeypatch.setattr(g.socket, "socket", lambda **kwargs: sock)
+    patch_module(monkeypatch, g, "socket", socket=lambda **kwargs: sock)
     monkeypatch.setattr(lifecycle, "parent_watch", Mock())
     monkeypatch.setitem(
         sys.modules,
         "src.computer.runtime.x11_owned_device",
         SimpleNamespace(open_input=lambda *a, **k: n),
     )
-    monkeypatch.setattr(g.os, "_exit", Mock(side_effect=SystemExit(0)))
+    patch_module(monkeypatch, g, "os", _exit=Mock(side_effect=SystemExit(0)))
     if op == "invalid":
         with pytest.raises(g.GuardianFailure, match="unsupported_helper_operation"):
             g.injector(99)

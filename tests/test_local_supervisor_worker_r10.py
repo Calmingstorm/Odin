@@ -9,19 +9,21 @@ from unittest.mock import Mock
 import pytest
 
 from src.tools import local_supervisor_worker as w
+from tests.fakes.stdlib import patch_module
 
 
 @pytest.fixture
 def worker(monkeypatch):
     selector = Mock()
     selector.select.return_value = []
-    monkeypatch.setattr(w.selectors, 'DefaultSelector', lambda: selector)
-    for module, name in [(w.os, 'close'), (w.os, 'pidfd_open'),
-                         (w.os, 'waitid'), (w.signal, 'pidfd_send_signal'),
-                         (w.signal, 'signal'), (w.ctypes, 'CDLL'),
-                         (w.subprocess, 'Popen')]:
-        monkeypatch.setattr(module, name, Mock(side_effect=AssertionError(name)))
-    monkeypatch.setattr(w.time, 'monotonic', lambda: 100.0)
+    patch_module(monkeypatch, w, 'selectors', DefaultSelector=lambda: selector)
+    for module, names in [('os', ('close', 'pidfd_open', 'waitid')),
+                          ('signal', ('pidfd_send_signal', 'signal')),
+                          ('ctypes', ('CDLL',)), ('subprocess', ('Popen',))]:
+        patch_module(monkeypatch, w, module, **{
+            name: Mock(side_effect=AssertionError(name)) for name in names
+        })
+    patch_module(monkeypatch, w, 'time', monotonic=lambda: 100.0)
     return w.Worker(Mock())
 
 
@@ -103,30 +105,30 @@ def test_io_failure(worker, monkeypatch, mode):
 
 def test_proc_parsers(monkeypatch):
     fields = [b'S', b'42'] + [b'0'] * 17 + [b'123']
-    monkeypatch.setattr('builtins.open', lambda *a, **k:
-                        io.BytesIO(b'8 (odd ) name) ' + b' '.join(fields)))
+    monkeypatch.setattr(w, 'open', lambda *a, **k:
+                        io.BytesIO(b'8 (odd ) name) ' + b' '.join(fields)), raising=False)
     assert w.stat(8) == (42, 123)
-    monkeypatch.setattr(w.os, 'listdir', lambda _: ['1', '2', 'not-a-tid'])
-    monkeypatch.setattr('builtins.open', lambda *a, **k: io.StringIO('12 13'))
+    patch_module(monkeypatch, w, 'os', listdir=lambda _: ['1', '2', 'not-a-tid'])
+    monkeypatch.setattr(w, 'open', lambda *a, **k: io.StringIO('12 13'))
     assert w.children(8) == {12, 13}
 
 
 @pytest.mark.parametrize('code', [errno.ENOENT, errno.ESRCH, errno.EACCES])
 def test_proc_errors(monkeypatch, code):
     failing = Mock(side_effect=OSError(code, 'unavailable'))
-    monkeypatch.setattr('builtins.open', failing)
+    monkeypatch.setattr(w, 'open', failing, raising=False)
     if code == errno.EACCES:
         with pytest.raises(OSError):
             w.stat(8)
     else:
         assert w.stat(8) is None
-    monkeypatch.setattr(w.os, 'listdir', lambda _: ['1'])
+    patch_module(monkeypatch, w, 'os', listdir=lambda _: ['1'])
     if code == errno.EACCES:
         with pytest.raises(OSError):
             w.children(8)
     else:
         assert w.children(8) == set()
-    monkeypatch.setattr(w.os, 'listdir', failing)
+    patch_module(monkeypatch, w, 'os', listdir=failing)
     if code == errno.EACCES:
         with pytest.raises(OSError):
             w.children(8)
@@ -142,14 +144,12 @@ def test_subreaper_verification_is_stubbed(worker, monkeypatch, failure):
         if op == 37:
             value._obj.value = 0 if failure == 'value' else 1
         return int((op == 36 and failure == 'set') or (op == 37 and failure == 'get'))
-    monkeypatch.setattr(w.ctypes, 'CDLL', lambda *a, **k: SimpleNamespace(prctl=prctl))
-    monkeypatch.setattr(w.os, 'pidfd_open', Mock(return_value=789))
+    patch_module(monkeypatch, w, 'ctypes', CDLL=lambda *a, **k: SimpleNamespace(prctl=prctl))
     close = Mock()
-    monkeypatch.setattr(w.os, 'close', close)
     send = Mock()
-    monkeypatch.setattr(w.signal, 'pidfd_send_signal', send)
-    monkeypatch.setattr(w.os, 'waitid',
-                        Mock(side_effect=ChildProcessError() if failure == 'wait' else None))
+    patch_module(monkeypatch, w, 'signal', pidfd_send_signal=send)
+    patch_module(monkeypatch, w, 'os', pidfd_open=Mock(return_value=789), close=close,
+                 waitid=Mock(side_effect=ChildProcessError() if failure == 'wait' else None))
     if failure in {'set', 'get', 'value'}:
         with pytest.raises((OSError, RuntimeError)):
             w.subreaper()
@@ -163,7 +163,7 @@ def test_subreaper_verification_is_stubbed(worker, monkeypatch, failure):
 
 def test_dead(monkeypatch):
     poll = Mock()
-    monkeypatch.setattr(w.select, 'poll', lambda: poll)
+    patch_module(monkeypatch, w, 'select', poll=lambda: poll)
     poll.poll.return_value = []
     assert not w.dead(w.Pin(4, 5, 6))
     poll.poll.return_value = [(6, 1)]
@@ -177,7 +177,7 @@ def test_discovery_tree(worker, monkeypatch):
                         lambda pid: {10} if pid == root else ({11} if pid == 10 else set()))
     monkeypatch.setattr(w, 'stat', lambda pid: {10: (root, 1000), 11: (10, 1001)}[pid])
     monkeypatch.setattr(w, 'dead', lambda _: False)
-    monkeypatch.setattr(w.os, 'pidfd_open', lambda pid: pid + 100)
+    patch_module(monkeypatch, w, 'os', pidfd_open=lambda pid: pid + 100)
     assert worker.discover()
     assert set(worker.pins) == {(10, 1000), (11, 1001)}
     assert worker.discover()
@@ -206,12 +206,12 @@ def test_discovery_races(worker, monkeypatch, mode):
     monkeypatch.setattr(w, 'dead', lambda _: mode == 'dead')
     error = ProcessLookupError() if mode == 'gone' else (
         PermissionError() if mode == 'error' else None)
-    monkeypatch.setattr(w.os, 'pidfd_open', Mock(side_effect=error, return_value=111))
     close = Mock()
-    monkeypatch.setattr(w.os, 'close', close)
+    patch_module(monkeypatch, w, 'os',
+                 pidfd_open=Mock(side_effect=error, return_value=111), close=close)
     if mode == 'deadline':
         clock = iter([100, 101])
-        monkeypatch.setattr(w.time, 'monotonic', lambda: next(clock))
+        patch_module(monkeypatch, w, 'time', monotonic=lambda: next(clock))
     assert worker.discover() is (
         mode not in {'error', 'deadline', 'gone', 'missing', 'reuse', 'parent_reuse'})
     if mode in {'reuse', 'parent_reuse'}:
@@ -230,9 +230,8 @@ def test_reap_identity(worker, monkeypatch, mode):
         return_value=None if mode == 'gone' else (worker.owner, 1000)))
     monkeypatch.setattr(w, 'dead', lambda _: mode in {'zombie', 'gone'})
     wait = Mock(side_effect=ChildProcessError() if mode == 'notchild' else None)
-    monkeypatch.setattr(w.os, 'waitid', wait)
     close = Mock()
-    monkeypatch.setattr(w.os, 'close', close)
+    patch_module(monkeypatch, w, 'os', waitid=wait, close=close)
     worker.reap()
     assert bool(worker.pins) is (mode != 'gone')
     assert worker.failed is (mode == 'error')
@@ -252,7 +251,7 @@ def test_signals_and_timeout(worker, monkeypatch, mode):
     worker.pins[(10, 1000)] = pin
     send = Mock(side_effect=ProcessLookupError() if mode == 'gone' else (
         PermissionError() if mode == 'error' else None))
-    monkeypatch.setattr(w.signal, 'pidfd_send_signal', send)
+    patch_module(monkeypatch, w, 'signal', pidfd_send_signal=send)
     worker.signal_descendants()
     send.assert_not_called()
     worker.terminate(1)
@@ -260,7 +259,7 @@ def test_signals_and_timeout(worker, monkeypatch, mode):
     if mode == 'normal':
         assert pin.termed
         send.assert_called_once_with(110, signal.SIGTERM)
-    monkeypatch.setattr(w.time, 'monotonic', lambda: 111 if mode == 'timeout' else 102)
+    patch_module(monkeypatch, w, 'time', monotonic=lambda: 111 if mode == 'timeout' else 102)
     worker.signal_descendants()
     if mode in {'normal', 'timeout'}:
         assert send.call_args.args == (110, signal.SIGKILL)
@@ -275,13 +274,13 @@ def test_run_state_machine(worker, monkeypatch, mode):
     leader = Mock(pid=10)
     leader.poll.return_value = 7
     spawn = Mock(return_value=leader)
-    monkeypatch.setattr(w.subprocess, 'Popen', spawn)
-    monkeypatch.setattr(w.os, 'pidfd_open', Mock(return_value=110))
+    patch_module(monkeypatch, w, 'subprocess', Popen=spawn)
+    patch_module(monkeypatch, w, 'os', pidfd_open=Mock(return_value=110))
     def close_stdio(fd):
         if fd in (0, 1, 2):
             raise OSError()
     close = Mock(side_effect=close_stdio)
-    monkeypatch.setattr(w.os, 'close', close)
+    patch_module(monkeypatch, w, 'os', close=close)
     monkeypatch.setattr(w, 'children', lambda _: set())
     worker.signal_requested = True
     worker.discover = Mock(
@@ -336,10 +335,11 @@ def test_main_bad_arguments(monkeypatch, argv):
 
 def test_main_handlers_stubbed(worker, monkeypatch):
     monkeypatch.setattr('sys.argv', ['worker', '--control-fd', '9', '--command', 'x'])
-    monkeypatch.setattr(w.socket, 'socket', lambda **kwargs: worker.control)
+    patch_module(monkeypatch, w, 'socket', socket=lambda **kwargs: worker.control)
     monkeypatch.setattr(w, 'Worker', lambda _: worker)
     handlers = {}
-    monkeypatch.setattr(w.signal, 'signal', lambda sig, handler: handlers.update({sig: handler}))
+    patch_module(monkeypatch, w, 'signal',
+                 signal=lambda sig, handler: handlers.update({sig: handler}))
     worker.run = Mock(return_value=7)
     assert w.main() == 7
     assert handlers[signal.SIGCHLD] == signal.SIG_DFL

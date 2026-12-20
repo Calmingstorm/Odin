@@ -19,6 +19,7 @@ from src.config.persistence import (
     persist_config_paths_locked,
 )
 from src.config.schema import Config
+from tests.fakes.stdlib import patch_module
 
 
 def migrate(path):
@@ -342,7 +343,7 @@ def test_crlf_and_config_permissions(tmp_path):
 def test_unsafe_lock_paths_refused(tmp_path, monkeypatch, hazard):
     from src.config import persistence
     from src.config.migrations import _config_identity
-    monkeypatch.setattr(persistence.tempfile, 'gettempdir', lambda: str(tmp_path))
+    patch_module(monkeypatch, persistence, 'tempfile', gettempdir=lambda: str(tmp_path))
     path = tmp_path / 'config.yml'
     path.write_text('image: {}\n')
     directory = tmp_path / f'odin-config-locks-{os.geteuid()}'
@@ -373,7 +374,7 @@ def test_unsafe_lock_paths_refused(tmp_path, monkeypatch, hazard):
 def test_lock_modes_and_alias_rendezvous(tmp_path, monkeypatch):
     from src.config import persistence
     from src.config.migrations import _config_identity
-    monkeypatch.setattr(persistence.tempfile, 'gettempdir', lambda: str(tmp_path))
+    patch_module(monkeypatch, persistence, 'tempfile', gettempdir=lambda: str(tmp_path))
     path = tmp_path / 'config.yml'
     path.write_text('image: {}\n')
     alias = tmp_path / 'alias.yml'
@@ -390,7 +391,7 @@ def test_lock_modes_and_alias_rendezvous(tmp_path, monkeypatch):
 def test_foreign_lock_owner_refused(tmp_path, monkeypatch, kind):
     from src.config import persistence
     from src.config.migrations import _config_identity
-    monkeypatch.setattr(persistence.tempfile, 'gettempdir', lambda: str(tmp_path))
+    patch_module(monkeypatch, persistence, 'tempfile', gettempdir=lambda: str(tmp_path))
     path = tmp_path / 'config.yml'
     path.write_text('image: {}\n')
     directory = tmp_path / f'odin-config-locks-{os.geteuid()}'
@@ -405,7 +406,7 @@ def test_foreign_lock_owner_refused(tmp_path, monkeypatch, kind):
             values[4] = result.st_uid + 1
             return os.stat_result(values)
         return result
-    monkeypatch.setattr(persistence.os, 'fstat', foreign)
+    patch_module(monkeypatch, persistence, 'os', fstat=foreign)
     with pytest.raises(ConfigPersistError, match='ownership'):
         patch_config_paths([(('image', 'enabled'), True)], path=path)
 

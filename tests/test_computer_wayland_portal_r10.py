@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.computer.runtime import wayland_portal as m
+from tests.fakes.stdlib import patch_module
 
 NS = SimpleNamespace
 
@@ -109,7 +110,7 @@ def test_r10_check_cancelled_and_descriptor_ownership(gi_worker, monkeypatch):
     monkeypatch.setattr(m, "_take_fd", lambda *a: 123)
     assert worker.descriptor(m.SC, "OpenPipeWireRemote") == 123
     close = Mock()
-    monkeypatch.setattr(m.os, "close", close)
+    patch_module(monkeypatch, m, "os", close=close)
     worker.check = Mock(side_effect=[None, m.PortalError("revoked")])
     with pytest.raises(m.PortalError, match="revoked"):
         worker.descriptor(m.SC, "OpenPipeWireRemote")
@@ -129,7 +130,7 @@ def test_r10_capture_pipeline_and_cleanup(gi_worker, monkeypatch, fault):
     worker.streams = {7: {"mapping_id": "m"}}
     worker.descriptor = Mock(return_value=123)
     closed = Mock()
-    monkeypatch.setattr(m.os, "close", closed)
+    patch_module(monkeypatch, m, "os", close=closed)
     buffer = NS(
         pts=2, get_size=lambda: 3, map=lambda flags: (fault != "map", NS(data=b"rgb")), unmap=Mock()
     )
@@ -301,7 +302,7 @@ def test_r10_reader_dispatches_binary_and_disposes_orphans(monkeypatch):
     ]
     monkeypatch.setattr(m, "_receive", Mock(side_effect=messages + [EOFError()]))
     close = Mock()
-    monkeypatch.setattr(m.os, "close", close)
+    patch_module(monkeypatch, m, "os", close=close)
     session._reader()
     assert success.result() == {"image": b"PNG", "fd": 14}
     assert isinstance(failure.exception(), m.PortalError)
@@ -328,7 +329,7 @@ async def test_r10_session_open_and_transfer(monkeypatch, fault):
     if fault == "rpc":
         session._rpc.side_effect = m.PortalError("failed")
     closed = Mock()
-    monkeypatch.setattr(m.os, "close", closed)
+    patch_module(monkeypatch, m, "os", close=closed)
     if fault:
         with pytest.raises(m.PortalError):
             await session.connect_eis()

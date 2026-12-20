@@ -1,12 +1,9 @@
 import asyncio
 import base64
-import builtins
 import io
 import json
 import os
-import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.tools import process_manager as pm
+from tests.fakes.embedded import embedded_globals
 from tests.test_process_output_retention import _remote_job
 
 
@@ -41,26 +39,25 @@ def test_embedded_supervisor_records_only_empty_process_group(monkeypatch):
             raise FileNotFoundError
         return File(path, "b" not in mode)
 
-    monkeypatch.setattr(builtins, "open", open_file)
-    monkeypatch.setattr(sys, "argv", [
-        "supervisor", "/fixture", "fixture", base64.b64encode(b"fixture").decode(), "1",
-    ])
-    monkeypatch.setattr(pm.os, "umask", lambda mode: None)
-    monkeypatch.setattr(pm.os, "setsid", lambda: None)
-    monkeypatch.setattr(pm.os, "open", lambda *args: 9123)
-    monkeypatch.setattr(pm.os, "close", lambda fd: None)
-    monkeypatch.setattr(pm.os, "getpgid", lambda pid: 101)
-    monkeypatch.setattr(pm.os, "getsid", lambda pid: 99)
-    monkeypatch.setattr(pm.os, "replace", lambda source, dest: files.update({dest: files[source]}))
-    monkeypatch.setattr(pm.os, "killpg", lambda *args: (_ for _ in ()).throw(ProcessLookupError()))
-    monkeypatch.setattr(pm.signal, "signal", lambda *args: None)
-    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: b"fixture-start")
     leader = SimpleNamespace(pid=101, returncode=0, poll=lambda: 0, wait=lambda **kwargs: 0)
-    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: leader)
-    monkeypatch.setattr(threading, "Thread", lambda **kwargs: SimpleNamespace(
-        start=lambda: None, join=lambda **kwargs: None,
-    ))
-    exec(compile(pm._REMOTE_SUPERVISOR, "<supervisor-fixture>", "exec"), {})
+    script_globals = embedded_globals(
+        monkeypatch, open_file=open_file,
+        sys={"argv": [
+            "supervisor", "/fixture", "fixture", base64.b64encode(b"fixture").decode(), "1",
+        ]},
+        os={"umask": lambda mode: None, "setsid": lambda: None,
+            "open": lambda *args: 9123, "close": lambda fd: None,
+            "getpgid": lambda pid: 101, "getsid": lambda pid: 99,
+            "replace": lambda source, dest: files.update({dest: files[source]}),
+            "killpg": lambda *args: (_ for _ in ()).throw(ProcessLookupError())},
+        signal={"signal": lambda *args: None},
+        subprocess={"check_output": lambda *args, **kwargs: b"fixture-start",
+                    "Popen": lambda *args, **kwargs: leader},
+        threading={"Thread": lambda **kwargs: SimpleNamespace(
+            start=lambda: None, join=lambda **kwargs: None,
+        )},
+    )
+    exec(compile(pm._REMOTE_SUPERVISOR, "<supervisor-fixture>", "exec"), script_globals)
     record = json.loads(files["/fixture/exit.json"])
     assert record["group_empty"] is True
     # F5 settles the verified scope, not all descendants. The real escapee

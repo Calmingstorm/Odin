@@ -9,6 +9,7 @@ import pytest
 import src.audit.logger as logger_mod
 from src.audit.logger import AuditLogger
 from src.audit.signer import AuditSigner
+from tests.fakes.stdlib import patch_module
 
 KEY = "fixture-signing-key"
 
@@ -43,7 +44,7 @@ async def test_fstat_failure_reports_unreadable_generation_and_closes_handle(
         return original_fstat(fd)
 
     monkeypatch.setattr(logger_mod, "open", tracked_open, raising=False)
-    monkeypatch.setattr(logger_mod.os, "fstat", one_failed_stat)
+    patch_module(monkeypatch, logger_mod, "os", fstat=one_failed_stat)
     report = await logger.verify_integrity()
 
     assert failed_handles and failed_handles[0].closed

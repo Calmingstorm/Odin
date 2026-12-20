@@ -10,6 +10,7 @@ import pytest
 
 from src.computer.runtime import x11_guardian as guardian
 from src.computer.runtime.x11_attached import X11AttachedBackend
+from tests.fakes.stdlib import patch_module
 
 
 class Native:
@@ -174,8 +175,8 @@ def test_injector_ready_has_no_native_effect(monkeypatch):
     stream.readline.side_effect = [b'{"display_name":":991"}\n', b'{"op":"ready"}\n', b""]
     sock = Mock()
     sock.makefile.return_value = stream
-    monkeypatch.setattr(guardian.socket, "socket", lambda **kwargs: sock)
-    monkeypatch.setattr(guardian.select, "select", lambda *args: ([], [], []))
+    patch_module(monkeypatch, guardian, "socket", socket=lambda **kwargs: sock)
+    patch_module(monkeypatch, guardian, "select", select=lambda *args: ([], [], []))
     monkeypatch.setattr(x11_worker_lifecycle, "parent_watch", lambda **kwargs: None)
     monkeypatch.setattr(x11_worker_lifecycle, "REVOKED", False)
     monkeypatch.setattr(x11_owned_device, "open_input", lambda *args, **kwargs: native)

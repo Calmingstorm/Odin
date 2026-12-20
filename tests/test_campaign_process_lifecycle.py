@@ -1,16 +1,15 @@
 import asyncio
 import base64
-import builtins
 import io
 import json
 import re
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from src.tools import process_manager as pm
+from tests.fakes.embedded import embedded_globals
 
 
 class Lease:
@@ -227,10 +226,9 @@ async def test_remote_proven_structured_cleanup_settles(registry, monkeypatch):
     assert record.remote_lease is None
 
 
-def run_controller(monkeypatch, capsys, operation, payload, *, exit_record=None, writes=()):
+def run_controller(monkeypatch, capsys, operation, payload, *, exit_record=None, writes=(),
+                   time_overrides=None):
     ready = dict(token="fixture", pid=101, pgid=101, sid=99, start_id="")
-    real_open = builtins.open
-
     def fixture_open(path, *args, **kwargs):
         if path == "/fixture/ready.json":
             return io.StringIO(json.dumps(ready))
@@ -240,14 +238,7 @@ def run_controller(monkeypatch, capsys, operation, payload, *, exit_record=None,
             return io.StringIO(json.dumps(exit_record))
         raise AssertionError(f"unexpected file access: {path}")
 
-    monkeypatch.setattr(builtins, "open", fixture_open)
-    monkeypatch.setattr(sys, "argv", ["controller", "/fixture", "fixture", operation, payload, "0"])
-    monkeypatch.setattr(pm.os, "getpgid", lambda pid: 101)
-    monkeypatch.setattr(pm.os, "getsid", lambda pid: 99)
-    monkeypatch.setattr(pm.os, "killpg", lambda *args: (_ for _ in ()).throw(ProcessLookupError()))
-    opened, closed, accepted = [], [], []
-    monkeypatch.setattr(pm.os, "open", lambda *args: opened.append(args) or 9123)
-    monkeypatch.setattr(pm.os, "close", closed.append)
+    closed, accepted = [], []
     counts = iter(writes)
 
     def write(fd, data):
@@ -257,12 +248,18 @@ def run_controller(monkeypatch, capsys, operation, payload, *, exit_record=None,
         accepted.append(data[:count])
         return count
 
-    monkeypatch.setattr(pm.os, "write", write)
+    script_globals = embedded_globals(
+        monkeypatch, open_file=fixture_open,
+        sys={"argv": ["controller", "/fixture", "fixture", operation, payload, "0"]},
+        os={"getpgid": lambda pid: 101, "getsid": lambda pid: 99,
+            "killpg": lambda *args: (_ for _ in ()).throw(ProcessLookupError()),
+            "open": lambda *args: 9123, "close": closed.append, "write": write},
+        time=time_overrides or {},
+    )
     try:
-        exec(compile(pm._REMOTE_CONTROLLER, "<controller-fixture>", "exec"), {})
+        exec(compile(pm._REMOTE_CONTROLLER, "<controller-fixture>", "exec"), script_globals)
     except SystemExit:
         pass
-    monkeypatch.setattr(builtins, "open", real_open)
     return json.loads(capsys.readouterr().out), closed, b"".join(accepted)
 
 
@@ -287,11 +284,10 @@ def test_remote_fifo_partial_failure_is_honest_and_closes(monkeypatch, capsys):
 
 def test_remote_fifo_backpressure_has_bounded_partial_outcome(monkeypatch, capsys):
     ticks = iter([0, 0, 0, 3])
-    monkeypatch.setattr(pm.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(pm.time, "sleep", lambda seconds: None)
     reply, closed, accepted = run_controller(
         monkeypatch, capsys, "write", base64.b64encode(b"abcdef").decode(),
         writes=[2, BlockingIOError()],
+        time_overrides={"monotonic": lambda: next(ticks), "sleep": lambda seconds: None},
     )
     assert reply["written"] == 2 and not reply["ok"]
     assert accepted == b"ab" and closed == [9123]

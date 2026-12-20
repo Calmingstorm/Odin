@@ -18,6 +18,7 @@ from src.tools.local_supervisor_worker import Pin, Worker
 from src.tools.post_validation import Check, _evaluate
 from src.tools.process_manager import ProcessInfo, ProcessRegistry
 from src.tools.registry import get_tool_definitions
+from tests.fakes.stdlib import patch_module
 from tests.test_command_shell_callers import HOST, USER
 from tests.test_command_shell_callers import runtime as _runtime
 
@@ -37,12 +38,15 @@ def test_discovery_vanishing_process_is_not_ownership_loss(monkeypatch, point, e
     worker = Worker(left)
     monkeypatch.setattr(module, "children", lambda _: {123})
     monkeypatch.setattr(module, "stat", lambda _: (worker.owner, 456))
-    monkeypatch.setattr(module.os, "pidfd_open", lambda _: 789)
 
     def vanished(*_):
         raise OSError(error, "fixture exit race")
 
-    monkeypatch.setattr(module.os if point == "pidfd_open" else module, point, vanished)
+    if point == "pidfd_open":
+        patch_module(monkeypatch, module, "os", pidfd_open=vanished)
+    else:
+        patch_module(monkeypatch, module, "os", pidfd_open=lambda _: 789)
+        monkeypatch.setattr(module, point, vanished)
     try:
         assert not worker.discover()
         assert not worker.failed and not worker.reported_errors
@@ -111,7 +115,7 @@ def test_discovery_pidfd_error_with_proven_gone_child(monkeypatch):
     def gone(*_):
         raise OSError(errno.EIO, "fixture vanished child")
 
-    monkeypatch.setattr(module.os, "pidfd_open", gone)
+    patch_module(monkeypatch, module, "os", pidfd_open=gone)
     try:
         assert not worker.discover() and not worker.failed
     finally:
@@ -128,9 +132,8 @@ def test_discovery_vanished_after_pin_closes_fd_without_veto(monkeypatch, error)
     worker = Worker(left)
     states = iter([(worker.owner, 456), OSError(error, "fixture stat race")])
     monkeypatch.setattr(module, "children", lambda _: {123})
-    monkeypatch.setattr(module.os, "pidfd_open", lambda _: 789)
     closed = []
-    monkeypatch.setattr(module.os, "close", closed.append)
+    patch_module(monkeypatch, module, "os", pidfd_open=lambda _: 789, close=closed.append)
 
     def stat(_):
         value = next(states)

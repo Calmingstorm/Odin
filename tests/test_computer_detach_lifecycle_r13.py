@@ -103,7 +103,7 @@ def test_lifecycle_retains_owner_after_transient_failure(monkeypatch):
     native = SimpleNamespace(identity=lambda: [], owned_release_state=lambda: {},
                              detach_owned=detach, close=lambda: calls.append("close"))
     monkeypatch.setattr(devices, "SessionXTest", lambda *a, **k: native)
-    monkeypatch.setattr(lifecycle.select, "select", lambda *a: ([0], [], []))
+    monkeypatch.setattr(lifecycle, "select", SimpleNamespace(select=lambda *a: ([0], [], [])))
     monkeypatch.setattr(lifecycle.time, "monotonic", lambda: clock[0])
     def sleep(_seconds):
         clock[0] = 16

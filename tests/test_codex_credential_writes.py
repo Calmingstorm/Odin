@@ -7,6 +7,7 @@ import pytest
 
 from scripts.codex_login import _save_creds
 from src.llm import codex_auth as ca
+from tests.fakes.stdlib import patch_module
 
 
 def test_secure_writer_ignores_preexisting_unsafe_temp(tmp_path, monkeypatch):
@@ -20,7 +21,7 @@ def test_secure_writer_ignores_preexisting_unsafe_temp(tmp_path, monkeypatch):
         assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o600
         return real_write(fd, data)
 
-    monkeypatch.setattr(ca.os, "write", checked_write)
+    patch_module(monkeypatch, ca, "os", write=checked_write)
     ca._atomic_write_secure(path, '{"synthetic": true}')
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert unsafe.read_text() == "unrelated"
@@ -29,7 +30,7 @@ def test_secure_writer_ignores_preexisting_unsafe_temp(tmp_path, monkeypatch):
 def test_secure_writer_completes_short_writes(tmp_path, monkeypatch):
     path = tmp_path / "accounts.json"
     real_write = os.write
-    monkeypatch.setattr(ca.os, "write", lambda fd, data: real_write(fd, data[:5]))
+    patch_module(monkeypatch, ca, "os", write=lambda fd, data: real_write(fd, data[:5]))
     ca._atomic_write_secure(path, json.dumps({"synthetic": "long value"}))
     assert json.loads(path.read_text()) == {"synthetic": "long value"}
 
@@ -44,7 +45,7 @@ def test_secure_writer_failure_preserves_destination(tmp_path, monkeypatch, fail
             raise OSError("synthetic failure")
         return 0
 
-    monkeypatch.setattr(ca.os, "write", fail)
+    patch_module(monkeypatch, ca, "os", write=fail)
     with pytest.raises(OSError):
         ca._atomic_write_secure(path, "new")
     assert path.read_text() == "old"
@@ -76,7 +77,7 @@ def test_manual_login_secure_before_first_write(tmp_path, monkeypatch):
         assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o600
         return real_write(fd, data)
 
-    monkeypatch.setattr(ca.os, "write", checked_write)
+    patch_module(monkeypatch, ca, "os", write=checked_write)
     _save_creds({"access_token": "synthetic"}, tmp_path / "new.json")
 
 
@@ -84,7 +85,7 @@ def test_manual_login_write_failure_preserves_pool(tmp_path, monkeypatch):
     path = tmp_path / "accounts.json"
     path.write_text('[{"access_token": "synthetic-A"}]')
     original = path.read_text()
-    monkeypatch.setattr(ca.os, "write", lambda fd, data: 0)
+    patch_module(monkeypatch, ca, "os", write=lambda fd, data: 0)
     with pytest.raises(OSError):
         _save_creds({"access_token": "synthetic-B"}, path)
     assert path.read_text() == original

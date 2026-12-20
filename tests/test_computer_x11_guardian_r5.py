@@ -12,6 +12,7 @@ import pytest
 from src.computer.geometry import AffineTransform
 from src.computer.runtime import x11_attached as attached
 from src.computer.runtime import x11_guardian as guardian
+from tests.fakes.stdlib import patch_module
 
 
 @pytest.fixture(autouse=True)
@@ -166,11 +167,11 @@ def test_unowned_up_rejected_and_ack_only_clears_verified_release():
 def test_interruption_fences_before_owned_release(monkeypatch, trigger, reason):
     now, readable = [10.0], [False]
     native, helper, guard = rig(controller_fd=987, clock=lambda: now[0])
-    monkeypatch.setattr(
-        guardian.select, "select", lambda *args: ([987] if readable[0] else [], [], [])
+    patch_module(
+        monkeypatch, guardian, "select", select=lambda *args: ([987] if readable[0] else [], [], [])
     )
-    monkeypatch.setattr(
-        guardian.os, "read", lambda *args: b"cancel" if trigger == "cancel" else b""
+    patch_module(
+        monkeypatch, guardian, "os", read=lambda *args: b"cancel" if trigger == "cancel" else b""
     )
 
     def interrupt():

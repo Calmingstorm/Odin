@@ -12,6 +12,7 @@ from src.computer.runtime.hyprland_plugin import (
     PluginApproval,
     read_trusted_plugin_manifest,
 )
+from tests.fakes.stdlib import patch_module
 
 
 def _root_owned(stat_result):
@@ -30,8 +31,11 @@ def _root_owned(stat_result):
 def _trusted_filesystem(monkeypatch):
     real_lstat = hyprland_plugin.os.lstat
     real_fstat = hyprland_plugin.os.fstat
-    monkeypatch.setattr(hyprland_plugin.os, "lstat", lambda path: _root_owned(real_lstat(path)))
-    monkeypatch.setattr(hyprland_plugin.os, "fstat", lambda fd: _root_owned(real_fstat(fd)))
+    patch_module(
+        monkeypatch, hyprland_plugin, "os",
+        lstat=lambda path: _root_owned(real_lstat(path)),
+        fstat=lambda fd: _root_owned(real_fstat(fd)),
+    )
 
 
 def _manifest(tmp_path, **overrides):

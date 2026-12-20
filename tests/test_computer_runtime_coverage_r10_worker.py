@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import os
 import stat
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,6 +11,7 @@ import pytest
 
 from src.computer.runtime import backend, exports, protocol, supervisor, worker
 from src.computer.runtime.accessibility import PrimitiveError
+from tests.fakes.stdlib import patch_module
 
 
 def stream(*messages):
@@ -32,7 +34,7 @@ def process(*messages):
 def make_worker(monkeypatch):
     # Satisfy the fixed sandbox admission check without touching a real sandbox.
     monkeypatch.setattr(worker, "__file__", "/runtime/worker.py")
-    monkeypatch.setattr(worker.os, "getuid", lambda: 65534)
+    patch_module(monkeypatch, worker, "os", getuid=lambda: 65534)
     result = worker.Worker("drawing")
     result.desktop = SimpleNamespace(
         snapshot=Mock(return_value={"image_bytes": b"pixels", "window": {"pid": 12}}),
@@ -79,21 +81,21 @@ def test_export_read_fences_and_always_closes(monkeypatch, case):
     if case == "large":
         before.st_size = exports.MAX_EXPORT_BYTES + 1
     opened, closed = Mock(return_value=91), Mock()
-    monkeypatch.setattr(exports.os, "open", opened)
-    monkeypatch.setattr(exports.os, "close", closed)
     after = metadata(st_ino=8) if case == "changed" else before
     named = metadata(st_ino=9) if case == "renamed" else before
-    monkeypatch.setattr(exports.os, "fstat", Mock(side_effect=[before, after]))
-    monkeypatch.setattr(exports.os, "stat", Mock(return_value=named))
-    monkeypatch.setattr(exports.os, "read", Mock(
-        side_effect=[b"a", b"" if case == "eof" else b"bc"]))
+    patch_module(
+        monkeypatch, exports, "os", open=opened, close=closed,
+        fstat=Mock(side_effect=[before, after]), stat=Mock(return_value=named),
+        read=Mock(side_effect=[b"a", b"" if case == "eof" else b"bc"]),
+    )
+    assert exports.os is not os
     if case == "ok":
         assert exports.read_export("drawing.png", directory_fd=70) == b"abc"
     else:
         with pytest.raises(ValueError):
             exports.read_export("drawing.png", directory_fd=70)
     assert opened.call_args.kwargs == {"dir_fd": 70}
-    assert opened.call_args.args[1] & exports.os.O_NOFOLLOW
+    assert opened.call_args.args[1] & os.O_NOFOLLOW
     closed.assert_called_once_with(91)
 
 
@@ -165,8 +167,7 @@ def test_worker_run_control_dispatch_and_cleanup(monkeypatch):
     incoming = io.BytesIO(b"".join(map(protocol.encode, messages)))
     monkeypatch.setattr(worker.sys, "stdin", SimpleNamespace(buffer=incoming))
     opened, closed = Mock(return_value=72), Mock()
-    monkeypatch.setattr(worker.os, "open", opened)
-    monkeypatch.setattr(worker.os, "close", closed)
+    patch_module(monkeypatch, worker, "os", open=opened, close=closed)
     # Do not start threads: the first operation retains the lock to exercise busy rejection.
     thread = Mock()
     monkeypatch.setattr(worker.threading, "Thread", thread)
@@ -189,9 +190,8 @@ def test_worker_startup_isolated_fakes(monkeypatch, case):
     w = make_worker(monkeypatch)
     from src.computer.runtime import primitives
     monkeypatch.setattr(primitives, "NativeDesktop", Mock(return_value=w.desktop))
-    monkeypatch.setattr(worker.os, "environ", {})
     mask = Mock()
-    monkeypatch.setattr(worker.os, "umask", mask)
+    patch_module(monkeypatch, worker, "os", environ={}, umask=mask)
     monkeypatch.setattr(worker.Path, "mkdir", Mock())
     write = Mock()
     monkeypatch.setattr(worker.Path, "write_text", write)
@@ -221,10 +221,11 @@ def test_worker_containment_metadata(monkeypatch):
     monkeypatch.setattr(worker.Path, "read_text",
                         lambda _: "NoNewPrivs:\t1\nCapEff:\t0000\nignored")
     monkeypatch.setattr(worker.Path, "exists", lambda _: False)
-    monkeypatch.setattr(worker.os, "statvfs", lambda _: SimpleNamespace(f_blocks=4, f_frsize=4096))
-    monkeypatch.setattr(worker.os, "readlink", lambda p: "namespace:" + p.rsplit("/", 1)[1])
-    monkeypatch.setattr(worker.os, "getuid", lambda: 65534)
-    monkeypatch.setattr(worker.os, "getgid", lambda: 65534)
+    patch_module(
+        monkeypatch, worker, "os", getuid=lambda: 65534, getgid=lambda: 65534,
+        statvfs=lambda _: SimpleNamespace(f_blocks=4, f_frsize=4096),
+        readlink=lambda p: "namespace:" + p.rsplit("/", 1)[1],
+    )
     report = worker.containment_report()
     assert report["no_new_privs"] == "1" and report["effective_capabilities"] == "0000"
     assert report["workspace_capacity"] == 16384 and not report["physical_input_visible"]

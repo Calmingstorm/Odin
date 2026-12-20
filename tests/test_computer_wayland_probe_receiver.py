@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fakes.stdlib import patch_module
+
 ASSET = (Path(__file__).resolve().parents[1] / "src/computer/runtime/assets"
          / "wayland_probe_receiver.py")
 spec = importlib.util.spec_from_file_location("probe_receiver_unit", ASSET)
@@ -302,9 +304,8 @@ def test_hard_watchdog_exits_nonzero_even_if_output_fails(monkeypatch):
     def exited(code):
         raise SystemExit(code)
 
-    monkeypatch.setattr(receiver.os, "set_blocking", lambda *args: None)
-    monkeypatch.setattr(receiver.os, "write", broken)
-    monkeypatch.setattr(receiver.os, "_exit", exited)
+    patch_module(monkeypatch, receiver, "os", set_blocking=lambda *args: None,
+                 write=broken, _exit=exited)
     with pytest.raises(SystemExit) as caught:
         receiver.watchdog(None, None)
     assert caught.value.code == 124
@@ -316,9 +317,10 @@ def test_hard_watchdog_uses_nonblocking_fd_not_python_stdout(monkeypatch):
     def exited(code):
         raise SystemExit(code)
 
-    monkeypatch.setattr(receiver.os, "set_blocking", lambda *args: calls.append(args))
-    monkeypatch.setattr(receiver.os, "write", lambda *args: calls.append(args))
-    monkeypatch.setattr(receiver.os, "_exit", exited)
+    patch_module(
+        monkeypatch, receiver, "os", set_blocking=lambda *args: calls.append(args),
+        write=lambda *args: calls.append(args), _exit=exited,
+    )
     with pytest.raises(SystemExit):
         receiver.watchdog(None, None)
     assert calls[0] == (1, False)
