@@ -6,7 +6,6 @@ leases and release guardians are unchanged; each stroke is a separate action.
 """
 
 import asyncio
-import time
 from copy import deepcopy
 from dataclasses import asdict, replace
 
@@ -328,7 +327,7 @@ async def execute_sequence(controller, context, inp):
 
 async def _execute_sequence(controller, context, inp, state):
     """Reserve and settle every step; never infer aggregate safety from a suffix."""
-    from .controller import _bounded, _timing
+    from .controller import _bounded
 
     steps = sequence_arguments(inp)
     inp, steps = deepcopy(inp), deepcopy(steps)
@@ -507,12 +506,9 @@ async def _execute_sequence(controller, context, inp, state):
                 latest, latest_image = None, None
                 controller.store.charge_dispatch(grant, step["action_id"], MAX_ACTIONS)
                 attempted = index
-                dispatch_started = time.perf_counter()
-                try:
-                    raw = await _bounded(live.backend.act(payload), budget)
-                finally:
-                    _timing("backend_dispatch_release_verify", dispatch_started)
-                controller._note_input(live, raw)
+                raw, verify, action_deadline = await controller._dispatch_action(
+                    live, payload, budget
+                )
                 human_yield = False
                 yield_evidence = None
                 if human_yield_retryable(raw):
@@ -549,11 +545,10 @@ async def _execute_sequence(controller, context, inp, state):
                         preimage = ready  # the second dispatch's own pre-dispatch capture
                         attempted = index  # the second dispatch crosses the boundary
                         retry_budget = max(0.0, deadline - controller.monotonic())
-                        raw = await _bounded(
-                            live.backend.act(payload),
+                        raw, verify, action_deadline = await controller._dispatch_action(
+                            live, payload,
                             min(action_rpc_seconds(payload), retry_budget),
                         )
-                        controller._note_input(live, raw)
                         human_yield = True
                         yield_evidence = {"human_yield_first_attempt": first_attempt}
                     else:
@@ -562,6 +557,16 @@ async def _execute_sequence(controller, context, inp, state):
                             yield_evidence = {"human_yield_skipped": ready.reason}
                 controller.store.refund_no_dispatch(grant.session_id, step["action_id"], raw)
                 result = effect_receipt(raw, current, dispatch_step["expect"], target)
+                if verify is not None:
+                    # Record the released step before even the first optional
+                    # read. If it expires the suffix remains undispatched.
+                    controller._finish_action(
+                        live.capabilities, grant.session_id, step["action_id"], result
+                    )
+                    settled.append(result)
+                    attempted = None
+                    raw = await controller._verify_action(verify, min(deadline, action_deadline))
+                    result = effect_receipt(raw, current, dispatch_step["expect"], target)
                 if human_yield:
                     result.setdefault("verification", {})["human_yield_retried"] = True
                 if yield_evidence is not None:
@@ -573,7 +578,10 @@ async def _execute_sequence(controller, context, inp, state):
                 controller._finish_action(
                     live.capabilities, grant.session_id, step["action_id"], result
                 )
-                settled.append(result)
+                if verify is None:
+                    settled.append(result)
+                else:
+                    settled[index] = result
                 attempted = None
                 if result["status"] == "unknown":
                     stop_required = True

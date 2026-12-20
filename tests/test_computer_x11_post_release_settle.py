@@ -10,11 +10,25 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
+from src.computer import controller as control
+from src.computer import sequences
 from src.computer.models import ComputerError
 from src.computer.runtime import x11_attached
 from tests.test_computer_keyboard_grounding_r6 import fixture, raster
 from tests.test_computer_post_release_frame_reuse import enable_reuse
 from tests.test_computer_x11_effect_handoffs import assert_no_replay, handoff, request_for
+
+
+def record_verification(backend, monkeypatch):
+    verify = backend._verify_post_release
+    raw = {}
+
+    async def record(action, receipt, *args):
+        await verify(action, receipt, *args)
+        raw.update(receipt)
+
+    monkeypatch.setattr(backend, "_verify_post_release", record)
+    return raw
 
 
 @asynccontextmanager
@@ -29,8 +43,8 @@ async def repaint(tmp_path, monkeypatch, *, kind="visual_change", on_sample):
         monkeypatch.setattr(backend, "_incarnation_barrier", barrier)
         input_worker = backend._input_worker
         read_worker = backend._read_worker
-        act = backend.act
-        samples, raw = [], {}
+        raw = record_verification(backend, monkeypatch)
+        samples = []
 
         async def dispatch(request):
             before = state["image"]
@@ -45,13 +59,8 @@ async def repaint(tmp_path, monkeypatch, *, kind="visual_change", on_sample):
                 await on_sample(len(samples), reply, backend)
             return reply
 
-        async def record(payload):
-            raw.update(await act(payload))
-            return raw
-
         monkeypatch.setattr(backend, "_input_worker", dispatch)
         monkeypatch.setattr(backend, "_read_worker", read)
-        monkeypatch.setattr(backend, "act", record)
         monkeypatch.setattr(x11_attached, "POST_RELEASE_SETTLE_INTERVAL", 0)
         action.update(operation="key", key="ctrl+shift+n", expect={"type": kind})
         if kind == "region_changed":
@@ -179,13 +188,87 @@ async def test_repaint_has_independent_count_and_time_bounds(tmp_path, monkeypat
         assert len(calls) == 1
 
 
+@pytest.mark.parametrize("mode", ["single", "sequence"])
+@pytest.mark.parametrize("stall_at", [0, 1, 2], ids=["no_budget", "first_sample", "late_resample"])
+async def test_action_deadline_preserves_confirmed_release_during_verification(
+    tmp_path, monkeypatch, mode, stall_at
+):
+    async with handoff(tmp_path, monkeypatch, menu=True) as rig:
+        controller, ctx, binding, state, calls, backend = rig
+        state["popup"] = False
+        module = control if mode == "single" else sequences
+        monkeypatch.setattr(module, "action_rpc_seconds", lambda _: 0.1)
+        monkeypatch.setattr(x11_attached, "POST_RELEASE_SETTLE_INTERVAL", 0)
+        read = backend._read_worker
+        samples = []
+        cancelled = asyncio.Event()
+
+        async def dispatch(request):
+            calls.append(request)
+            if stall_at == 0:
+                now = controller.monotonic()
+                monkeypatch.setattr(controller, "monotonic", lambda: now + 0.2)
+            return {"status": "executed", "injected": True, "released": True}
+
+        async def stalled(operation, **kwargs):
+            if kwargs.get("verify_scope") is not None:
+                samples.append(operation)
+                if len(samples) == stall_at:
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        cancelled.set()
+            return await read(operation, **kwargs)
+
+        monkeypatch.setattr(backend, "_input_worker", dispatch)
+        monkeypatch.setattr(backend, "_read_worker", stalled)
+        mode_arg = "single" if mode == "single" else "suffix"
+        request = request_for(binding, mode_arg, "visual_change")
+        result = await asyncio.wait_for(controller.act(ctx, request), 2)
+        if stall_at:
+            await asyncio.wait_for(cancelled.wait(), 1)
+        assert samples == ["capture"] * stall_at
+        assert controller.store.get_session(binding["session_id"]).state == "active"
+        assert backend._post_release_frame is None
+        step = result
+        if mode == "sequence":
+            step, suffix = result["verification"]["steps"]
+            assert suffix["reason"] == "sequence_not_dispatched"
+            assert result["execution"]["completed_steps"] == 0
+        assert step["status"] == "executed"
+        assert step["execution"]["injected"] and step["execution"]["released"]
+        assert step["verification"]["status"] == "unavailable"
+        assert "actual" not in step["verification"]
+        await assert_no_replay(controller, ctx, request, result, calls)
+
+
+async def test_preflight_refusal_skips_verification_and_preserves_refund(tmp_path, monkeypatch):
+    async with fixture(tmp_path, monkeypatch) as (controller, ctx, action, state, calls):
+        backend = controller._live[action["session_id"]].backend
+        operations = enable_reuse(backend, monkeypatch)
+
+        async def refuse(request):
+            calls.append(request)
+            return {"status": "unavailable", "reason": "application_scope_changed",
+                    "injected": False, "released": True, "diagnostics": {"phase": "preflight"}}
+
+        monkeypatch.setattr(backend, "_input_worker", refuse)
+        action.update(operation="key", key="Right")
+        result = await controller.act(ctx, action)
+        assert result["status"] == "unavailable"
+        assert result["execution"]["injected"] is False
+        assert operations == ["capture"]  # Only pre-dispatch revalidation.
+        assert controller.store.get_session(action["session_id"]).actions == 0
+        await assert_no_replay(controller, ctx, action, result, calls)
+
+
 async def test_first_sample_menu_transition_is_not_replaced_by_later_pixels(tmp_path, monkeypatch):
     async with handoff(tmp_path, monkeypatch, menu=True) as rig:
         controller, ctx, action, state, calls, backend = rig
         state["popup"] = False
         read = backend._read_worker
-        act = backend.act
-        samples, raw = [], {}
+        raw = record_verification(backend, monkeypatch)
+        samples = []
 
         async def dispatch(request):
             calls.append(request)
@@ -197,14 +280,9 @@ async def test_first_sample_menu_transition_is_not_replaced_by_later_pixels(tmp_
                 samples.append(operation)
             return await read(operation, **kwargs)
 
-        async def record(payload):
-            raw.update(await act(payload))
-            return raw
-
         # Capture the before inventory with no visible menu.
         monkeypatch.setattr(backend, "_input_worker", dispatch)
         monkeypatch.setattr(backend, "_read_worker", counted)
-        monkeypatch.setattr(backend, "act", record)
         request = request_for(action, "single", "visual_change")
         result = await controller.act(ctx, request)
         assert samples == ["capture"]
@@ -226,8 +304,8 @@ async def opening_dialog(tmp_path, monkeypatch, *, animate):
         state["prior"] = "present"
         parent = deepcopy(state["binding"])
         read = backend._read_worker
-        act = backend.act
-        samples, ordinary, raw = [], [], {}
+        raw = record_verification(backend, monkeypatch)
+        samples, ordinary = [], []
 
         async def dispatch(request):
             calls.append(request)
@@ -263,13 +341,8 @@ async def opening_dialog(tmp_path, monkeypatch, *, animate):
                 ordinary.append(operation)
             return reply
 
-        async def record(payload):
-            raw.update(await act(payload))
-            return raw
-
         monkeypatch.setattr(backend, "_input_worker", dispatch)
         monkeypatch.setattr(backend, "_read_worker", capture)
-        monkeypatch.setattr(backend, "act", record)
         monkeypatch.setattr(x11_attached, "POST_RELEASE_SETTLE_INTERVAL", 0)
         yield controller, ctx, action, state, calls, backend, samples, ordinary, raw
 

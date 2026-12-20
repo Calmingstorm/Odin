@@ -1876,6 +1876,11 @@ class X11AttachedBackend:
     capture = observe
 
     async def act(self, action):
+        receipt, verify = await self.dispatch_action(action)
+        return await verify() if verify is not None else receipt
+
+    async def dispatch_action(self, action):
+        """Return guardian facts and a separate, read-only verification operation."""
         if not self._input_enabled:
             raise AttachedFailure(INPUT_BLOCKER)
         async with self._lock:
@@ -2128,7 +2133,7 @@ class X11AttachedBackend:
                         target_application_matches=True,
                         actual={"text": measured["text"], "text_complete": True},
                     )
-                return receipt
+                return receipt, None
             if pointer_expected:
                 measured = receipt.pop("pointer_observation", None)
                 if (
@@ -2147,11 +2152,26 @@ class X11AttachedBackend:
                             actual={"x": x, "y": y},
                             target_window_matches=measured["target_window_matches"],
                         )
-                return receipt
-            if (receipt.get("released") is True and receipt.get("status") == "executed"
-                    and not self._closed and not self._paused):
-                await self._verify_post_release(action, receipt, frame, monitor, dispatch_state)
-            return receipt
+                return receipt, None
+            if (receipt.get("released") is not True or receipt.get("status") != "executed"
+                    or self._closed or self._paused):
+                return receipt, None
+
+            async def verify():
+                # A cancelled read can still be draining. Never let it mutate
+                # the controller's release receipt or publish a stale checkpoint.
+                measured = {**receipt, "postcondition": dict(receipt["postcondition"])}
+                async with self._lock:
+                    try:
+                        await self._verify_post_release(
+                            action, measured, frame, monitor, dispatch_state
+                        )
+                    except BaseException:
+                        self._post_release_frame = None
+                        raise
+                return measured
+
+            return receipt, verify
 
     def _post_release_active(self):
         return not (self._closed or self._paused or self._release_failed or self._topology_error

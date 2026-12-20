@@ -59,14 +59,13 @@ def test_bound_native_region_still_measures_requested_effect(changed):
 async def test_native_app_mismatch_is_not_verified_by_controller_recapture(tmp_path, monkeypatch):
     async with fixture(tmp_path, monkeypatch) as (controller, context, action, _state, calls):
         backend = controller._live[action["session_id"]].backend
-        act = backend.act
+        verify = backend._verify_post_release
 
-        async def lose_native_application(payload):
-            result = await act(payload)
+        async def lose_native_application(payload, result, *args):
+            await verify(payload, result, *args)
             result["postcondition"]["target_application_matches"] = False
-            return result
 
-        monkeypatch.setattr(backend, "act", lose_native_application)
+        monkeypatch.setattr(backend, "_verify_post_release", lose_native_application)
         action.update(operation="click", x=2, y=2, expect=EXPECTED)
         result = await controller.act(context, action)
         assert result["status"] != "verified"

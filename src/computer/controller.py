@@ -2242,6 +2242,31 @@ class ComputerController:
         if live.task_context is not None:
             live.task_context.delivered(obs.observation_id)
 
+    async def _dispatch_action(self, live, payload, budget):
+        """Bound native dispatch first. Optional reads get only the unspent budget."""
+        started = time.perf_counter()
+        deadline = min(live.deadline, self.monotonic() + budget)
+        dispatch = getattr(live.backend, "dispatch_action", None)
+        try:
+            if callable(dispatch):
+                raw, verify = await _bounded(dispatch(payload), budget)
+            else:
+                raw, verify = await _bounded(live.backend.act(payload), budget), None
+        finally:
+            _timing("backend_dispatch_release_verify", started)
+        self._note_input(live, raw)
+        return raw, verify, deadline
+
+    async def _verify_action(self, verify, deadline):
+        remaining = deadline - self.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        started = time.perf_counter()
+        try:
+            return await _bounded(verify(), remaining)
+        finally:
+            _timing("backend_dispatch_release_verify", started)
+
     @staticmethod
     def _note_input(live, raw):
         """Input that may have reached the target owns the next capture's changes."""
@@ -3388,15 +3413,10 @@ class ComputerController:
             settled_result = None
             try:
                 boundary["dispatched"] = True
-                dispatch_started = time.perf_counter()
-                try:
-                    raw = await _bounded(
-                        live.backend.act(payload),
-                        min(action_rpc_seconds(payload), live.deadline - self.monotonic()),
-                    )
-                finally:
-                    _timing("backend_dispatch_release_verify", dispatch_started)
-                self._note_input(live, raw)
+                raw, verify, action_deadline = await self._dispatch_action(
+                    live, payload,
+                    min(action_rpc_seconds(payload), live.deadline - self.monotonic()),
+                )
                 human_yield = False
                 yield_evidence = None
                 if human_yield_retryable(raw):
@@ -3410,11 +3430,10 @@ class ComputerController:
                     )
                     if ready:
                         settled_result = None  # the second dispatch crosses the boundary
-                        raw = await _bounded(
-                            live.backend.act(payload),
+                        raw, verify, action_deadline = await self._dispatch_action(
+                            live, payload,
                             min(action_rpc_seconds(payload), live.deadline - self.monotonic()),
                         )
-                        self._note_input(live, raw)
                         human_yield = True
                         yield_evidence = {"human_yield_first_attempt": first_attempt}
                     elif isinstance(ready, _YieldSkipped):
@@ -3423,6 +3442,9 @@ class ComputerController:
                 # Settle release before any later capture/auth/metadata failure.
                 settled_result = execution_receipt(raw, {"status": "unknown"})
                 settled_result = effect_receipt(raw, current, dispatch_inp["expect"], target)
+                if verify is not None:
+                    raw = await self._verify_action(verify, action_deadline)
+                    settled_result = effect_receipt(raw, current, dispatch_inp["expect"], target)
                 if human_yield:
                     settled_result.setdefault("verification", {})["human_yield_retried"] = True
                 if yield_evidence is not None:
