@@ -59,6 +59,7 @@ try {
   let toggleFailure = null, statusFailure = null;
   let sessionGeneration = 1, recovery, inputAdmission, applicationProvenance;
   let hostSessions = null, selectedHostSession = '', stoppedHostSession = null;
+  let holdPause = false, blockedPause = null;
   const bridgeFixtureId = '9999999999999999999';
   let observedSelection = null, exportedSelection = null;
   const computer = { enabled: false, open_app_allowlist: ['*'], monitor_names: ['DP-1'], platform: 'x11' };
@@ -126,11 +127,14 @@ try {
       body = frame();
     } else if (path === '/api/computer/evidence/opaque-frame') return route.fulfill({ contentType: 'image/png', body: png });
     else if (path === '/api/computer/stop') {
+      assert.equal(req.method(), 'POST');
       if (hostSessions) {
         stoppedHostSession = req.postDataJSON();
         const selected = hostSessions.find(session => session.session_id === stoppedHostSession.session_id);
-        assert.ok(selected);
-        assert.equal(stoppedHostSession.generation, selected.session_generation);
+        if (!selected) return route.fulfill({ status: 404, json: { code: 'not_found', error: 'Not found or no longer authorized' } });
+        if (stoppedHostSession.generation !== selected.session_generation) {
+          return route.fulfill({ status: 409, json: { code: 'stale_generation', error: 'Session generation changed.' } });
+        }
         selected.state = 'cancelled'; selected.session_generation++;
       }
       state = 'cancelled'; body = { state };
@@ -153,7 +157,10 @@ try {
       recovery = { status: 'operator_acknowledged_unverified', reason: 'controller_lost', complete: false };
       body = summary();
     }
-    else if (path === '/api/computer/pause') { state = 'paused'; body = summary(); }
+    else if (path === '/api/computer/pause') {
+      if (holdPause) { blockedPause = route; return; }
+      state = 'paused'; body = summary();
+    }
     else if (path === '/api/computer/export') {
       const { name: exported, ...selection } = req.postDataJSON();
       assert.equal(exported, 'drawing.png');
@@ -600,11 +607,59 @@ try {
   await page.getByRole('button', { name: 'Prepare export', exact: true }).click();
   await page.waitForFunction(() => !view.exporting && !!view.artifact);
   assert.deepEqual(exportedSelection, { session_id: 'bridge-session', generation: 20 });
-  await page.getByRole('button', { name: 'Stop computer session', exact: true }).click();
+  // P2-13: Stop for an explicit selection does not wait for a held Pause.
+  holdPause = true;
+  await pauseControl.click();
+  for (let n = 0; n < 50 && !blockedPause; n++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(blockedPause);
+  assert.deepEqual(blockedPause.request().postDataJSON(), { session_id: 'bridge-session', generation: 20 });
+  assert.equal(await page.evaluate(() => view.adminReady), false);
+  assert.ok(await stop.isEnabled());
+  const [stopPosted] = await Promise.all([
+    page.waitForRequest(req => req.url().endsWith('/api/computer/stop'), { timeout: 5000 }), stop.click(),
+  ]);
+  assert.deepEqual(stopPosted.postDataJSON(), { session_id: 'bridge-session', generation: 20 });
   await page.waitForFunction(() => !view.stopping && view.status.state === 'cancelled');
   assert.deepEqual(stoppedHostSession, { session_id: 'bridge-session', generation: 20 });
+  assert.equal(hostSessions[0].state, 'paused', 'the default session was not stopped');
+  assert.equal(await page.evaluate(() => view.pausing), true, 'Stop completed before Pause was released');
+  await blockedPause.fulfill({ json: { ...summary(), session_id: 'bridge-session', state: 'paused' } });
+  await page.waitForFunction(() => !view.pausing);
+  assert.equal(await page.evaluate(() => view.status.state), 'cancelled', 'late Pause cannot overwrite Stop');
+  holdPause = false;
+
+  const stopsBeforeIdentityChange = requests.filter(path => path === '/api/computer/stop').length;
+  await page.evaluate(async () => {
+    api.setToken('other-fixture');
+    await view.control('stop');
+    api.setToken('fixture-only');
+  });
+  assert.match(await page.getByRole('alert').innerText(), /Stop was not sent.*selected session/i);
+  assert.equal(requests.filter(path => path === '/api/computer/stop').length, stopsBeforeIdentityChange);
+
+  // A stale or missing target is reported, not retried against the default.
+  hostSessions[1].session_generation++;
+  await stop.click();
+  await page.waitForFunction(() => !view.stopping && !!view.error);
+  assert.deepEqual(stoppedHostSession, { session_id: 'bridge-session', generation: 21 });
+  assert.match(await page.getByRole('alert').innerText(), /Stop was not applied.*generation changed/);
+  await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
+  await page.waitForFunction(() => !view.loading && view.adminReady);
+  hostSessions.pop();
+  await stop.click();
+  await page.waitForFunction(() => !view.stopping && !!view.error);
+  assert.deepEqual(stoppedHostSession, { session_id: 'bridge-session', generation: 22 });
+  assert.match(await page.getByRole('alert').innerText(), /Stop could not be confirmed.*selected session is unavailable/i);
+  const stopCount = requests.filter(path => path === '/api/computer/stop').length;
+  await stop.click();
+  assert.match(await page.getByRole('alert').innerText(), /Stop was not sent.*selected session/i);
+  assert.equal(requests.filter(path => path === '/api/computer/stop').length, stopCount);
+  assert.equal(hostSessions[0].state, 'paused');
+  await page.getByRole('button', { name: 'Clear session selection' }).click();
+  await page.waitForFunction(() => !view.loading && view.adminReady && view.status.session_id === 'admin-session');
   assert.equal(requests.filter(path => path === '/api/computer/observe').length, observesBeforeSelect + 1);
   assert.deepEqual(errors, []);
+  console.log('PASS P2-13: exact selected Stop during held Pause; stale and unavailable targets never fall back.');
   console.log('PASS computer operator: authenticated lifecycle/readback, R29 preflight not_applied versus unknown mutation versus acknowledged/read failure, preserved historical status, exact selected-session observe/export/stop for any admin, explicit refresh without replay, token/mutation-read race fences, independent stop/pause during blocked toggle and Observe, no late frame, generation invalidation, keyboard/touch, explicit export/download, unavailable/reconnect.');
 } finally {
   await browser?.close(); await server.close();

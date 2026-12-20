@@ -50,6 +50,7 @@ export default {
             </select>
           </div>
         </div>
+        <button v-if="hasSelection" class="btn btn-ghost btn-touch mt-2" @click="clearSelection" :disabled="stopping || pausing || recovering || toggling">Clear session selection</button>
         <p v-if="!adminReady" class="page-lede mt-3" role="status">{{ checkedAt ? 'Last checked ' + new Date(checkedAt).toLocaleString() + '. Refresh before relying on these details.' : 'Waiting for a successful status check.' }} Pause and Stop can only revoke access.</p>
         <dl class="computer-facts" aria-live="polite">
           <div><dt>Mouse &amp; keyboard</dt><dd :class="inputReady ? 'text-green-400' : 'text-amber-300'">{{ inputLabel }}</dd></div>
@@ -237,12 +238,16 @@ export default {
     const toggling = ref(false), adminReady = ref(false), recovering = ref(false);
     const checkedAt = ref(0), remedy = ref('');
     const reconciliationAck = ref('');
+    // Empty string opts into the default. Null is a retired explicit selection,
+    // which must not silently switch the emergency controls to the default.
     const selectedSession = ref('');
+    const hasSelection = computed(() => selectedSession.value !== '');
     const frame = ref(null), frameUrl = ref(''), frameExpired = ref(false), now = ref(Date.now());
     const name = ref(''), artifact = ref(null);
     let generation = 0, timer = null, active = false, token = api.token, lastRefresh = 0;
     let statusRequest = null;
     let checkedToken = null, pollingSuspended = false;
+    let emergencyTarget = null;
     const enabledLabel = value => value === true ? 'Enabled' : value === false ? 'Disabled' : 'Unknown';
     const attached = computed(() => status.value.backend?.environment === 'existing_session');
     const configured = computed(() => status.value.configured_enabled ?? status.value.enabled);
@@ -365,10 +370,24 @@ export default {
       return '/api/computer' + (selectedSession.value ? '?session_id=' + encodeURIComponent(selectedSession.value) : '');
     }
     function selectSession(sessionId) {
-      if (!authorized() || stopping.value || pausing.value || recovering.value || toggling.value
-          || !Array.isArray(status.value.sessions)
-          || !status.value.sessions.some(session => session.session_id === sessionId)) return;
-      invalidate(); selectedSession.value = sessionId; refresh();
+      if (!authorized() || stopping.value || pausing.value || recovering.value || toggling.value) return;
+      const row = sessions.value.find(session => session.session_id === sessionId);
+      if (!row) return;
+      invalidate(); selectedSession.value = sessionId; bindEmergencyTarget(row); refresh();
+    }
+    function clearSelection() {
+      if (!active || stopping.value || pausing.value || recovering.value || toggling.value) return;
+      invalidate(); selectedSession.value = ''; emergencyTarget = null; refresh();
+    }
+    function retireSelection() {
+      if (hasSelection.value) selectedSession.value = null;
+      emergencyTarget = null;
+    }
+    function bindEmergencyTarget(value) {
+      // This binding is only a Stop destination, not fresh status or permission.
+      emergencyTarget = selectedSession.value && selectedSession.value === value.session_id
+        && Number.isInteger(value.session_generation) && value.session_generation >= 0
+        ? { token: api.token, selection: { session_id: value.session_id, generation: value.session_generation } } : null;
     }
     function authorized() {
       // Method-level fence: retained details and an old token never authorize
@@ -384,7 +403,7 @@ export default {
       // the last accepted snapshot, explicitly labelled historical.
       if ([401, 403, 404].includes(code)) {
         checkedAt.value = 0; checkedToken = null;
-        selectedSession.value = '';
+        retireSelection();
         status.value = { available: false, state: 'unknown' };
       } else if (!checkedAt.value) {
         status.value = { available: false, state: code === 503 ? 'unavailable' : 'unknown' };
@@ -425,6 +444,7 @@ export default {
           || (status.value.generation != null && status.value.generation !== value.generation)
           || (status.value.session_generation != null && status.value.session_generation !== value.session_generation)) invalidate();
       status.value = value; checkedAt.value = Date.now(); checkedToken = api.token;
+      bindEmergencyTarget(value);
       // A readback for one completed operation cannot reauthorize the UI while
       // a different lifecycle mutation is still unresolved (e.g. Stop during a
       // hung Enable). A later independent refresh must reconcile that outcome.
@@ -448,14 +468,21 @@ export default {
       finally { toggling.value = false; }
     }
     async function control(operation) {
-      // Separate request path: Stop remains usable while Observe is blocked.
-      // No identifiers or consent come from the preserved snapshot.
+      // Stop is independent of Pause, reads, and the authority to access data.
+      // Send only the exact token-bound target; the server validates its generation.
       if (!active || !['pause', 'stop'].includes(operation)
           || (operation === 'stop' ? stopping.value : pausing.value)) return;
-      if (selectedSession.value && !authorized()) return;
-      const selection = selectedSession.value && authorized() && status.value.session_id === selectedSession.value
-        && Number.isInteger(status.value.session_generation)
-        ? { session_id: selectedSession.value, generation: status.value.session_generation } : {};
+      let selection = {};
+      if (hasSelection.value) {
+        selection = operation === 'stop'
+          ? (emergencyTarget?.token === api.token ? emergencyTarget.selection : null)
+          : (authorized() ? exactSelection() : null);
+        if (!selection) {
+          error.value = `${operation === 'stop' ? 'Stop' : 'Pause'} was not sent: no current target for the selected session. Refresh status or explicitly clear the selection.`;
+          remedy.value = '';
+          return;
+        }
+      }
       invalidate(); const g = generation, t = api.token;
       const busy = operation === 'stop' ? stopping : pausing; busy.value = true;
       let acknowledged = false;
@@ -468,7 +495,18 @@ export default {
           const latest = await api.get(statusPath());
           if (current(g, t)) acceptStatus(latest, operation);
         }
-      } catch (e) { if (current(g, t)) fail(e, acknowledged ? 'acknowledged' : 'mutation'); }
+      } catch (e) {
+        if (!current(g, t)) return;
+        fail(e, acknowledged ? 'acknowledged' : 'mutation');
+        if (operation === 'stop' && selection.session_id && !acknowledged) {
+          if (e.status === 409 && e.data?.code === 'stale_generation') {
+            emergencyTarget = null;
+            error.value = 'Stop was not applied: the selected session generation changed. Refresh status before trying again.';
+          } else if (e.status === 404) {
+            error.value = 'Stop could not be confirmed: the selected session is unavailable or no longer authorized. No other session was targeted.';
+          }
+        }
+      }
       finally { busy.value = false; }
     }
     async function releaseOwnedInput() {
@@ -510,8 +548,8 @@ export default {
     // Observe and Export act on exactly the session picked in Host sessions,
     // never a substitute; null while that selection is not yet confirmed.
     function exactSelection() {
-      if (!selectedSession.value) return {};
-      return status.value.session_id === selectedSession.value
+      if (!hasSelection.value) return {};
+      return selectedSession.value && status.value.session_id === selectedSession.value
         && Number.isInteger(status.value.session_generation)
         ? { session_id: selectedSession.value, generation: status.value.session_generation } : null;
     }
@@ -557,14 +595,14 @@ export default {
     function start() {
       if (active) return;
       if (token !== api.token) {
-        selectedSession.value = '';
+        retireSelection();
         token = api.token; invalidate(); checkedAt.value = 0; checkedToken = null;
         status.value = { state: 'unknown', available: false }; error.value = ''; remedy.value = '';
       }
       active = true; refresh();
       timer = setInterval(() => {
         now.value = Date.now();
-        if (token !== api.token) { selectedSession.value = ''; token = api.token; invalidate(); checkedAt.value = 0; checkedToken = null; error.value = ''; remedy.value = ''; status.value = { state: 'unknown', available: false }; }
+        if (token !== api.token) { retireSelection(); token = api.token; invalidate(); checkedAt.value = 0; checkedToken = null; error.value = ''; remedy.value = ''; status.value = { state: 'unknown', available: false }; }
         if (adminReady.value && now.value - checkedAt.value >= 15000) invalidate();
         if (frame.value && Date.parse(frame.value.expires_at) <= now.value) { clearFrame(); frameExpired.value = true; }
         if (artifact.value && Date.parse(artifact.value.expires_at) <= now.value) artifact.value = null;
@@ -573,7 +611,7 @@ export default {
     }
     function cleanup() { active = false; clearInterval(timer); timer = null; invalidate(); adminReady.value = false; }
     onMounted(start); onActivated(start); onDeactivated(cleanup); onUnmounted(cleanup);
-    return { status, checkedAt, remedy, loading, observing, stopping, pausing, exporting, downloading, error, frame, frameUrl, frameExpired, freshness, name, artifact, refresh, selectSession, control, observe, clearFrame, exportFile, download, toggling, adminReady, enabledLabel, restartSettings, setEnabled, recovering, recover, reconcile, releaseOwnedInput, reconciliationAck, applicationProfiles, attached, scriptIdentity, inputLimits, accessibilityLabel, accessibilityDetail,
+    return { status, checkedAt, remedy, loading, observing, stopping, pausing, exporting, downloading, error, frame, frameUrl, frameExpired, freshness, name, artifact, refresh, selectSession, hasSelection, clearSelection, control, observe, clearFrame, exportFile, download, toggling, adminReady, enabledLabel, restartSettings, setEnabled, recovering, recover, reconcile, releaseOwnedInput, reconciliationAck, applicationProfiles, attached, scriptIdentity, inputLimits, accessibilityLabel, accessibilityDetail,
       authorized, configured, switchOn, powerLabel, sessions, ownerLabel, stateLabel, appLabel, sessionTitle, elapsed, desktopLabel, monitorLabel, inputLabel, inputReady, blockerLabel };
   },
 };
