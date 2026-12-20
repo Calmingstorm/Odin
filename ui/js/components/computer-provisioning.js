@@ -1,5 +1,5 @@
 /** Reviewed, restart-only desktop changes. Enable/revoke uses a separate API. */
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api } from '../api.js';
 
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -163,6 +163,9 @@ export default {
       active = false; generation++; ready.value = false; loading.value = false; saving.value = false;
       reviewing.value = false; loadedToken = null; fields.value = []; original.value = {}; draft.value = {}; error.value = ''; message.value = '';
     }
+    // On reactivation the kept-alive panel may start before status reauthorizes
+    // it. Load on that unlock only if no saved data (or draft) is already loaded.
+    watch(() => props.locked, locked => { if (!locked && !ready.value) load(); });
     onMounted(start); onActivated(start); onDeactivated(cleanup); onUnmounted(cleanup);
     return { groups, original, draft, ready, loading, saving, reviewing, uncertain, error, message, pending, effectiveUnknown, changes, validation, invalid, fieldId, format, edit, discard, load, openReview, save };
   },

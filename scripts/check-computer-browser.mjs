@@ -63,7 +63,7 @@ try {
   const bridgeFixtureId = '9999999999999999999';
   let observedSelection = null, exportedSelection = null;
   const computer = { enabled: false, open_app_allowlist: ['*'], monitor_names: ['DP-1'], platform: 'x11' };
-  const patches = [];
+  const patches = [], setupReads = [];
   const fields = Object.keys(computer).map(key => ({ path: 'computer.' + key, label: key, sensitivity: 'public',
     apply_mode: key === 'enabled' ? 'live_apply' : 'restart', type: Array.isArray(computer[key]) ? 'array' : 'string' }));
   const startedAt = new Date(Date.now() - 12 * 60000).toISOString();
@@ -75,7 +75,10 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHj8AAAAASUVORK5CYII=', 'base64');
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
-    if (path === '/api/config/meta') return route.fulfill({ json: { fields } });
+    if (path === '/api/config/meta') {
+      setupReads.push(path);
+      return route.fulfill({ json: { fields } });
+    }
     if (path === '/api/config') {
       if (req.method() === 'PUT') {
         const patch = req.postDataJSON();
@@ -83,6 +86,7 @@ try {
         Object.assign(computer, patch.computer);
         return route.fulfill({ json: { ok: true } });
       }
+      setupReads.push(path);
       return route.fulfill({ json: { computer } });
     }
     if (path === '/api/discord/members') {
@@ -570,18 +574,39 @@ try {
   await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
   for (let n = 0; n < 50 && !blockedStatus; n++) await new Promise(r => setTimeout(r, 10));
   assert.ok(blockedStatus);
-  const oldStatus = summary();
+  const oldStatus = summary(), retiredStatus = blockedStatus;
   await page.evaluate(() => window.showComputer(false));
-  holdStatus = false; state = 'paused'; sessionGeneration++;
+  blockedStatus = null; state = 'paused'; sessionGeneration++;
+  computer.open_app_allowlist = ['saved-while-away.desktop'];
   const statusCount = requests.filter(p => p === '/api/computer').length;
+  const setupCount = setupReads.length;
   await page.evaluate(() => window.showComputer(true));
-  await page.waitForTimeout(100);
+  for (let n = 0; n < 50 && !blockedStatus; n++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(blockedStatus);
   assert.equal(requests.filter(p => p === '/api/computer').length, statusCount + 1,
     'reactivation starts a new status read without waiting for the retired request');
-  await page.waitForFunction(() => !view.loading && view.status.state === 'paused');
-  await blockedStatus.fulfill({ contentType: 'application/json', body: JSON.stringify(oldStatus) });
+  // P3-15: The kept-alive setup panel only reloads once authorization returns.
+  assert.equal(await page.evaluate(() => view.adminReady), false);
+  assert.equal(await launch.count(), 0);
+  assert.equal(setupReads.length, setupCount, 'setup must not load before the delayed status response');
+  holdStatus = false;
+  await blockedStatus.fulfill({ json: { ...summary(), started_at: startedAt } });
+  await page.waitForFunction(() => !view.loading && view.adminReady && view.status.state === 'paused');
+  await launch.waitFor({ state: 'attached', timeout: 5000 });
+  assert.equal(await launch.inputValue(), 'saved-while-away.desktop');
+  assert.deepEqual(setupReads.slice(setupCount).sort(), ['/api/config', '/api/config/meta']);
+  const setup = page.locator('.computer-setup');
+  if (!(await setup.evaluate(el => el.open))) await setup.locator(':scope > summary').click();
+  const x11Setup = setup.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^X11/ }) });
+  if (!(await x11Setup.evaluate(el => el.open))) await x11Setup.locator('summary').click();
+  await launch.fill('unsaved-draft.desktop');
+  await page.evaluate(() => view.refresh());
+  assert.equal(await launch.inputValue(), 'unsaved-draft.desktop', 'ordinary status refresh preserves the draft');
+  assert.equal(setupReads.length, setupCount + 2);
+  await retiredStatus.fulfill({ contentType: 'application/json', body: JSON.stringify(oldStatus) });
   await page.waitForTimeout(50);
   assert.equal(await page.evaluate(() => view.status.state), 'paused', 'retired response cannot overwrite current state');
+  console.log('PASS P3-15: cached Computer tab reloads Desktop setup once after delayed authorization and preserves drafts on status refresh.');
   hostSessions = [
     { session_id: 'admin-session', owner_id: 'alice', state: 'paused', session_generation: 10 },
     { session_id: 'bridge-session', owner_id: bridgeFixtureId, state: 'quarantined', session_generation: 20 },
