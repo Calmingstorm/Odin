@@ -59,6 +59,7 @@ try {
   let toggleFailure = null, statusFailure = null;
   let sessionGeneration = 1, recovery, inputAdmission, applicationProvenance;
   let hostSessions = null, selectedHostSession = '', stoppedHostSession = null;
+  const bridgeFixtureId = '9999999999999999999';
   let observedSelection = null, exportedSelection = null;
   const computer = { enabled: false, open_app_allowlist: ['*'], monitor_names: ['DP-1'], platform: 'x11' };
   const patches = [];
@@ -87,7 +88,7 @@ try {
       return route.fulfill({ contentType: 'application/json', body: '{"members":[]}' });
     }
     if (path.startsWith('/api/discord/users/')) {
-      return route.fulfill({ json: { user: { id: '1486050320856383660', display_name: 'Bridge fixture' } } });
+      return route.fulfill({ json: { user: { id: bridgeFixtureId, display_name: 'Bridge fixture' } } });
     }
     requests.push(path);
     assert.ok([...url.searchParams.keys()].every(key => key === 'session_id'), 'credentials must not enter URLs');
@@ -576,7 +577,7 @@ try {
   assert.equal(await page.evaluate(() => view.status.state), 'paused', 'retired response cannot overwrite current state');
   hostSessions = [
     { session_id: 'admin-session', owner_id: 'alice', state: 'paused', session_generation: 10 },
-    { session_id: 'bridge-session', owner_id: '1486050320856383660', state: 'quarantined', session_generation: 20 },
+    { session_id: 'bridge-session', owner_id: bridgeFixtureId, state: 'quarantined', session_generation: 20 },
   ];
   await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
   await page.waitForFunction(() => !view.loading && view.adminReady && view.status.sessions?.length === 2);
@@ -584,11 +585,13 @@ try {
   await assertSharedField(page.getByLabel('Host sessions', { exact: true }), 'the Host sessions dropdown uses the shared field style');
   const picker = page.getByLabel('Host sessions', { exact: true });
   await page.waitForFunction(() => document.querySelector('#computer-host-session')?.textContent.includes('Bridge fixture'));
-  assert.doesNotMatch(await picker.textContent(), /1486050320856383660|bridge-session|admin-session/);
+  const labels = await picker.textContent();
+  assert.ok(!labels.includes(bridgeFixtureId));
+  assert.doesNotMatch(labels, /bridge-session|admin-session/);
   await picker.selectOption('bridge-session');
   await page.waitForFunction(() => !view.loading && view.adminReady && view.status.session_id === 'bridge-session');
   assert.equal(selectedHostSession, 'bridge-session');
-  assert.equal(await page.evaluate(() => view.status.owner_id), '1486050320856383660');
+  assert.equal(await page.evaluate(() => view.status.owner_id), bridgeFixtureId);
   // Any admin observes and exports a session someone else started, and both act on
   // exactly the selected one (Odin's PR #755 review), never the host's current one.
   await observe.click();

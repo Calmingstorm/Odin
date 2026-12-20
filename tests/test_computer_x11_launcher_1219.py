@@ -268,6 +268,7 @@ def test_catalog_bounded_and_restricted_to_actionable_desktop_ids(install, monke
                 "NotShowIn=Example;",
                 "Categories=System;TerminalEmulator;",
                 "TryExec=another",
+                "TryExec=paint --new",
                 "TryExec=paint %u",
             )
         ),
@@ -286,7 +287,10 @@ def test_unapproved_registration_bytes_remove_offer(install, entry):
         "./editor",
         "../editor",
         "dir/editor",
-        "editor --new",
+        "editor %U --new",
+        "editor --new %i %F",
+        "editor --file=%f",
+        "editor --new %U %u",
         "editor %F %U",
         "editor %z",
         "editor %i",
@@ -297,17 +301,38 @@ def test_unapproved_registration_bytes_remove_offer(install, entry):
         "editor%f",
         "editor '%f'",
         'editor "%u"',
+        'editor "two words" %F',
+        "editor 'literal'",
+        r"editor two\ words",
+        "editor --new\n  --continued",
         'sh -c "editor"',
+        "sh -c editor",
         "editor | paint",
         "editor;paint",
         "`editor`",
         "$(editor)",
+        "editor $HOME",
+        "A=B editor",
+        "editor A=B %U",
+        "env editor %U",
         "env A=B editor",
+        '"{bin}/env" -- editor',
+        "environment-alias editor",
     ],
 )
-def test_unsupported_exec_does_not_drop_fixed_arguments_or_expand_field_codes(install, command):
-    _registration(install.system / EDITOR, command)
+def test_unsupported_exec_never_offered_or_dispatched(launcher_session, command):
+    install = launcher_session
+    # Real candidates ensure wrappers aren't rejected merely for being absent.
+    for name in ("env", "sh"):
+        (install.binaries / name).hardlink_to(install.editor)
+    (install.binaries / "environment-alias").symlink_to("env")
+    _registration(install.system / EDITOR, command.format(bin=install.binaries))
     assert launcher.available_apps(CONFIG) == PAINT_ONLY
+    guard = Mock()
+    with pytest.raises(launcher.LauncherError, match="^desktop_app_not_available$"):
+        launcher.launch(CONFIG, EDITOR, before_effect=guard)
+    guard.assert_not_called()
+    install.spawn.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -562,9 +587,28 @@ def test_launch_dispatches_one_fixed_argv_in_clean_environment_after_guard(
         close_fds=True,
         start_new_session=True,
         shell=False,
-        umask=0o077,
+        umask=0o022,
         **identity,
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [
+        ("editor --calc %U", ["--calc"]),
+        ("editor --new", ["--new"]),
+        ('"editor" --mode=page\t  --zoom 2 %f', ["--mode=page", "--zoom", "2"]),
+    ],
+)
+def test_dispatch_preserves_literal_arguments(launcher_session, command, arguments):
+    fixture = launcher_session
+    _registration(fixture.system / EDITOR, command)
+    assert launcher.available_apps(CONFIG)[EDITOR] == ("editor", "org.example.editor")
+    fixture.spawn.side_effect = None
+    launcher.launch(CONFIG, EDITOR, before_effect=lambda: None)
+    assert fixture.spawn.call_count == 1
+    assert fixture.spawn.call_args.args == ([str(fixture.editor), *arguments],)
+    assert fixture.spawn.call_args.kwargs["shell"] is False
 
 
 @pytest.mark.parametrize("field", ["", " %u", " %U", " %f", " %F"])

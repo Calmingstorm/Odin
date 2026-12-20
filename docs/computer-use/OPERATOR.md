@@ -263,16 +263,19 @@ move to a listed application. An unknown focus owner is still a blocker.
   unmodified click fallback on an exposed, safe interior of the observed source.
   It is a real click and can affect the application.
 * Only on explicit request to launch, use `operation: open_app` with one exact
-  `desktop_id` from `window_map.open_apps`. No executable, file, URL, arguments
-  or shell expression is accepted. System registrations in `/usr/local/share/applications`
+  `desktop_id` from `window_map.open_apps`. The caller cannot supply an executable,
+  file, URL, arguments or shell expression. System registrations in `/usr/local/share/applications`
   take precedence over `/usr/share/applications`. The session user's own entries
   can hide a system ID but never provide code. Hidden, terminal, desktop-specific
-  and custom working-directory entries are excluded. The main `Exec` must be one
-  trusted program, optionally followed by `%f`, `%F`, `%u` or `%U` for an absent file
-  or URL. No field code is expanded. Bare names use `/usr/local/bin:/usr/bin:/bin`.
+  and custom working-directory entries are excluded. The main `Exec` may include
+  fixed, unquoted literal arguments after the trusted program (e.g. `--calc`).
+  A single trailing `%f`, `%F`, `%u` or `%U` is omitted. Other field codes, `env`
+  prefixes and environment assignments are refused. Bare program names use
+  `/usr/local/bin:/usr/bin:/bin`.
   The registration and program (including scripts and link targets) must be
   root-owned and protected from group and other writes. The launcher rechecks
-  eligibility and runs as the verified local session user, never as root.
+  eligibility and starts the app as the verified local session user, never as
+  root, with a clean environment and umask `022`.
   It looks for a visible window for up to five seconds using process lineage,
   a startup ID, or a newly visible or newly focused matching window class.
   If a window is missing or unfocused, inspect the overview before considering

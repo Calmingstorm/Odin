@@ -25,6 +25,8 @@ _LOCAL_APPLICATIONS = Path("/usr/local/share/applications")
 _LOGINCTL = Path("/usr/bin/loginctl")
 _SYSTEM_PATH = (Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"))
 _DESKTOP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop")
+_LITERAL_ARG = re.compile(r"(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*=)?[A-Za-z0-9_./+@,:-]+")
+_COMMAND_WRAPPERS = {"env", "sh", "bash", "dash", "ash", "ksh", "zsh", "fish", "csh", "tcsh"}
 _MAX_ENTRIES = 4096
 _ENV = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 _SESSION_KEYS = ("Id", "User", "Display", "Seat", "Type", "Class", "Remote", "Active")
@@ -37,6 +39,7 @@ class LauncherError(RuntimeError):
 @dataclass(frozen=True)
 class _App:
     executable: Path
+    arguments: tuple[str, ...]
     classes: tuple[str, ...]
 
 
@@ -97,7 +100,7 @@ def _forbid_xattr(path: Path, name: str) -> None:
             raise LauncherError("untrusted_launcher_executable")
 
 
-def _executable(path: Path, *, native: bool = True) -> None:
+def _executable(path: Path, *, native: bool = True) -> Path:
     path = _root_owned(path)
     mode = path.lstat().st_mode
     if not mode & stat.S_IXOTH or mode & (stat.S_ISUID | stat.S_ISGID):
@@ -107,17 +110,22 @@ def _executable(path: Path, *, native: bool = True) -> None:
         header = stream.read(4)
     if header != b"\x7fELF" and (native or not header.startswith(b"#!")):
         raise LauncherError("untrusted_launcher_executable")
+    return path
 
 
-def _resolve(value: str, *, exec_line: bool = False) -> Path:
-    """A single program, optionally followed by one absent file/URL operand.
+def _resolve(value: str, *, exec_line: bool = False) -> tuple[Path, tuple[str, ...]]:
+    """Resolve TryExec (program only) or a trusted Exec without shell parsing.
 
-    This is intentionally not a shell parser. Neither arguments nor expansions
-    (including %i, %c, %k, embedded codes and environment assignments) are safe.
+    Only the program can be quoted. Drop one absent file/URL operand; reject
+    all other field codes, escapes and assignments (but allow --flag=value).
     """
-    operand = r"(?:[ \t]+%[fFuU])?" if exec_line else ""
-    match = re.fullmatch(r'([A-Za-z0-9_./+@-]+|"[A-Za-z0-9_./+@ -]+")' + operand, value)
-    if not match:
+    match = re.fullmatch(r'([A-Za-z0-9_./+@-]+|"[A-Za-z0-9_./+@ -]+")(?:[ \t]+(\S.*))?', value)
+    if not match or (match[2] and not exec_line):
+        raise LauncherError("invalid_desktop_program")
+    args = re.split(r"[ \t]+", match[2]) if match[2] else []
+    if args and args[-1] in {"%f", "%F", "%u", "%U"}:
+        args.pop()
+    if any(not _LITERAL_ARG.fullmatch(arg) for arg in args):
         raise LauncherError("invalid_desktop_program")
     name = match[1].strip('"')
     path = Path(name)
@@ -126,8 +134,10 @@ def _resolve(value: str, *, exec_line: bool = False) -> Path:
     for candidate in (path,) if path.is_absolute() else (base / path for base in _SYSTEM_PATH):
         if _presence(candidate):
             # Preserve argv[0] of a trusted link. Never skip an untrusted shadow.
-            _executable(candidate, native=False)
-            return candidate
+            target = _executable(candidate, native=False)
+            if exec_line and {candidate.name, target.name} & _COMMAND_WRAPPERS:
+                raise LauncherError("invalid_desktop_program")
+            return candidate, tuple(args)
     raise LauncherError("missing_desktop_program")
 
 
@@ -155,12 +165,12 @@ def _registered(path: Path, desktop_id: str) -> _App | None:
             return None
         if "TryExec" in entry:
             _resolve(entry["TryExec"])
-        executable = _resolve(entry["Exec"], exec_line=True)
+        executable, arguments = _resolve(entry["Exec"], exec_line=True)
         wm_class = entry.get("StartupWMClass")
         classes = (
             (wm_class,) if wm_class else (executable.name, desktop_id.removesuffix(".desktop"))
         )
-        return _App(executable, tuple(name.casefold() for name in classes))
+        return _App(executable, arguments, tuple(name.casefold() for name in classes))
     except (OSError, UnicodeError, configparser.Error, KeyError, LauncherError):
         return None
 
@@ -503,7 +513,7 @@ def launch(
     env, identity = _launch_context(display, authority, uid, account, home)
     startup_id = "odin-" + secrets.token_hex(16) + "_TIME0"
     env["DESKTOP_STARTUP_ID"] = startup_id
-    argv = [str(app.executable)]
+    argv = [str(app.executable), *app.arguments]
     before_effect()
     try:
         child = subprocess.Popen(
@@ -516,7 +526,7 @@ def launch(
             close_fds=True,
             start_new_session=True,
             shell=False,
-            umask=0o077,
+            umask=0o022,
             **identity,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
