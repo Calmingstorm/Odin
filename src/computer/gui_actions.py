@@ -30,7 +30,7 @@ def crop_arguments(crop, width=None, height=None):
 def action_arguments(inp):
     fields = {
         "focus": {"x", "y"},
-        "activate_window": {"window_token"},
+        "activate_window": {"window_choice"},
         "open_app": {"desktop_id"},
         "click": {"x", "y"},
         "double_click": {"x", "y"},
@@ -98,7 +98,7 @@ def action_arguments(inp):
         ):
             raise ComputerError("postcondition_target_mismatch")
     if operation in {"activate_window", "open_app"}:
-        target = inp.get("window_token", inp.get("desktop_id"))
+        target = inp.get("window_choice", inp.get("desktop_id"))
         pattern = (
             r"[0-9a-f]{32}"
             if operation == "activate_window"

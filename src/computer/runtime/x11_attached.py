@@ -1213,10 +1213,10 @@ class X11AttachedBackend:
     def _allows_open_app(self, desktop_id):
         return self._open_app_allowlist == ("*",) or desktop_id in self._open_app_allowlist
 
-    def window_choice(self, token):
+    def window_choice(self, choice):
         if self._frame is None or self._closed or self._paused or self._topology_error:
             return None
-        return copy.deepcopy(self._window_choices.get(token))
+        return copy.deepcopy(self._window_choices.get(choice))
 
     async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None,
                       _map=False, _detail_source=None, _detail_window=None):

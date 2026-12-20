@@ -238,7 +238,7 @@ def project(backend, data, epoch):
                 entry["blocker"] = "overview_required"
             else:
                 choice = uuid.uuid4().hex
-                entry["window_token"] = choice
+                entry["window_choice"] = choice
                 choices[choice] = {
                     "scope": snap,
                     "generation": backend._generation,

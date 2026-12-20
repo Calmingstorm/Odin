@@ -12,7 +12,7 @@ from src.computer.store import ComputerStore, canonical_hash
 from tests.test_computer_x11_focus_controller import setup
 
 APP = "Editor.desktop"
-TOKEN = "ab" * 16
+CHOICE = "ab" * 16
 OPEN = "open_app"
 RAISE = "activate_window"
 
@@ -23,8 +23,8 @@ async def desktop(tmp_path, request):
         binding.pop("x")
         binding.pop("y")
         op = request.param
-        public = {"windows": [{"window_token": TOKEN}], "open_apps": [APP]}
-        target = APP if op == OPEN else TOKEN
+        public = {"windows": [{"window_choice": CHOICE}], "open_apps": [APP]}
+        target = APP if op == OPEN else CHOICE
         backend.desktop_map = lambda: public
         backend.observe_with_map = AsyncMock(side_effect=backend.observe)
         backend.desktop_candidate = lambda operation, key: (
@@ -38,7 +38,7 @@ async def desktop(tmp_path, request):
         obs = controller._live[sid].observations[oid]
         await controller.validate_observation_delivery(ctx, obs.frame_metadata, obs.image_sha256)
         action = dict(binding, operation=op, action_id="transition", observation_id=oid)
-        action["desktop_id" if op == OPEN else "window_token"] = target
+        action["desktop_id" if op == OPEN else "window_choice"] = target
 
         async def dispatch(operation, key, candidate):
             assert (operation, key, candidate) == (op, target, {"private": 7})
@@ -208,7 +208,7 @@ async def test_wrong_binding_or_unoffered_target_never_reaches_worker_or_budget(
     forged = (
         {"desktop_id": "Other.desktop"}
         if action["operation"] == OPEN
-        else {"window_token": "cd" * 16}
+        else {"window_choice": "cd" * 16}
     )
     for patch, reason in [
         (forged, "focus_candidate_unavailable"),

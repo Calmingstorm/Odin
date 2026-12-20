@@ -251,15 +251,16 @@ Start without `app`. Inspect the overview's `window_map` when available. It list
 eligible applications on granted monitors, not every window on the desktop.
 `source_rect` and `safe_interior_source` are monitor-local. Only
 `safe_interior_delivered` refers to the current image. Never transfer a point
-between monitors. A missing token, blocker or modal is not permission to guess.
+between monitors. Never guess a missing choice or bypass a blocker or modal.
 
 When the desktop or a panel has focus, the map can show `focused_app: null`
 and still offer switches. Use `activate_window`, not a click or keystroke, to
 move to a listed application. An unknown focus owner is still a blocker.
 
 * To switch windows, prefer `computer_act` with `operation: activate_window`
-  and that overview's `window_token`. This asks the window manager to activate
-  the window without clicking its content. If necessary, `focus` is the single
+  and the target's `window_choice` from the current `window_map.windows`.
+  This asks the window manager to activate the window without clicking its
+  content. If necessary, `focus` is the single
   unmodified click fallback on an exposed, safe interior of the observed source.
   It is a real click and can affect the application.
 * Only on explicit request to launch, use `operation: open_app` with one exact

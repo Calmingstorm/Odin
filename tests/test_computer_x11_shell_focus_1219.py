@@ -23,6 +23,10 @@ from src.computer.runtime import x11_attached_worker as worker
 from src.computer.runtime.x11_capture import Monitor, Topology
 from src.computer.runtime.x11_recovery import recoverable_scope, scope_windows
 from src.computer.store import ComputerStore
+from tests.test_computer_dispatch_r3 import dispatch_state, facade
+from tests.test_computer_native_vision_r5 import client, serving
+from tests.test_computer_review_r3 import call, delivery_runner
+from tests.test_computer_slice4_contract import catalog, settings
 from tests.test_computer_x11_app_scope_r5 import Window
 from tests.test_computer_x11_attached_worker_r10_extra import native as native  # fixture
 from tests.test_computer_x11_attached_worker_r10_extra import request
@@ -229,9 +233,8 @@ def test_changed_shell_incarnation_blocks_choices_even_if_files_is_intact(scene)
     assert not choices and "open_apps" not in public
 
 
-@pytest.mark.parametrize("kind", [DESKTOP, DOCK])
-async def test_start_observe_activate_and_bind_new_focus(scene, tmp_path, monkeypatch, kind):
-    scene.desktop.props["_NET_WM_WINDOW_TYPE"] = [kind]
+@pytest.fixture
+async def attached(scene, tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("spawn"))
     monkeypatch.setitem(
         sys.modules,
@@ -282,50 +285,97 @@ async def test_start_observe_activate_and_bind_new_focus(scene, tmp_path, monkey
     monkeypatch.setattr(backend, "_recovery_worker_owned", AsyncMock(side_effect=activate))
     store = ComputerStore(tmp_path / "db", tmp_path / "evidence")
     controller = ComputerController(store, lambda _: backend, lambda _: True, enabled=True)
-    ctx = RequestContext("owner", "channel", "turn", "host")
     try:
-        initial = await controller.session(ctx, {"operation": "start"})
-        sid = initial["session_id"]
-        seen = await controller.observe(ctx, {"session_id": sid, "generation": 1})
-        for view in (initial, seen):
-            assert not view["focused"] and not view["input_supported"]
-            assert not view["focus_available"] and view["input_blocker"] == "no_focused_application"
-            public = view["window_map"]
-            assert public["focused_app"] is None and public["open_apps"] == [APP]
-            (row,) = public["windows"]
-            assert row["app"] == "files" and not row["focused"] and row["window_token"]
-            prompt = ComputerIntegration.output_image(view)["__prompt__"]
-            assert row["window_token"] in prompt and "nemo-desktop" not in prompt
-        assert backend.desktop_candidate("open_app", APP)["prior_focus"]["window_kind"] == "shell"
-        old_token = initial["window_map"]["windows"][0]["window_token"]
-        assert backend.desktop_candidate("activate_window", old_token) is None
-        obs = controller._live[sid].observations[seen["observation_id"]]
-        assert not obs.scope.input_sources and obs.recovery_binding is None
-        await controller.validate_observation_delivery(ctx, obs.frame_metadata, obs.image_sha256)
-        binding = {
-            key: seen["frame_metadata"][key]
-            for key in (
-                "session_id",
-                "observation_id",
-                "generation",
-                "consent_generation",
-                "source_id",
-                "source_revision",
-            )
-        }
-        binding["expect"] = {"type": "visual_change"}
-        with pytest.raises(ComputerError, match="input_not_granted"):
-            await controller.act(ctx, dict(binding, operation="type", text="x", action_id="no"))
-        action = dict(binding, operation="activate_window", window_token=row["window_token"])
-        result = await controller.act(ctx, dict(action, action_id="yes"))
-        assert result["verification"].get("focus_confirmed") is True, result
-        fresh = result["next_observation"]
-        assert fresh["input_supported"] and fresh["focused"]
-        assert fresh["window_map"]["focused_app"] == "files"
-        assert fresh["observation_id"] != seen["observation_id"]
-        assert backend.recovery_binding()["scope"]["focus_window"] == scene.files_leaf.id
-        backend._recovery_worker_owned.assert_awaited_once()
-        scene.display.root.send_event.assert_called_once()
+        yield controller, backend
     finally:
         await controller.close()
         store.close()
+
+
+def visual_binding(view):
+    binding = {
+        key: view["frame_metadata"][key]
+        for key in (
+            "session_id",
+            "observation_id",
+            "generation",
+            "consent_generation",
+            "source_id",
+            "source_revision",
+        )
+    }
+    binding["expect"] = {"type": "visual_change"}
+    return binding
+
+
+async def test_observe_window_choice_survives_model_scrubbing_and_activates(attached):
+    controller, backend = attached
+    service, state = facade(), dispatch_state()
+    service.controller = controller
+    state._computer_serving = serving(client())
+    runner = delivery_runner(service)
+    initial = await controller.session(service._context(state), {"operation": "start"})
+    block = call(
+        session_id=initial["session_id"],
+        generation=initial["generation"],
+        task_context={"goal": "password=synthetic-canary"},
+    )
+    # Read the model's tool result, not the pre-delivery image prompt. The
+    # synthetic note proves this path still scrubs actual credential patterns.
+    result = await runner._run_one_tool(state, block)
+    content = result["content"]
+    assert "Image loaded" in content and "synthetic-canary" not in content
+    seen = json.loads(content.rsplit("\n", 1)[1].removesuffix("]"))
+    assert seen["task_context"]["hints"]["goal"] == "[REDACTED]"
+    (row,) = seen["window_map"]["windows"]
+    assert row["window_choice"] == backend.desktop_map()["windows"][0]["window_choice"]
+    assert seen["window_map"] == backend.desktop_map()
+    action = dict(
+        visual_binding(seen),
+        operation="activate_window",
+        action_id="choose-files",
+        window_choice=row["window_choice"],
+    )
+    accepted = catalog(settings()).accept("computer_act", {"payload": action})
+    result = await runner._run_one_tool(state, call("computer_act", **accepted))
+    assert '"focus_confirmed":true' in result["content"]
+    assert backend.desktop_map()["focused_app"] == "files"
+    backend._recovery_worker_owned.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", [DESKTOP, DOCK])
+async def test_start_observe_activate_and_bind_new_focus(scene, attached, kind):
+    scene.desktop.props["_NET_WM_WINDOW_TYPE"] = [kind]
+    controller, backend = attached
+    ctx = RequestContext("owner", "channel", "turn", "host")
+    initial = await controller.session(ctx, {"operation": "start"})
+    sid = initial["session_id"]
+    seen = await controller.observe(ctx, {"session_id": sid, "generation": 1})
+    for view in (initial, seen):
+        assert not view["focused"] and not view["input_supported"]
+        assert not view["focus_available"] and view["input_blocker"] == "no_focused_application"
+        public = view["window_map"]
+        assert public["focused_app"] is None and public["open_apps"] == [APP]
+        (row,) = public["windows"]
+        assert row["app"] == "files" and not row["focused"] and row["window_choice"]
+        prompt = ComputerIntegration.output_image(view)["__prompt__"]
+        assert row["window_choice"] in prompt and "nemo-desktop" not in prompt
+    assert backend.desktop_candidate("open_app", APP)["prior_focus"]["window_kind"] == "shell"
+    old_choice = initial["window_map"]["windows"][0]["window_choice"]
+    assert backend.desktop_candidate("activate_window", old_choice) is None
+    obs = controller._live[sid].observations[seen["observation_id"]]
+    assert not obs.scope.input_sources and obs.recovery_binding is None
+    await controller.validate_observation_delivery(ctx, obs.frame_metadata, obs.image_sha256)
+    binding = visual_binding(seen)
+    with pytest.raises(ComputerError, match="input_not_granted"):
+        await controller.act(ctx, dict(binding, operation="type", text="x", action_id="no"))
+    action = dict(binding, operation="activate_window", window_choice=row["window_choice"])
+    result = await controller.act(ctx, dict(action, action_id="yes"))
+    assert result["verification"].get("focus_confirmed") is True, result
+    fresh = result["next_observation"]
+    assert fresh["input_supported"] and fresh["focused"]
+    assert fresh["window_map"]["focused_app"] == "files"
+    assert fresh["observation_id"] != seen["observation_id"]
+    assert backend.recovery_binding()["scope"]["focus_window"] == scene.files_leaf.id
+    backend._recovery_worker_owned.assert_awaited_once()
+    scene.display.root.send_event.assert_called_once()

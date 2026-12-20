@@ -103,7 +103,7 @@ async def test_open_app_map_and_dispatch_use_pinned_policy(
 
     public = backend.desktop_map()
     assert public["open_apps"] == expected
-    assert backend.desktop_candidate(RAISE, public["windows"][0]["window_token"])
+    assert backend.desktop_candidate(RAISE, public["windows"][0]["window_choice"])
     for desktop_id in (OTHER, APP, APP.lower(), MISSING):
         candidate = backend.desktop_candidate(OPEN, desktop_id)
         if desktop_id in expected:

@@ -244,7 +244,8 @@ _DEFINITIONS = [
         "completed shape at a meaningful visual checkpoint. Stroke receipts report executed "
         "input and localized path-raster evidence, not semantic proof that the intended mark "
         "was painted; inspect the delivered final view before claiming the drawing succeeded. "
-        "On an attached X11 overview prefer activate_window with a window_map window_token. "
+        "On an attached X11 overview prefer activate_window with window_choice "
+        "from window_map.windows. "
         "Only when requested, open_app with an offered desktop_id; never retry a launch. "
         "Both use visual_change. operation=focus is a separate single-action "
         "transition for an explicitly approved, freshly observed unfocused window. "
@@ -303,7 +304,7 @@ _DEFINITIONS = [
             "consent_generation": {"type": "integer", "minimum": 1},
             "source_id": {"type": "string"},
             "source_revision": {"type": "integer", "minimum": 1},
-            "window_token": {
+            "window_choice": {
                 "type": "string", "pattern": "^[0-9a-f]{32}$",
                 "description": "Opaque choice from this overview's window_map.windows.",
             },
@@ -438,7 +439,7 @@ _DEFINITIONS = [
 
 _ACTION_FIELDS = {
     "focus": {"x", "y"},
-    "activate_window": {"window_token"},
+    "activate_window": {"window_choice"},
     "open_app": {"desktop_id"},
     "click": {"x", "y"},
     "double_click": {"x", "y"},
@@ -547,7 +548,7 @@ _STEP_SCHEMA = {
 _SINGLE_ONLY = {"replace_field_pixels", "focus", "activate_window", "open_app"}
 for _single in _SINGLE_ONLY:
     _STEP_SCHEMA["properties"]["operation"]["enum"].remove(_single)
-for _key in ("desktop_id", "window_token"):
+for _key in ("desktop_id", "window_choice"):
     _STEP_SCHEMA["properties"].pop(_key)
 _STEP_SCHEMA["oneOf"] = [
     case
@@ -667,7 +668,7 @@ def computer_definitions(settings=None):
         unsupported = set()
         if platform != "x11" or not existing:
             unsupported.update({"focus", "activate_window", "open_app"})
-            for key in ("desktop_id", "window_token"):
+            for key in ("desktop_id", "window_choice"):
                 schema["properties"].pop(key, None)
         if platform == "wayland":
             unsupported.add("replace_field")
@@ -730,7 +731,7 @@ def computer_definitions(settings=None):
         "Visual change is not semantic success. replace_field_pixels is "
         "single-action visual fallback; empty text clears. "
         "Never operate terminals, security prompts or Odin's control plane."
-        + (" From an overview prefer activate_window with window_token from window_map.windows; "
+        + (" From an overview prefer activate_window with window_choice from window_map.windows; "
            "focus is the safe-interior click fallback. Only if asked to launch, open_app with "
            "desktop_id from window_map.open_apps; never retry a launch. Use the CURRENT view's "
            "binding and visual_change, then inspect the new focused view before typing."

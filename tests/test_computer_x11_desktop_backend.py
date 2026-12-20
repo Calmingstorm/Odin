@@ -58,13 +58,13 @@ async def desktop(monkeypatch):
     return b
 
 
-def token(b):
-    return b.desktop_map()["windows"][0]["window_token"]
+def choice(b):
+    return b.desktop_map()["windows"][0]["window_choice"]
 
 
 async def test_public_and_private_choices_cannot_be_mutated_or_reused(desktop):
     b = desktop
-    key = token(b)
+    key = choice(b)
     b.desktop_map()["open_apps"].append("Forged.desktop")
     b.window_choice(key)["scope"]["window"] = 99
     assert b.desktop_candidate(OPEN, "Forged.desktop") is None
@@ -74,7 +74,7 @@ async def test_public_and_private_choices_cannot_be_mutated_or_reused(desktop):
     assert b.desktop_candidate(RAISE, APP) is None
     assert b.desktop_candidate(OPEN, key) is None
     await b.observe_with_map()
-    assert token(b) != key and b.desktop_candidate(RAISE, key) is None
+    assert choice(b) != key and b.desktop_candidate(RAISE, key) is None
     await b.observe()
     assert b.desktop_map() is None and b.desktop_candidate(OPEN, APP) is None
     assert not (await b.desktop_transition(OPEN, APP, original))["attempted"]
@@ -96,7 +96,7 @@ async def test_public_and_private_choices_cannot_be_mutated_or_reused(desktop):
 )
 async def test_map_cannot_authorize_after_lifecycle_or_device_change(desktop, field, value):
     b = desktop
-    key = token(b)
+    key = choice(b)
     candidate = b.desktop_candidate(RAISE, key)
     setattr(b, field, value)
     assert b.desktop_candidate(RAISE, key) is b.desktop_candidate(OPEN, APP) is None
@@ -111,7 +111,7 @@ async def test_transition_consumes_map_switches_monitor_and_needs_new_capture(
     desktop, monkeypatch, op, active
 ):
     b = desktop
-    target = token(b) if op == RAISE else APP
+    target = choice(b) if op == RAISE else APP
     candidate = b.desktop_candidate(op, target)
     fresh = raster(b, active)
     row = deepcopy(fresh["desktop"]["windows"][0])
@@ -146,7 +146,7 @@ async def test_transition_consumes_map_switches_monitor_and_needs_new_capture(
 )
 async def test_ambiguous_activation_keeps_attempt_but_drops_location(desktop, monkeypatch, fault):
     b = desktop
-    key = token(b)
+    key = choice(b)
     candidate = b.desktop_candidate(RAISE, key)
     row = raster(b, True)["desktop"]["windows"][0]
 
@@ -175,7 +175,7 @@ async def test_worker_overlap_proves_prior_focus_and_activation_target(
 ):
     b = desktop
     child, _, _ = worker(monkeypatch, b)
-    candidate = b.desktop_candidate(op, APP if op == OPEN else token(b))
+    candidate = b.desktop_candidate(op, APP if op == OPEN else choice(b))
     b._incarnation_epoch = b._incarnation_barrier.return_value = 6
     b._incarnation_touched[6] = {changed}
     with pytest.raises(AttachedFailure, match="recovery_revoked"):

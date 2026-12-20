@@ -223,7 +223,7 @@ EXPECT = {"type": "visual_change"}
 REGION = {"x": 0, "y": 0, "width": 10, "height": 10}
 OPERATIONS = {
     "focus": {"x": 0, "y": 0, "expect": EXPECT},
-    "activate_window": {"window_token": "ab" * 16, "expect": EXPECT},
+    "activate_window": {"window_choice": "ab" * 16, "expect": EXPECT},
     "open_app": {"desktop_id": "org.example.Editor.desktop", "expect": EXPECT},
     "click": {"x": 0, "y": 0, "count": 1, "modifiers": [], "expect": EXPECT},
     "double_click": {"x": 0, "y": 0, "expect": EXPECT},

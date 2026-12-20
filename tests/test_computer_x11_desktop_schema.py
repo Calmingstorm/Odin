@@ -29,7 +29,7 @@ def test_desktop_actions_require_exact_choice_and_cannot_be_batched(choice):
         {"x": 2, "y": 3},
         {"expect": {"type": "window_gone"}},
         {"args": ["file.txt"]},
-        {"window_token": "c" * 32, "desktop_id": "Editor.desktop"},
+        {"window_choice": "c" * 32, "desktop_id": "Editor.desktop"},
     ):
         bad = {**action, **extra}
         assert not canonical.is_valid(bad)
@@ -56,7 +56,7 @@ def test_desktop_actions_require_exact_choice_and_cannot_be_batched(choice):
 )
 def test_no_desktop_authority_in_other_catalogs(cfg, choice):
     schema = computer_definitions(cfg)[2]["input_schema"]
-    assert {"window_token", "desktop_id"}.isdisjoint(schema["properties"])
+    assert {"window_choice", "desktop_id"}.isdisjoint(schema["properties"])
     assert not Draft202012Validator(schema).is_valid({**BASE, **choice})
     adapter = catalog(cfg)
     branches = wire_schema(adapter, "computer_act")["properties"]["payload"]["anyOf"]
@@ -68,9 +68,9 @@ def test_no_desktop_authority_in_other_catalogs(cfg, choice):
 @pytest.mark.parametrize(
     "target",
     [
-        {"window_token": "A" * 32},
-        {"window_token": "0" * 31},
-        {"window_token": 42},
+        {"window_choice": "A" * 32},
+        {"window_choice": "0" * 31},
+        {"window_choice": 42},
         {"desktop_id": "../image.desktop"},
         {"desktop_id": "image.desktop file"},
         {"desktop_id": "-flag.desktop"},
@@ -79,6 +79,6 @@ def test_no_desktop_authority_in_other_catalogs(cfg, choice):
     ],
 )
 def test_runtime_refuses_malformed_choices(target):
-    op = "activate_window" if "window_token" in target else "open_app"
+    op = "activate_window" if "window_choice" in target else "open_app"
     with pytest.raises(ComputerError, match="invalid_target"):
         action_arguments(dict(BASE, operation=op, expect={"type": "visual_change"}, **target))

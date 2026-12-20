@@ -53,7 +53,7 @@ BASE = dict(session_id="s1", generation=1, consent_generation=1, source_id="src1
 REGION = dict(x=0, y=0, width=1, height=1)
 OPERATIONS = {
     "focus": dict(x=0, y=0),
-    "activate_window": dict(window_token="ab" * 16),
+    "activate_window": dict(window_choice="ab" * 16),
     "open_app": dict(desktop_id="org.example.Editor.desktop"),
     "click": dict(x=0, y=0), "double_click": dict(x=0, y=0),
     "right_click": dict(x=0, y=0), "middle_click": dict(x=0, y=0),

@@ -2816,7 +2816,7 @@ class ComputerController:
         opening = operation == "open_app"
         raw = await _bounded(
             live.backend.desktop_transition(
-                operation, inp["desktop_id" if opening else "window_token"], candidate
+                operation, inp["desktop_id" if opening else "window_choice"], candidate
             ),
             min(14 if opening else MAX_ACTION_RPC_SECONDS, live.deadline - self.monotonic()),
         )
@@ -2906,7 +2906,7 @@ class ComputerController:
             original = live.observations.get(inp["observation_id"])
             if desktop:
                 choose = getattr(live.backend, "desktop_candidate", None)
-                target = inp.get("desktop_id", inp.get("window_token"))
+                target = inp.get("desktop_id", inp.get("window_choice"))
                 candidate = choose(inp["operation"], target) if callable(choose) else None
             else:
                 candidate = self._x11_focus_candidates.get(grant.session_id)

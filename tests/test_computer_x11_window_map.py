@@ -113,11 +113,11 @@ def test_overlay_border_excluded_and_public_map_is_local_private_and_ephemeral()
     public, choices = wm.project(projection(), data, 8)
     focused, other = public["windows"]
     assert focused["focused"] and focused["blocker"] == "already_focused"
-    assert "window_token" not in focused
+    assert "window_choice" not in focused
     assert public["focused_app"] == "editor++"
     assert public["open_apps"] == ["Editor.desktop"]
-    token = other.pop("window_token")
-    assert re.fullmatch("[0-9a-f]{32}", token)
+    choice = other.pop("window_choice")
+    assert re.fullmatch("[0-9a-f]{32}", choice)
     assert other == {
         "source_id": "left",
         "app": "editor++",
@@ -128,7 +128,7 @@ def test_overlay_border_excluded_and_public_map_is_local_private_and_ephemeral()
         "safe_interior_delivered": {"x": 103, "y": 40, "width": 85, "height": 98},
     }
     assert choices == {
-        token: {
+        choice: {
             "scope": target.snap,
             "generation": 4,
             "source_id": "left",
@@ -138,7 +138,7 @@ def test_overlay_border_excluded_and_public_map_is_local_private_and_ephemeral()
             "prior_focus": active.snap,
         }
     }
-    assert token not in wm.project(projection(), data, 8)[1]
+    assert choice not in wm.project(projection(), data, 8)[1]
 
 
 def test_no_click_hint_when_covered_but_raise_does_not_require_a_click():
@@ -147,7 +147,7 @@ def test_no_click_hint_when_covered_but_raise_does_not_require_a_click():
     other = public["windows"][1]
     assert other["safe_interior_source"] is None
     assert other["click_blocker"] == "no_exposed_safe_interior"
-    assert other["window_token"] in choices
+    assert other["window_choice"] in choices
     assert "safe_interior_delivered" not in other
 
 
