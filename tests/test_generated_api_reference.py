@@ -5,9 +5,10 @@ from __future__ import annotations
 import functools
 import html
 import inspect
+import shutil
 import subprocess
 import sys
-from types import SimpleNamespace
+from types import CodeType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -21,6 +22,37 @@ def test_committed_api_reference_is_byte_identical():
     assert reference.OUTPUT.read_bytes() == reference.render().encode("utf-8"), (
         "Run python scripts/docs/generate_api_reference.py"
     )
+
+
+def test_api_links_resolve_to_registered_handlers_at_source_commit():
+    """Check the cited revision, not the checkout used by inspect and the drift gate."""
+    if not shutil.which("git") or not (REPO_ROOT / ".git").exists():
+        pytest.skip("source archive has no revision history")
+    git = ["git", "-C", str(REPO_ROOT)]
+    check = subprocess.run(
+        [*git, "cat-file", "-e", f"{SOURCE_COMMIT}^{{commit}}"], capture_output=True
+    )
+    if check.returncode:
+        shallow = subprocess.check_output([*git, "rev-parse", "--is-shallow-repository"])
+        if shallow.strip() == b"true":
+            pytest.skip("shallow checkout lacks the cited revision")
+        pytest.fail(f"missing API source revision {SOURCE_COMMIT}")
+
+    def definitions(code):
+        for nested in code.co_consts:
+            if isinstance(nested, CodeType):
+                yield nested.co_firstlineno, nested.co_name
+                yield from definitions(nested)
+
+    # Compile without importing or executing historical sources. This handles
+    # nested wrappers and decorated functions just as inspect.getsourcelines does.
+    sources = {}
+    for row in reference.collect_rest_routes() + reference.collect_server_routes():
+        if row.source not in sources:
+            blob = subprocess.check_output([*git, "show", f"{SOURCE_COMMIT}:{row.source}"])
+            sources[row.source] = set(definitions(compile(blob, row.source, "exec")))
+        link = source_link(row.source, row.line)
+        assert (row.line, row.handler_name) in sources[row.source], link
 
 
 def test_routes_exactly_match_characterization_method_path_name_and_order():
