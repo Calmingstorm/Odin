@@ -382,6 +382,8 @@ class LinuxDesktopBackend:
                 "polyline",
             }:
                 optional.add("modifiers")
+                if action["type"] == "polyline" and action.get("ordinary_drag") is True:
+                    optional.add("ordinary_drag")
             if (
                 type(action) is not dict
                 or not isinstance(action.get("type"), str)
@@ -404,6 +406,11 @@ class LinuxDesktopBackend:
                 ):
                     raise RuntimeFailure("stale source binding")
             expected = action["expected"]
+            drag_visual = (
+                action["type"] == "polyline"
+                and action.get("ordinary_drag") is True
+                and expected == {"type": "visual_change"}
+            )
             if type(expected) is dict and expected.get("type") == "region_changed":
                 from ..effects import expectation_arguments
                 from ..gui_actions import crop_arguments
@@ -484,6 +491,8 @@ class LinuxDesktopBackend:
                     if pointer:
                         payload["expected"] = {"type": "pointer_at", "x": int(x), "y": int(y)}
                 elif action["type"] == "polyline":
+                    if drag_visual:
+                        payload["return_visual_sample"] = True
                     points = action["points"]
                     if (
                         type(points) is not list
@@ -564,6 +573,16 @@ class LinuxDesktopBackend:
             self._frame = None  # Consume before sending, including lost/failed replies.
             self._last_window = None
             receipt = (await self._rpc("act", action=payload, timeout=5.0))["receipt"]
+            sample = receipt.pop("visual_sample", None)
+            if (
+                payload.get("return_visual_sample") is True
+                and receipt.get("released") is True
+                and receipt.get("injected") is True
+                and receipt.get("status") in {"executed", "verified", "not_satisfied"}
+            ):
+                await self._measure_delivered_change(
+                    frame, payload["observation_id"], sample, receipt
+                )
             if action["type"] == "replace_field_pixels":
                 receipt["targeting_path"] = "explicit_pixel_region"
             if receipt.get("released") is not True:
@@ -576,6 +595,53 @@ class LinuxDesktopBackend:
                 "consent_generation": source.consent_generation,
             }
             return receipt
+
+    async def _measure_delivered_change(self, frame, observation_id, sample, receipt):
+        """Render the native post-release sample in the pre-dispatch raster geometry."""
+        from ..render import render_frame
+        from ..vision import FrameCrop
+
+        receipt["status"] = "executed"
+        receipt["postcondition"] = {"type": "visual_change", "status": "unavailable"}
+        if self._closed or self._paused or sample is None:
+            return
+        try:
+            pixels = unpack_blob(sample["image"], cap=16 * 1024 * 1024)
+            rendered = await asyncio.to_thread(
+                render_frame,
+                pixels,
+                frame.source,
+                mode=sample["mode"],
+                observation_id=observation_id,
+                session_id=self._source_id,
+                generation=1,
+                captured_monotonic_ns=max(1, time.monotonic_ns()),
+                crop=FrameCrop(*frame.crop) if frame.crop is not None else None,
+                rotation=frame.rotation,
+                max_size=(frame.width, frame.height),
+            )
+        except (TypeError, ValueError, KeyError):
+            return  # Rendering is optional evidence, not part of dispatch or release.
+        metadata = rendered.metadata
+        if (
+            self._closed
+            or self._paused
+            or metadata.raster_version != frame.raster_version
+            or (metadata.width, metadata.height) != (frame.width, frame.height)
+            or metadata.delivered_to_source != frame.delivered_to_source
+        ):
+            return  # A PNG-budget retry at smaller dimensions is not comparable.
+        before = hashlib.sha256(frame.image_bytes).hexdigest()
+        after = hashlib.sha256(rendered.png).hexdigest()
+        satisfied = before != after
+        receipt["status"] = "verified" if satisfied else "not_satisfied"
+        receipt["postcondition"] = {
+            "type": "visual_change",
+            "method": "raster_digest_after_release",
+            "status": "satisfied" if satisfied else "not_satisfied",
+            "target_application_matches": True,
+            "actual": {"before_sha256": before, "after_sha256": after},
+        }
 
     async def _legacy_private_act(self, action: dict) -> dict:
         """Compatibility name, never an alternate admission route."""

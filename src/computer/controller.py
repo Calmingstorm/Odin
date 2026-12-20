@@ -3330,7 +3330,7 @@ class ComputerController:
                     raise ComputerError("visual_target_changed")
             payload, target = action_payload(
                 dispatch_inp, current,
-                attached_x11=grant.platform == "x11" and grant.environment == "existing_session",
+                x11=grant.platform == "x11",
             )
             before_image = (
                 self.store.read_evidence(context, current.evidence_id)[0]
