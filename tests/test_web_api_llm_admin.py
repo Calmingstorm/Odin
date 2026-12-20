@@ -1478,6 +1478,9 @@ class TestPersistHelpers:
         import os
         from pathlib import Path
 
+        from src.config import persistence
+        from tests.fakes.stdlib import patch_module
+
         Path("config.yml").write_text("discord:\n  token: fake\n")
         bot = _bot()
         bot.config.openai_codex.model = "gpt-5.6-sol"
@@ -1488,7 +1491,7 @@ class TestPersistHelpers:
                 raise OSError("dir fsync open failed")
             return real_open(path, *a, **k)
 
-        monkeypatch.setattr(os, "open", _open)
+        patch_module(monkeypatch, persistence, "os", open=_open)
         self._patch_all_llm_fields(bot)  # must NOT raise
         assert "gpt-5.6-sol" in Path("config.yml").read_text()  # disk committed
 

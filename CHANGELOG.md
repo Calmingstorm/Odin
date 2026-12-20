@@ -4,6 +4,70 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.38.0] - 2026-12-19
+
+Computer use, tested task by task on a real four-monitor X11 desktop (Krita, LibreOffice Calc, Firefox, Inkscape,
+xed, nemo, Calculator and their dialogs) and rebuilt wherever it failed. Built by Odin and Claude together on a fast
+deploy-and-test loop, then tested and reviewed. On a battery of twelve everyday tasks, 4.37.0 finished seven; this
+release finishes all twelve, most of them faster (a Krita painting in 7:55 instead of 9:23 with no stopped batches
+instead of three, an Inkscape drawing in 1:00 instead of 2:18, a file-manager search in 0:45 instead of 1:20).
+
+### Fixed
+- **Apps with non-Latin-1 window titles are no longer out of reach.** LibreOffice, Firefox, GIMP, GTK "Save As…"
+  dialogs and some Krita dialogs store their legacy X11 title as COMPOUND_TEXT (an em dash, an en dash or "…" is
+  enough), and computer use refused all input to them with `application_scope_unavailable`. A title is provenance,
+  not authority: an undecodable legacy title no longer removes an application from scope. Process, window and
+  ownership checks are unchanged.
+- **Closing a window is verified.** Closing an app's last window reported `window_gone` as unavailable because
+  focus moved to another application; a verified close now satisfies `window_gone` and is not "recovered".
+- **Saving or confirming in a dialog** that then closes back to its own parent window satisfies the requested
+  effect instead of `unexpected_dialog_transition`.
+- **Slow repaints and closes are waited for.** After an action, a check that sees no change yet resamples (read
+  only, no input) for up to 450 ms, and a newly opened dialog settles for up to 800 ms, before reporting.
+- **Drags are judged by whether the screen changed**, not like paint strokes: drawing a shape with a tool,
+  rubber-band selection and moving items no longer stop a batch with `requested_mark_requires_visual_inspection`.
+  Brush strokes keep their stroke checks.
+- **Dragging items inside an app works**: the drag icon a GTK or Qt app shows under the pointer no longer
+  interrupts the drag with `pointer_scope_changed`. A drag into a different application is still refused.
+- **A window's own title-bar buttons** (close, minimize, maximize) can be clicked; other window-manager chrome and
+  other applications stay out of reach.
+- **`window_gone` means gone.** Only the target window itself being unmapped or destroyed counts; a window that
+  merely moved to another workspace does not.
+- **A visible submenu is usable.** A submenu already open on hover reports `menu_visible` with the returned view
+  instead of a failed `menu_appeared`.
+- **Batches stop less often for their own redraws.** When an earlier step of the same plan only redraws around an
+  unchanged control (a selection highlight, a fill indicator), the next click continues. A moved, replaced,
+  disabled or password target still stops the plan.
+
+### Added
+- **Readable screenshots.** Frames are reduced with an area (BOX) filter instead of nearest-pixel sampling, so menu
+  text and thin lines arrive intact, and rendering a 2560x1440 frame takes about 20 ms instead of about 300 ms.
+- **Zoom in.** `computer_observe` `detail` recaptures a rectangle of the current view, or the focused window, at
+  native resolution, and returns the arguments to go back to the overview.
+- **`image_detail`** on `computer_observe`: `auto` (default, the request is unchanged) or `high` for one
+  observation. At the current frame size both measured the same input tokens.
+- **Window map and app switching.** Start and observe list the visible eligible windows;
+  `computer_act operation=activate_window` switches to one through the window manager, with a fresh focus proof and
+  the new view, also when the desktop or a panel has focus. The interior-click `focus` stays as a fallback.
+- **`open_app`** launches an installed desktop application (a visible, trusted system registration) as the desktop
+  session's user, with no shell and nothing from the model but the desktop ID, then waits for its window. Never
+  launched twice for one action. `computer.open_app_allowlist`: `["*"]` (default), exact desktop IDs, or `[]` to
+  turn launching off. A launched app runs in its own unit under the desktop user's session manager, so restarting
+  Odin never closes it.
+- **Faster actions.** One session-scoped, revocable read worker replaces a new process per screenshot, and a
+  confirmed input release is reported even when an optional effect check runs out of time.
+- **Better stop reports.** A stopped batch names the blocked step, its anchor and how much changed; every result
+  carries one actionable next step; receipts include capture sub-timings.
+
+### Changed
+- **WebUI Computer tab, redesigned**: whether computer use is on and can act, the running session (app, who, how
+  long) with Pause and Stop, one on/off switch, desktop setup, and recovery/export tools under Advanced. Every
+  control and confirmation it had is still there; Stop now always sends its request for the selected session, even
+  while a Pause is pending.
+- Upgrade notes: on attached X11, `open_app` is available as soon as computer use is enabled; set
+  `computer.open_app_allowlist: []` to turn launching off. Delivered frames now use the BOX raster, so frames from
+  this version are not pixel-identical to earlier ones (coordinates map exactly as before).
+
 ## [4.37.0] - 2026-12-17
 
 Every open bug report fixed in one release (33 issues), built by Claude and Odin together and cross-reviewed,

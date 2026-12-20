@@ -231,9 +231,9 @@ async def test_rearmed_owner_first_capture_transient_is_clean_retry(drawing, mon
     refusal = json.loads(delivered.output)
     assert delivered.ok is False and delivered.uncertain_outcome is False
     assert refusal["recoverable"] is True and refusal["terminal"] is False
-    assert refusal["next_action"] == "inspect_session_status"
+    assert refusal["next_action"] == "resume"
     assert refusal["replay_permitted"] is False
-    assert "CONTINUE" in refusal["instruction"]
+    assert "Resume" in refusal["instruction"] and "Do not replay" in refusal["instruction"]
     assert "current generation" in refusal["instruction"]
     assert "operator must" not in refusal["instruction"]
     assert refusal["state"] == "paused"

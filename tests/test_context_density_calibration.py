@@ -259,9 +259,8 @@ class TestImageCountingParity:
                 ],
             },
         ]
-        # The converter is an instance method but touches no instance state;
-        # the __new__ seam avoids constructing a real authenticated client.
-        client = CodexChatClient.__new__(CodexChatClient)
+        # Image detail is initialized per client, even in offline conversion.
+        client = CodexChatClient(auth=object(), model="test")
         converted = client._convert_messages_with_tools(msgs)
         emitted = [
             b

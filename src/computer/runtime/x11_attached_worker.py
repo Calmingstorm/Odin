@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from src.computer.runtime.x11_attached import attachment_configuration  # noqa: E402
 from src.computer.runtime.x11_capture import X11MonitorCapture, _XlibConnection  # noqa: E402
+from src.computer.timings import collect, measure  # noqa: E402
 from src.computer.vision import FrameCrop  # noqa: E402
 
 
@@ -109,9 +110,10 @@ def run(request, capture=None):
         finally:
             native.close()
     if owned:
-        capture = X11MonitorCapture(
-            config["display_name"], enabled=True, connection_factory=AttachedConnection
-        )
+        with measure("connection"):
+            capture = X11MonitorCapture(
+                config["display_name"], enabled=True, connection_factory=AttachedConnection
+            )
     try:
         topology = capture.topology()
         assert isinstance(capture._connection, AttachedConnection)
@@ -130,12 +132,13 @@ def run(request, capture=None):
             scope = AppScope(capture._connection._display)
             readiness = []
             for source in sources:
-                binding, reason = scope.inspect(topology.monitors[source["index"]])
+                with measure("scope"):
+                    binding, reason = scope.inspect(topology.monitors[source["index"]])
                 readiness.append(
                     {"name": source["name"], "eligible": binding is not None, "reason": reason}
                 )
             return {"ok": True, "scope_readiness": readiness, **status}
-        if request["operation"] not in {"capture", "scope"}:
+        if request["operation"] not in {"capture", "capture_map", "scope"}:
             raise ValueError("unsupported operation")
         if "topology_revision" in request and (
             type(request["topology_revision"]) is not int
@@ -158,11 +161,15 @@ def run(request, capture=None):
 
             app_scope = AppScope(capture._connection._display)
         monitor = topology.monitors[selected["index"]]
+
+        def snapshot():
+            with measure("scope"):
+                return app_scope.snapshot(monitor) if app_scope else None
+
         if request["operation"] == "scope":
             # Re-prove retained raster focus/geometry without capturing pixels.
             # An absent binding is evidence too, never an input mapping.
-            return {"ok": True, "input_scope": app_scope.snapshot(monitor) if app_scope else None,
-                    **status}
+            return {"ok": True, "input_scope": snapshot(), **status}
         accessibility: list[dict] = []
         accessibility_status = "unavailable"
         accessibility_private: dict[str, dict] = {}
@@ -174,26 +181,37 @@ def run(request, capture=None):
             if not app_scope or not binding:
                 return None
             try:
-                return app_scope.window_inventory(binding)
+                with measure("inventory"):
+                    return app_scope.window_inventory(binding, crop=crop)
             except Exception:
                 # Inventory failure limits appearance verification only. It must
                 # not alter the input binding or invalidate unrelated app work.
                 return None
 
         for attempt in range(3):
-            binding = app_scope.snapshot(monitor) if app_scope else None
+            binding = snapshot()
+            prior_focus = None
+            if app_scope and binding is None and request["operation"] == "capture_map":
+                # Two absent input bindings need not be the same owner. Bind a
+                # shell transition to the actual prior focus across the raster,
+                # including when it is on a different granted monitor.
+                from src.computer.runtime.x11_windows import switch_focus
+
+                with measure("scope"):
+                    prior_focus = switch_focus(app_scope, topology, sources)
             accessibility, accessibility_status, accessibility_private = [], "unavailable", {}
             native_accessibility = None
             try:
                 if binding:
-                    from src.computer.runtime.x11_accessibility import (
-                        AttachedAccessibility,
-                        public_nodes,
-                    )
+                    with measure("accessibility"):
+                        from src.computer.runtime.x11_accessibility import (
+                            AttachedAccessibility,
+                            public_nodes,
+                        )
 
-                    native_accessibility = AttachedAccessibility(
-                        capture._connection._display, binding
-                    )
+                        native_accessibility = AttachedAccessibility(
+                            capture._connection._display, binding
+                        )
                     accessibility_deadline = time.monotonic() + 1.0
 
                     def guard():
@@ -203,7 +221,8 @@ def run(request, capture=None):
                     def scope_guard():
                         guard()
                         assert app_scope is not None
-                        app_scope.assert_snapshot(binding, monitor)
+                        with measure("scope"):
+                            app_scope.assert_snapshot(binding, monitor)
                         guard()
 
                     try:
@@ -213,17 +232,21 @@ def run(request, capture=None):
                         # rather than rereading the X window tree at every node.
                         # Input/guardian guards remain independent and unchanged.
                         scope_guard()
-                        nodes, accessibility_status, private = native_accessibility.capture(guard)
+                        with measure("accessibility"):
+                            nodes, accessibility_status, private = native_accessibility.capture(
+                                guard
+                            )
                         scope_guard()
                         rect = (
                             [monitor.x + crop.x, monitor.y + crop.y, crop.width, crop.height]
                             if crop
                             else binding["source_rect"]
                         )
-                        accessibility = public_nodes(nodes, binding["source_origin"], rect)
-                        accessibility_private = {
-                            row["handle"]: private[row["handle"]] for row in accessibility
-                        }
+                        with measure("accessibility"):
+                            accessibility = public_nodes(nodes, binding["source_origin"], rect)
+                            accessibility_private = {
+                                row["handle"]: private[row["handle"]] for row in accessibility
+                            }
                     except Exception:
                         accessibility, accessibility_private = [], {}
                         accessibility_status = "unavailable"
@@ -235,16 +258,17 @@ def run(request, capture=None):
                         # Do not publish identities unless both native scope and
                         # every retained AT-SPI identity survived the raster read.
                         scope_guard()
-                        native_accessibility.stable(guard)
+                        with measure("accessibility"):
+                            native_accessibility.stable(guard)
                         scope_guard()
                     except Exception:
                         accessibility, accessibility_private = [], {}
                         accessibility_status = "unavailable"
             finally:
                 if native_accessibility:
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(Exception), measure("accessibility"):
                         native_accessibility.close()
-            if not app_scope or binding == app_scope.snapshot(monitor):
+            if not app_scope or binding == snapshot():
                 break
             if attempt < 2:
                 time.sleep(0.03)
@@ -253,17 +277,49 @@ def run(request, capture=None):
         # Diagnostic only: never grants a mapping or replaces the private binding.
         reason = None
         if app_scope and binding is None:
-            _, reason = app_scope.inspect(monitor)
+            with measure("scope"):
+                _, reason = app_scope.inspect(monitor)
         target_state = None
         if app_scope and request.get("verify_scope") is not None:
             try:
-                target_state = app_scope.target_state(request["verify_scope"], monitor)
+                with measure("scope"):
+                    target_state = app_scope.target_state(request["verify_scope"], monitor)
             except Exception:
                 target_state = "unavailable"
         focus_candidate_token = None
-        if app_scope and crop is None and binding is None:
+        desktop = None
+        if app_scope and request["operation"] == "capture_map":
+            from src.computer.runtime.x11_windows import discover
+
             try:
-                candidates = app_scope.focus_candidates(monitor)
+                with measure("scope"):
+                    desktop = discover(app_scope, topology, sources)
+                prior = desktop["focused"]
+                shell = prior and prior["window_kind"] == "shell"
+                if (snapshot() != binding or capture.topology() != topology
+                        or (binding is None or shell) and prior != prior_focus):
+                    raise ValueError("application_scope_changed")
+                if shell and not desktop["blocker"]:
+                    reason = "no_focused_application"
+                if crop is None and not desktop["blocker"]:
+                    focus_candidate_token = [
+                        {"token": focus_token(row["scope"]), "rect": list(row["interior"]),
+                         "keyboard_focus": row["scope"]["keyboard_focus"]}
+                        for row in desktop["windows"] if row["source"] == selected
+                        and not row["blocker"] and row["interior"]
+                    ] or None
+                    # Catalog only. No launch, logind or authority on a read worker.
+                    with contextlib.suppress(Exception):
+                        from src.computer.runtime.x11_launcher import available_apps
+
+                        uid = prior["process"]["uid"] if prior else None
+                        desktop["open_apps"] = list(available_apps({**config, "session_uid": uid}))
+            except Exception:
+                desktop = {"windows": [], "focused": None, "blocker": "window_map_unavailable"}
+        elif app_scope and crop is None and binding is None:
+            try:
+                with measure("scope"):
+                    candidates = app_scope.focus_candidates(monitor)
                 focus_candidate_token = [
                     {"token": focus_token(candidate), "rect": candidate["rect"],
                      "keyboard_focus": candidate["keyboard_focus"]}
@@ -279,6 +335,7 @@ def run(request, capture=None):
             "height": observation.height,
             "delivered_to_source": observation.delivered_to_source.public(),
             "resize_scale": observation.resize_scale,
+            "raster_version": observation.raster_version,
             "crop": observation.crop,
             **status,
             "input_scope": binding,
@@ -289,6 +346,7 @@ def run(request, capture=None):
                 and type(getattr(monitor, "y", None)) is int else None
             ),
             "focus_candidate_token": focus_candidate_token,
+            "desktop": desktop,
             "window_inventory": (after_inventory if before_inventory == after_inventory else None),
             "input_scope_reason": reason,
             "prior_target_state": target_state,
@@ -320,28 +378,38 @@ def safe_run(request, capture=None):
 
 
 def serve(request):
-    """Persistent mode keeps the event subscription alive between bounded calls.
-
-    The parent owns process lifetime and must compare topology before input. The
-    initial attachment is immutable; subsequent requests cannot redirect it.
-    """
+    """Keep only the read connection, never a binding, raster or input lease."""
     config = attachment_configuration(
         request["display_name"], request["xauthority"], request["monitor_names"]
     )
-    with contextlib.redirect_stdout(sys.stderr):
-        capture = X11MonitorCapture(
-            config["display_name"], enabled=True, connection_factory=AttachedConnection
-        )
-    attachment = {k: request[k] for k in ("display_name", "xauthority", "monitor_names")}
+    input_enabled = request.get("input_enabled")
+    capture = None
     try:
         while True:
             signal.alarm(5)
-            if any(request.get(k) != v for k, v in attachment.items()):
-                reply = {"ok": False, "error": "attachment_changed"}
-            else:
-                with contextlib.redirect_stdout(sys.stderr):
+            with contextlib.redirect_stdout(sys.stderr), collect() as costs:
+                ready = time.monotonic_ns()
+                if (any(request.get(k) != v for k, v in config.items())
+                        or request.get("input_enabled") is not input_enabled):
+                    reply = {"ok": False, "error": "attachment_changed"}
+                elif request.get("operation") not in {
+                    "sources", "scope_readiness", "input_capabilities", "scope",
+                    "capture", "capture_map", "topology",
+                }:
+                    reply = {"ok": False, "error": "unsupported_operation"}
+                else:
+                    if capture is None:
+                        with measure("connection"):
+                            capture = X11MonitorCapture(
+                                config["display_name"], enabled=True,
+                                connection_factory=AttachedConnection,
+                            )
                     reply = safe_run(request, capture)
+                if "read_id" in request:
+                    reply.update(read_id=request["read_id"], read_ready_ns=ready,
+                                 read_timings_ms=dict(costs.ms))
             print(json.dumps(reply, separators=(",", ":")), flush=True)
+            del reply, request
             signal.alarm(0)
             line = sys.stdin.buffer.readline(32769)
             if not line:
@@ -349,8 +417,10 @@ def serve(request):
             if len(line) > 32768 or not line.endswith(b"\n"):
                 break
             request = json.loads(line)
+            del line
     finally:
-        capture.close()
+        if capture is not None:
+            capture.close()
 
 
 def watch_topology(request):
@@ -451,8 +521,10 @@ if __name__ == "__main__":
             sys.exit(0)
         # python-xlib emits authority warnings to stdout. Protocol records must
         # remain pure JSON and never leak native connection diagnostics.
-        with contextlib.redirect_stdout(sys.stderr):
+        with contextlib.redirect_stdout(sys.stderr), collect() as costs:
+            ready = time.monotonic_ns()
             reply = safe_run(request)
+            reply.update(read_ready_ns=ready, read_timings_ms=dict(costs.ms))
     except Exception:
         reply = {"ok": False, "error": "explicit_x11_capture_unavailable"}
     print(json.dumps(reply, separators=(",", ":")), flush=True)

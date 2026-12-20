@@ -18,6 +18,7 @@ from typing import Any
 
 from ..geometry import AffineTransform, SourceGeometry
 from ..models import BackendCapabilities, BackendObservation, CaptureScope, ComputerError
+from ..timings import record_read, record_reuse
 from .profile import validate_session
 
 MAX_REPLY = 3 * 1024 * 1024
@@ -25,6 +26,10 @@ MAX_REPLY = 3 * 1024 * 1024
 # fails closed: its target must be observed again.
 INCARNATION_HISTORY = 1024
 CAPTURE_TIMEOUT = 5.0
+POST_RELEASE_SETTLE_SECONDS = 0.45
+POST_RELEASE_DIALOG_SETTLE_SECONDS = 0.8
+POST_RELEASE_SETTLE_INTERVAL = 0.05
+POST_RELEASE_RESAMPLES = 3
 CLEANUP_TIMEOUT = 9.0
 INPUT_BLOCKER = "existing_x11_input_not_enabled"
 
@@ -212,6 +217,7 @@ class X11AttachedBackend:
         app_profile="drawing",
         input_enabled=False,
         runtime_sudo=False,
+        open_app_allowlist=("*",),
     ):
         self.enabled = enabled
         self._config = attachment_configuration(
@@ -223,6 +229,7 @@ class X11AttachedBackend:
         if type(runtime_sudo) is not bool:
             raise AttachedFailure("invalid_runtime_privilege_configuration")
         self._runtime_sudo = runtime_sudo
+        self._open_app_allowlist = tuple(open_app_allowlist)
         self.input_supported = False  # Probed at startup, never a configured lifecycle claim.
         self.input_readiness = "not_checked"
         self.input_blocker = None if self._input_enabled else INPUT_BLOCKER
@@ -237,6 +244,10 @@ class X11AttachedBackend:
         self._jobs = {}
         self._workers = {}
         self._reapers = {}
+        self._read_lock = asyncio.Lock()
+        self._read_child = None
+        # Retain the exact reader even after its pipe and capture job are gone.
+        self._reader_children = set()
         self._release_failed = False
         self._persistent_devices = False
         self._device_state = "not_created"
@@ -254,6 +265,9 @@ class X11AttachedBackend:
         self._power_status = "unknown"
         self._frame = self._scope = self._fingerprint = None
         self._window_inventory = None
+        self._desktop = None
+        self._desktop_binding = None
+        self._window_choices = {}
         self._modal_id = None
         self._modal_material = self._modal_material_id = None
         self._captured_at = 0.0
@@ -378,6 +392,13 @@ class X11AttachedBackend:
             self.runtime_identity_callback(copy.deepcopy(descriptor))
         self._runtime_descriptor = descriptor
 
+    def reader_launch_owner(self):
+        """Only the serialized persistent reader owner may complete its launch."""
+        job = self._jobs.get(asyncio.current_task())
+        if job and job[0] == "capture" and self._spawn_lock.locked():
+            return job[1], self._runtime_sudo
+        return None, False
+
     def _worker_argv(self, filename):
         if filename not in {
             "x11_attached_worker.py",
@@ -485,9 +506,13 @@ class X11AttachedBackend:
                 if not await self._identities_gone(child):
                     raise AttachedFailure("privileged_worker_remaining")
             except Exception:
-                self._release_failed = True
+                # A reader cannot inject. Keep its unsettled ownership, not a
+                # permanent negative input receipt, until a later exact check.
+                if child not in self._reader_children:
+                    self._release_failed = True
             else:
                 self._children.discard(child)
+                self._reader_children.discard(child)
             return
         if child.returncode is None:
             try:
@@ -507,6 +532,7 @@ class X11AttachedBackend:
                     self._release_failed = True
                     return
         self._children.discard(child)
+        self._reader_children.discard(child)
 
     async def _read_worker(self, operation, *, selected=None, crop=None, verify_scope=None):
         return await self._work(
@@ -632,6 +658,7 @@ class X11AttachedBackend:
         except Exception as exc:
             if not self._closed and not self._paused and not revoked.is_set():
                 self._topology_error = "topology_monitor_unavailable"
+                self._revoke_reader()
                 self._frame = self._fingerprint = None
                 self._topology_epoch += 1
                 self._revision += 1
@@ -699,57 +726,102 @@ class X11AttachedBackend:
             if kind == "capture" and child not in self._reapers:
                 self._reapers[child] = asyncio.create_task(self._reap_owned(child))
 
+    def _revoke_reader(self):
+        # Idle between reads means no _jobs entry. Fence the pipe synchronously,
+        # without waiting for the read lock, then settle via the usual reapers.
+        child, self._read_child = self._read_child, None
+        if child is not None:
+            child.stdin.close()
+            if child not in self._reapers:
+                self._reapers[child] = asyncio.create_task(self._reap_owned(child))
+
     async def _read_worker_owned(
         self, revoked, operation, *, selected=None, crop=None, verify_scope=None
     ):
-        if self._closed or self._paused:
-            raise AttachedFailure("capture_revoked")
-        request = {**self._config, "operation": operation, "input_enabled": self._input_enabled}
+        request = {**self._config, "operation": operation, "input_enabled": self._input_enabled,
+                   "read_id": uuid.uuid4().hex}
         if selected is not None:
             request["selected"] = selected
         if crop is not None:
             request["crop"] = crop
         if verify_scope is not None:
             request["verify_scope"] = verify_scope
-        async with self._spawn_lock:
+        # One outstanding request per pipe. A cancelled waiter must not close
+        # another job's pipe, or consume a reply left over from an earlier job.
+        async with self._read_lock:
+            # A worker that exited while idle has no outstanding read to
+            # replay. Verify its exit before opening a replacement pipe.
+            child = self._read_child
+            if child is not None and child.returncode is not None:
+                self._revoke_reader()
+                await self._reap(child)
             if self._closed or self._paused or revoked.is_set():
                 raise AttachedFailure("capture_revoked")
-            self._record_spawn()
-            child = await asyncio.create_subprocess_exec(
-                *self._worker_argv("x11_attached_worker.py"),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=worker_environment(self._config["xauthority"]),
-                start_new_session=True,
-                limit=MAX_REPLY + 1,
-            )
-            self._children.add(child)
-            self._workers[revoked] = child
-        assert child.stdin is not None and child.stdout is not None
+            if self._topology_error:
+                raise ComputerError(self._topology_error)
+            if self._reader_children - {self._read_child}:
+                raise AttachedFailure("capture_worker_failed_or_revoked")
+            return await self._read_exchange(revoked, request)
+
+    async def _read_exchange(self, revoked, request):
+        child = self._read_child
+        keep = False
         try:
-            self._record_spawn(child, pending=self._runtime_sudo)
-            if self._runtime_sudo:
-                await self._worker_ready(child, "capture")
-            if self._closed or self._paused or revoked.is_set():
-                raise AttachedFailure("capture_revoked")
+            line = json.dumps(request, separators=(",", ":")).encode() + b"\n"
+            if len(line) > 32768:
+                raise AttachedFailure("capture_request_limit")
+            reused = child is not None
+            if child is None:
+                async with self._spawn_lock:
+                    if self._closed or self._paused or revoked.is_set() or self._topology_error:
+                        raise AttachedFailure("capture_revoked")
+                    self._record_spawn()
+                    start_ns = time.monotonic_ns()
+                    child = await asyncio.create_subprocess_exec(
+                        *self._worker_argv("x11_attached_worker.py"), "--persistent",
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                        env=worker_environment(self._config["xauthority"]),
+                        start_new_session=True,
+                        limit=MAX_REPLY + 1,
+                    )
+                    # The shielded capture job owns the gated child until its
+                    # identity is recorded. Premature EOF can destroy the only
+                    # opportunity to verify the privileged descendant in proc.
+                    try:
+                        self._record_spawn(child, pending=self._runtime_sudo)
+                        if self._runtime_sudo:
+                            await self._worker_ready(child, "capture")
+                    finally:
+                        self._children.add(child)
+                        self._reader_children.add(child)
+                    self._workers[revoked] = child
+                    self._read_child = child
+            else:
+                start_ns = time.monotonic_ns()
+                self._workers[revoked] = child
 
             async def communicate_bounded():
+                if self._closed or self._paused or revoked.is_set() or self._topology_error:
+                    raise AttachedFailure("capture_revoked")
                 assert child.stdin is not None and child.stdout is not None
-                child.stdin.write(json.dumps(request).encode() + b"\n")
+                child.stdin.write(line)
                 await child.stdin.drain()
-                child.stdin.close()
                 output = await child.stdout.readline()
                 if len(output) > MAX_REPLY or not output.endswith(b"\n"):
                     raise AttachedFailure("capture_reply_limit")
-                await child.wait()
                 return output
 
             output = await asyncio.wait_for(communicate_bounded(), CAPTURE_TIMEOUT)
-            if self._closed or self._paused or revoked.is_set():
+            if (self._closed or self._paused or revoked.is_set() or self._topology_error
+                    or child.returncode is not None):
                 raise AttachedFailure("capture_worker_failed_or_revoked")
             reply = json.loads(output)
-            if type(reply) is dict and reply.get("error") in {
+            if type(reply) is not dict or reply.pop("read_id", None) != request["read_id"]:
+                raise AttachedFailure("capture_unavailable")
+            record_read(start_ns, reply, reused=reused)
+            if reply.get("error") in {
                 "display_asleep",
                 "display_power_unavailable",
                 "topology_changed",
@@ -759,10 +831,9 @@ class X11AttachedBackend:
                 "invalid_source_crop",
             }:
                 raise ComputerError(reply["error"])
-            if child.returncode != 0:
-                raise AttachedFailure("capture_worker_failed_or_revoked")
-            if type(reply) is not dict or reply.get("ok") is not True:
+            if reply.get("ok") is not True:
                 raise AttachedFailure("capture_unavailable")
+            keep = True
             return reply
         except asyncio.CancelledError:
             raise
@@ -771,7 +842,13 @@ class X11AttachedBackend:
         except Exception:
             raise AttachedFailure("capture_unavailable") from None
         finally:
-            await self._reap(child)
+            # The _work done callback can run after the next read starts.
+            # Drop this job's cancellation handle before releasing the lock.
+            self._workers.pop(revoked, None)
+            if not keep and child is not None:
+                self._read_child = None
+                child.stdin.close()
+                await self._reap(child)
 
     async def _start_device_lifecycle(self):
         ready = asyncio.get_running_loop().create_future()
@@ -849,6 +926,7 @@ class X11AttachedBackend:
                     break
                 self._device_state = "session_release_unverified"
                 self._paused = True
+                self._revoke_reader()
                 self.input_supported = False
             await child.wait()
             if child.returncode != 0 or (
@@ -860,6 +938,7 @@ class X11AttachedBackend:
         except Exception as exc:
             self._device_state = "session_release_unverified"
             self._paused = True
+            self._revoke_reader()
             self._frame = None
             self._revision += 1
             self.input_supported = False
@@ -1095,8 +1174,54 @@ class X11AttachedBackend:
                 copy.deepcopy(self._sources.get(self._selected)),
                 self._incarnation_epoch, self._revision)
 
-    async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None):
+    async def observe_with_map(self, crop=None):
+        return await self.observe(crop=crop, _map=True)
+
+    async def observe_detail(self, source, *, crop=None, window_binding=None):
+        return await self.observe(crop=crop, _map=True, _detail_source=source,
+                                  _detail_window=window_binding)
+
+    @staticmethod
+    def _focused_window_crop(scope, monitor):
+        """Use the window intersection already proved by native AppScope."""
+        from ..gui_actions import crop_arguments
+        from .x11_recovery import recoverable_scope
+
+        if not recoverable_scope(scope) or scope.get("focused") is not True:
+            raise ComputerError("detail_focused_window_unavailable")
+        rect, source = scope.get("rect"), scope.get("source_rect")
+        if (type(rect) is not list or type(source) is not list
+                or len(rect) != 4 or len(source) != 4
+                or any(type(value) is not int for value in (*rect, *source))
+                or source[2:] != [monitor["width"], monitor["height"]]
+                or scope.get("source_origin") != source[:2]):
+            raise ComputerError("detail_focused_window_unavailable")
+        return crop_arguments(
+            {"x": rect[0] - source[0], "y": rect[1] - source[1],
+             "width": rect[2], "height": rect[3]},
+            width=monitor["width"], height=monitor["height"],
+        )
+
+    def desktop_map(self):
+        if self._frame is None or self._desktop is None:
+            return None
+        public = copy.deepcopy(self._desktop)
+        if "open_apps" in public:
+            public["open_apps"] = [app for app in public["open_apps"] if self._allows_open_app(app)]
+        return public
+
+    def _allows_open_app(self, desktop_id):
+        return self._open_app_allowlist == ("*",) or desktop_id in self._open_app_allowlist
+
+    def window_choice(self, choice):
+        if self._frame is None or self._closed or self._paused or self._topology_error:
+            return None
+        return copy.deepcopy(self._window_choices.get(choice))
+
+    async def observe(self, crop=None, *, _settle_focus=True, _post_release_action=None,
+                      _map=False, _detail_source=None, _detail_window=None):
         async with self._lock:
+            self._desktop, self._desktop_binding, self._window_choices = None, None, {}
             retained, self._post_release_frame = self._post_release_frame, None
             if not self._started or self._closed or self._paused or self._selected is None:
                 raise AttachedFailure("capture_not_active")
@@ -1115,29 +1240,55 @@ class X11AttachedBackend:
             # No incarnation evidence is published until both sides of raster
             # capture are covered by the enduring event subscription.
             incarnation_before = await self._incarnation_barrier()
-            reuse = (retained is not None and _post_release_action is not None
-                    and retained["action"] == _post_release_action
-                    and retained["state"] == self._post_release_state()
-                    and incarnation_before is not None
-                    and not self._release_failed
-                    and retained["crop"] == crop
-                    and 0 <= time.monotonic() - retained["captured_at"] <= 5)
-            if reuse:
-                assert retained is not None  # reuse is only ever set from a retained frame
+            detail_scope = None
+            if _detail_source is not None:
+                if (self._frame is None or self._frame.source != _detail_source
+                        or _detail_source.source_id != selected_id or self._release_failed):
+                    raise ComputerError("stale_source_binding")
+                detail_scope = self._scope
+                if _detail_window is not None and (
+                    incarnation_before is None or not self.recovery_matches(_detail_window)
+                ):
+                    raise ComputerError("stale_source_binding")
+                if crop is None:
+                    if _detail_window is None:
+                        raise ComputerError("detail_focused_window_unavailable")
+                    crop = self._focused_window_crop(detail_scope, monitor)
+            miss = None
+            if _post_release_action is None:
+                miss = "not_requested"
+            elif retained is None:
+                miss = "no_retained_frame"
+            elif retained["action"] != _post_release_action:
+                miss = "action"
+            elif retained["state"] != self._post_release_state():
+                miss = "state"
+            elif incarnation_before is None or self._release_failed:
+                miss = "guard"
+            elif retained["crop"] != crop:
+                miss = "crop"
+            elif not 0 <= time.monotonic() - retained["captured_at"] <= 5:
+                miss = "age"
+            else:
                 try:
                     proof = await self._read_worker("scope", selected=monitor)
                     incarnation_after = await self._incarnation_barrier()
-                    reuse = ("input_scope" in proof
-                             and proof["input_scope"] == retained["reply"].get("input_scope")
-                             and proof.get("power_status") != "display_asleep"
-                             and incarnation_before == incarnation_after
-                             and retained["state"] == self._post_release_state()
-                             and 0 <= time.monotonic() - retained["captured_at"] <= 5
-                             and not self._paused and not self._closed
-                             and not self._topology_error
-                             and not self._release_failed)
+                    if ("input_scope" not in proof
+                            or proof["input_scope"] != retained["reply"].get("input_scope")):
+                        miss = "scope"
+                    elif (proof.get("power_status") == "display_asleep"
+                          or incarnation_before != incarnation_after
+                          or retained["state"] != self._post_release_state()
+                          or self._paused or self._closed or self._topology_error
+                          or self._release_failed):
+                        miss = "guard_changed"
+                    elif not 0 <= time.monotonic() - retained["captured_at"] <= 5:
+                        miss = "age"
                 except Exception:
-                    reuse = False
+                    miss = "proof_failed"
+            reuse = miss is None
+            if _post_release_action is not None:
+                record_reuse(miss)
             if self._closed or self._paused or generation != self._generation:
                 raise AttachedFailure("capture_revoked")
             if self._topology_error:
@@ -1147,23 +1298,35 @@ class X11AttachedBackend:
                 reply, captured_at = retained["reply"], retained["captured_at"]
             else:
                 captured_at = time.monotonic()
-                reply = await self._read_worker("capture", selected=monitor, crop=crop)
+                operation = "capture_map" if _map and self._input_enabled else "capture"
+                reply = await self._read_worker(operation, selected=monitor, crop=crop)
                 incarnation_after = await self._incarnation_barrier()
             # Structure changes during the capture keep the proof only when none
             # of them named the captured target's windows.
             captured_scope = reply.get("input_scope") if self._input_enabled else None
-            self._frame_incarnation_epoch = (
-                incarnation_after if incarnation_before is not None
-                and incarnation_after is not None
-                and (incarnation_before == incarnation_after
-                     or self._incarnation_intact(incarnation_before, captured_scope,
-                                                 through=incarnation_after))
-                else None)
             if self._paused or self._closed or generation != self._generation:
                 raise AttachedFailure("capture_revoked")
             if topology_epoch != self._topology_epoch:
                 raise ComputerError("topology_changed")
-            binding = reply.get("input_scope") if self._input_enabled else None
+            binding = captured_scope
+            if _detail_source is not None and (
+                binding != detail_scope
+                or (reply.get("source_width"), reply.get("source_height"))
+                != (_detail_source.pixel_width, _detail_source.pixel_height)
+                or (_detail_window is not None and (
+                    incarnation_after is None or not self._incarnation_intact(
+                        _detail_window.get("incarnation_epoch"), binding, through=incarnation_after
+                    )
+                ))
+            ):
+                raise ComputerError("stale_source_binding")
+            self._frame_incarnation_epoch = (
+                incarnation_after if incarnation_before is not None
+                and incarnation_after is not None
+                and (incarnation_before == incarnation_after
+                     or self._incarnation_intact(incarnation_before, binding,
+                                                 through=incarnation_after))
+                else None)
             # Publish every sampled transition. The single recovery coordinator
             # owns human-quiet waiting, never this capture path.
             fingerprint = (
@@ -1239,6 +1402,7 @@ class X11AttachedBackend:
                     modal=self._modal_id,
                     modal_kind=(binding.get("modal_kind") if binding else None),
                     resize_scale=tuple(reply["resize_scale"]),
+                    raster_version=reply.get("raster_version"),
                     crop=tuple(expected_crop) if expected_crop else None,
                     accessibility=tuple(reply.get("accessibility", [])),
                     captured_at=captured_at if reuse else None,
@@ -1273,9 +1437,34 @@ class X11AttachedBackend:
                 self._window_inventory = reply.get("window_inventory")
                 self._focus_candidate_token = reply.get("focus_candidate_token")
                 self._focus_source_origin = reply.get("focus_source_origin")
+                if _map and self._input_enabled and reply.get("desktop"):
+                    from .x11_windows import project
+
+                    self._desktop, self._window_choices = project(
+                        self, reply["desktop"], incarnation_before
+                    )
+                    desktop = reply["desktop"]
+                    if (not desktop["blocker"] and frame.crop is None
+                            and incarnation_before is not None and incarnation_after is not None):
+                        self._desktop_binding = {
+                            "prior_focus": desktop["focused"],
+                            "keyboard_focus": desktop["keyboard_focus"],
+                            "incarnation_epoch": incarnation_before,
+                            "topology_epoch": topology_epoch, "generation": generation,
+                        }
                 return frame
             except Exception:
                 raise AttachedFailure("invalid_capture_reply") from None
+
+    def menu_visible_in_frame(self):
+        """Only the latest twice-sampled, target-bound inventory, not a cached verdict."""
+        inventory = self._window_inventory
+        return bool(
+            self._scope and inventory and inventory.get("complete") is True
+            and inventory.get("target") == self._scope["window"]
+            and inventory.get("process") == self._scope["process"]
+            and (inventory.get("menus") or inventory.get("focused_menu_in_view") is True)
+        )
 
     async def focus_candidate_token(self):
         """Return opaque eligible candidates from the latest full observation.
@@ -1287,8 +1476,8 @@ class X11AttachedBackend:
         if (
             not self._input_enabled or not self._started or self._closed or self._paused
             or self._release_failed or self._topology_error
-            or frame is None or frame.crop is not None or frame.focused
-            or frame.modal is not None or self._scope is not None
+            or frame is None or frame.crop is not None or frame.modal is not None
+            or ((frame.focused or self._scope is not None) and not self._window_choices)
             or not 0 <= time.monotonic() - self._captured_at <= 5
         ):
             return None
@@ -1414,6 +1603,80 @@ class X11AttachedBackend:
                 return {**reply, "status": "unavailable"}
             return reply
 
+    def desktop_candidate(self, operation, target):
+        """Private authority is observation-local, never the desktop ID or XID alone."""
+        frame, binding = self._frame, self._desktop_binding
+        if (not self._input_enabled or not self._started or self._closed or self._paused
+                or self._release_failed or self._topology_error or self._device_identity is None
+                or self._device_state != "not_created" or not binding or not self._desktop
+                or frame is None or frame.crop is not None or frame.modal is not None
+                or binding["generation"] != self._generation
+                or binding["topology_epoch"] != self._topology_epoch):
+            return None
+        if operation == "activate_window":
+            choice = self.window_choice(target)
+            if not choice or any(choice[key] != binding[key] for key in (
+                "incarnation_epoch", "topology_epoch", "generation", "prior_focus"
+            )):
+                return None
+            return {**copy.deepcopy(binding), "scope": choice["scope"],
+                    "selected": choice["selected"]}
+        if (
+            operation == "open_app"
+            and self._allows_open_app(target)
+            and target in self._desktop.get("open_apps", ())
+        ):
+            return {**copy.deepcopy(binding), "scope": None, "desktop_id": target,
+                    "selected": copy.deepcopy(self._sources[self._selected])}
+        return None
+
+    async def desktop_transition(self, operation, target, candidate):
+        """Consume one map choice. A successful dispatch is not a focus proof."""
+        refused = {"attempted": False, "dispatched": False, "status": "target_changed"}
+        async with self._lock:
+            if not candidate or self.desktop_candidate(operation, target) != candidate:
+                return refused
+            request = {**self._config, **candidate, "operation": operation,
+                       "expected_device_identity": copy.deepcopy(self._device_identity)}
+            self._frame = self._post_release_frame = self._desktop_binding = None
+            self._window_choices = {}
+            reply = await self._work("desktop", self._recovery_worker_owned, request)
+            located = reply.get("located")
+            if not located:
+                return reply
+            epoch = await self._incarnation_barrier()
+            source = next((sid for sid, src in self._sources.items()
+                           if src == located["source"]), None)
+            if (self._closed or self._paused or self._topology_error or not source
+                    or epoch is None or self._generation != candidate["generation"]
+                    or self._topology_epoch != candidate["topology_epoch"]):
+                return {**reply, "located": None}
+            if operation == "activate_window":
+                if (not located["active"] or located["source"] != candidate["selected"]
+                        or self._binding_token(located["scope"]) !=
+                        self._binding_token(candidate["scope"])
+                        or not self._incarnation_intact(candidate["incarnation_epoch"],
+                                                        candidate["scope"], through=epoch)):
+                    return {**reply, "located": None}
+            self._select_source(source)
+            return {**reply, "proof_epoch": epoch, "source_id": source}
+
+    def desktop_matches(self, proof):
+        """Compare the resulting native window to a *new* captured map and focus."""
+        row = proof["located"]
+        if (not self._desktop_binding or not self._frame or self._paused or self._closed
+                or self._topology_error or self._selected != proof["source_id"]
+                or not self._incarnation_intact(proof["proof_epoch"], row["scope"])):
+            return False
+        expected = self._binding_token(row["scope"])
+        if row["active"]:
+            return bool(self._scope and self._scope["focused"] and self._frame.focused
+                        and self._frame.modal is None and self._frame_incarnation_epoch is not None
+                        and self._binding_token(self._scope) == expected)
+        return any(choice["source_id"] == self._selected
+                   and self._binding_token(choice["scope"]) == expected
+                   for choice in self._window_choices.values())
+
     async def _recovery_worker_owned(self, revoked, request):
         child = None
         # A structure change naming this target revokes the job. Before this
@@ -1446,9 +1709,15 @@ class X11AttachedBackend:
                 # Worker subscription now overlaps the enduring watcher. Only
                 # authorize after a synchronized old-stream proof.
                 epoch = await self._incarnation_barrier()
-                if (epoch is None
-                        or not self._incarnation_intact(request.get("incarnation_epoch"),
-                                                        request.get("scope"), through=epoch)
+                scopes = [] if request.get("operation") == "open_app" else [request.get("scope")]
+                if request.get("prior_focus") is not None:
+                    scopes.append(request["prior_focus"])
+                if (epoch is None or self._topology_error
+                        or any(not self._incarnation_intact(request.get("incarnation_epoch"),
+                                                            scope, through=epoch)
+                               for scope in scopes)
+                        or request.get("topology_epoch", self._topology_epoch)
+                        != self._topology_epoch
                         or self._closed or self._paused or revoked.is_set()):
                     raise AttachedFailure("recovery_revoked")
                 child.stdin.write(b'{"proceed":true}\n')
@@ -1456,6 +1725,16 @@ class X11AttachedBackend:
                 line = await asyncio.wait_for(child.stdout.readline(), 33)
             await asyncio.wait_for(child.wait(), 1)
             reply = json.loads(line)
+            if request.get("operation") in {"activate_window", "open_app"}:
+                if (child.returncode != 0 or type(reply) is not dict
+                        or reply.get("ok") is not True or reply.get("released") is not True
+                        or type(reply.get("attempted")) is not bool
+                        or type(reply.get("dispatched")) is not bool
+                        or reply["dispatched"] and not reply["attempted"]
+                        or reply.get("located") is not None and not reply["dispatched"]
+                        or self._closed or self._paused or revoked.is_set()):
+                    raise AttachedFailure("invalid_desktop_reply")
+                return reply
             if (child.returncode != 0 or type(reply) is not dict
                     or reply.get("ok") is not True or reply.get("released") is not True
                     or reply.get("status") not in {
@@ -1518,8 +1797,8 @@ class X11AttachedBackend:
             frame = self._frame
             if (
                 self._closed or self._paused or self._release_failed or frame is None
-                or frame.crop is not None or frame.focused or frame.modal is not None
-                or self._scope is not None or self._topology_error
+                or frame.crop is not None or frame.modal is not None or self._topology_error
+                or ((frame.focused or self._scope is not None) and not self._window_choices)
                 or not 0 <= time.monotonic() - self._captured_at <= 5
                 or expected_candidate != await self.focus_candidate_token()
                 or self._device_state == "session_idle"
@@ -1597,6 +1876,11 @@ class X11AttachedBackend:
     capture = observe
 
     async def act(self, action):
+        receipt, verify = await self.dispatch_action(action)
+        return await verify() if verify is not None else receipt
+
+    async def dispatch_action(self, action):
+        """Return guardian facts and a separate, read-only verification operation."""
         if not self._input_enabled:
             raise AttachedFailure(INPUT_BLOCKER)
         async with self._lock:
@@ -1634,6 +1918,8 @@ class X11AttachedBackend:
             )
             if type(action) is dict and action.get("type") in {"scroll", "polyline"}:
                 optional.add("modifiers")
+                if action["type"] == "polyline" and action.get("ordinary_drag") is True:
+                    optional.add("ordinary_drag")
             if (
                 type(action) is not dict
                 or type(action.get("type")) is not str
@@ -1680,6 +1966,8 @@ class X11AttachedBackend:
             ):
                 raise AttachedFailure("unsupported_postcondition")
             payload = {"type": action["type"]}
+            if action.get("ordinary_drag") is True:
+                payload["ordinary_drag"] = True
             if action["type"] in clicks:
                 from ..policy import integer
 
@@ -1796,6 +2084,7 @@ class X11AttachedBackend:
             if self.creates_devices:
                 request["session_prefix"] = self._session_prefix
                 request["session_lease_fd"] = self._session_lease_fd
+            dispatch_state = self._post_release_state()
             self._frame = None  # Consume before dispatch; lost replies are not retryable.
             self._accessibility_private = {}
             receipt = await self._input_worker(request)
@@ -1813,6 +2102,7 @@ class X11AttachedBackend:
             if receipt.get("released") is not True:
                 self._release_failed = True
                 self._paused = True
+                self._revoke_reader()
             receipt["postcondition"] = {
                 "type": (
                     "field_text_equals"
@@ -1843,7 +2133,7 @@ class X11AttachedBackend:
                         target_application_matches=True,
                         actual={"text": measured["text"], "text_complete": True},
                     )
-                return receipt
+                return receipt, None
             if pointer_expected:
                 measured = receipt.pop("pointer_observation", None)
                 if (
@@ -1862,90 +2152,369 @@ class X11AttachedBackend:
                             actual={"x": x, "y": y},
                             target_window_matches=measured["target_window_matches"],
                         )
-                return receipt
-            if (
-                receipt.get("released") is True
-                and receipt.get("status") == "executed"
-                and not self._closed
-                and not self._paused
-            ):
-                try:
-                    crop = (
-                        dict(zip(("x", "y", "width", "height"), frame.crop, strict=True))
-                        if frame.crop
-                        else None
-                    )
-                    state_before = self._post_release_state()
-                    incarnation_before = await self._incarnation_barrier()
-                    captured_at = time.monotonic()
-                    after = await self._read_worker(
-                        "capture", selected=monitor, crop=crop, verify_scope=self._scope
-                    )
-                    incarnation_after = await self._incarnation_barrier()
-                    # Preserve every sampled target transition for finite plans.
-                    # Same-app effect verification may accept a dialog opening,
-                    # but a later sample returning to the original target must
-                    # not erase the interruption observed here.
-                    receipt["sampled_target_changed"] = after.get("input_scope") != self._scope
-                    if after.get("crop") != (list(frame.crop) if frame.crop else None):
-                        raise AttachedFailure("postcondition_crop_mismatch")
-                    data = base64.b64decode(after["image"], validate=True)
-                    evidence = receipt["postcondition"]
-                    evidence.update(
-                        status="observed",
-                        method="raster_digest_after_release",
-                        target_application_matches=same_application_scope(
-                            self._scope, after.get("input_scope")
-                        ),
-                        actual={
-                            "before_sha256": hashlib.sha256(frame.image_bytes).hexdigest(),
-                            "after_sha256": hashlib.sha256(data).hexdigest(),
-                        },
-                    )
-                    after_scope = after.get("input_scope")
-                    if type(after_scope) is dict:
-                        from .x11_appearance import (
-                            appearance_transition,
-                            same_application_appearance,
-                        )
+                return receipt, None
+            if (receipt.get("released") is not True or receipt.get("status") != "executed"
+                    or self._closed or self._paused):
+                return receipt, None
 
-                        transition = appearance_transition(
-                            self._window_inventory,
-                            after.get("window_inventory"),
-                            self._scope,
-                            after_scope,
+            async def verify():
+                # A cancelled read can still be draining. Never let it mutate
+                # the controller's release receipt or publish a stale checkpoint.
+                measured = {**receipt, "postcondition": dict(receipt["postcondition"])}
+                async with self._lock:
+                    try:
+                        await self._verify_post_release(
+                            action, measured, frame, monitor, dispatch_state
                         )
-                        same_app = same_application_scope(
-                            self._scope, after_scope
-                        ) or same_application_appearance(self._scope, after_scope, transition)
-                        evidence["target_application_matches"] = same_app
-                        if transition is not None and same_app:
-                            evidence["transition"] = transition
-                    if after.get("prior_target_state") in {"destroyed", "unmapped", "viewable"}:
-                        evidence.update(
-                            target_state=after["prior_target_state"],
-                            target_state_method="native_window_state_after_release",
-                        )
-                    if after.get("prior_target_state") in {"destroyed", "unmapped"}:
-                        evidence.update(
-                            target_disappeared=True,
-                            target_state=after["prior_target_state"],
-                            target_state_method="native_window_state_after_release",
-                        )
-                    if (incarnation_before is not None
-                            and incarnation_before == incarnation_after
-                            and state_before == self._post_release_state()
-                            and not self._closed and not self._paused
-                            and not self._release_failed and not self._topology_error
-                            and self._power_status != "display_asleep"):
-                        self._post_release_frame = {
-                            "action": copy.deepcopy(action), "reply": after,
-                            "captured_at": captured_at, "crop": crop,
-                            "state": state_before,
-                        }
-                except Exception:
-                    pass  # Actual input receipt stays; verification explicitly unavailable.
-            return receipt
+                    except BaseException:
+                        self._post_release_frame = None
+                        raise
+                return measured
+
+            return receipt, verify
+
+    def _post_release_active(self):
+        return not (self._closed or self._paused or self._release_failed or self._topology_error
+                    or self._power_status == "display_asleep")
+
+    async def _verify_post_release(self, action, receipt, frame, monitor, dispatch_state):
+        from ..effects import delivered_region_changed
+        from .x11_appearance import (
+            appearance_transition,
+            dialog_return_transition,
+            same_application_appearance,
+        )
+
+        crop = (
+            dict(zip(("x", "y", "width", "height"), frame.crop, strict=True))
+            if frame.crop
+            else None
+        )
+        before_digest = hashlib.sha256(frame.image_bytes).hexdigest()
+        expected = action["expected"]
+        kind = expected["type"]
+        native_close = kind == "window_gone"
+        evidence = receipt["postcondition"]
+        scope = self._scope
+
+        def state_at_source(state):
+            # Exact source/consent/topology/revision; the window epoch has its
+            # own per-target proof and can move for unrelated windows.
+            return state[:4] + state[5:]
+
+        async def sample(check_reply=None):
+            epoch = await self._incarnation_barrier()
+            state = self._post_release_state()
+            if not self._post_release_active():
+                raise AttachedFailure("capture_revoked")
+            captured_at = time.monotonic()
+            reply = await self._read_worker(
+                "capture", selected=monitor, crop=crop, verify_scope=scope
+            )
+            after_scope = reply.get("input_scope")
+            if after_scope != scope:
+                receipt["sampled_target_changed"] = True
+            if check_reply is not None and not check_reply(reply):
+                raise AttachedFailure("dialog_settle_target_changed")
+            end_epoch = await self._incarnation_barrier()
+            end_state = self._post_release_state()
+            if reply.get("crop") != (list(frame.crop) if frame.crop else None):
+                raise AttachedFailure("postcondition_crop_mismatch")
+            if reply.get("raster_version") != frame.raster_version:
+                raise AttachedFailure("postcondition_raster_mismatch")
+            data = base64.b64decode(reply["image"], validate=True)
+            native_state = reply.get("prior_target_state")
+            # The X11 worker calls IsViewable 'present'; the effect contract
+            # calls the same measurement 'viewable'.
+            if native_state == "present":
+                native_state = "viewable"
+            inventory = reply.get("window_inventory")
+            returned = dialog_return_transition(
+                self._window_inventory, inventory, scope, after_scope, native_state
+            )
+            transition = returned or appearance_transition(
+                self._window_inventory, inventory, scope, after_scope
+            )
+            same_app = (returned is not None or same_application_scope(scope, after_scope)
+                        or same_application_appearance(scope, after_scope, transition))
+            measured = {
+                "status": "observed",
+                "method": "raster_digest_after_release",
+                "target_application_matches": same_app,
+                "actual": {
+                    "before_sha256": before_digest,
+                    "after_sha256": hashlib.sha256(data).hexdigest(),
+                },
+            }
+            if same_app and transition is not None:
+                measured["transition"] = transition
+            if native_state in {"destroyed", "unmapped", "viewable", "unviewable"}:
+                measured.update(target_state=native_state,
+                                target_state_method="native_window_state_after_release")
+            if native_state in {"destroyed", "unmapped"}:
+                measured["target_disappeared"] = True
+            checkpoint = {"reply": reply, "captured_at": captured_at, "crop": crop,
+                          "state": end_state}
+            return measured, checkpoint, data, native_state, epoch, end_epoch, state
+
+        def retain(checkpoint, start_state, epoch, end_epoch, measured):
+            if (epoch is not None and epoch == end_epoch
+                    and start_state == checkpoint["state"] == self._post_release_state()
+                    and self._post_release_active()):
+                self._post_release_frame = {**checkpoint, "action": copy.deepcopy(action)}
+                transition = measured.get("transition", {})
+                after_scope = checkpoint["reply"].get("input_scope")
+                if (transition.get("returned_to_transient_parent") is True
+                        and self._incarnation_intact(self._frame_incarnation_epoch, after_scope,
+                                                     through=end_epoch)):
+                    receipt["dialog_return_checkpoint"] = {
+                        "incarnation_epoch": end_epoch,
+                        "fingerprint": after_scope["fingerprint"],
+                    }
+
+        def same_raster_geometry(reply):
+            return (reply.get("power_status") != "display_asleep"
+                    and (reply.get("source_width"), reply.get("source_height"))
+                    == (frame.source.pixel_width, frame.source.pixel_height)
+                    and (reply.get("width"), reply.get("height")) == (frame.width, frame.height)
+                    and reply.get("delivered_to_source") == frame.delivered_to_source.public())
+
+        def stable_reply(reply):
+            return (reply.get("input_scope") == scope and not reply.get("input_scope_reason")
+                    and same_raster_geometry(reply))
+
+        def changed(measured, data):
+            if measured["actual"]["after_sha256"] == before_digest:
+                return False
+            return kind != "region_changed" or delivered_region_changed(
+                expected, frame.image_bytes, data
+            )
+
+        def transition_observed(measured):
+            transition = measured.get("transition", {})
+            return any(transition.get(flag) is True for flag in (
+                "appeared", "returned_to_transient_parent", "menu_visible"
+            ))
+
+        def stop_at_change():
+            receipt["sampled_target_changed"] = True
+            receipt["post_release_settle_interrupted"] = True
+            self._post_release_frame = None
+
+        def target_still_mapped(state):
+            # A stable exact scope also proves viewability. An unavailable
+            # target query is not disappearance and can be sampled again.
+            return state in {None, "viewable", "unavailable"}
+
+        def close_pending(state):
+            # The WM can transfer focus and hide its frame before the client
+            # unmaps. Never infer a close from that handoff or follow a replacement.
+            return target_still_mapped(state) or state == "unviewable"
+
+        def dialog_identity(binding):
+            if type(binding) is not dict:
+                return None
+            # The native fingerprint includes the animated geometry. Ignore
+            # only those fields here; reuse and input require the exact scope.
+            return {
+                key: value for key, value in binding.items()
+                if key not in {"rect", "window_rect", "fingerprint"}
+            }
+
+        def safe_dialog_reply(reply):
+            inventory = reply.get("window_inventory")
+            return (
+                not reply.get("input_scope_reason")
+                and same_raster_geometry(reply)
+                and reply.get("power_status") == first_reply.get("power_status")
+                and reply.get("prior_target_state") in {None, "present", "viewable", "unavailable"}
+                and dialog_identity(reply.get("input_scope")) == opened_identity
+                and type(inventory) is dict and inventory.get("complete") is True
+                and not inventory.get("menus", [])
+            )
+
+        try:
+            receipt["sampled_target_changed"] = False
+            first, checkpoint, data, state, epoch, first_end, initial_state = await sample()
+            first_reply = checkpoint["reply"]
+            same_source = (
+                state_at_source(dispatch_state)
+                == state_at_source(initial_state)
+                == state_at_source(checkpoint["state"])
+            )
+            if native_close and (
+                not same_source or not same_raster_geometry(first_reply)
+                or not self._post_release_active()
+                or (state == "unmapped" and self._frame_incarnation_epoch is not None
+                    and (first_end is None or not self._incarnation_intact(
+                        self._frame_incarnation_epoch, scope, through=first_end)))
+            ):
+                stop_at_change()
+                return
+            evidence.update(first)
+            retain(checkpoint, initial_state, epoch, first_end, first)
+            if native_close:
+                # Only the original verify_scope's native state decides this
+                # expectation. A different (or absent) input scope is normal.
+                if (not close_pending(state) or receipt.get("injected") is not True
+                        or epoch is None or first_end is None):
+                    return
+                self._post_release_frame = None
+            elif (
+                not same_source or not self._incarnation_intact(epoch, scope, through=first_end)
+                or not self._incarnation_intact(self._frame_incarnation_epoch, scope,
+                                                through=first_end)
+            ):
+                return
+            opened = first_reply.get("input_scope") or {}
+            opened_identity = dialog_identity(opened)
+            transition = first.get("transition", {})
+            settling_dialog = (
+                kind in {"visual_change", "dialog_appeared"}
+                and receipt.get("injected") is True
+                and transition.get("kind") == "dialog" and transition.get("appeared") is True
+                and opened.get("focused") is True and opened.get("modal") is True
+                and opened.get("modal_kind") == "safe_application"
+                and self._post_release_frame is not None
+                and safe_dialog_reply(first_reply)
+            )
+            if not native_close and not settling_dialog and (
+                kind not in {"visual_change", "region_changed"}
+                or not first["target_application_matches"]
+                or transition_observed(first) or changed(first, data)
+                or not target_still_mapped(state) or not stable_reply(first_reply)
+            ):
+                return
+        except Exception:
+            return  # Input/release evidence does not depend on capture.
+
+        loop = asyncio.get_running_loop()
+        settle_seconds = (
+            POST_RELEASE_DIALOG_SETTLE_SECONDS if settling_dialog else POST_RELEASE_SETTLE_SECONDS
+        )
+        deadline = loop.time() + settle_seconds
+        closing = native_close or (kind == "visual_change" and frame.modal is not None)
+        source_state = state_at_source(initial_state)
+        previous_scope = opened
+        previous_digest = first["actual"]["after_sha256"]
+        if settling_dialog:
+            # An opening raster is not a settled checkpoint. If the budget
+            # expires, let normal observation take fresh pixels for review.
+            self._post_release_frame = None
+
+        def targets_intact(*, through=None):
+            return (self._incarnation_intact(first_end, scope, through=through)
+                    and (not settling_dialog or self._incarnation_intact(
+                        first_end, opened, through=through)))
+
+        for _ in range(POST_RELEASE_RESAMPLES):
+            await asyncio.sleep(min(POST_RELEASE_SETTLE_INTERVAL, max(0, deadline - loop.time())))
+            if (not self._post_release_active()
+                    or source_state != state_at_source(self._post_release_state())):
+                stop_at_change()
+                return
+            if loop.time() >= deadline:
+                return
+            # An explicit close may displace the original window; don't use a
+            # replaced target for raster settling. The next capture can prove
+            # native disappearance or a valid dialog return, never rebind input.
+            if not targets_intact() and (settling_dialog or not closing):
+                stop_at_change()
+                return
+            read = asyncio.create_task(sample(safe_dialog_reply if settling_dialog else None))
+            try:
+                # Do not make a known input receipt wait on worker teardown.
+                # The read's _work owner still fences and reaps a cancelled pipe.
+                done, _ = await asyncio.wait({read}, timeout=max(0, deadline - loop.time()))
+                if not done:
+                    if ((not settling_dialog and receipt["sampled_target_changed"])
+                            or not targets_intact() or not self._post_release_active()
+                            or source_state != state_at_source(self._post_release_state())):
+                        stop_at_change()
+                    return
+                later, checkpoint, data, state, epoch, end_epoch, start_state = read.result()
+                if (not self._post_release_active() or end_epoch is None
+                        or source_state != state_at_source(start_state)
+                        or source_state != state_at_source(checkpoint["state"])
+                        or checkpoint["state"] != self._post_release_state()
+                        or start_state[4] != epoch or checkpoint["state"][4] != end_epoch):
+                    stop_at_change()
+                    return
+                if settling_dialog:
+                    if (not targets_intact(through=end_epoch)
+                            or later.get("transition") != transition):
+                        stop_at_change()
+                        return
+                    current_scope = checkpoint["reply"].get("input_scope")
+                    digest = later["actual"]["after_sha256"]
+                    if current_scope == previous_scope and digest == previous_digest:
+                        # Publish the settled pixels only. The first transition,
+                        # raster and focus evidence still belong to the action.
+                        retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
+                        return
+                    previous_scope, previous_digest = current_scope, digest
+                    continue
+                returned = later.get("transition", {}).get("returned_to_transient_parent") is True
+                parent_intact = returned and self._incarnation_intact(
+                    self._frame_incarnation_epoch, checkpoint["reply"].get("input_scope"),
+                    through=end_epoch,
+                )
+                intact = self._incarnation_intact(
+                    self._frame_incarnation_epoch if native_close else first_end,
+                    scope, through=end_epoch,
+                )
+                # Unmapping does not change the watched incarnation. If an XID
+                # was also recreated or reparented, don't accept its map state.
+                disappeared = state == "destroyed" or (state == "unmapped" and intact)
+                proved_close = native_close and disappeared
+                measured_return = (
+                    kind == "visual_change"
+                    and disappeared
+                    and parent_intact
+                    and changed(later, data)
+                )
+                if same_raster_geometry(checkpoint["reply"]) and (proved_close or measured_return):
+                    # Bind the close and any parent return to this exact sample.
+                    receipt["sampled_target_changed"] = True
+                    evidence.update(later)
+                    if "transition" not in later:
+                        evidence.pop("transition", None)
+                    self._post_release_frame = None
+                    retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
+                    return
+                if native_close:
+                    if not same_raster_geometry(checkpoint["reply"]) or not close_pending(state):
+                        stop_at_change()
+                        return
+                    # Keep polling the original client, never the new focus.
+                    # No provisional raster can authorize a subsequent input.
+                    if intact and state in {"viewable", "unviewable"}:
+                        evidence.update(target_state=state,
+                                        target_state_method=later["target_state_method"])
+                    continue
+                if (not intact or not stable_reply(checkpoint["reply"])
+                        or not target_still_mapped(state) or transition_observed(later)):
+                    stop_at_change()
+                    return
+                # Preserve the first sample's target/application/transition
+                # facts. Only update its raster when the binding stayed exact.
+                evidence["actual"] = later["actual"]
+                retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
+                if changed(later, data):
+                    return
+            except (AttachedFailure, ComputerError):
+                stop_at_change()
+                return
+            except Exception:
+                if receipt["sampled_target_changed"] or not targets_intact():
+                    stop_at_change()
+                return
+            finally:
+                if not read.done():
+                    read.cancel()
+                read.add_done_callback(
+                    lambda task: task.exception() if not task.cancelled() else None
+                )
 
     async def _resume_text(self, request, receipt):
         """Type the rest of a long entry in fresh leases, as one action.
@@ -2123,6 +2692,7 @@ class X11AttachedBackend:
 
     async def _pause_owned(self):
         self._paused = True
+        self._revoke_reader()
         self._frame = None
         # Emergency pause restores physical attachments too. A removed seat is
         # terminal for this backend: fresh consent must create a fresh session.
@@ -2197,7 +2767,11 @@ class X11AttachedBackend:
         for child in tuple(self._guardians):
             child.stdin.close()
         for child in tuple(self._children):
-            if child not in self._reapers:
+            owner = self._reapers.get(child)
+            if owner is None or (
+                owner.done() and child in self._reader_children
+                and self._runtime_sudo and self._worker_identities.get(child)
+            ):
                 self._reapers[child] = asyncio.create_task(self._reap_owned(child))
         tasks = set(self._jobs) | {t for t in self._reapers.values() if not t.done()}
         if tasks:
@@ -2276,6 +2850,8 @@ class X11AttachedBackend:
         async with self._stop_lock:
             self._shared_reconciliation = None
             self._paused = self._closed = True
+            reader = self._read_child
+            self._revoke_reader()
             self.input_supported = False
             self._frame = None
             # Drain any spawn already admitted before the terminal fence. New
@@ -2294,6 +2870,10 @@ class X11AttachedBackend:
             safe_children = {self._workers.get(revoked)
                              for kind, revoked in self._jobs.values()
                              if kind in {"capture", "topology"}}
+            safe_children.update(child for child in self._reader_children
+                                 if self._runtime_sudo and self._worker_identities.get(child))
+            if reader is not None:
+                safe_children.add(reader)
             if (self._guardians
                     or any(kind not in {"capture", "topology"}
                            for kind, _ in self._jobs.values())
@@ -2336,6 +2916,7 @@ class X11AttachedBackend:
         cleanup_deadline = time.monotonic() + 18
         self._closed = True
         self._paused = True
+        self._revoke_reader()
         self._frame = None
         if self._session_lease_fd is not None:
             os.pwrite(self._session_lease_fd, b"0", 0)

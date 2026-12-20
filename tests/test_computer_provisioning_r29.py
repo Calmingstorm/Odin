@@ -13,6 +13,7 @@ from src.computer.manager import ComputerLifecycle
 from src.computer.provisioning import ComputerProvisioningError, open_private_directory
 from src.computer.store import ComputerStore
 from src.config.schema import ComputerUseConfig, Config
+from tests.fakes.stdlib import patch_module
 from tests.test_computer_lifecycle_r5 import fake_factory
 
 
@@ -324,7 +325,7 @@ def test_existing_owner_mismatch_refused(tmp_path, monkeypatch):
             return os.stat_result(fields)
         return info
 
-    monkeypatch.setattr(os, "fstat", foreign)
+    patch_module(monkeypatch, provisioning, "os", fstat=foreign)
     with pytest.raises(ComputerProvisioningError) as error:
         open_private_directory(path)
     assert error.value.code == "storage_not_private"

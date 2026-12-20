@@ -16,6 +16,7 @@ from src.config.persistence import (
     persist_config_paths,
     submitted_leaves,
 )
+from tests.fakes.stdlib import patch_module
 
 SAMPLE = """\
 # Odin configuration
@@ -168,7 +169,7 @@ class TestPatchConfigPaths:
         def boom(*_a, **_k):
             raise OSError("disk full")
 
-        monkeypatch.setattr(persistence.os, "replace", boom)
+        patch_module(monkeypatch, persistence, "os", replace=boom)
         with pytest.raises(OSError):
             patch_config_paths([(("logging", "level"), "DEBUG")], path=config_file)
         assert config_file.read_text() == SAMPLE
@@ -744,11 +745,10 @@ class TestPersistOutcomeAndMetadata:
                 )
             return result
 
-        monkeypatch.setattr(persistence.os, "stat", mismatched_source_stat)
-        monkeypatch.setattr(
-            persistence.os,
-            "chown",
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError()),
+        patch_module(
+            monkeypatch, persistence, "os",
+            stat=mismatched_source_stat,
+            chown=lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError()),
         )
 
         with pytest.raises(ConfigPersistError, match="preserve config file ownership"):

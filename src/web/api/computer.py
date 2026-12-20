@@ -94,6 +94,17 @@ def _expiry(value):
     return value
 
 
+def _copy_started_at(source, target):
+    value = source.get("started_at")
+    if isinstance(value, str) and len(value) <= 40:
+        try:
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is not None:
+                target["started_at"] = stamp.astimezone(UTC).isoformat()
+        except (ValueError, OverflowError):
+            pass
+
+
 def _opaque(value):
     if not isinstance(value, str) or not _OPAQUE.fullmatch(value):
         raise ValueError
@@ -183,6 +194,8 @@ def register_computer(routes: web.RouteTableDef, bot) -> None:
         return web.json_response({"error": message}, status=code, headers=_PRIVATE)
 
     def status_json(value, *, accessibility=None):
+        from ...computer.app_profiles import ISOLATED_PROFILES, application_profile
+
         state = value.get("state", "unknown")
         known = {
             "starting", "active", "paused", "cancelled", "closed",
@@ -192,6 +205,9 @@ def register_computer(routes: web.RouteTableDef, bot) -> None:
             "available": bool(value.get("available", True)),
             "state": state if state in known else "unknown",
         }
+        _copy_started_at(value, result)
+        if type(value.get("monitor_count")) is int and value["monitor_count"] > 0:
+            result["monitor_count"] = value["monitor_count"]
         sessions = value.get("sessions")
         cleanup = value.get("cleanup")
         if (isinstance(cleanup, dict)
@@ -200,14 +216,18 @@ def register_computer(routes: web.RouteTableDef, bot) -> None:
             result["release_proof_scope"] = "recorded_synthetic_devices_only"
             result["physical_release_proven"] = False
         if isinstance(sessions, list):
-            result["sessions"] = [
-                {"session_id": _opaque(item["session_id"]),
-                 "session_generation": item["session_generation"],
-                 "owner_id": str(item.get("owner_id", ""))[:160],
-                 "state": item["state"] if item.get("state") in known else "unknown"}
-                for item in sessions[:100]
-                if isinstance(item, dict) and type(item.get("session_generation")) is int
-            ]
+            result["sessions"] = []
+            for item in sessions[:100]:
+                if not isinstance(item, dict) or type(item.get("session_generation")) is not int:
+                    continue
+                row = {"session_id": _opaque(item["session_id"]),
+                       "session_generation": item["session_generation"],
+                       "owner_id": str(item.get("owner_id", ""))[:160],
+                       "state": item["state"] if item.get("state") in known else "unknown"}
+                _copy_started_at(item, row)
+                if isinstance(item.get("app"), str) and item["app"] in ISOLATED_PROFILES:
+                    row["app"] = item["app"]
+                result["sessions"].append(row)
         for key in ("owner_id", "session_id", "last_action", "last_verification"):
             item = value.get(key) or ""
             if not isinstance(item, str):
@@ -305,7 +325,6 @@ def register_computer(routes: web.RouteTableDef, bot) -> None:
         if isinstance(value.get("error"), str):
             result["error"] = value["error"][:120]
         from ...computer.admission import public_admission
-        from ...computer.app_profiles import application_profile
 
         admission = public_admission(value.get("input_admission"))
         if admission is not None:

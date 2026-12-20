@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from src.config.environment import EnvironmentSource, EnvironmentSourceError, edit_environment
+from tests.fakes.stdlib import patch_module
 
 
 def _private(path: Path) -> Path:
@@ -64,7 +65,7 @@ def test_invalid_update_is_rejected_before_any_secret_source_read(
     def unexpected_read(*_args: object, **_kwargs: object) -> int:
         raise AssertionError("invalid input must not open the environment source")
 
-    monkeypatch.setattr(environment.os, "open", unexpected_read)
+    patch_module(monkeypatch, environment, "os", open=unexpected_read)
     with pytest.raises(EnvironmentSourceError, match="invalid environment variable name") as error:
         edit_environment(EnvironmentSource(env), {"NOT VALID": "new"})
     assert "private-value" not in str(error.value)
@@ -97,7 +98,7 @@ def test_refuses_terminal_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             env.write_text("A=attacker\n")
         return original(*args, **kwargs)  # type: ignore[arg-type, call-arg]
 
-    monkeypatch.setattr(environment.os, "open", race)
+    patch_module(monkeypatch, environment, "os", open=race)
     with pytest.raises(EnvironmentSourceError, match="changed"):
         edit_environment(EnvironmentSource(env), {"A": "new"})
     assert env.read_text() == "A=attacker\n"
@@ -231,7 +232,9 @@ def test_file_fsync_failure_preserves_original_and_cleans_temporary(
     env.write_text("A=old\n")
     import src.config.environment as environment
 
-    monkeypatch.setattr(environment.os, "fsync", lambda _fd: (_ for _ in ()).throw(OSError("nope")))
+    patch_module(
+        monkeypatch, environment, "os", fsync=lambda _fd: (_ for _ in ()).throw(OSError("nope"))
+    )
     with pytest.raises(EnvironmentSourceError, match="before commit"):
         edit_environment(EnvironmentSource(env), {"A": "new"})
     assert env.read_text() == "A=old\n"
@@ -254,7 +257,7 @@ def test_directory_fsync_failure_reports_not_durable(
             raise OSError("directory sync failed")
         real_fsync(fd)
 
-    monkeypatch.setattr(environment.os, "fsync", fail_directory_sync)
+    patch_module(monkeypatch, environment, "os", fsync=fail_directory_sync)
     result = edit_environment(EnvironmentSource(env), {"A": "new"})
     assert result == environment.EnvironmentWriteResult(env, False)
     assert env.read_text() == "A=new\n"
@@ -273,6 +276,6 @@ def test_publication_forces_private_mode_despite_umask(
             args = (*args[:2], 0o666, *args[3:])
         return original_open(*args, **kwargs)  # type: ignore[arg-type, call-arg]
 
-    monkeypatch.setattr(environment.os, "open", permissive_creation)
+    patch_module(monkeypatch, environment, "os", open=permissive_creation)
     edit_environment(EnvironmentSource(env), {"A": "1"})
     assert stat.S_IMODE(env.stat().st_mode) == 0o600

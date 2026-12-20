@@ -19,6 +19,7 @@ from typing import Any
 MAX_DEPTH = 32
 MAX_PROPERTY = 4096
 MAX_INVENTORY_WINDOWS = 2048
+INVENTORY_BATCH = 64
 INVENTORY_SECONDS = 0.25
 # EWMH menu window types. COMBO is a combo box's popup list (Qt's QComboBox).
 MENU_KINDS = ("MENU", "DROPDOWN_MENU", "POPUP_MENU", "COMBO")
@@ -44,6 +45,33 @@ class ScopeFailure(RuntimeError):  # noqa: N818 - Scope adapter failure API.
 
 def _xid(window):
     return int(getattr(window, "id", window))
+
+
+def _inventory_batch(batch):
+    """Pipeline both X requests per window, without caching any map state.
+
+    python-xlib's ordinary Window methods wait for each reply before sending
+    the next request. Queue a bounded batch first. Every reply (including a
+    BadWindow) still has to succeed for this inventory to prove absence.
+    """
+    from Xlib.protocol import request  # type: ignore[import-untyped]
+    from Xlib.xobject.drawable import Window  # type: ignore[import-untyped]
+
+    if not isinstance(batch[0][0], Window):
+        # Alternate display adapters need not expose the wire protocol.
+        for window, depth in batch:
+            yield window, depth, window.get_attributes(), window.query_tree().children
+        return
+    pending = [
+        (window, depth,
+         request.GetWindowAttributes(display=window.display, window=window.id, defer=True),
+         request.QueryTree(display=window.display, window=window.id, defer=True))
+        for window, depth in batch
+    ]
+    for window, depth, attributes, tree in pending:
+        attributes.reply()
+        tree.reply()
+        yield window, depth, attributes, tree.children
 
 
 def _field(value, name):
@@ -166,30 +194,43 @@ class AppScope:
         return [int(value) for value in prop.value]
 
     def _text(self, window, name):
+        """Return optional display text and a private change detector.
+
+        COMPOUND_TEXT is not UTF-8 or Latin-1. Don't guess at it, pass its
+        escape sequences to AT-SPI, or let it veto a native application.
+        Keep distinct unreadable modal titles/classes distinct in snapshots.
+        Property bounds, X errors and structural _values reads remain strict.
+        """
         prop = self._property(window, name)
         if prop is None:
-            return ""
-        if prop.format != 8:
-            raise ScopeFailure("application_scope_unavailable")
-        if prop.property_type == self._atom("UTF8_STRING"):
+            return "", b""
+        raw = bytes(prop.value)
+        encoding = None
+        if prop.format == 8 and prop.property_type == self._atom("UTF8_STRING"):
             encoding = "utf-8"
-        elif name != "_NET_WM_NAME" and prop.property_type == self._atom("STRING"):
+        elif (prop.format == 8 and name != "_NET_WM_NAME"
+              and prop.property_type == self._atom("STRING")):
             encoding = "latin-1"
-        else:
-            raise ScopeFailure("application_scope_unavailable")
-        return bytes(prop.value).decode(encoding, errors="strict").replace("\x00", " ").strip()
+        if encoding:
+            try:
+                text = raw.decode(encoding).replace("\x00", " ").strip()
+                if name != "WM_CLASS" or not any(ord(c) < 32 for c in text):
+                    return text, text.encode()
+            except UnicodeDecodeError:
+                pass
+        return "", b"\xff" + f"{prop.format}:{prop.property_type}:".encode() + raw
 
     def _metadata(self, window):
-        modern_title = self._text(window, "_NET_WM_NAME")
-        legacy_title = self._text(window, "WM_NAME")
-        title = modern_title or legacy_title
-        wm_class = self._text(window, "WM_CLASS")
+        title, title_key = self._text(window, "_NET_WM_NAME")
+        if not title:
+            title, legacy_key = self._text(window, "WM_NAME")
+            title_key = legacy_key or title_key
+        wm_class, class_key = self._text(window, "WM_CLASS")
         # Titles/classes are provenance, never an application permission list.
         # Task authorization is not inferred from a name or this native binding.
         # Harmless document title changes (dirty asterisk) are not source changes.
         # Modal titles are bound separately.
-        digest = hashlib.sha256(wm_class.encode()).hexdigest()
-        return title, wm_class, digest
+        return title, wm_class, hashlib.sha256(class_key).hexdigest(), title_key
 
     def _window(self, value):
         return self.connection.create_resource_object("window", _xid(value))
@@ -286,7 +327,7 @@ class AppScope:
             "monitors": sorted(monitors),
         }
 
-    def _snapshot(self, monitor, *, candidate=None, allow_unfocused=False):
+    def _snapshot(self, monitor, *, candidate=None, allow_unfocused=False, for_switch=False):
         from Xlib import X  # type: ignore[import-untyped]
 
         version = self.connection.res_query_version(1, 2)
@@ -316,7 +357,7 @@ class AppScope:
                 raise ScopeFailure("application_scope_unavailable")
             if _xid(window) == _xid(target):
                 break
-        title, wm_class, metadata_digest = self._metadata(target)
+        _, wm_class, metadata_digest, title_key = self._metadata(target)
         attrs = target.get_attributes()
         if attrs.map_state != X.IsViewable:
             raise ScopeFailure("application_scope_unavailable")
@@ -337,11 +378,41 @@ class AppScope:
             self._atom("_NET_WM_WINDOW_TYPE_" + kind)
             for kind in ("NORMAL", "DIALOG", *MENU_KINDS, "UTILITY")
         }
-        if any(value not in allowed_types for value in types):
-            raise ScopeFailure("application_scope_unavailable")
         transient = self._values(target, "WM_TRANSIENT_FOR")
+        # A shell surface is prior-focus evidence for a WM transition only.
+        # Never extend allowed_types: candidates, input, transient parents and
+        # recovery must all continue to reject desktops and panels.
+        shell = False
+        if any(value not in allowed_types for value in types):
+            if (
+                not for_switch or candidate is not None or actual_focus != _xid(focused)
+                or len(types) != 1 or not types[0]
+                or types[0] not in {
+                    self._atom("_NET_WM_WINDOW_TYPE_DESKTOP"),
+                    self._atom("_NET_WM_WINDOW_TYPE_DOCK"),
+                }
+                or attrs.override_redirect or transient
+                or self._atom("_NET_WM_STATE_MODAL") in states
+                or self._atom("_NET_WM_STATE_HIDDEN") in states
+            ):
+                raise ScopeFailure("application_scope_unavailable")
+            # A same-process widget may own keyboard focus. A nested client,
+            # popup or prompt is not proof of an unobstructed shell surface.
+            for child in ancestors[:len(path) - 1]:
+                child_attrs = child.get_attributes()
+                if (
+                    child_attrs.map_state != X.IsViewable or child_attrs.override_redirect
+                    or self._values(child, "WM_TRANSIENT_FOR")
+                    or self._values(child, "_NET_WM_WINDOW_TYPE")
+                    or self._values(child, "_NET_WM_STATE")
+                    or self._values(child, "WM_STATE")
+                ):
+                    raise ScopeFailure("application_scope_unavailable")
+            shell = True
         window_kind = (
-            "menu"
+            "shell"
+            if shell
+            else "menu"
             if any(self._atom("_NET_WM_WINDOW_TYPE_" + kind) in types for kind in MENU_KINDS)
             else "dialog"
             if self._atom("_NET_WM_WINDOW_TYPE_DIALOG") in types
@@ -373,7 +444,7 @@ class AppScope:
                 if _xid(actual) != _xid(cursor):
                     raise ScopeFailure("application_scope_unavailable")
             chain_processes.append(_process_identity(self._pid(cursor)))
-            parent_title, parent_class, parent_digest = self._metadata(cursor)
+            _, _, parent_digest, parent_title_key = self._metadata(cursor)
             parent_types = self._values(cursor, "_NET_WM_WINDOW_TYPE")
             parent_states = self._values(cursor, "_NET_WM_STATE")
             if not group_leader and (cursor.get_attributes().map_state != X.IsViewable or any(
@@ -382,7 +453,7 @@ class AppScope:
                 raise ScopeFailure("application_scope_unavailable")
             parent_digest = hashlib.sha256(
                 json.dumps(
-                    [parent_digest, parent_title, parent_types, parent_states],
+                    [parent_digest, parent_title_key.hex(), parent_types, parent_states],
                     separators=(",", ":"),
                 ).encode()
             ).hexdigest()
@@ -414,7 +485,7 @@ class AppScope:
             "modal": modal,
             "window_kind": window_kind,
             "modal_kind": (None if not modal else "safe_application"),
-            "modal_title_digest": (hashlib.sha256(title.encode()).hexdigest() if modal else None),
+            "modal_title_digest": (hashlib.sha256(title_key).hexdigest() if modal else None),
             "transient_chain": chain,
             "process": process,
             "transient_processes": chain_processes,
@@ -544,7 +615,14 @@ class AppScope:
     def snapshot(self, monitor):
         return self.inspect(monitor)[0]
 
-    def window_inventory(self, expected):
+    def switch_focus(self, monitor):
+        """Private prior focus, including non-input shell surfaces, never an input binding."""
+        try:
+            return self._snapshot(monitor, for_switch=True)
+        except Exception:
+            return None
+
+    def window_inventory(self, expected, *, crop=None):
         """Complete bounded native map-state sample, separate from input scope.
 
         Walk the actual tree, not _NET_CLIENT_LIST (which omits override-redirect
@@ -569,28 +647,25 @@ class AppScope:
 
         guard()
         pending = [(root, 0)]
+        discovered = 1
         states: dict[int, int] = {}
         popups = []
         while pending:
             if time.monotonic() >= deadline:
                 raise ScopeFailure("application_scope_unavailable")
-            window, depth = pending.pop()
-            identity = _xid(window)
-            if identity in states or len(states) >= MAX_INVENTORY_WINDOWS:
-                raise ScopeFailure("application_scope_unavailable")
-            attributes = window.get_attributes()
-            state = attributes.map_state
-            if state not in {X.IsUnmapped, X.IsUnviewable, X.IsViewable}:
-                raise ScopeFailure("application_scope_unavailable")
-            states[identity] = state
-            if state == X.IsViewable and attributes.override_redirect:
-                popups.append(window)
-            children = window.query_tree().children
-            if len(states) + len(pending) + len(children) > MAX_INVENTORY_WINDOWS or (
-                children and depth >= MAX_DEPTH
-            ):
-                raise ScopeFailure("application_scope_unavailable")
-            pending.extend((child, depth + 1) for child in children)
+            batch = [pending.pop() for _ in range(min(INVENTORY_BATCH, len(pending)))]
+            for window, depth, attributes, children in _inventory_batch(batch):
+                identity = _xid(window)
+                state = attributes.map_state
+                discovered += len(children)  # Includes outstanding requests in this batch.
+                if (time.monotonic() >= deadline or identity in states
+                        or state not in {X.IsUnmapped, X.IsUnviewable, X.IsViewable}
+                        or discovered > MAX_INVENTORY_WINDOWS or (children and depth >= MAX_DEPTH)):
+                    raise ScopeFailure("application_scope_unavailable")
+                states[identity] = state
+                if state == X.IsViewable and attributes.override_redirect:
+                    popups.append(window)
+                pending.extend((child, depth + 1) for child in children)
         # Menus that never take input focus (a Qt combo list or popup menu),
         # bound to this target: transient for the target window or its chain,
         # visible on the captured source, owned by the same process. A popup
@@ -599,24 +674,52 @@ class AppScope:
         menu_types = {self._atom("_NET_WM_WINDOW_TYPE_" + kind) for kind in MENU_KINDS}
         family = {expected["window"], *expected.get("transient_chain", ())}
         left, top, width, height = expected["source_rect"]
-        menus = []
+        # Keep the attribution chain monitor-local even when only a child
+        # submenu intersects the delivered crop.
+        view = (left, top, width, height)
+        if crop is not None:
+            view = (left + crop.x, top + crop.y, crop.width, crop.height)
+
+        def in_view(x, y, w, h):
+            vx, vy, vw, vh = view
+            return x < vx + vw and vx < x + w and y < vy + vh and vy < y + h
+
+        # A submenu may be transient for another popup, not the main
+        # window. Admit it only through an unbroken chain of viewable,
+        # same-process menu windows back to the captured target family.
+        parents = {}
+        visible = set()
         for window in popups:
             if time.monotonic() >= deadline:
                 raise ScopeFailure("application_scope_unavailable")
             try:
                 geometry = window.get_geometry()
                 origin = root.translate_coords(window, 0, 0)
+                transient = self._values(window, "WM_TRANSIENT_FOR")
                 if (
                     menu_types.intersection(self._values(window, "_NET_WM_WINDOW_TYPE"))
-                    and family.intersection(self._values(window, "WM_TRANSIENT_FOR"))
+                    and len(transient) == 1
                     and origin.same_screen
                     and origin.x < left + width and left < origin.x + geometry.width
                     and origin.y < top + height and top < origin.y + geometry.height
                     and _process_identity(self._pid(window)) == expected["process"]
                 ):
-                    menus.append(_xid(window))
+                    parents[_xid(window)] = transient[0]
+                    if in_view(origin.x, origin.y, geometry.width, geometry.height):
+                        visible.add(_xid(window))
             except Exception:
                 continue
+        menus = []
+        for menu, parent in parents.items():
+            if menu not in visible:
+                continue
+            for _ in range(MAX_DEPTH):
+                if parent in family:
+                    menus.append(menu)
+                    break
+                if parent not in parents:
+                    break
+                parent = parents[parent]
         guard()
         if time.monotonic() >= deadline or states.get(expected["window"]) != X.IsViewable:
             raise ScopeFailure("application_scope_changed")
@@ -627,6 +730,9 @@ class AppScope:
             "target": expected["window"],
             "windows": sorted(states.items()),
             "menus": sorted(menus),
+            "focused_menu_in_view": (
+                expected.get("window_kind") == "menu" and in_view(*expected["rect"])
+            ),
         }
 
     def target_state(self, expected, monitor):
@@ -650,7 +756,13 @@ class AppScope:
             return "destroyed"
         if process != expected["process"]:
             return "replaced"
-        return "present" if attributes.map_state == X.IsViewable else "unmapped"
+        # A mapped client is unviewable when an ancestor (e.g. its WM frame)
+        # is unmapped. That does not unmap the client itself.
+        return {
+            X.IsViewable: "present",
+            X.IsUnviewable: "unviewable",
+            X.IsUnmapped: "unmapped",
+        }.get(attributes.map_state, "unavailable")
 
     def inspect(self, monitor):
         """Return private binding and a public-safe, explicit refusal reason."""
@@ -664,8 +776,123 @@ class AppScope:
         except Exception:
             return None, "application_scope_unavailable"
 
+    def _own_decoration(self, current, hit, point):
+        """Only WM-owned chrome on this exact reparented client, not a WM overlay."""
+        root = self.connection.screen().root
+        client = self._window(current["window"])
+        ancestry = self._ancestors(client, root)
+        if len(ancestry) < 2 or [_xid(w) for w in ancestry] != current["ancestor_path"][
+            current["ancestor_path"].index(current["window"]):
+        ]:
+            return False
+        branch = self._ancestors(hit, root)
+        if not branch or _xid(branch[-1]) != _xid(ancestry[-1]):
+            return False
+        x, y = point
+        left, top, width, height = current["window_rect"]
+        if left <= x < left + width and top <= y < top + height:
+            return False
+        # The root and supporting window must agree, and the frame, hit path
+        # and ICCCM manager selection must all belong to that WM via XRes.
+        check = self._values(root, "_NET_SUPPORTING_WM_CHECK")
+        if len(check) != 1 or check[0] <= 1:
+            return False
+        wm = self._window(check[0])
+        if self._values(wm, "_NET_SUPPORTING_WM_CHECK") != check:
+            return False
+        owner = self.connection.get_selection_owner(
+            self._atom(f"WM_S{self.connection.get_default_screen()}")
+        )
+        pid = self._pid(wm)
+        identity = _process_identity(pid)
+        if (not owner or pid == current["process"]["pid"]
+                or identity["uid"] != current["process"]["uid"]
+                or any(self._pid(w) != pid for w in [owner, *ancestry[1:], *branch])):
+            return False
+        extents = self._values(client, "_NET_FRAME_EXTENTS")
+        if extents and (len(extents) != 4 or max(extents) > 512 or not (
+            left - extents[0] <= x < left + width + extents[1]
+            and top - extents[2] <= y < top + height + extents[3]
+        )):
+            return False
+        return _process_identity(pid) == identity
+
+    def _drag_hit(self, current, point):
+        """Resolve the next held move BEFORE sending it, even the final drop.
+
+        A single root-level XDND icon may obscure the real hit. Walk the stack
+        down to the *first* mapped rectangle, never search for a convenient
+        same-app window below an obstruction. Ambiguous shaped overlays veto.
+        """
+        from Xlib import X  # type: ignore[import-untyped]
+
+        root = self.connection.screen().root
+        x, y = point
+        left, top, width, height = current["rect"]
+        if not (left <= x < left + width and top <= y < top + height):
+            raise ValueError
+        expected = current["ancestor_path"][-1]
+        children = root.query_tree().children
+        if len(children) > MAX_INVENTORY_WINDOWS:
+            raise ValueError
+        icon = None
+        for child in reversed(children):
+            attrs = child.get_attributes()
+            if attrs.map_state != X.IsViewable:
+                continue
+            geo = child.get_geometry()
+            border = geo.border_width
+            if not (geo.x <= x < geo.x + geo.width + 2 * border
+                    and geo.y <= y < geo.y + geo.height + 2 * border):
+                continue
+            if _xid(child) == expected:
+                window = child
+                break
+            dnd = self._atom("_NET_WM_WINDOW_TYPE_DND")
+            if (icon is not None or not dnd or not attrs.override_redirect
+                    or self._values(child, "_NET_WM_WINDOW_TYPE") != [dnd]
+                    or self._pid(child) != current["process"]["pid"]):
+                raise ValueError
+            icon = _xid(child)
+        else:
+            raise ValueError
+        # Require a real unbroken input and bounding shape down the frame
+        # into the exact client. TranslateCoords alone cannot prove the point
+        # wasn't in a hole in the top-level's input shape.
+        from Xlib.ext import shape  # type: ignore[import-untyped]
+
+        path = []
+        for _ in range(MAX_DEPTH):
+            path.append(_xid(window))
+            translated = window.translate_coords(root, x, y)
+            if not translated.same_screen:
+                raise ValueError
+            for kind in (shape.SK.Bounding, shape.SK.Input):
+                pieces = window.shape_get_rectangles(kind).rectangles
+                if len(pieces) > MAX_INVENTORY_WINDOWS or not any(
+                    r.x <= translated.x < r.x + r.width and r.y <= translated.y < r.y + r.height
+                    for r in pieces
+                ):
+                    raise ValueError
+            if current["window"] in path and self._pid(window) != current["process"]["pid"]:
+                raise ValueError
+            if not translated.child:
+                if current["window"] not in path:
+                    raise ValueError
+                return icon, path
+            window = self._window(translated.child)
+        raise ValueError
+
+    def assert_drag_destination(self, expected, point):
+        try:
+            if self._drag_hit(expected, point) != self._drag_hit(expected, point):
+                raise ValueError
+        except Exception:
+            raise ScopeFailure("pointer_scope_changed") from None
+
     def assert_snapshot(
-        self, expected, monitor, point=None, *, pointer_query=None, require_focused_window=False
+        self, expected, monitor, point=None, *, pointer_query=None, require_focused_window=False,
+        held_drag=False, allow_decoration=False,
     ):
         current = self.snapshot(monitor)
         if (
@@ -701,6 +928,24 @@ class AppScope:
                     window = self._window(query.child)
                 else:
                     raise ValueError
+                if held_drag:
+                    icon, path = self._drag_hit(current, point)
+                    actual = self._ancestors(window, self.connection.screen().root)
+                    if not actual or ([_xid(w) for w in reversed(actual)] != path and not (
+                        icon and _xid(actual[-1]) == icon
+                        and all(self._pid(w) == current["process"]["pid"] for w in actual)
+                    )):
+                        raise ValueError
+                    if (self._drag_hit(current, point) != (icon, path)
+                            or self.snapshot(monitor) != current):
+                        raise ValueError
+                    return current
+                if (allow_decoration and not require_focused_window
+                        and self._own_decoration(current, window, point)):
+                    if (self.snapshot(monitor) != current
+                            or not self._own_decoration(current, window, point)):
+                        raise ValueError
+                    return current
                 target = self._snapshot(monitor, candidate=window)
                 # Compound pixel field input cannot click another same-process
                 # window and then send keys to the old keyboard focus.

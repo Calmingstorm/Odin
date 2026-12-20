@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.test_computer_actions_r4 import assert_stroke_requires_inspection
+from tests.test_computer_actions_r4 import assert_drag_raster_verified
 from tests.test_computer_keyboard_grounding_r6 import fixture, raster
 from tests.test_computer_x11_guardian_r5 import click, observed
 
@@ -26,7 +26,8 @@ async def test_controller_ignores_historical_profile_for_ordinary_actions(
         receipt = await c.act(ctx, action)
         if operation == "drag":
             # The fixture changes (5, 5), not the requested (2, 2)-(3, 3) path.
-            assert_stroke_requires_inspection(receipt, path_changed=False)
+            assert_drag_raster_verified(receipt, path_changed=False)
+            assert receipt["verification"]["path_evidence"]["outside_path_changed_pixels"] == 1
         else:
             assert receipt["status"] == "verified"
         assert len(calls) == 1

@@ -6,7 +6,7 @@ No display, native connection or live input: fake backends and stand-ins only.
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -16,6 +16,7 @@ from PIL import Image
 from src.computer.controller import ComputerController, _YieldSkipped
 from src.computer.grounding import accept_own_ink
 from src.computer.models import ComputerError, RequestContext
+from src.computer.vision import FrameCrop
 from tests.test_computer_seamless_fixes import REFUSED
 from tests.test_computer_x11_recovery_controller import setup
 
@@ -129,12 +130,15 @@ async def test_lost_focus_during_the_yield_keeps_the_refusal(monkeypatch):
 # --- exact X11 recovery: refusals and evidence -----------------------------------------
 
 
-@dataclass(frozen=True)
-class Crop:
-    x: int
-    y: int
-    width: int
-    height: int
+def one_pixel_metadata(original):
+    return replace(
+        original.frame_metadata,
+        kind="crop",
+        crop=FrameCrop(0, 0, 1, 1),
+        width=1,
+        height=1,
+        resize_scale=(1, 1),
+    )
 
 
 def recovery_inputs(controller, action):
@@ -169,7 +173,7 @@ async def test_input_pending_after_recovery_is_never_overridden(tmp_path):
 async def test_recovery_redelivers_the_whole_source_when_the_crop_no_longer_fits(tmp_path):
     async with setup(tmp_path) as (controller, backend, ctx, action):
         grant, original = recovery_inputs(controller, action)
-        cropped = replace(original, frame_metadata=SimpleNamespace(crop=Crop(0, 0, 1, 1)))
+        cropped = replace(original, frame_metadata=one_pixel_metadata(original))
         capture, crops = controller._capture, []
 
         async def fallible(grant, crop=None, **kwargs):
@@ -188,7 +192,7 @@ async def test_recovery_redelivers_the_whole_source_when_the_crop_no_longer_fits
 async def test_other_capture_failures_after_recovery_propagate(tmp_path):
     async with setup(tmp_path) as (controller, backend, ctx, action):
         grant, original = recovery_inputs(controller, action)
-        cropped = replace(original, frame_metadata=SimpleNamespace(crop=Crop(0, 0, 1, 1)))
+        cropped = replace(original, frame_metadata=one_pixel_metadata(original))
 
         async def revoked(grant, crop=None, **kwargs):
             raise ComputerError("grant_revoked")

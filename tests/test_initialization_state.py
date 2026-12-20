@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from src.config import initialization
 from src.config.initialization import (
     InitializationAlreadyCompleteError,
     InitializationCommittedDurabilityError,
@@ -20,6 +21,7 @@ from src.config.initialization import (
     InitializationStore,
     InstallationBinding,
 )
+from tests.fakes.stdlib import patch_module
 
 
 def make_store(tmp_path, installation_id="install-a"):
@@ -190,15 +192,15 @@ def test_ancestor_symlink_is_pinned_but_lock_symlink_is_rejected(tmp_path):
 
 def test_replace_failure_cleans_temp_and_fsync_failure_is_committed(tmp_path, monkeypatch):
     store = make_store(tmp_path)
-    original_replace = os.replace
-    monkeypatch.setattr(
-        os, "replace", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("replace"))
-    )
-    with pytest.raises(InitializationError):
-        store.provision_fresh()
+    with monkeypatch.context() as replace_patch:
+        patch_module(
+            replace_patch, initialization, "os",
+            replace=lambda *args, **kwargs: (_ for _ in ()).throw(OSError("replace")),
+        )
+        with pytest.raises(InitializationError):
+            store.provision_fresh()
     assert not list(tmp_path.glob(".state.json.*.tmp"))
 
-    monkeypatch.setattr(os, "replace", original_replace)
     original_fsync = os.fsync
     calls = 0
 
@@ -209,7 +211,7 @@ def test_replace_failure_cleans_temp_and_fsync_failure_is_committed(tmp_path, mo
             raise OSError("directory fsync")
         return original_fsync(fd)
 
-    monkeypatch.setattr(os, "fsync", fail_directory_fsync)
+    patch_module(monkeypatch, initialization, "os", fsync=fail_directory_fsync)
     with pytest.raises(InitializationCommittedDurabilityError):
         store.provision_fresh()
     assert store.state().mode is InitializationMode.PENDING
@@ -324,7 +326,7 @@ def test_foreign_owned_ancestor_is_rejected(tmp_path, monkeypatch):
             )
         return result
 
-    monkeypatch.setattr(os, "fstat", foreign_fstat)
+    patch_module(monkeypatch, initialization, "os", fstat=foreign_fstat)
     with pytest.raises(InitializationError):
         store.provision_fresh()
 

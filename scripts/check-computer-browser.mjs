@@ -50,7 +50,7 @@ try {
   const executablePath = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(p => fs.existsSync(p));
   assert.ok(executablePath, 'Chrome/Chromium required');
   browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 }, hasTouch: true, reducedMotion: 'reduce' });
   const errors = [], requests = [];
   page.on('pageerror', e => errors.push(e.message));
   let state = 'active', code = 200, blocked = null, holdObserve = false;
@@ -59,7 +59,15 @@ try {
   let toggleFailure = null, statusFailure = null;
   let sessionGeneration = 1, recovery, inputAdmission, applicationProvenance;
   let hostSessions = null, selectedHostSession = '', stoppedHostSession = null;
+  let holdPause = false, blockedPause = null;
+  const bridgeFixtureId = '9999999999999999999';
   let observedSelection = null, exportedSelection = null;
+  const computer = { enabled: false, open_app_allowlist: ['*'], monitor_names: ['DP-1'], platform: 'x11' };
+  const patches = [], setupReads = [];
+  const fields = Object.keys(computer).map(key => ({ path: 'computer.' + key, label: key, sensitivity: 'public',
+    apply_mode: key === 'enabled' ? 'live_apply' : 'restart', type: Array.isArray(computer[key]) ? 'array' : 'string' }));
+  const startedAt = new Date(Date.now() - 12 * 60000).toISOString();
+  let monitorCount = 2;
   let backend = { platform: 'x11', environment: 'isolated', input_supported: false }, restartRequired = ['backend.environment'];
   let applicationProfiles = [{ id: 'drawing', label: 'Drawing', input: 'supported' }, { id: 'xed', label: 'Xed', input: 'supported' }];
   const summary = () => ({ available: true, state, enabled, configured_enabled: enabled, runtime_enabled: runtimeEnabled, generation: runtimeGeneration, session_generation: sessionGeneration, recovery, backend, input_admission: inputAdmission, application_provenance: applicationProvenance, application_profiles: applicationProfiles, restart_required: restartRequired, owner_id: 'alice', session_id: 'computer-session', app: backend?.environment === 'existing_session' ? null : 'drawing', last_action: 'executed', last_verification: 'unknown' });
@@ -67,17 +75,25 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHj8AAAAASUVORK5CYII=', 'base64');
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
-    // Provisioning has its own harness; this component suite exercises status
-    // and recovery without saving configuration.
-    if (path === '/api/config' || path === '/api/config/meta') {
-      assert.equal(req.method(), 'GET');
-      return route.fulfill({ contentType: 'application/json', body: '{}' });
+    if (path === '/api/config/meta') {
+      setupReads.push(path);
+      return route.fulfill({ json: { fields } });
+    }
+    if (path === '/api/config') {
+      if (req.method() === 'PUT') {
+        const patch = req.postDataJSON();
+        patches.push(patch);
+        Object.assign(computer, patch.computer);
+        return route.fulfill({ json: { ok: true } });
+      }
+      setupReads.push(path);
+      return route.fulfill({ json: { computer } });
     }
     if (path === '/api/discord/members') {
       return route.fulfill({ contentType: 'application/json', body: '{"members":[]}' });
     }
     if (path.startsWith('/api/discord/users/')) {
-      return route.fulfill({ contentType: 'application/json', body: '{"id":"1486050320856383660","display_name":"Bridge fixture"}' });
+      return route.fulfill({ json: { user: { id: bridgeFixtureId, display_name: 'Bridge fixture' } } });
     }
     requests.push(path);
     assert.ok([...url.searchParams.keys()].every(key => key === 'session_id'), 'credentials must not enter URLs');
@@ -88,7 +104,7 @@ try {
       if (statusFailure === 'network') return route.abort('failed');
       if (statusFailure) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'fixture status unavailable' }) });
       if (holdStatus) { blockedStatus = route; return; }
-      body = summary();
+      body = { ...summary(), started_at: startedAt, monitor_count: monitorCount };
       if (hostSessions) {
         selectedHostSession = url.searchParams.get('session_id') || hostSessions[0].session_id;
         const selected = hostSessions.find(session => session.session_id === selectedHostSession);
@@ -115,11 +131,14 @@ try {
       body = frame();
     } else if (path === '/api/computer/evidence/opaque-frame') return route.fulfill({ contentType: 'image/png', body: png });
     else if (path === '/api/computer/stop') {
+      assert.equal(req.method(), 'POST');
       if (hostSessions) {
         stoppedHostSession = req.postDataJSON();
         const selected = hostSessions.find(session => session.session_id === stoppedHostSession.session_id);
-        assert.ok(selected);
-        assert.equal(stoppedHostSession.generation, selected.session_generation);
+        if (!selected) return route.fulfill({ status: 404, json: { code: 'not_found', error: 'Not found or no longer authorized' } });
+        if (stoppedHostSession.generation !== selected.session_generation) {
+          return route.fulfill({ status: 409, json: { code: 'stale_generation', error: 'Session generation changed.' } });
+        }
         selected.state = 'cancelled'; selected.session_generation++;
       }
       state = 'cancelled'; body = { state };
@@ -142,7 +161,10 @@ try {
       recovery = { status: 'operator_acknowledged_unverified', reason: 'controller_lost', complete: false };
       body = summary();
     }
-    else if (path === '/api/computer/pause') { state = 'paused'; body = summary(); }
+    else if (path === '/api/computer/pause') {
+      if (holdPause) { blockedPause = route; return; }
+      state = 'paused'; body = summary();
+    }
     else if (path === '/api/computer/export') {
       const { name: exported, ...selection } = req.postDataJSON();
       assert.equal(exported, 'drawing.png');
@@ -160,7 +182,7 @@ try {
   const pauseControl = page.getByRole('button', { name: 'Pause and revoke agent input' });
   assert.ok((await pauseControl.boundingBox()).height >= 44, 'pause/revoke remains a mobile-sized touch target');
   assert.equal(await page.locator('.computer-page > .page-header').evaluate(el => getComputedStyle(el).position), 'sticky', 'emergency controls stay reachable while scrolling');
-  assert.ok((await page.locator('.computer-page > .space-y-4 > .hm-card').count()) >= 4, 'computer sections render as shared cards');
+  assert.equal(await page.locator('.computer-page > .space-y-4 > .hm-card').count(), 3, 'session, settings and advanced');
   assert.equal(await page.locator('.computer-page [style]').count(), 0, 'rendered computer page has no inline layout styles');
   // Form fields wear the WebUI's shared field style, never the browser's white default.
   const assertSharedField = async (locator, message) => {
@@ -179,13 +201,43 @@ try {
   await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
   await page.waitForFunction(() => !view.loading);
   assert.equal(requests.filter(p => /observe|evidence/.test(p)).length, 0);
-  const enable = page.getByRole('button', { name: 'Enable computer use', exact: true });
-  const disable = page.getByRole('button', { name: 'Disable computer use', exact: true });
-  const lifecycle = page.getByRole('region', { name: 'Administrator lifecycle controls' });
+  const power = page.getByRole('switch', { name: 'Allow computer use', exact: true });
+  assert.equal(await power.count(), 1);
+  assert.equal(await power.isChecked(), false);
+  const overview = page.locator('.computer-status-card');
+  assert.match(await overview.innerText(), /Started 12 min ago/);
+  assert.match(await overview.innerText(), /2 granted/);
+  assert.doesNotMatch(await overview.innerText(), /computer-session|alice/);
+  assert.equal(await page.locator('#computer-export-name').isVisible(), false);
+  assert.equal(await page.locator('.computer-setup[open], .computer-advanced[open]').count(), 0);
+  await page.locator('.computer-setup > summary').click();
+  await page.locator('.computer-setup details > summary').filter({ hasText: 'X11' }).click();
+  const launch = page.getByLabel('open_app_allowlist', { exact: true });
+  assert.equal(await launch.inputValue(), '*');
+  const review = page.getByRole('button', { name: /Review 1 change/ });
+  for (const text of ['*\napp.desktop', 'app.desktop\napp.desktop', '../app.desktop', 'app',
+    Array.from({ length: 65 }, (_, i) => i + '.desktop').join('\n')]) {
+    await launch.fill(text);
+    assert.ok(await review.isDisabled());
+  }
+  const saveSetup = page.getByRole('button', { name: 'Save reviewed changes' });
+  for (const ids of [['org.kde.krita.desktop', 'Editor++.desktop'], [], ['*']]) {
+    const before = patches.length;
+    await launch.fill(ids.join('\n'));
+    await review.click();
+    assert.equal(patches.length, before, 'a review alone cannot save');
+    await saveSetup.click();
+    await page.getByText(/Desktop setup saved/).waitFor();
+    assert.deepEqual(patches[before], { computer: { open_app_allowlist: ids } });
+  }
+  await page.locator('.computer-setup > summary').click();
+  await page.locator('.computer-advanced > summary').click();
+  await page.locator('.computer-diagnostics > summary').click();
+  const lifecycle = page.getByRole('region', { name: 'Desktop status' });
   assert.match(await lifecycle.innerText(), /Runtime generation\s+0/);
   assert.match(await lifecycle.innerText(), /backend.environment/);
-  assert.match(await lifecycle.innerText(), /Input unavailable: this backend cannot act/);
-  assert.match(await lifecycle.innerText(), /Session startup checks capabilities. Unavailable input remains unavailable/);
+  assert.match(await lifecycle.innerText(), /Input unavailable/);
+  assert.match(await page.locator('#app').innerText(), /doesn't start a session/);
   const applications = page.getByRole('region', { name: 'Application profiles', exact: true });
   assert.match(await applications.innerText(), /Drawing: Input eligible/);
   assert.match(await applications.innerText(), /not installation, focus, permission or task success/);
@@ -204,7 +256,7 @@ try {
   await page.waitForFunction(() => !view.loading && view.status.backend.environment === 'existing_session');
   assert.equal(await applications.count(), 0);
   const attached = page.getByRole('region', { name: 'Attached application', exact: true });
-  assert.match(await attached.innerText(), /no application allowlist/);
+  assert.match(await attached.innerText(), /X11 launch list limits opening apps/);
   assert.match(await attached.innerText(), /Normal dialogs, file pickers, menus/);
   assert.match(await attached.innerText(), /Denied classes remain blocked: terminals/);
   assert.match(await attached.innerText(), /custom-editor/);
@@ -248,18 +300,28 @@ try {
   assert.doesNotMatch(await lifecycle.innerText(), /Input unavailable/);
   inputAdmission = undefined;
   backend = { platform: 'x11', environment: 'existing_session', input_supported: false };
-  await enable.click();
+  await power.click();
   await page.waitForFunction(() => !view.toggling && view.status.runtime_enabled === true);
-  assert.equal(await enable.isEnabled(), false);
+  assert.equal(await power.isChecked(), true);
   assert.match(await lifecycle.innerText(), /Runtime generation\s+1/);
   assert.match(await lifecycle.innerText(), /Input unavailable/);
   assert.deepEqual(requests.slice(-2), ['/api/computer/enabled', '/api/computer']);
-  await disable.click();
+  assert.match(await overview.innerText(), /Blocked/);
+  backend.input_supported = true;
+  await page.evaluate(() => view.refresh());
+  assert.match(await overview.innerText(), /Available/);
+  monitorCount = 0;
+  await page.evaluate(() => view.refresh());
+  assert.match(await overview.innerText(), /Blocked/);
+  monitorCount = undefined;
+  await page.evaluate(() => view.refresh());
+  assert.match(await overview.innerText(), /Not reported/);
+  await power.click();
   await page.waitForFunction(() => !view.toggling && view.status.runtime_enabled === false);
-  assert.equal(await enable.isEnabled(), true);
+  assert.equal(await power.isChecked(), false);
   assert.equal(requests.filter(p => /observe|evidence/.test(p)).length, 0, 'toggle never captures');
   // Real keyboard activation, not direct Vue method invocation.
-  const observe = page.getByRole('button', { name: 'Observe / view frame', exact: true });
+  const observe = page.getByRole('button', { name: 'View screenshot', exact: true });
   await observe.focus(); await page.keyboard.press('Enter');
   await page.waitForFunction(() => !!view.frameUrl);
   assert.equal(await page.locator('img').count(), 1);
@@ -285,7 +347,7 @@ try {
   assert.equal(await page.locator('img').count(), 0);
   await page.getByRole('button', { name: 'Pause and revoke agent input' }).click();
   await page.waitForFunction(() => view.status.state === 'paused');
-  assert.match(await page.locator('#app').innerText(), /does not provide remote mouse or keyboard control/);
+  assert.match(await page.locator('#app').innerText(), /Input is revoked/);
   await page.getByLabel('Filename', { exact: true }).fill('drawing.png');
   await page.getByRole('button', { name: 'Prepare export', exact: true }).click();
   await page.waitForFunction(() => !!view.artifact);
@@ -311,7 +373,7 @@ try {
   assert.equal(requests.filter(p => p.endsWith('/observe')).length, captureCount);
   // Lifecycle mutations must not serialize emergency stop/pause behind them.
   holdToggle = true;
-  await enable.click();
+  await power.click();
   await page.waitForFunction(() => view.toggling);
   for (let n = 0; n < 50 && !blockedToggle; n++) await new Promise(r => setTimeout(r, 10));
   assert.ok(blockedToggle);
@@ -394,12 +456,12 @@ try {
   const stamp = await page.evaluate(() => view.checkedAt);
   let beforeToggle = requests.filter(p => p.endsWith('/enabled')).length;
   toggleFailure = 'preflight';
-  await disable.click();
+  await power.click();
   await page.waitForFunction(() => !view.toggling && !!view.error);
   assert.equal(await page.evaluate(() => JSON.stringify(view.status)), snapshot);
   assert.equal(await page.evaluate(() => view.checkedAt), stamp);
   assert.equal(await page.evaluate(() => view.adminReady), false);
-  assert.equal(await enable.count(), 0);
+  assert.equal(await power.count(), 0);
   assert.equal(await observe.isDisabled(), true);
   assert.match(await page.locator('.computer-status-card').innerText(), /Last-known session \(not current\)/i);
   assert.match(await page.getByRole('alert').innerText(), /Not applied \(preflight rejection\)/);
@@ -439,7 +501,7 @@ try {
 
   beforeToggle = requests.filter(p => p.endsWith('/enabled')).length;
   toggleFailure = 'network';
-  await disable.click();
+  await power.click();
   await page.waitForFunction(() => !view.toggling && !!view.error);
   assert.match(await page.getByRole('alert').innerText(), /outcome unknown/);
   assert.doesNotMatch(await page.getByRole('alert').innerText(), /Not applied/);
@@ -452,7 +514,7 @@ try {
   // Successful POST followed by failed GET must not be labelled not_applied,
   // and never replaces the complete last-known snapshot with a partial ACK.
   statusFailure = 'network';
-  await disable.click();
+  await power.click();
   await page.waitForFunction(() => !view.toggling && !!view.error);
   assert.match(await page.getByRole('alert').innerText(), /mutation was acknowledged, but status refresh failed/);
   assert.equal(await page.evaluate(() => JSON.stringify(view.status)), readSnapshot);
@@ -468,7 +530,7 @@ try {
   assert.ok(blockedStatus);
   const raceStatus = summary();
   holdToggle = true;
-  await enable.click();
+  await power.click();
   await page.waitForFunction(() => view.toggling);
   for (let n = 0; n < 50 && !blockedToggle; n++) await new Promise(r => setTimeout(r, 10));
   assert.ok(blockedToggle);
@@ -497,10 +559,10 @@ try {
   // Rejected mutations hide admin controls and are not retried automatically.
   const togglesBefore = requests.filter(p => p.endsWith('/enabled')).length;
   code = 403;
-  await disable.click();
+  await power.click();
   await page.waitForFunction(() => !view.toggling && !!view.error);
-  assert.equal(await enable.count(), 0);
-  assert.equal(await disable.count(), 0);
+  assert.equal(await power.count(), 0);
+  assert.equal(await page.locator('.computer-setup').count(), 0);
   assert.equal(requests.filter(p => p.endsWith('/enabled')).length, togglesBefore + 1);
   assert.match(await page.getByRole('alert').innerText(), /Access unavailable or revoked/);
   // Leaving a kept-alive inspector must retire a hung status read. Otherwise
@@ -512,43 +574,117 @@ try {
   await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
   for (let n = 0; n < 50 && !blockedStatus; n++) await new Promise(r => setTimeout(r, 10));
   assert.ok(blockedStatus);
-  const oldStatus = summary();
+  const oldStatus = summary(), retiredStatus = blockedStatus;
   await page.evaluate(() => window.showComputer(false));
-  holdStatus = false; state = 'paused'; sessionGeneration++;
+  blockedStatus = null; state = 'paused'; sessionGeneration++;
+  computer.open_app_allowlist = ['saved-while-away.desktop'];
   const statusCount = requests.filter(p => p === '/api/computer').length;
+  const setupCount = setupReads.length;
   await page.evaluate(() => window.showComputer(true));
-  await page.waitForTimeout(100);
+  for (let n = 0; n < 50 && !blockedStatus; n++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(blockedStatus);
   assert.equal(requests.filter(p => p === '/api/computer').length, statusCount + 1,
     'reactivation starts a new status read without waiting for the retired request');
-  await page.waitForFunction(() => !view.loading && view.status.state === 'paused');
-  await blockedStatus.fulfill({ contentType: 'application/json', body: JSON.stringify(oldStatus) });
+  // P3-15: The kept-alive setup panel only reloads once authorization returns.
+  assert.equal(await page.evaluate(() => view.adminReady), false);
+  assert.equal(await launch.count(), 0);
+  assert.equal(setupReads.length, setupCount, 'setup must not load before the delayed status response');
+  holdStatus = false;
+  await blockedStatus.fulfill({ json: { ...summary(), started_at: startedAt } });
+  await page.waitForFunction(() => !view.loading && view.adminReady && view.status.state === 'paused');
+  await launch.waitFor({ state: 'attached', timeout: 5000 });
+  assert.equal(await launch.inputValue(), 'saved-while-away.desktop');
+  assert.deepEqual(setupReads.slice(setupCount).sort(), ['/api/config', '/api/config/meta']);
+  const setup = page.locator('.computer-setup');
+  if (!(await setup.evaluate(el => el.open))) await setup.locator(':scope > summary').click();
+  const x11Setup = setup.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^X11/ }) });
+  if (!(await x11Setup.evaluate(el => el.open))) await x11Setup.locator('summary').click();
+  await launch.fill('unsaved-draft.desktop');
+  await page.evaluate(() => view.refresh());
+  assert.equal(await launch.inputValue(), 'unsaved-draft.desktop', 'ordinary status refresh preserves the draft');
+  assert.equal(setupReads.length, setupCount + 2);
+  await retiredStatus.fulfill({ contentType: 'application/json', body: JSON.stringify(oldStatus) });
   await page.waitForTimeout(50);
   assert.equal(await page.evaluate(() => view.status.state), 'paused', 'retired response cannot overwrite current state');
+  console.log('PASS P3-15: cached Computer tab reloads Desktop setup once after delayed authorization and preserves drafts on status refresh.');
   hostSessions = [
     { session_id: 'admin-session', owner_id: 'alice', state: 'paused', session_generation: 10 },
-    { session_id: 'bridge-session', owner_id: '1486050320856383660', state: 'quarantined', session_generation: 20 },
+    { session_id: 'bridge-session', owner_id: bridgeFixtureId, state: 'quarantined', session_generation: 20 },
   ];
   await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
   await page.waitForFunction(() => !view.loading && view.adminReady && view.status.sessions?.length === 2);
   const observesBeforeSelect = requests.filter(path => path === '/api/computer/observe').length;
   await assertSharedField(page.getByLabel('Host sessions', { exact: true }), 'the Host sessions dropdown uses the shared field style');
-  await page.getByLabel('Host sessions', { exact: true }).selectOption('bridge-session');
+  const picker = page.getByLabel('Host sessions', { exact: true });
+  await page.waitForFunction(() => document.querySelector('#computer-host-session')?.textContent.includes('Bridge fixture'));
+  const labels = await picker.textContent();
+  assert.ok(!labels.includes(bridgeFixtureId));
+  assert.doesNotMatch(labels, /bridge-session|admin-session/);
+  await picker.selectOption('bridge-session');
   await page.waitForFunction(() => !view.loading && view.adminReady && view.status.session_id === 'bridge-session');
   assert.equal(selectedHostSession, 'bridge-session');
-  assert.equal(await page.evaluate(() => view.status.owner_id), '1486050320856383660');
+  assert.equal(await page.evaluate(() => view.status.owner_id), bridgeFixtureId);
   // Any admin observes and exports a session someone else started, and both act on
   // exactly the selected one (Odin's PR #755 review), never the host's current one.
-  await page.getByRole('button', { name: 'Observe / view frame', exact: true }).click();
+  await observe.click();
   await page.waitForFunction(() => !view.observing && !!view.frameUrl);
   assert.deepEqual(observedSelection, { session_id: 'bridge-session', generation: 20 });
   await page.getByRole('button', { name: 'Prepare export', exact: true }).click();
   await page.waitForFunction(() => !view.exporting && !!view.artifact);
   assert.deepEqual(exportedSelection, { session_id: 'bridge-session', generation: 20 });
-  await page.getByRole('button', { name: 'Stop computer session', exact: true }).click();
+  // P2-13: Stop for an explicit selection does not wait for a held Pause.
+  holdPause = true;
+  await pauseControl.click();
+  for (let n = 0; n < 50 && !blockedPause; n++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(blockedPause);
+  assert.deepEqual(blockedPause.request().postDataJSON(), { session_id: 'bridge-session', generation: 20 });
+  assert.equal(await page.evaluate(() => view.adminReady), false);
+  assert.ok(await stop.isEnabled());
+  const [stopPosted] = await Promise.all([
+    page.waitForRequest(req => req.url().endsWith('/api/computer/stop'), { timeout: 5000 }), stop.click(),
+  ]);
+  assert.deepEqual(stopPosted.postDataJSON(), { session_id: 'bridge-session', generation: 20 });
   await page.waitForFunction(() => !view.stopping && view.status.state === 'cancelled');
   assert.deepEqual(stoppedHostSession, { session_id: 'bridge-session', generation: 20 });
+  assert.equal(hostSessions[0].state, 'paused', 'the default session was not stopped');
+  assert.equal(await page.evaluate(() => view.pausing), true, 'Stop completed before Pause was released');
+  await blockedPause.fulfill({ json: { ...summary(), session_id: 'bridge-session', state: 'paused' } });
+  await page.waitForFunction(() => !view.pausing);
+  assert.equal(await page.evaluate(() => view.status.state), 'cancelled', 'late Pause cannot overwrite Stop');
+  holdPause = false;
+
+  const stopsBeforeIdentityChange = requests.filter(path => path === '/api/computer/stop').length;
+  await page.evaluate(async () => {
+    api.setToken('other-fixture');
+    await view.control('stop');
+    api.setToken('fixture-only');
+  });
+  assert.match(await page.getByRole('alert').innerText(), /Stop was not sent.*selected session/i);
+  assert.equal(requests.filter(path => path === '/api/computer/stop').length, stopsBeforeIdentityChange);
+
+  // A stale or missing target is reported, not retried against the default.
+  hostSessions[1].session_generation++;
+  await stop.click();
+  await page.waitForFunction(() => !view.stopping && !!view.error);
+  assert.deepEqual(stoppedHostSession, { session_id: 'bridge-session', generation: 21 });
+  assert.match(await page.getByRole('alert').innerText(), /Stop was not applied.*generation changed/);
+  await page.getByRole('button', { name: 'Refresh status', exact: true }).click();
+  await page.waitForFunction(() => !view.loading && view.adminReady);
+  hostSessions.pop();
+  await stop.click();
+  await page.waitForFunction(() => !view.stopping && !!view.error);
+  assert.deepEqual(stoppedHostSession, { session_id: 'bridge-session', generation: 22 });
+  assert.match(await page.getByRole('alert').innerText(), /Stop could not be confirmed.*selected session is unavailable/i);
+  const stopCount = requests.filter(path => path === '/api/computer/stop').length;
+  await stop.click();
+  assert.match(await page.getByRole('alert').innerText(), /Stop was not sent.*selected session/i);
+  assert.equal(requests.filter(path => path === '/api/computer/stop').length, stopCount);
+  assert.equal(hostSessions[0].state, 'paused');
+  await page.getByRole('button', { name: 'Clear session selection' }).click();
+  await page.waitForFunction(() => !view.loading && view.adminReady && view.status.session_id === 'admin-session');
   assert.equal(requests.filter(path => path === '/api/computer/observe').length, observesBeforeSelect + 1);
   assert.deepEqual(errors, []);
+  console.log('PASS P2-13: exact selected Stop during held Pause; stale and unavailable targets never fall back.');
   console.log('PASS computer operator: authenticated lifecycle/readback, R29 preflight not_applied versus unknown mutation versus acknowledged/read failure, preserved historical status, exact selected-session observe/export/stop for any admin, explicit refresh without replay, token/mutation-read race fences, independent stop/pause during blocked toggle and Observe, no late frame, generation invalidation, keyboard/touch, explicit export/download, unavailable/reconnect.');
 } finally {
   await browser?.close(); await server.close();

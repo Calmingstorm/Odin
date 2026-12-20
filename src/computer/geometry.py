@@ -112,6 +112,41 @@ def crop_transform(x, y, width, height, delivered_width, delivered_height, rotat
     return AffineTransform(0, -sx, x + width, sy, 0, y)
 
 
+def delivered_crop_to_source(
+    rect: tuple[int, int, int, int],
+    delivered_to_source: AffineTransform,
+    delivered_size: tuple[int, int],
+    source_size: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    """Bound the exact transformed pixel edges by whole source pixels, outward."""
+    x, y, width, height = rect
+    dw, dh = (dimension(value) for value in delivered_size)
+    sw, sh = (dimension(value) for value in source_size)
+    if (
+        any(type(value) is not int for value in rect)
+        or min(x, y) < 0
+        or min(width, height) < 1
+        or x + width > dw
+        or y + height > dh
+    ):
+        raise GeometryError("outside_delivered_image")
+    if type(delivered_to_source) is not AffineTransform:
+        raise GeometryError("invalid_capture_transform")
+    xs, ys = zip(
+        *(
+            delivered_to_source.map_point(edge_x, edge_y)
+            for edge_x in (x, x + width)
+            for edge_y in (y, y + height)
+        ),
+        strict=True,
+    )
+    left, top = math.floor(min(xs)), math.floor(min(ys))
+    right, bottom = math.ceil(max(xs)), math.ceil(max(ys))
+    if not (0 <= left < right <= sw and 0 <= top < bottom <= sh):
+        raise GeometryError("outside_source")
+    return left, top, right - left, bottom - top
+
+
 @dataclass(frozen=True)
 class SourceGeometry:
     source_id: str

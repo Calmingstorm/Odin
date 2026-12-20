@@ -1277,6 +1277,7 @@ class HyprlandRuntimeBackend:
                 crop=(fm.crop.x, fm.crop.y, fm.crop.width, fm.crop.height) if fm.crop else None,
                 resize_scale=fm.resize_scale,
                 resize_rounding=fm.resize_rounding,
+                raster_version=fm.raster_version,
                 modal=scope.get("modal_title_digest") if scope.get("modal") else None,
                 modal_kind=scope.get("modal_kind") if scope.get("modal") else None,
             )

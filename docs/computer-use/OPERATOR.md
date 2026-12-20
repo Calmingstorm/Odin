@@ -107,7 +107,7 @@ do not provision storage or start desktop helpers.
 Verify both service and worker interpreters. Isolated
 workers use system Python; installing extras only in a venv is insufficient.
 
-Configure the target in **System > Computer > Computer provisioning** before an
+Configure the target in **System > Computer > Settings > Desktop setup** before an
 operator-authorized service restart. Review the changed fields and save the draft;
 the panel reports pending restart settings. Computer provisioning is no longer in
 Config Center. Saving does not install dependencies, change enablement, attach to
@@ -123,7 +123,9 @@ is reported as **not applied**; a lost mutation response remains **outcome
 unknown**. Preserved fields never preserve input authority, frame access, or
 consent. Refresh status independently before another operation. No failed or
 partially completed action is automatically replayed. Emergency Pause and Stop
-remain separate, server-authenticated revocation requests.
+remain separate, server-authenticated revocation requests. The **Advanced**
+section holds session IDs, diagnostics, export and recovery controls. Expanding
+it does not capture a screenshot or start a recovery.
 
 * **Isolated X11:** an owned disposable desktop launches a fixed Drawing or Xed
   profile. Provision systemd/bubblewrap/Xvfb/Openbox/D-Bus and native application
@@ -142,6 +144,15 @@ remain separate, server-authenticated revocation requests.
   Blank
   Xauthority means `/dev/null`, not cookie discovery. Never use `xhost +` or
   publish cookies. Native X11 libraries and XTEST/XInput/XRes/RandR are required.
+  **App launch policy:** `computer.open_app_allowlist` applies only to `open_app`
+  on existing-session X11. Use `["*"]` (the default) to offer all eligible
+  registrations, `[]` to disable app launches, or list up to 64 unique, exact,
+  case-sensitive desktop IDs (for example, `[org.kde.krita.desktop]`). `"*"` must
+  be used alone. In the provisioning panel, enter `*` alone, leave the field
+  blank to disable app launches, or enter one desktop ID per line. Listing an ID
+  does not make an ineligible registration launchable. This policy requires an
+  Odin restart, does not restrict activation of existing windows, and never
+  overrides `computer.enabled`.
   **Residual focus race:** the unfocused-window list is a read-only stacking
   snapshot, not a reservation of the top window. Focus acquisition chooses the
   top listed candidate at the anchor, then the guardian checks the native
@@ -198,7 +209,7 @@ available. See [RECOVERY.md](RECOVERY.md) for interpreting outcome evidence.
 1. Check service health and independent running-version evidence after authorized
    deployment. An installed package or checkout SHA alone is not proof.
 2. Sign in as the same authorized owner used for the foreground task. Open
-   **System > Computer**, keeping Stop and administrator Disable visible. The
+   **System > Computer**, keeping Stop and the Allow computer use switch visible. The
    owner and scoped credentials need local-host and all three computer-tool
    permissions; administrator status alone does not bypass them.
 3. Enable and read back lifecycle status. Enable must not itself capture or start
@@ -234,6 +245,75 @@ Use short bounded input chunks. Refresh evidence after topology/scale/power chan
 and obtain fresh consent where required. Never act using an old transform or replay
 unknown input. For cleanup failure, privacy and rollback, use [RECOVERY.md](RECOVERY.md).
 
+## Attached X11: choosing an application and reading detail
+
+Start without `app`. Inspect the overview's `window_map` when available. It lists
+eligible applications on granted monitors, not every window on the desktop.
+`source_rect` and `safe_interior_source` are monitor-local. Only
+`safe_interior_delivered` refers to the current image. Never transfer a point
+between monitors. Never guess a missing choice or bypass a blocker or modal.
+
+When the desktop or a panel has focus, the map can show `focused_app: null`
+and still offer switches. Use `activate_window`, not a click or keystroke, to
+move to a listed application. An unknown focus owner is still a blocker.
+
+* To switch windows, prefer `computer_act` with `operation: activate_window`
+  and the target's `window_choice` from the current `window_map.windows`.
+  This asks the window manager to activate the window without clicking its
+  content. If necessary, `focus` is the single
+  unmodified click fallback on an exposed, safe interior of the observed source.
+  It is a real click and can affect the application.
+* Only on explicit request to launch, use `operation: open_app` with one exact
+  `desktop_id` from `window_map.open_apps`. The caller cannot supply an executable,
+  file, URL, arguments or shell expression. System registrations in `/usr/local/share/applications`
+  take precedence over `/usr/share/applications`. The session user's own entries
+  can hide a system ID but never provide code. Hidden, terminal, desktop-specific
+  and custom working-directory entries are excluded. The main `Exec` may include
+  fixed, unquoted literal arguments after the trusted program (e.g. `--calc`).
+  A single trailing `%f`, `%F`, `%u` or `%U` is omitted. Other field codes, `env`
+  prefixes and environment assignments are refused. Bare program names use
+  `/usr/local/bin:/usr/bin:/bin`.
+  The registration and program (including scripts and link targets) must be
+  root-owned and protected from group and other writes. The launcher rechecks
+  eligibility and starts the app as the verified local session user, never as
+  root, with a clean environment and umask `022`. This requires the user's
+  systemd manager and bus, `systemd-run` with `--expand-environment=no`
+  (systemd 254+), system Python 3 and the standard cgroup v2 user hierarchy.
+  A transient service under that user's `app.slice` owns the editor independently
+  of Odin. If that launch fails, there is no direct-process fallback or retry.
+  The repository script `scripts/computer-feasibility/x11-launch-ownership.py`
+  checks that the editor survives controller teardown in a disposable VM.
+  Odin looks for a visible window for up to five seconds using exact unit membership,
+  a startup ID, or a newly visible or newly focused matching window class.
+  If a window is missing or unfocused, inspect the overview before considering
+  activation. Do not launch again to resolve uncertainty.
+* Both operations are standalone. Supply the current observation, session,
+  consent and source binding, a unique action ID and `expect: {type: visual_change}`.
+  A request sent to the window manager or launcher does not prove focus. Inspect
+  the newly delivered pixels and focus evidence before typing. A repeated action
+  ID can return a receipt, not a new view or a second dispatch.
+
+Overviews use the versioned `box-v1` raster. Downscaling averages areas instead
+of sampling one pixel per output pixel. Action points still map by their centers.
+For small text, call `computer_observe` with the current session and generation
+and `detail: {observation_id: ID, region: {x: 80, y: 40, width: 320, height: 160}}`.
+These example numbers are **delivered-image** coordinates. Alternatively use
+`detail: {observation_id: ID, preset: focused_window}`. Do not combine detail
+with `source_id` or `crop`. The controller maps edges outwards and recaptures
+source pixels rather than enlarging the old PNG. Use the new binding and image
+coordinates. Pass the returned `return_to_overview` arguments to `computer_observe`
+to go back to the same monitor. Explicit `crop` still uses source pixels.
+
+If small text is still unreadable, `computer_observe` accepts `image_detail: high`
+alongside either a full view or a native crop. It costs more tokens. The default
+`auto` omits the Codex `detail` field. `high` marks only that observation's
+image part, including when the same frame is retained and sent again. It does
+not carry over to later captures, change coordinates, or affect other images.
+
+A session may reuse a read-only worker; pause, close and turn end
+revoke that channel. Its timings and `capture_counts` are diagnostic, not proof
+of current identity, permission to inject, or successful release.
+
 ## Reading action and cleanup evidence
 
 Native editable-field handles bind the actual accessibility node, root and ancestry
@@ -245,14 +325,40 @@ claim native identity or semantic text readback. Accessibility enablement alone
 does not certify either field availability or a successful edit.
 
 For a connected shape, send one bounded multi-point polyline. For disconnected
-details, a strokes batch keeps separate action IDs and requires confirmed release
-before the next stroke. Full native dispatch and distributed local path changes may support the
-next preplanned stroke, provided its original start anchor and native binding
-remain valid. Missing path evidence, partial dispatch or an unexpected target
-transition stops the remainder. The result stays **executed, visual review
-required**, not a claim that the intended brush, color or artwork is correct.
-Inspect the final delivered pixels. Cursor movement, toolbar repaint and general
-raster changes are not semantic proof of a painted mark.
+details, use a `strokes` batch with a separate action ID for each stroke. Before
+the next stroke, Odin requires complete native dispatch, confirmed release and
+the same target and geometry. Partial dispatch, uncertain release or an
+unexpected target change stops the batch. Never replay an attempted stroke.
+
+Path evidence is diagnostic. The next stroke can start on earlier paint, and
+a same-color pass or sparse brush can leave no measurable change without
+stopping the batch. The result is **executed, visual review required**. Inspect
+the final pixels to check the brush, color and marks. Cursor movement, toolbar
+repaint and general raster changes do not prove a mark was painted.
+
+For an ordinary `drag` with `visual_change`, the bound before/after raster
+comparison determines the verdict. Path coverage is informational: a file
+drop or object move need not leave a painted trail. `menu_visible: true` with
+`newly_mapped: false` means an attributable menu was already visible; inspect
+it rather than repeating the click. A verified `window_gone` can survive focus
+handoff without granting input to the new foreground window. A verified return
+from a dialog to its observed transient parent also ends the current plan. No
+suffix is sent across a window transition.
+
+If an expected repaint or window close has not happened yet, the attached X11
+backend may take up to three more read-only samples within 450 ms after the first
+sample. For `window_gone`, it checks the original client before attempting
+focus recovery, even if another application already has focus. Only destruction
+or unmapping of the client counts, not focus loss or a hidden window frame.
+For a newly opened safe application dialog it allows up to 800 ms for
+two consecutive views to agree on geometry and pixels. It preserves the opening
+transition and discards an unsettled cached view rather than reusing it. Neither
+path repeats input.
+
+After a verified sequence step, a nearby repaint can leave the next control
+untouched. A stationary native control or a solid swatch with four distinct
+edges must still match exactly across the control, its rim and the click center
+to use this exception. An unchanged center alone is not enough.
 
 A measured new same-application dialog at the end of a sequence can complete that
 step and return its image. No later step may operate inside the newly opened dialog

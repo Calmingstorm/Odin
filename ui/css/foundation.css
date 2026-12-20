@@ -280,9 +280,50 @@ kbd { padding: 2px 5px; color: #818b99; background: #090c11; border: 1px solid #
 
 /* Computer operator uses the same page, card, control, and detail primitives
    as the rest of System. Keep only content-specific presentation here. */
-.computer-page > .page-header { position: sticky; top: calc(var(--hm-topbar-h) + var(--hm-section-tabs-h)); z-index: 10; padding-block: 12px; background: var(--hm-bg-raised); border-bottom: 1px solid var(--hm-border-subtle); }
-.computer-status-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-left: 2px solid var(--hm-accent); }
-.computer-state { margin-top: 2px; color: #f0d49f; font-size: 1rem; font-weight: 650; text-transform: capitalize; }
+.page-viewport .computer-page { max-width: 1120px; }
+.computer-page { overflow-wrap: anywhere; }
+.computer-page > .page-header { position: sticky; top: calc(var(--hm-topbar-h) + var(--hm-section-tabs-h)); z-index: 10; padding-block: 8px; background: var(--hm-bg-raised); border-bottom: 1px solid var(--hm-border-subtle); align-items: center; gap: 6px; }
+.computer-page .page-header-actions { width: auto; gap: 4px; }
+.computer-page .page-header-actions .btn { flex: 1 1 auto; padding-inline: 12px; }
+.computer-page .page-lede { font-size: .78rem; }
+.computer-page .hm-card { min-width: 0; }
+.computer-page .btn { max-width: 100%; white-space: normal; }
+.computer-page .hm-input { min-width: 0; max-width: 100%; }
+.computer-status-card { border-left: 2px solid var(--hm-accent); }
+.computer-state { color: var(--hm-text); font-size: 1.2rem; line-height: 1.25; font-weight: 650; }
+.computer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.computer-row > * { min-width: 0; }
+.computer-picker { width: min(100%, 21rem); }
+.computer-facts { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-top: 18px; }
+.computer-facts dt { color: var(--hm-text-dim); font-size: .75rem; }
+.computer-facts dd { margin-top: 4px; font-size: .87rem; font-weight: 600; }
+.computer-divider { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hm-border-subtle); }
+.computer-switch { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 44px; min-width: 5rem; font-size: .8rem; font-weight: 600; }
+.computer-switch span { width: 42px; padding: 3px; border-radius: 999px; background: var(--hm-border); }
+.computer-switch span::before { content: ''; display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--hm-text); }
+.computer-switch[aria-checked=true] span { background: var(--hm-accent); }
+.computer-switch[aria-checked=true] span::before { transform: translateX(18px); background: var(--hm-bg); }
+.computer-disclosure > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; list-style: none; color: var(--hm-text); font-size: .86rem; font-weight: 600; }
+.computer-disclosure > summary::-webkit-details-marker { display: none; }
+.computer-disclosure > summary span { margin-left: auto; text-align: right; font-size: .75rem; font-weight: 400; color: var(--hm-text-dim); }
+.computer-disclosure > summary::before { content: '+'; font-size: 1.1rem; color: var(--hm-accent); }
+.computer-disclosure[open] > summary::before { content: '−'; }
+.computer-disclosure > summary:hover, .computer-switch:hover { color: var(--hm-accent); }
+.computer-disclosure > summary:focus-visible, .computer-switch:focus-visible { outline: 2px solid var(--hm-accent); outline-offset: 3px; }
+.computer-page .computer-advanced { padding-block: 8px; }
+.computer-setup { padding-top: 6px; }
+.computer-setup .computer-disclosure { border-top: 1px solid var(--hm-border-subtle); padding-block: 4px; }
+.computer-diagnostics > section { margin-top: 12px; }
+@media (max-width: 720px) {
+  .computer-page .computer-row:has(.computer-switch) { flex-wrap: nowrap; }
+  .computer-facts { grid-template-columns: 1fr 1fr; }
+  .computer-facts > :first-child { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .computer-facts > :first-child dd { margin-top: 0; }
+  .computer-page .computer-divider .btn-ghost { padding-inline: 8px; }
+  .computer-page .page-header-actions .btn { padding-inline: 8px; }
+  .computer-page .page-header-actions .btn svg { display: none; }
+  .computer-page .computer-disclosure > summary span { max-width: 48%; }
+}
 .computer-provisioning { min-width: 0; }
 .computer-provisioning-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; min-width: 0; padding: 0; border: 0; }
 .computer-provisioning-field { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; overflow-wrap: anywhere; }

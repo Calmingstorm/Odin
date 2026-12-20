@@ -6,16 +6,18 @@ leases and release guardians are unchanged; each stroke is a separate action.
 """
 
 import asyncio
-import time
 from copy import deepcopy
 from dataclasses import asdict, replace
 
 from .actions import _REQUIRED
 from .effects import (
+    confirm_dialog_return,
     effect_receipt,
     human_yield_attempt,
     human_yield_retryable,
     measured_appearance,
+    measured_disappearance,
+    reconcile_menu_view,
     region_effect,
     stroke_effect,
 )
@@ -24,7 +26,9 @@ from .grounding import (
     OWN_STROKE_MAX_RADIUS,
     OWN_STROKE_RADIUS,
     POINTER_OPERATIONS,
+    StationaryControl,
     accept_own_ink,
+    control_redraw,
     native_keyboard_focus_trusted,
     pointer_anchor,
     pointer_target_stable,
@@ -48,6 +52,12 @@ MAX_SEQUENCE_SECONDS = 60.0
 MAX_SEQUENCE_POINTS = 512
 MAX_SEQUENCE_TEXT = 1024
 MAX_SEQUENCE_STROKE_SECONDS = 8.0
+
+
+class _VisualTargetChangedError(ComputerError):
+    def __init__(self, diagnostics: dict):
+        super().__init__("sequence_visual_target_changed")
+        self.diagnostics = diagnostics
 
 
 def sequence_arguments(inp):
@@ -112,7 +122,7 @@ def sequence_arguments(inp):
 
 
 def _stable_target(controller, context, original, current, step, *, attached_keyboard=False,
-                   reference=None, original_image=None, current_image=None):
+                   reference=None, original_image=None, current_image=None, plan_start=None):
     """Exact original binding plus original target pixels, never new authority.
 
     reference, when given, is the model's view plus this plan's accepted ink:
@@ -132,7 +142,7 @@ def _stable_target(controller, context, original, current, step, *, attached_key
         return
     # With accepted ink, matching the model's ORIGINAL view is not matching the
     # reference: reverting the plan's own ink is a change too.
-    if reference is None and current.image_sha256 == original.image_sha256:
+    if reference is None and plan_start is None and current.image_sha256 == original.image_sha256:
         return
     # A native focused editable node can tolerate selection/text changes without
     # accepting a different widget. No name-only or bounds-only rebinding.
@@ -141,14 +151,41 @@ def _stable_target(controller, context, original, current, step, *, attached_key
     ):
         return
     if step["operation"] not in POINTER_OPERATIONS:
-        raise ComputerError("sequence_visual_target_changed")
+        raise _VisualTargetChangedError({
+            "anchor": None,
+            "reference_basis": None,
+            "comparison": {"status": "non_pointer_operation"},
+        })
     before = (reference if reference is not None
               else original_image if original_image is not None
               else controller.store.read_evidence(context, original.evidence_id)[0])
     after = (current_image if current_image is not None
              else controller.store.read_evidence(context, current.evidence_id)[0])
-    if not pointer_target_stable(before, after, *pointer_anchor(step)):
-        raise ComputerError("sequence_visual_target_changed")
+    x, y = pointer_anchor(step)
+    comparison = {}
+    redraw = None
+    first_image = None
+    if plan_start is not None:
+        first, first_image = plan_start
+        redraw = control_redraw(original, current, x, y)
+        initial = control_redraw(original, first, x, y)
+        if initial is not None and not isinstance(initial, StationaryControl):
+            # The target had already changed before this plan injected anything.
+            redraw = False
+    if redraw is False:
+        comparison["status"] = "native_control_changed"
+    elif pointer_target_stable(
+        before, after, x, y, diagnostics=comparison,
+        plan_start=first_image, native_redraw=redraw,
+    ):
+        return
+    raise _VisualTargetChangedError({
+        "anchor": {"x": x, "y": y, "space": "delivered_image"},
+        "reference_basis": (
+            "original_with_accepted_ink" if reference is not None else "original"
+        ),
+        "comparison": comparison,
+    })
 
 
 def _own_stroke_radius(evidence):
@@ -290,7 +327,7 @@ async def execute_sequence(controller, context, inp):
 
 async def _execute_sequence(controller, context, inp, state):
     """Reserve and settle every step; never infer aggregate safety from a suffix."""
-    from .controller import _bounded, _timing
+    from .controller import _bounded
 
     steps = sequence_arguments(inp)
     inp, steps = deepcopy(inp), deepcopy(steps)
@@ -365,11 +402,15 @@ async def _execute_sequence(controller, context, inp, state):
         attempted: int | None = None
         # The model's view plus this plan's accepted ink, built from checkpoints.
         reference_image: bytes | None = None
+        plan_start = None
         completed_steps, review_required = 0, False
+        review_menu = False
         recovery_count = 0
         post_release_recovery_count = 0
         latest, latest_image = None, None
         reason, cancelled, stop_required, effect_uncertain = None, False, False, False
+        dialog_returned = False
+        visual_target_change = None
 
         def remaining():
             controller._active(grant)
@@ -406,6 +447,11 @@ async def _execute_sequence(controller, context, inp, state):
                 reference=reference_image,
                 original_image=original_image,
                 current_image=latest_image,
+                plan_start=(plan_start if grant.platform == "x11"
+                            and grant.environment == "existing_session"
+                            and step["operation"] in {
+                                "click", "double_click", "middle_click", "right_click"
+                            } and not recovery_count and not post_release_recovery_count else None),
             )
 
         async def prepare_step(index, step):
@@ -445,22 +491,24 @@ async def _execute_sequence(controller, context, inp, state):
                 observation_input(grant, live, latest)
                 bound_step = {**step, "source_revision": original.source.source_revision}
                 dispatch_step = reconcile_accessible_action(bound_step, original, latest)
-                payload, target = action_payload(dispatch_step, latest)
+                payload, target = action_payload(
+                    dispatch_step, latest,
+                    x11=grant.platform == "x11",
+                )
                 await authorize()
                 if not 0 <= controller.monotonic() - latest.captured_at <= FRAME_FRESH_SECONDS:
                     raise ComputerError("stale_observation")
                 budget = min(action_rpc_seconds(payload), remaining())
                 current, preimage = latest, latest_image  # what this dispatch was checked on
+                if index == 0:
+                    plan_start = (current, preimage)
                 current_image = preimage  # a yield retry replaces preimage, never this
                 latest, latest_image = None, None
                 controller.store.charge_dispatch(grant, step["action_id"], MAX_ACTIONS)
                 attempted = index
-                dispatch_started = time.perf_counter()
-                try:
-                    raw = await _bounded(live.backend.act(payload), budget)
-                finally:
-                    _timing("backend_dispatch_release_verify", dispatch_started)
-                controller._note_input(live, raw)
+                raw, verify, action_deadline = await controller._dispatch_action(
+                    live, payload, budget
+                )
                 human_yield = False
                 yield_evidence = None
                 if human_yield_retryable(raw):
@@ -497,11 +545,10 @@ async def _execute_sequence(controller, context, inp, state):
                         preimage = ready  # the second dispatch's own pre-dispatch capture
                         attempted = index  # the second dispatch crosses the boundary
                         retry_budget = max(0.0, deadline - controller.monotonic())
-                        raw = await _bounded(
-                            live.backend.act(payload),
+                        raw, verify, action_deadline = await controller._dispatch_action(
+                            live, payload,
                             min(action_rpc_seconds(payload), retry_budget),
                         )
-                        controller._note_input(live, raw)
                         human_yield = True
                         yield_evidence = {"human_yield_first_attempt": first_attempt}
                     else:
@@ -510,6 +557,16 @@ async def _execute_sequence(controller, context, inp, state):
                             yield_evidence = {"human_yield_skipped": ready.reason}
                 controller.store.refund_no_dispatch(grant.session_id, step["action_id"], raw)
                 result = effect_receipt(raw, current, dispatch_step["expect"], target)
+                if verify is not None:
+                    # Record the released step before even the first optional
+                    # read. If it expires the suffix remains undispatched.
+                    controller._finish_action(
+                        live.capabilities, grant.session_id, step["action_id"], result
+                    )
+                    settled.append(result)
+                    attempted = None
+                    raw = await controller._verify_action(verify, min(deadline, action_deadline))
+                    result = effect_receipt(raw, current, dispatch_step["expect"], target)
                 if human_yield:
                     result.setdefault("verification", {})["human_yield_retried"] = True
                 if yield_evidence is not None:
@@ -521,7 +578,10 @@ async def _execute_sequence(controller, context, inp, state):
                 controller._finish_action(
                     live.capabilities, grant.session_id, step["action_id"], result
                 )
-                settled.append(result)
+                if verify is None:
+                    settled.append(result)
+                else:
+                    settled[index] = result
                 attempted = None
                 if result["status"] == "unknown":
                     stop_required = True
@@ -536,14 +596,20 @@ async def _execute_sequence(controller, context, inp, state):
                 # pixels or modal metadata from a temporarily focused other app.
                 # This is not a retry of the dispatched prefix. Only aggregate
                 # and never-dispatched suffix reservations may remain pending.
-                recovered = await controller._post_release_x11_recovery(
-                    context, grant, current, latest,
-                    execution=result.get("execution", {}),
-                    reserved_only=frozenset({inp["action_id"], *(
-                        s["action_id"] for s in steps[index + 1:]
-                    )}),
-                    max_wait=remaining(),
+                disappeared = measured_disappearance(result)
+                dialog_returned = (
+                    not effect_uncertain and confirm_dialog_return(result, raw, current, latest)
                 )
+                recovered = None
+                if not (disappeared or dialog_returned):
+                    recovered = await controller._post_release_x11_recovery(
+                        context, grant, current, latest,
+                        execution=result.get("execution", {}),
+                        reserved_only=frozenset({inp["action_id"], *(
+                            s["action_id"] for s in steps[index + 1:]
+                        )}),
+                        max_wait=remaining(),
+                    )
                 if recovered is not None:
                     latest, latest_image, rebound, info = recovered
                     post_release_recovery_count += 1
@@ -593,8 +659,16 @@ async def _execute_sequence(controller, context, inp, state):
                         ),
                     )
                 if (
-                    latest.modal is not None
-                    and latest.modal != current.modal
+                    latest.modal != current.modal
+                    and (
+                        latest.modal is not None
+                        or (
+                            not disappeared
+                            and grant.platform == "x11"
+                            and grant.environment == "existing_session"
+                        )
+                    )
+                    and not dialog_returned
                     and not (
                         latest.modal_kind == "safe_application" and measured_appearance(result)
                     )
@@ -606,6 +680,10 @@ async def _execute_sequence(controller, context, inp, state):
                     )
                 result.setdefault("verification", {}).update(evidence_id=latest.evidence_id)
                 result["observation_id"] = latest.observation_id
+                review_menu = reconcile_menu_view(
+                    result, live.backend,
+                    binding_matches=latest.geometry == current.geometry and recovered is None,
+                )
                 stroke_completed = _stroke_completed(
                     step,
                     raw,
@@ -630,10 +708,24 @@ async def _execute_sequence(controller, context, inp, state):
                 controller._finish_action(
                     live.capabilities, grant.session_id, step["action_id"], result
                 )
+                if review_menu and index + 1 == len(steps):
+                    # A visible popup is a decision point, never permission to
+                    # run an unseen suffix. Only the final step can end cleanly.
+                    completed_steps += 1
+                    review_required = True
+                    break
                 if result["status"] != "verified" and not (stroke_completed or key_noop):
                     raise ComputerError("sequence_step_not_verified")
                 completed_steps += 1
                 review_required |= stroke_completed or key_noop
+                # No redraw exemption after uncertain input, a human yield,
+                # accepted ink, a scroll or a native binding excursion.
+                if (human_yield or result["status"] != "verified"
+                        or step["operation"] in {"polyline", "scroll"}
+                        or latest.geometry != current.geometry
+                        or result["execution"].get("released") is not True
+                        or result["execution"].get("injected") is not True):
+                    plan_start = None
                 if (step["operation"] == "polyline" and latest_image is not None
                         and preimage is not None
                         and result.get("execution", {}).get("released") is True):
@@ -649,10 +741,12 @@ async def _execute_sequence(controller, context, inp, state):
                     )
                 if index + 1 < len(steps):
                     # These are NEXT-input vetoes, not retroactive failures of
-                    # a verified final step. A new dialog must be delivered and
-                    # inspected by the model before any action inside it.
-                    if (isinstance(raw, dict) and raw.get("sampled_target_changed") is True
-                            and not (exact_post_release_recovery and stroke_completed)):
+                    # a verified final step. Returning to a parent still changes
+                    # the input target; deliver it for inspection, not the suffix.
+                    if disappeared or dialog_returned or (
+                        isinstance(raw, dict) and raw.get("sampled_target_changed") is True
+                        and not (exact_post_release_recovery and stroke_completed)
+                    ):
                         raise ComputerError("sequence_sampled_target_changed")
                     # The next iteration can mechanically recover an exact
                     # target before its never-dispatched step. Changed raster
@@ -666,6 +760,20 @@ async def _execute_sequence(controller, context, inp, state):
                 if isinstance(exc, ComputerError)
                 else "sequence_interrupted"
             )
+            if isinstance(exc, _VisualTargetChangedError):
+                # This veto precedes dispatch of the current step. Settled here
+                # counts only attempted steps, not the unsent receipts below.
+                visual_target_change = {
+                    **exc.diagnostics,
+                    "blocked_step": {
+                        "action_id": step["action_id"],
+                        "index": index,  # zero-based, like the sequence itself
+                        "operation": step["operation"],
+                    },
+                    "completed_steps": completed_steps,
+                    "attempted_not_completed_steps": len(settled) - completed_steps,
+                    "unsent_steps": len(steps) - len(settled),
+                }
             stop_required |= cancelled or attempted is not None
             if attempted is not None:
                 # Set the cleanup requirement before a possibly failing write.
@@ -713,9 +821,16 @@ async def _execute_sequence(controller, context, inp, state):
                     "post_release_recoveries": post_release_recovery_count,
                     "frame_status": "available" if latest is not None else "unavailable",
                 }
+                if visual_target_change is not None:
+                    verification["visual_target_change"] = visual_target_change
                 if latest is not None:
                     verification["evidence_id"] = latest.evidence_id
-                if review_required:
+                if review_menu:
+                    verification.update(
+                        visual_review_required=True, menu_visible=True, newly_mapped=False,
+                        next_action="inspect_returned_view_and_replan",
+                    )
+                elif review_required:
                     verification.update(
                         visual_review_required=True,
                         semantic_mark_verified=False,
@@ -774,6 +889,7 @@ async def _execute_sequence(controller, context, inp, state):
             and latest.modal is not None
             and latest.modal != original.modal
             and not stop_required
+            and not dialog_returned
         ):
             # Preserve ordinary-action unexpected-modal policy. Pausing revokes
             # the old generation, so do not publish its frame as actionable.
@@ -785,19 +901,8 @@ async def _execute_sequence(controller, context, inp, state):
             # step. Only actual final/interruption delivery grants later authority.
             return {
                 **receipt,
-                "next_observation": {
-                    **latest.public(),
-                    "image_bytes": latest_image,
-                    "task_context": controller._task_context(live),
-                    **controller._input_status(live, grant),
-                    "sources": (
-                        live.backend.sources()
-                        if callable(getattr(live.backend, "sources", None))
-                        else []
-                    ),
-                    "backend_capabilities": (
-                        live.capabilities.public() if live.capabilities is not None else None
-                    ),
-                },
+                "next_observation": controller._observation_response(
+                    live, grant, latest, latest_image
+                ),
             }
         return receipt

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.computer.runtime import wayland_guardian as m
+from tests.fakes.stdlib import patch_module
 
 NS = SimpleNamespace
 
@@ -136,12 +137,12 @@ async def test_r10_identity_async_and_start_refusals(monkeypatch):
     callback.assert_awaited_once_with(None)
     monkeypatch.setattr(m, "trusted_binary", lambda p: None)
     close = Mock()
-    monkeypatch.setattr(m.os, "close", close)
+    patch_module(monkeypatch, m, "os", close=close)
     guardian._closing = True
     with pytest.raises(m.WaylandGuardianError, match="single_use"):
         await guardian.start(123, "mapping")
     guardian._closing = False
-    monkeypatch.setattr(m.os, "geteuid", lambda: 2000)
+    patch_module(monkeypatch, m, "os", geteuid=lambda: 2000)
     with pytest.raises(m.WaylandGuardianError, match="uid_unavailable"):
         await guardian.start(124, "mapping")
     assert close.call_count == 2

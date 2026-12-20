@@ -197,7 +197,9 @@ def test_topology_watcher_publishes_touched(monkeypatch, capsys):
     commands = b"".join(json.dumps({"incarnation_barrier": token * 32}).encode() + b"\n"
                         for token in ["a", "b"])
     monkeypatch.setattr(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(commands)))
-    monkeypatch.setattr(worker.select, "select", lambda read, *args: (read, [], []))
+    monkeypatch.setattr(
+        worker, "select", SimpleNamespace(select=lambda read, *args: (read, [], []))
+    )
     worker.watch_topology(config)
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [row for row in records if row.get("event") == "incarnation_changed"] == [

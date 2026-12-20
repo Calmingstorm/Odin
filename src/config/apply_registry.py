@@ -470,6 +470,13 @@ FIELDS: dict[str, FieldSpec] = {
         description="Explicit existing-session monitor names, such as DP-1. Add each name "
         "separately. At least one is required for an existing X11 session.",
     ),
+    "computer.open_app_allowlist": FieldSpec(
+        label="X11 app launch allowlist",
+        apply_mode="restart",
+        description="For existing-session X11 only. A single * allows all eligible registrations "
+        "(default). An empty list disables app launches. Otherwise enter up to 64 unique, exact, "
+        "case-sensitive desktop IDs, one per line.",
+    ),
     "computer.wayland_bus_address": FieldSpec(
         label="Wayland session bus",
         description="Explicit local session bus, such as unix:path=/run/user/1000/bus. "

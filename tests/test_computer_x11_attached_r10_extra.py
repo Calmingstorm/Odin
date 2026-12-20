@@ -2,6 +2,7 @@
 import asyncio
 import json
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 
@@ -192,20 +193,30 @@ async def test_reaping_escalation_and_verified_privileged_exit(monkeypatch, sudo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload,reason", [
-    (b'{"ok":true}\n', None), (b'[]\n', "capture_unavailable"),
-    (b'{"ok":false}\n', "capture_unavailable"),
+    (b'{"ok":true,"read_id":"' + b'a' * 32 + b'"}\n', None),
+    (b'[]\n', "capture_unavailable"),
+    (b'{"ok":false,"read_id":"' + b'a' * 32 + b'"}\n', "capture_unavailable"),
+    (b'{"ok":true}\n', "capture_unavailable"),
+    (b'{"ok":true,"read_id":"' + b'b' * 32 + b'"}\n', "capture_unavailable"),
     (b'not json\n', "capture_unavailable"), (b'{}', "capture_reply_limit"),
 ])
 async def test_capture_protocol_and_reaping(monkeypatch, payload, reason):
     b, child = backend(), Process([payload])
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+    spawn = AsyncMock(return_value=child)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(attached.uuid, "uuid4", lambda: UUID("a" * 32))
     if reason:
         with pytest.raises(attached.AttachedFailure, match=reason):
             await b._read_worker("sources")
+        assert child.closed and not b._children and b._read_child is None
     else:
         assert await b._read_worker("sources") == {"ok": True}
+        assert not child.closed and b._children == {child} and b._read_child is child
+        assert (await b.pause())["released"] is True
     assert child.closed and not b._children
-    assert child.writes[0]["operation"] == "sources"
+    assert len(child.writes) == 1 and child.writes[0]["operation"] == "sources"
+    assert child.writes[0]["read_id"] == "a" * 32
+    assert spawn.await_args.args[-1] == "--persistent"
 
 
 @pytest.mark.asyncio

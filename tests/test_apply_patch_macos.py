@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from src.tools import apply_patch as patcher
+from tests.fakes.stdlib import patch_module
 
 
 def move_plan(source_name="casetest.txt"):
@@ -32,7 +33,8 @@ def case_insensitive(monkeypatch):
     def lookup(name, directory):
         if directory is not None and isinstance(name, str) and "/" not in name:
             matches = [
-                entry for entry in os.listdir(directory) if entry.casefold() == name.casefold()
+                entry for entry in patcher.os.listdir(directory)
+                if entry.casefold() == name.casefold()
             ]
             assert len(matches) <= 1, "fixture itself created a case-insensitive collision"
             if matches:
@@ -61,9 +63,8 @@ def case_insensitive(monkeypatch):
             src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd,
         )
 
-    monkeypatch.setattr(os, "stat", folded_stat)
-    monkeypatch.setattr(os, "open", folded_open)
-    monkeypatch.setattr(os, "unlink", folded_unlink)
+    patch_module(monkeypatch, patcher, "os", stat=folded_stat, open=folded_open,
+                 unlink=folded_unlink)
     return folded_rename
 
 
@@ -252,7 +253,7 @@ def test_alias_source_disappearing_before_spelling_capture_is_refused(
                 source.unlink()
         return real_listdir(directory)
 
-    monkeypatch.setattr(os, "listdir", remove_before_capture)
+    patch_module(monkeypatch, patcher, "os", listdir=remove_before_capture)
     with pytest.raises(patcher.PatchError, match="Move to target already exists"):
         patcher.apply_plan(
             str(tmp_path), move_plan("CASETEST.txt"), rename_noreplace=case_insensitive

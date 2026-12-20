@@ -9,17 +9,22 @@ import uuid
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 
 from .app_profiles import application_profile
 from .effects import (
+    confirm_dialog_return,
     effect_receipt,
     execution_receipt,
     human_yield_attempt,
     human_yield_retryable,
     measured_appearance,
+    measured_disappearance,
+    reconcile_menu_view,
     region_effect,
     stroke_effect,
 )
+from .geometry import GeometryError, delivered_crop_to_source
 from .gui_actions import action_arguments, action_payload, crop_arguments
 from .models import (
     BackendCapabilities,
@@ -50,6 +55,7 @@ from .policy import (
 from .runtime.hyprland_scope import HyprlandScopeFailure
 from .store import FRAME_MAX_PIXELS, ComputerStore, canonical_hash
 from .task_context import TaskContext, context_arguments
+from .timings import measure, publish, timed_capture
 
 
 def _text(value, maximum=4096) -> str:
@@ -291,11 +297,27 @@ class ComputerController:
         self.store.record_runtime(grant, prepare(grant.session_id))
         launch_grant = grant
         launch_preparation = None
+        reader_launch = None
+        reader_owner = getattr(backend, "reader_launch_owner", None)
 
         def persist(descriptor):
-            nonlocal launch_grant, launch_preparation
+            nonlocal launch_grant, launch_preparation, reader_launch
             live = self._live.get(grant.session_id)
             current = self.store.get_session(grant.session_id)
+            reader, privileged = reader_owner() if callable(reader_owner) else (None, False)
+            if reader is not None and reader_launch is not None and reader_launch[0] is reader:
+                _, admitted, previous, pending = reader_launch
+                if live is None or live.backend is not backend:
+                    raise ComputerError("grant_revoked")
+                if live.revoked or current.generation != admitted.generation:
+                    # Completion is bookkeeping only, even if detach has not
+                    # yet reached this job. Never send the first read.
+                    reader.set()
+                self.store.complete_reader_identity(
+                    admitted, current, previous, descriptor, pending=pending
+                )
+                reader_launch = (reader, admitted, deepcopy(descriptor), False) if pending else None
+                return
             if (live is None or live.backend is not backend
                     or live.revoked and not recovery_preparing(live, current)):
                 raise ComputerError("grant_revoked")
@@ -310,6 +332,8 @@ class ComputerController:
             ):
                 raise ComputerError("grant_revoked")
             self.store.record_runtime(launch_grant, descriptor)
+            if reader is not None and descriptor.get("launch_pending") is True:
+                reader_launch = (reader, current, deepcopy(descriptor), privileged)
 
         backend.runtime_identity_callback = persist
 
@@ -1004,8 +1028,11 @@ class ComputerController:
         return False
 
     def _observation_response(self, live, grant, obs, image, hints=None):
-        return {
+        desktop = getattr(live.backend, "desktop_map", None)
+        windows = desktop() if callable(desktop) else None
+        result = {
             **obs.public(),
+            **({"window_map": windows} if windows is not None else {}),
             "image_bytes": image,
             **self._input_status(live, grant),
             "focus_available": self._focus_available(live, grant, obs),
@@ -1017,6 +1044,14 @@ class ComputerController:
                 live.capabilities.public() if live.capabilities is not None else None
             ),
         }
+        if (grant.platform == "x11" and grant.environment == "existing_session"
+                and obs.frame_metadata is not None and obs.frame_metadata.crop is not None):
+            result["return_to_overview"] = {
+                "session_id": grant.session_id,
+                "generation": grant.generation,
+                "source_id": obs.source.source_id,
+            }
+        return result
 
     async def _stop(self, sid, state):
         self._fence(sid)
@@ -1348,6 +1383,7 @@ class ComputerController:
             "input_limits": deepcopy(limits),
         }
 
+    @timed_capture
     async def session(self, context: RequestContext, inp: dict) -> dict:
         """Attach non-dispatch evidence only before lifecycle, cleanup or input steps."""
         from .error_guidance import InputBoundaryError
@@ -1613,7 +1649,7 @@ class ComputerController:
                 )
                 start_phase = "initial_capture"
                 async with self._actions:
-                    initial_obs, initial_image = await self._capture(grant)
+                    initial_obs, initial_image = await self._capture(grant, window_map=True)
             except (Exception, asyncio.CancelledError) as exc:
                 # Native errors can contain owner secrets: log no messages,
                 # traceback source lines, values, or locals.
@@ -1773,7 +1809,7 @@ class ComputerController:
                     ):
                         raise ComputerError("grant_revoked")
                     grant = self.store.set_state(grant.session_id, "active")
-                    obs, image = await self._capture(grant, acknowledge_modal=True)
+                    obs, image = await self._capture(grant, acknowledge_modal=True, window_map=True)
                     live.modal_identity = obs.modal
                 except (Exception, asyncio.CancelledError) as exc:
                     if self._hyprland_continuity_failure(live, exc):
@@ -1892,8 +1928,9 @@ class ComputerController:
         finally:
             _timing("capture", started)
 
-    async def _capture_impl(self, grant, *, acknowledge_modal=False, crop=None,
-                            strict_binding=False, boundary=None, post_release_action=None):
+    async def _capture_impl(self, grant, *, acknowledge_modal=False, crop=None, window_map=False,
+                            strict_binding=False, boundary=None, post_release_action=None,
+                            detail_base=None):
         from .vision import FrameCrop, FrameMetadata, _validate_png
 
         live = self._active(grant)
@@ -1908,9 +1945,16 @@ class ComputerController:
                 else live.backend.observe
             )
             take_frame = getattr(live.backend, "take_post_release_frame", None)
+            if window_map and grant.platform == "x11" and grant.environment == "existing_session":
+                capture = getattr(live.backend, "observe_with_map", capture)
             if post_release_action is not None and callable(take_frame):
                 capture = take_frame
                 request["action"] = post_release_action
+            if detail_base is not None:
+                capture = live.backend.observe_detail
+                request.update(
+                    source=detail_base.source, window_binding=detail_base.recovery_binding
+                )
             raw = await _bounded(capture(**request), 5)
         except (ComputerError, TimeoutError, ConnectionError, HyprlandScopeFailure) as exc:
             # Failed capture never authorizes reuse of an older frame.
@@ -1952,6 +1996,8 @@ class ComputerController:
             crop[key] for key in ("x", "y", "width", "height")
         ):
             raise ComputerError("capture_crop_mismatch")
+        if detail_base is not None and (raw.crop is None or raw.source != detail_base.source):
+            raise ComputerError("stale_source_binding")
         if raw.scope.consent_generation != grant.consent_generation:
             raise ComputerError("stale_capture_consent")
         if raw.width * raw.height > FRAME_MAX_PIXELS:
@@ -1974,11 +2020,13 @@ class ComputerController:
             rotation=raw.rotation,
             resize_scale=raw.resize_scale,
             resize_rounding=raw.resize_rounding,
+            raster_version=raw.raster_version,
         )
         if metadata.delivered_to_source != raw.delivered_to_source:
             raise ComputerError("capture_render_mapping_mismatch")
         _validate_png(raw.image_bytes, metadata)
-        evidence = self.store.put_evidence(grant.session_id, raw.image_bytes, kind="frame")
+        with measure("evidence_write"):
+            evidence = self.store.put_evidence(grant.session_id, raw.image_bytes, kind="frame")
         binding = getattr(live.backend, "recovery_binding", None)
         recovery_binding = (
             deepcopy(binding()) if grant.platform == "x11"
@@ -2010,7 +2058,7 @@ class ComputerController:
         if inspect.isawaitable(candidate):
             candidate = await candidate
         if (grant.environment == "existing_session" and grant.platform == "x11"
-                and not obs.focused and obs.modal is None and candidate is not None):
+                and obs.modal is None and candidate is not None):
             self._x11_focus_candidates[grant.session_id] = (obs.observation_id, candidate)
         else:
             self._x11_focus_candidates.pop(grant.session_id, None)
@@ -2032,6 +2080,7 @@ class ComputerController:
             live.modal_identity = obs.modal
         return obs, raw.image_bytes
 
+    @timed_capture
     async def observe(self, context, inp):
         """Attach non-dispatch evidence only before recovery or cleanup can act."""
         from .error_guidance import InputBoundaryError
@@ -2050,13 +2099,26 @@ class ComputerController:
     async def _observe(self, context, inp, boundary):
         exact_keys(
             inp,
-            {"session_id", "generation", "source_id", "crop", "task_context"},
+            {"session_id", "generation", "source_id", "crop", "detail", "task_context",
+             "image_detail"},
             {"session_id", "generation"},
         )
+        image_detail = inp.get("image_detail", "auto")
+        if type(image_detail) is not str or image_detail not in ("auto", "high"):
+            raise ComputerError("invalid_arguments")
         hints = context_arguments(inp["task_context"]) if "task_context" in inp else None
         crop = inp.get("crop")
         if "crop" in inp:
             crop = crop_arguments(crop)
+        detail = None
+        if "detail" in inp:
+            detail = inp["detail"]
+            exact_keys(detail, {"observation_id", "region", "preset"}, {"observation_id"})
+            if (("region" in detail) == ("preset" in detail) or {"crop", "source_id"} & inp.keys()
+                    or ("preset" in detail and detail["preset"] != "focused_window")
+                    or type(detail["observation_id"]) is not str
+                    or not 1 <= len(detail["observation_id"]) <= 96):
+                raise ComputerError("invalid_arguments")
         await self._auth(context)
         grant = self._grant(context, inp)
         boundary["state"] = grant.state
@@ -2066,7 +2128,11 @@ class ComputerController:
                     and live.capabilities.backend == "hyprland"):
                 self._task_context(live, hints)
                 self.store.persist_hyprland_task(grant, dict(live.task_context.hints))
-            if "source_id" in inp:
+            detail_base = None
+            if detail is not None:
+                detail_base, crop = self._detail_request(live, grant, detail)
+                self._delivered_observations.pop(grant.session_id, None)
+            elif "source_id" in inp:
                 source_id = inp["source_id"]
                 if not isinstance(source_id, str) or not 1 <= len(source_id) <= 128:
                     raise ComputerError("invalid_source_selection")
@@ -2089,7 +2155,9 @@ class ComputerController:
                     self._active(grant)
                     await self._auth(context)
             try:
-                obs, image = await self._capture(grant, crop=crop, boundary=boundary)
+                obs, image = await self._capture(
+                    grant, crop=crop, boundary=boundary, window_map=True, detail_base=detail_base
+                )
             except ComputerError as exc:
                 # A requested observation can be the first proof that a human
                 # changed focus or the scoped native geometry. With no action
@@ -2098,7 +2166,8 @@ class ComputerController:
                 # a different output/application or resumes input.
                 live = self._live.get(grant.session_id)
                 recover = (
-                    grant.environment == "existing_session"
+                    detail is None
+                    and grant.environment == "existing_session"
                     and live is not None
                     and exc.code in {"stale_source_binding", "input_focus_unavailable"}
                     and self._no_input_pending(grant.session_id)
@@ -2122,19 +2191,35 @@ class ComputerController:
             if not 0 <= self.monotonic() - obs.captured_at <= FRAME_FRESH_SECONDS:
                 raise ComputerError("stale_observation")
         live = self._active(grant)
-        return {
-            **obs.public(),
-            "image_bytes": image,
-            **self._input_status(live, grant),
-            "focus_available": self._focus_available(live, grant, obs),
-            "task_context": self._task_context(live, hints),
-            "sources": (
-                live.backend.sources() if callable(getattr(live.backend, "sources", None)) else []
-            ),
-            "backend_capabilities": (
-                live.capabilities.public() if live.capabilities is not None else None
-            ),
-        }
+        response = self._observation_response(live, grant, obs, image, hints)
+        if image_detail == "high":
+            response["image_detail"] = "high"
+        return response
+
+    def _detail_request(self, live, grant, detail):
+        if (grant.platform != "x11" or grant.environment != "existing_session"
+                or not callable(getattr(live.backend, "observe_detail", None))):
+            raise ComputerError("unsupported_operation")
+        oid = detail["observation_id"]
+        base = live.observations.get(oid)
+        if (base is None or self._delivered_observations.get(grant.session_id) != oid
+                or not 0 <= self.monotonic() - base.captured_at
+                <= self._model_observation_seconds(live)):
+            raise ComputerError("stale_observation")
+        if "preset" in detail:
+            if base.recovery_binding is None:
+                raise ComputerError("detail_focused_window_unavailable")
+            return base, None
+        region = crop_arguments(detail["region"], width=base.width, height=base.height)
+        keys = ("x", "y", "width", "height")
+        try:
+            rect = delivered_crop_to_source(
+                tuple(region[key] for key in keys), base.delivered_to_source,
+                (base.width, base.height), (base.source.pixel_width, base.source.pixel_height),
+            )
+        except GeometryError as exc:
+            raise ComputerError("invalid_bounds") from exc
+        return base, dict(zip(keys, rect, strict=True))
 
     async def validate_observation_delivery(self, context, metadata, digest):
         """Recheck live ownership, generation, freshness and exact pixels at delivery."""
@@ -2156,6 +2241,31 @@ class ComputerController:
         self._delivered_observations[grant.session_id] = obs.observation_id
         if live.task_context is not None:
             live.task_context.delivered(obs.observation_id)
+
+    async def _dispatch_action(self, live, payload, budget):
+        """Bound native dispatch first. Optional reads get only the unspent budget."""
+        started = time.perf_counter()
+        deadline = min(live.deadline, self.monotonic() + budget)
+        dispatch = getattr(live.backend, "dispatch_action", None)
+        try:
+            if callable(dispatch):
+                raw, verify = await _bounded(dispatch(payload), budget)
+            else:
+                raw, verify = await _bounded(live.backend.act(payload), budget), None
+        finally:
+            _timing("backend_dispatch_release_verify", started)
+        self._note_input(live, raw)
+        return raw, verify, deadline
+
+    async def _verify_action(self, verify, deadline):
+        remaining = deadline - self.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        started = time.perf_counter()
+        try:
+            return await _bounded(verify(), remaining)
+        finally:
+            _timing("backend_dispatch_release_verify", started)
 
     @staticmethod
     def _note_input(live, raw):
@@ -2190,7 +2300,6 @@ class ComputerController:
             grant.state == "active"
             and grant.environment == "existing_session"
             and grant.platform == "x11"
-            and not obs.focused
             and obs.modal is None
             and callable(getattr(live.backend, "focus_acquire", None))
             and self._x11_focus_candidates.get(grant.session_id, (None,))[0]
@@ -2244,6 +2353,7 @@ class ComputerController:
             result["verification"]["phase_timings_ms"]["total"] = round(
                 (time.perf_counter() - timings["started"]) * 1000, 3
             )
+            publish(result["verification"])
         return self.store.finish_action(session_id, action_id, result)
 
     def _operator_grant(self, context, *, lifecycle=False, session_id=None, generation=None):
@@ -2277,6 +2387,23 @@ class ComputerController:
             raise ComputerError("stale_generation")
         return grant
 
+    @staticmethod
+    def _operator_session_summary(grant):
+        summary = {
+            "session_id": grant.session_id, "owner_id": grant.owner_id,
+            "state": grant.state, "session_generation": grant.generation,
+        }
+        try:
+            summary["started_at"] = datetime.fromtimestamp(grant.created_at, UTC).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            # Optional metadata must not block access to lifecycle controls.
+            pass
+        profile = application_profile(grant.app, platform=grant.platform,
+                                      environment=grant.environment)
+        if profile is not None:
+            summary["app"] = profile["id"]
+        return summary
+
     async def operator_session(self, context, operation, *, session_id=None, generation=None):
         if operation not in {"status", "pause", "stop", "cancel", "close"}:
             raise ComputerError("unsupported_operation")
@@ -2287,6 +2414,17 @@ class ComputerController:
                                      session_id=session_id, generation=generation)
         if operation == "status":
             result = self._public_session(grant)
+            summary = self._operator_session_summary(grant)
+            if "started_at" in summary:
+                result["started_at"] = summary["started_at"]
+            # Reuse the existing grant snapshot. No topology query or capture.
+            # A pending Hyprland output can appear as a zero-dimension placeholder.
+            sources = result.get("sources")
+            if (grant.state in {"active", "paused"} and isinstance(sources, list) and sources
+                    and all(isinstance(source, dict) and all(
+                        type(source.get(key)) is int and source[key] > 0
+                        for key in ("width", "height")) for source in sources)):
+                result["monitor_count"] = len(sources)
             with self.store.lock:
                 rows = self.store.db.execute(
                     "SELECT session_id FROM sessions WHERE host_id=? "
@@ -2294,9 +2432,7 @@ class ComputerController:
                     "THEN 0 ELSE 1 END, created_at DESC LIMIT 100", (context.host_id,),
                 ).fetchall()
             return {**result, "owner_id": grant.owner_id, "sessions": [
-                {"session_id": g.session_id, "owner_id": g.owner_id, "state": g.state,
-                 "session_generation": g.generation}
-                for g in (self.store.get_session(r[0]) for r in rows)]}
+                self._operator_session_summary(self.store.get_session(row[0])) for row in rows]}
         if operation == "pause":
             return await self._pause(grant.session_id)
         result = await self._stop(
@@ -2674,8 +2810,64 @@ class ComputerController:
             live, grant, current, image
         )}
 
+    async def _desktop_result(self, live, grant, inp, candidate):
+        """Settle an already reserved WM/launch action, not a key or button injection."""
+        operation = inp["operation"]
+        opening = operation == "open_app"
+        raw = await _bounded(
+            live.backend.desktop_transition(
+                operation, inp["desktop_id" if opening else "window_choice"], candidate
+            ),
+            min(14 if opening else MAX_ACTION_RPC_SECONDS, live.deadline - self.monotonic()),
+        )
+        sent = raw["attempted"]
+        execution = {"injected": False, "sent": sent, "released": True,
+                     "operation": operation}
+        if not sent:
+            self.store.refund_no_dispatch(grant.session_id, inp["action_id"], {
+                "status": "unavailable", **execution,
+            })
+            reason = ("user_active" if raw["status"] == "user_active" else
+                      "open_app_preflight_refused" if opening else "focus_preflight_refused")
+            return {"status": "unavailable", "reason": reason, "execution": execution,
+                    "verification": {"status": "unavailable", "blocker": raw["status"]}}, None
+        if live.task_context is not None:
+            live.task_context.acted()
+        if not raw["dispatched"]:
+            return {"status": "interrupted", "reason": "effect_unknown_reconcile_no_replay",
+                    "execution": {**execution, "sent": None},
+                    "verification": {"status": "unavailable"}}, None
+        evidence = {"status": "unavailable", "window_located": False,
+                    "focus_confirmed": False, "next_action": "observe_fresh_target"}
+        if opening:
+            evidence.update(launch_started=True, relaunch_permitted=False)
+        result = {"status": "not_satisfied", "execution": execution,
+                  "reason": "app_started_window_not_located" if opening else "focus_not_obtained",
+                  "verification": evidence}
+        if raw["status"] == "user_active":
+            result["reason"] = "user_active"
+            evidence["next_action"] = "wait_for_human"
+        if not raw.get("located"):
+            return result, None
+        try:
+            fresh, image = await self._capture(grant, window_map=True)
+            focused = raw["located"]["active"] is True
+            if (not live.backend.desktop_matches(raw) or fresh.modal is not None
+                    or not opening and not focused or focused and not fresh.focused):
+                return result, None
+            view = self._observation_response(live, grant, fresh, image)
+        except Exception:
+            # A failed or stale post-dispatch capture never warrants another exec.
+            return result, None
+        evidence.update(status="observed", window_located=True, focus_confirmed=focused,
+                        next_action="inspect_new_observation" if focused else
+                        "inspect_window_map_and_activate_before_typing")
+        result.update(status="executed", reason="focus_requires_new_observation" if focused
+                      else "app_window_unfocused")
+        return result, view
+
     async def _acquire_x11_focus(self, context, inp, boundary=None):
-        """One freshly grounded focus-only action on an approved X11 candidate."""
+        """One desktop transition, independently charged and never part of a plan."""
         from .error_guidance import InputBoundaryError
 
         def preflight(code, state):
@@ -2697,7 +2889,9 @@ class ComputerController:
                 return existing
             grant = self._grant(context, inp)
             live = self._active(grant)
-            acquire = getattr(live.backend, "focus_acquire", None)
+            desktop = inp["operation"] in {"activate_window", "open_app"}
+            acquire = getattr(live.backend, "desktop_transition" if desktop else
+                              "focus_acquire", None)
             if boundary is not None:
                 boundary["state"] = grant.state
             if (grant.environment != "existing_session" or grant.platform != "x11"
@@ -2710,9 +2904,15 @@ class ComputerController:
             if self._delivered_observations.get(grant.session_id) != inp["observation_id"]:
                 raise preflight("observation_not_delivered", grant.state)
             original = live.observations.get(inp["observation_id"])
-            candidate = self._x11_focus_candidates.get(grant.session_id)
-            if (original is None or candidate is None or candidate[0] != original.observation_id
-                    or not self._focus_available(live, grant, original)):
+            if desktop:
+                choose = getattr(live.backend, "desktop_candidate", None)
+                target = inp.get("desktop_id", inp.get("window_choice"))
+                candidate = choose(inp["operation"], target) if callable(choose) else None
+            else:
+                candidate = self._x11_focus_candidates.get(grant.session_id)
+            if (original is None or original.modal is not None or candidate is None
+                    or not desktop and (candidate[0] != original.observation_id
+                                        or not self._focus_available(live, grant, original))):
                 raise preflight("focus_candidate_unavailable", grant.state)
             if original.frame_metadata is None or original.frame_metadata.crop is not None:
                 raise preflight("focus_full_observation_required", grant.state)
@@ -2725,32 +2925,32 @@ class ComputerController:
                 live
             ):
                 raise preflight("stale_observation", grant.state)
-            for key, bound in (("x", original.width), ("y", original.height)):
-                if inp[key] >= bound:
-                    raise preflight("invalid_target", grant.state)
-            current, _ = await self._capture(grant)
-            if (current.geometry != original.geometry or current.modal is not None
-                    or self._x11_focus_candidates.get(grant.session_id) !=
-                    (current.observation_id, candidate[1])
-                    or not 0 <= self.monotonic() - current.captured_at <= FRAME_FRESH_SECONDS):
-                raise preflight("focus_candidate_changed", grant.state)
-            # A clock or unrelated caret may redraw between captures. Require
-            # stable pixels at the *requested anchor*; native identity/geometry
-            # and pointer-hit admission are independently checked by the backend.
-            if current.image_sha256 != original.image_sha256:
-                from .grounding import pointer_target_stable
+            if not desktop:
+                for key, bound in (("x", original.width), ("y", original.height)):
+                    if inp[key] >= bound:
+                        raise preflight("invalid_target", grant.state)
+                current, _ = await self._capture(grant, window_map=True)
+                if (current.geometry != original.geometry or current.modal is not None
+                        or self._x11_focus_candidates.get(grant.session_id) !=
+                        (current.observation_id, candidate[1])
+                        or not 0 <= self.monotonic() - current.captured_at <= FRAME_FRESH_SECONDS):
+                    raise preflight("focus_candidate_changed", grant.state)
+                # Only the click fallback has a pixel anchor. The non-pointer
+                # worker instead re-proves the map and prior focus at dispatch.
+                if current.image_sha256 != original.image_sha256:
+                    from .grounding import pointer_target_stable
 
-                before, _ = self.store.read_evidence(context, original.evidence_id)
-                after, _ = self.store.read_evidence(context, current.evidence_id)
-                if not pointer_target_stable(before, after, inp["x"], inp["y"]):
-                    raise preflight("focus_visual_target_changed", grant.state)
+                    before, _ = self.store.read_evidence(context, original.evidence_id)
+                    after, _ = self.store.read_evidence(context, current.evidence_id)
+                    if not pointer_target_stable(before, after, inp["x"], inp["y"]):
+                        raise preflight("focus_visual_target_changed", grant.state)
+                payload = {"type": "focus", "x": inp["x"], "y": inp["y"],
+                           "source_id": current.source.source_id,
+                           "source_revision": current.source.source_revision,
+                           "consent_generation": current.source.consent_generation,
+                           "expected": {"type": "visual_change"}}
             await self._auth(context)
             self._active(grant)
-            payload = {"type": "focus", "x": inp["x"], "y": inp["y"],
-                       "source_id": current.source.source_id,
-                       "source_revision": current.source.source_revision,
-                       "consent_generation": current.source.consent_generation,
-                       "expected": {"type": "visual_change"}}
             existing = self.store.begin_action(grant, inp["action_id"], digest, MAX_ACTIONS)
             if existing is not None:
                 return existing
@@ -2766,11 +2966,20 @@ class ComputerController:
             self._delivered_observations.pop(grant.session_id, None)
             live.observations.clear()
             self._x11_focus_candidates.pop(grant.session_id, None)
-            released = False
+            released = desktop  # Neither WM activation nor launch holds a key/button.
             injected = None
             try:
                 if boundary is not None:
                     boundary["dispatched"] = True
+                if desktop:
+                    result, view = await self._desktop_result(live, grant, inp, candidate)
+                    self._note_interruption(live, result)
+                    await self._auth(context)
+                    self._active(grant)
+                    receipt = self._finish_action(
+                        live.capabilities, grant.session_id, inp["action_id"], result
+                    )
+                    return {**receipt, "next_observation": view} if view is not None else receipt
                 raw = await _bounded(acquire(payload, expected_candidate=candidate[1]),
                                      min(MAX_ACTION_RPC_SECONDS, live.deadline - self.monotonic()))
                 self._note_input(live, raw)
@@ -2848,6 +3057,7 @@ class ComputerController:
                     raise
                 return self.store.receipt(grant.session_id, inp["action_id"], digest)
 
+    @timed_capture
     async def act(self, context, inp):
         """Attach non-dispatch evidence only before the backend action boundary."""
         from .error_guidance import InputBoundaryError
@@ -2855,7 +3065,9 @@ class ComputerController:
         boundary: dict[str, bool | str] = {"dispatched": False, "state": "unstarted"}
         timing_token = _ACTION_TIMINGS.set({"started": time.perf_counter()})
         try:
-            if type(inp) is dict and inp.get("operation") == "focus":
+            if type(inp) is dict and inp.get("operation") in (
+                "focus", "activate_window", "open_app"
+            ):
                 return await self._acquire_x11_focus(context, inp, boundary)
             if (
                 type(inp) is dict
@@ -3159,7 +3371,10 @@ class ComputerController:
                             {**recovery_info, "status": "target_changed"},
                         )
                     raise ComputerError("visual_target_changed")
-            payload, target = action_payload(dispatch_inp, current)
+            payload, target = action_payload(
+                dispatch_inp, current,
+                x11=grant.platform == "x11",
+            )
             before_image = (
                 self.store.read_evidence(context, current.evidence_id)[0]
                 if (inp["expect"]["type"] == "region_changed" or payload["type"] == "polyline")
@@ -3198,15 +3413,10 @@ class ComputerController:
             settled_result = None
             try:
                 boundary["dispatched"] = True
-                dispatch_started = time.perf_counter()
-                try:
-                    raw = await _bounded(
-                        live.backend.act(payload),
-                        min(action_rpc_seconds(payload), live.deadline - self.monotonic()),
-                    )
-                finally:
-                    _timing("backend_dispatch_release_verify", dispatch_started)
-                self._note_input(live, raw)
+                raw, verify, action_deadline = await self._dispatch_action(
+                    live, payload,
+                    min(action_rpc_seconds(payload), live.deadline - self.monotonic()),
+                )
                 human_yield = False
                 yield_evidence = None
                 if human_yield_retryable(raw):
@@ -3220,11 +3430,10 @@ class ComputerController:
                     )
                     if ready:
                         settled_result = None  # the second dispatch crosses the boundary
-                        raw = await _bounded(
-                            live.backend.act(payload),
+                        raw, verify, action_deadline = await self._dispatch_action(
+                            live, payload,
                             min(action_rpc_seconds(payload), live.deadline - self.monotonic()),
                         )
-                        self._note_input(live, raw)
                         human_yield = True
                         yield_evidence = {"human_yield_first_attempt": first_attempt}
                     elif isinstance(ready, _YieldSkipped):
@@ -3233,6 +3442,9 @@ class ComputerController:
                 # Settle release before any later capture/auth/metadata failure.
                 settled_result = execution_receipt(raw, {"status": "unknown"})
                 settled_result = effect_receipt(raw, current, dispatch_inp["expect"], target)
+                if verify is not None:
+                    raw = await self._verify_action(verify, action_deadline)
+                    settled_result = effect_receipt(raw, current, dispatch_inp["expect"], target)
                 if human_yield:
                     settled_result.setdefault("verification", {})["human_yield_retried"] = True
                 if yield_evidence is not None:
@@ -3349,9 +3561,18 @@ class ComputerController:
                         )
                     await self._auth(context)
                     self._active(grant)
-                    post_recovery = await self._post_release_x11_recovery(
-                        context, grant, current, after, execution=result["execution"],
-                        reserved_only=frozenset({inp["action_id"]}))
+                    # Focus must move when the requested target goes away. Do
+                    # not try to refocus it or turn that effect into a refusal.
+                    # The new view still goes through the normal binding gates.
+                    disappeared = (
+                        grant.environment == "existing_session" and measured_disappearance(result)
+                    )
+                    dialog_returned = confirm_dialog_return(result, raw, current, after)
+                    post_recovery = None
+                    if not (disappeared or dialog_returned):
+                        post_recovery = await self._post_release_x11_recovery(
+                            context, grant, current, after, execution=result["execution"],
+                            reserved_only=frozenset({inp["action_id"]}))
                     post_recovered = False
                     if post_recovery is not None:
                         after, after_image, rebound, info = post_recovery
@@ -3373,11 +3594,6 @@ class ComputerController:
                             current = rebound
                     age = self.monotonic() - after.captured_at
                     binding_matches = after.geometry == current.geometry
-                    disappeared = (
-                        inp["expect"]["type"] == "window_gone"
-                        and grant.environment == "existing_session"
-                        and result["verification"].get("target_disappeared") is True
-                    )
                     if (
                         disappeared
                         or (
@@ -3463,6 +3679,7 @@ class ComputerController:
                         after.modal != current.modal
                         and post_recovery is None
                         and not expected_transition
+                        and not dialog_returned
                         and inp["expect"]["type"] != "window_gone"
                     ):
                         if result["status"] != "interrupted":
@@ -3488,26 +3705,17 @@ class ComputerController:
                                          and post_recovery is None),
                     )
                     result["observation_id"] = after.observation_id
+                    reconcile_menu_view(
+                        result, live.backend,
+                        binding_matches=binding_matches and post_recovery is None,
+                    )
                     result["verification"]["evidence_id"] = after.evidence_id
                     # Reuse the verification capture, not a second screenshot.
                     # This is transport-only: persisted/replayed receipts contain
                     # neither pixels nor new delivery authority. The ordinary
                     # foreground native-image delivery gate must admit this frame
                     # before its observation can authorize another action.
-                    next_observation = {
-                        **after.public(),
-                        "image_bytes": after_image,
-                        "task_context": self._task_context(live),
-                        **self._input_status(live, grant),
-                        "sources": (
-                            live.backend.sources()
-                            if callable(getattr(live.backend, "sources", None))
-                            else []
-                        ),
-                        "backend_capabilities": (
-                            live.capabilities.public() if live.capabilities is not None else None
-                        ),
-                    }
+                    next_observation = self._observation_response(live, grant, after, after_image)
                 receipt = self._finish_action(
                     live.capabilities, grant.session_id, inp["action_id"], result
                 )

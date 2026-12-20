@@ -205,10 +205,31 @@ async def test_failed_recovery_does_not_invent_activation_non_dispatch(tmp_path)
         assert result["execution"]["injected"] is False
 
 
-def test_recovery_error_guidance_does_not_assert_unknown_release():
+@pytest.mark.parametrize("view_returned", [False, True])
+def test_recovery_error_guidance_does_not_assert_unknown_release(view_returned):
     result = failure_guidance({
         "reason": "user_active", "status": "unavailable",
         "execution": {"injected": False, "sent": False}, "state": "active",
-    })
+    }, view_returned=view_returned)
     assert result["terminal"] is False
-    assert result["next_action"] == "inspect_returned_view_and_replan"
+    assert result["input_outcome"] == "not_dispatched"
+    assert result["next_action"] == "wait_for_human"
+    assert "Wait for the user" in result["instruction"]
+    assert result["replay_permitted"] is False
+
+
+def test_recovery_only_recommends_inspection_when_pixels_arrive():
+    native = {
+        "reason": "x11_recovery_view_required", "status": "unavailable",
+        "execution": {"injected": False, "sent": False}, "state": "active",
+        "verification": {"next_action": "observe_fresh_recovered_binding",
+                         "instruction": "Obtain another view", "recovery": {"status": "recovered"}},
+    }
+    visible = failure_guidance(native, view_returned=True)
+    assert visible["next_action"] == "inspect_returned_view_and_replan"
+    assert "returned pixels" in visible["instruction"]
+    assert visible["verification"] == {"recovery": {"status": "recovered"}}
+    refused = failure_guidance(native)
+    assert refused["next_action"] == "observe_fresh_recovered_binding"
+    assert "without a crop" in refused["instruction"]
+    assert refused["verification"]["instruction"] == "Obtain another view"

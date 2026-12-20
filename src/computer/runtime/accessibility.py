@@ -262,7 +262,8 @@ class Accessibility:
                 # window's exact client or WM ancestor geometry and require a
                 # unique, visible, same-process, same-modality top-level root.
                 matches = fingerprint[2] == bounds and (
-                    root.get_name() == window["title"] or state.contains(self.api.StateType.ACTIVE)
+                    (bool(window["title"]) and root.get_name() == window["title"])
+                    or state.contains(self.api.StateType.ACTIVE)
                 )
                 if not matches:
                     if frame_bounds is None:

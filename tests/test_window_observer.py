@@ -26,6 +26,7 @@ from src.llm import window_observer as wo
 from src.llm.context_budget import resolve_context_budget
 from src.llm.errors import LLMRequestError
 from src.llm.window_observer import WindowObserver, WindowObserverMutationError
+from tests.fakes.stdlib import patch_module
 
 ACCT_A = "a" * 32
 ACCT_B = "b" * 32
@@ -459,12 +460,11 @@ class TestForfeitInvariant:
 class TestPersistFdDiscipline:
     async def test_fdopen_failure_leaks_no_fd_and_no_temp_file(self, tmp_path, monkeypatch):
         obs = _observer(tmp_path)
-        real_fdopen = os.fdopen
 
         def _boom(fd, *a, **kw):
             raise OSError("fdopen refused")
 
-        monkeypatch.setattr(os, "fdopen", _boom)
+        patch_module(monkeypatch, wo, "os", fdopen=_boom)
         fd_dir = "/proc/self/fd"
         before = len(os.listdir(fd_dir))
         await obs.record_rescue(
@@ -474,7 +474,6 @@ class TestPersistFdDiscipline:
             overflow=_overflow(),
             response=_acceptance(),
         )
-        monkeypatch.setattr(os, "fdopen", real_fdopen)
         assert len(os.listdir(fd_dir)) == before  # the raw fd was closed
         assert not any(p.name.startswith(".context_windows") for p in tmp_path.iterdir())
         # The observation still serves this process from memory.
@@ -494,7 +493,7 @@ class TestPersistFdDiscipline:
         def _boom(fd):
             raise OSError("device error")
 
-        monkeypatch.setattr(os, "fsync", _boom)
+        patch_module(monkeypatch, wo, "os", fsync=_boom)
         await obs.record_rescue(
             workload_scope=_scope(),
             rejected_attempt=_rejected_facts(),

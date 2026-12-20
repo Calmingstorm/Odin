@@ -61,7 +61,9 @@ async def test_pause_remains_available_without_native_vision():
 
 
 def fixture(controller):
-    settings = SimpleNamespace(enabled=True, runtime_sudo=False, storage_dir="/unused")
+    settings = SimpleNamespace(
+        enabled=True, runtime_sudo=False, storage_dir="/unused", open_app_allowlist=["*"]
+    )
     bot = SimpleNamespace(config=SimpleNamespace(computer=settings))
     return ComputerIntegration(bot, controller=controller), settings
 

@@ -27,7 +27,8 @@ def test_normalized_clean_interruption_requests_fresh_observation():
     assert result["recoverable"] is True
     assert result["terminal"] is False
     assert result["replay_permitted"] is False
-    assert "Never repeat" in result["instruction"]
+    assert "Do not replay the previous action" in result["instruction"]
+    assert "fresh observation and binding" in result["instruction"]
 
 
 @pytest.mark.parametrize("negative", [

@@ -104,13 +104,14 @@ def test_transport_evidence_checks_converter_not_class_membership(monkeypatch, f
     assert "base64" not in str(error.value)
 
 
+@pytest.mark.parametrize("high", [False, True])
 @pytest.mark.parametrize("model,override", [
     ("gpt-5.6-sol", None), ("gpt-5.6-terra", None), ("gpt-5.6-luna", None),
     ("gpt-6-astra", None),
     ("gpt-5.5", "gpt-5.6-sol"),
 ])
 async def test_real_aiohttp_serialized_request_preserves_pixels_and_correlation(
-    monkeypatch, model, override,
+    monkeypatch, model, override, high,
 ):
     """Actual client + aiohttp JSON encoding + socket; synthetic response only.
 
@@ -133,6 +134,8 @@ async def test_real_aiohttp_serialized_request_preserves_pixels_and_correlation(
          "content": "pixel-free observation receipt"}]},
         message(stale), message(overview), message(superseded), message(detail), legacy,
     ]
+    if high:
+        messages[5]["content"][1]["__computer_image_detail__"] = "high"
     before = copy.deepcopy(messages)
     plan = plan_model_frames(messages)
     assert messages == before
@@ -167,6 +170,9 @@ async def test_real_aiohttp_serialized_request_preserves_pixels_and_correlation(
     images = [b for item in body["input"] for b in item.get("content", [])
               if b.get("type") == "input_image"]
     assert len(images) == 3  # two computer frames, untouched legacy analyze_image
+    assert [b.get("detail") for b in images] == [None, "high" if high else None, None]
+    assert ["detail" in b for b in images] == [False, high, False]
+    assert b"__computer_image_detail__" not in received[0]
     decoded = [base64.b64decode(b["image_url"].split(",", 1)[1], validate=True) for b in images]
     assert decoded[:2] == [overview.png, detail.png]
     for data, f in zip(decoded, [overview, detail], strict=False):

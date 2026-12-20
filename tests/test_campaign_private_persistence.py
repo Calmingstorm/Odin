@@ -2,15 +2,17 @@
 import os
 import stat
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
+from src.permissions import persistence
 from src.permissions.host_access import HostAccessManager
 from src.permissions.manager import PermissionManager
 from src.permissions.persistence import write_private_atomic
 from src.permissions.token_manager import ApiTokenManager
 from src.setup_wizard import write_env_file
+from tests.fakes.stdlib import patch_module
 
 from .test_campaign_authorization_persistence import (
     test_host_policy_failed_publication as host_policy_failure,
@@ -29,17 +31,11 @@ from .test_campaign_authorization_persistence import (
     ("host", "set"), ("host", "delete"), ("host", "default"),
     ("token", "create"), ("token", "update"), ("token", "regenerate"), ("token", "delete"),
 ])
-async def test_all_mutations_precommit_failures(tmp_path, stage, family, operation):
+async def test_all_mutations_precommit_failures(tmp_path, monkeypatch, stage, family, operation):
     # Inject only inside the existing test's rejected transaction; setup and
     # unrelated subsequent saves still use the actual production writer.
     import tests.test_campaign_authorization_persistence as regression
 
-    real_patch = patch.object
-    targets = {
-        "create": "src.permissions.persistence.tempfile.mkstemp",
-        "write": "src.permissions.persistence.os.fdopen",
-        "fsync": "src.permissions.persistence.os.fsync",
-    }
     entered = []
     real_fdopen = os.fdopen
 
@@ -50,34 +46,40 @@ async def test_all_mutations_precommit_failures(tmp_path, stage, family, operati
             getattr(wrapped, stage).side_effect = OSError("injected stream failure")
             yield wrapped
 
+    @contextmanager
     def fault_context(*args, **kwargs):
         entered.append(stage)
-        if stage in {"write", "flush"}:
-            return patch("src.permissions.persistence.os.fdopen", side_effect=failing_stream)
-        return patch(targets[stage], side_effect=OSError("injected private write failure"))
+        with monkeypatch.context() as local:
+            failure = MagicMock(side_effect=OSError("injected private write failure"))
+            if stage in {"write", "flush"}:
+                patch_module(local, persistence, "os", fdopen=failing_stream)
+            elif stage == "create":
+                patch_module(local, persistence, "tempfile", mkstemp=failure)
+            else:
+                patch_module(local, persistence, "os", fsync=failure)
+            yield
 
-    with real_patch(regression.patch, "object", side_effect=fault_context):
-        await {"permission": permission_failure, "host": host_policy_failure,
-               "token": token_failure}[family](tmp_path, operation)
+    monkeypatch.setattr(regression, "patch", MagicMock(object=fault_context))
+    await {"permission": permission_failure, "host": host_policy_failure,
+           "token": token_failure}[family](tmp_path, operation)
     assert entered == [stage]
 
 
 @pytest.mark.parametrize("writer", ["permission", "hosts", "tokens", "setup"])
-async def test_private_mode_from_first_byte(tmp_path, writer):
+async def test_private_mode_from_first_byte(tmp_path, monkeypatch, writer):
     path = tmp_path / "private.json"
     before_fdopen = os.fdopen
     observed = []
 
     def inspect_fd(fd, *args, **kwargs):
-        # os is shared across modules: token publication also verifies the
-        # completed file via a no-follow read. Only writes start at byte zero.
         mode = args[0] if args else kwargs.get("mode", "r")
         if any(flag in mode for flag in "wax+"):
             observed.append(stat.S_IMODE(os.fstat(fd).st_mode))
             assert os.fstat(fd).st_size == 0
         return before_fdopen(fd, *args, **kwargs)
 
-    with patch("src.permissions.persistence.os.fdopen", side_effect=inspect_fd):
+    with monkeypatch.context() as local:
+        patch_module(local, persistence, "os", fdopen=inspect_fd)
         if writer == "permission":
             PermissionManager({}, overrides_path=str(path)).set_tier("owner", "user")
         elif writer == "hosts":
@@ -91,10 +93,12 @@ async def test_private_mode_from_first_byte(tmp_path, writer):
     assert len(list(tmp_path.iterdir())) == 1
 
 
-def test_post_replace_fsync_failure_is_committed_degraded(tmp_path):
+def test_post_replace_fsync_failure_is_committed_degraded(tmp_path, monkeypatch):
     path = tmp_path / "permissions.json"
     manager = PermissionManager({}, overrides_path=str(path))
-    with patch("src.permissions.persistence.os.fsync", side_effect=[None, OSError("directory")]):
+    with monkeypatch.context() as local:
+        fsync = MagicMock(side_effect=[None, OSError("directory")])
+        patch_module(local, persistence, "os", fsync=fsync)
         manager.set_tier("owner", "guest")
     assert manager.durability_degraded
     assert manager.get_tier("owner") == "guest"
@@ -113,22 +117,23 @@ def test_replacement_preserves_owner_and_tightens_mode(tmp_path):
     assert path.read_text() == "new"
 
 
-def test_owner_preservation_failure_does_not_publish(tmp_path):
+def test_owner_preservation_failure_does_not_publish(tmp_path, monkeypatch):
     path = tmp_path / "private"
     path.write_text("old")
-    with patch("src.permissions.persistence.os.fstat") as fstat:
-        fstat.return_value.st_uid = -1
-        fstat.return_value.st_gid = -1
-        with patch("src.permissions.persistence.os.fchown", side_effect=PermissionError):
-            with pytest.raises(PermissionError):
-                write_private_atomic(path, "new")
+    fstat = MagicMock()
+    fstat.return_value.st_uid = -1
+    fstat.return_value.st_gid = -1
+    patch_module(monkeypatch, persistence, "os", fstat=fstat,
+                 fchown=MagicMock(side_effect=PermissionError))
+    with pytest.raises(PermissionError):
+        write_private_atomic(path, "new")
     assert path.read_text() == "old"
     assert len(list(tmp_path.iterdir())) == 1
 
 
 @pytest.mark.parametrize("operation", ["set", "delete", "host_set", "host_delete", "default",
                                        "create", "update", "regenerate", "token_delete"])
-async def test_all_postcommit_failures_publish_live_and_disk(tmp_path, operation):
+async def test_all_postcommit_failures_publish_live_and_disk(tmp_path, monkeypatch, operation):
     path = tmp_path / "state.json"
     if operation in {"set", "delete"}:
         manager = PermissionManager({}, overrides_path=str(path))
@@ -149,7 +154,9 @@ async def test_all_postcommit_failures_publish_live_and_disk(tmp_path, operation
                   "regenerate": lambda: manager.regenerate_token("owner"),
                   "token_delete": lambda: manager.delete_token("owner")}[operation]()
     before = path.read_bytes()
-    with patch("src.permissions.persistence.os.fsync", side_effect=[None, OSError("directory")]):
+    with monkeypatch.context() as local:
+        fsync = MagicMock(side_effect=[None, OSError("directory")])
+        patch_module(local, persistence, "os", fsync=fsync)
         result = await action
     assert manager.durability_degraded
     assert path.read_bytes() != before

@@ -20,6 +20,7 @@ from src.computer.runtime.hyprland_plugin import (
     PluginApproval,
     ProcMappedPluginVerifier,
 )
+from tests.fakes.stdlib import patch_module
 
 
 def approval(tmp_path):
@@ -248,7 +249,7 @@ def test_mapped_scope_paths_reports_root_requirement_even_for_desktop_uid(tmp_pa
     adapter = HyprlandPluginIPC(identity=identity(approved), ipc_path="/tmp/hypr.sock")
     desktop_uid = adapter.identity.process.uid
     assert desktop_uid != 0
-    monkeypatch.setattr(plugin.os, "geteuid", lambda: desktop_uid)
+    patch_module(monkeypatch, plugin, "os", geteuid=lambda: desktop_uid)
     with pytest.raises(HyprlandPluginError, match="hyprland_plugin_root_required"):
         adapter._mapped_scope_paths()
 
@@ -340,8 +341,11 @@ def _root_owned_lstat(monkeypatch):
         values[0] &= ~0o022
         return os.stat_result(values)
 
-    monkeypatch.setattr(plugin.os, "lstat", lambda path: trusted(real_lstat(path)))
-    monkeypatch.setattr(plugin.os, "fstat", lambda fd: trusted(real_fstat(fd)))
+    patch_module(
+        monkeypatch, plugin, "os",
+        lstat=lambda path: trusted(real_lstat(path)),
+        fstat=lambda fd: trusted(real_fstat(fd)),
+    )
 
 
 def test_trusted_manifest_accepts_real_immutable_content_addressed_artifact(tmp_path, monkeypatch):

@@ -109,6 +109,10 @@ sessions:
   # overrides: context_budget_overrides: {"<channel_id>": 131072})
   context_token_budget: 64000
 
+# Optional computer-use settings (System > Computer). This does not enable access.
+# computer:
+#   open_app_allowlist: ["*"]  # Attached X11: all eligible apps, [] for none, or exact desktop IDs.
+
 tools:
   enabled: true
   # Working directory for local user commands (run_command, run_script,

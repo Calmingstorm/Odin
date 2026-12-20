@@ -14,6 +14,7 @@ from src.computer.runtime.hyprland_identity import HyprlandIdentity, ProcessPin
 from src.computer.runtime.hyprland_recovery import ledger_evidence
 from src.computer.runtime.hyprland_scope import HyprlandOwnerHandle
 from tests.computer.test_hyprland_backend import config, output, scope
+from tests.fakes.stdlib import patch_module
 
 
 def identity():
@@ -322,9 +323,12 @@ def test_guardian_retains_original_identity_not_current_pid():
 def test_pidfd_retirement_reference_closes_once(monkeypatch):
     from src.computer.runtime import hyprland_recovery as recovery
     opened, closed = [], []
-    monkeypatch.setattr(recovery.os, "pidfd_open", lambda pid, flags: opened.append(pid) or 42)
-    monkeypatch.setattr(recovery.os, "close", closed.append)
-    monkeypatch.setattr(recovery.select, "poll", lambda: SimpleNamespace(
+    patch_module(
+        monkeypatch, recovery, "os",
+        pidfd_open=lambda pid, flags: opened.append(pid) or 42,
+        close=closed.append,
+    )
+    patch_module(monkeypatch, recovery, "select", poll=lambda: SimpleNamespace(
         register=lambda *args: None, poll=lambda timeout: [(42, recovery.select.POLLIN)]))
     incarnation = recovery.CompositorIncarnation(123)
     assert incarnation.exited()

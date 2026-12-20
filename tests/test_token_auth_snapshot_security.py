@@ -9,6 +9,7 @@ import pytest
 
 from src.permissions import token_manager as module
 from src.permissions.token_manager import ApiTokenManager, _hash_token
+from tests.fakes.stdlib import patch_module
 
 
 def entry(**overrides):
@@ -274,7 +275,7 @@ def test_open_replacement_race_rejects_mismatched_descriptor(tmp_path, monkeypat
         path.write_text("[]")
         return real_open(name, flags, *args, **kwargs)
 
-    monkeypatch.setattr(os, "open", replace_before_open)
+    patch_module(monkeypatch, module, "os", open=replace_before_open)
     path.write_text(json.dumps([entry(label="changed")]))
     assert manager.credential_store_status == "unreadable"
     assert manager.resolve("known-secret") is None
@@ -323,7 +324,7 @@ def test_descriptor_read_detects_inplace_and_atomic_writer(tmp_path, monkeypatch
                 path.write_text("[]")
             return contents
 
-    monkeypatch.setattr(os, "fdopen", lambda *a, **kw: RacingStream(fdopen(*a, **kw)))
+    patch_module(monkeypatch, module, "os", fdopen=lambda *a, **kw: RacingStream(fdopen(*a, **kw)))
     path.write_text(json.dumps([entry(label="changed")]))
     assert manager.credential_store_status == "unreadable"
     assert manager.credential_store_auth_required
@@ -358,7 +359,7 @@ def test_replacement_after_descriptor_verification_is_rejected(tmp_path, monkeyp
             replacement.replace(path)
         return info
 
-    monkeypatch.setattr(os, "fstat", replace_after_fstat)
+    patch_module(monkeypatch, module, "os", fstat=replace_after_fstat)
     path.write_text(json.dumps([entry(label="changed")]))
     assert manager.credential_store_status == "unreadable"
     assert manager.credential_store_auth_required

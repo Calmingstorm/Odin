@@ -15,6 +15,7 @@ import stat
 
 import pytest
 
+from src.llm import account_key
 from src.llm.account_key import _key_cache, opaque_account_key
 from src.llm.errors import LLMRequestError
 from src.llm.openai_codex import (
@@ -22,6 +23,7 @@ from src.llm.openai_codex import (
     _stream_error_from_event,
 )
 from src.llm.types import LLMResponse
+from tests.fakes.stdlib import patch_module
 from tests.test_codex_reliability import (
     FakeResp,
     FakeSession,
@@ -121,7 +123,7 @@ class TestOpaqueAccountKey:
         def failing_link(src, dst):
             raise OSError("simulated link failure")
 
-        monkeypatch.setattr("src.llm.account_key.os.link", failing_link)
+        patch_module(monkeypatch, account_key, "os", link=failing_link)
         key_path = tmp_path / "k.secret"
         with caplog.at_level(logging.WARNING, logger="odin.llm"):
             key = opaque_account_key("acct-a", key_path=key_path)
@@ -182,7 +184,7 @@ class TestPersistedKeyContract:
 
         key_path, _ = self._valid_key(tmp_path)
         real_uid = _os.getuid()
-        monkeypatch.setattr("src.llm.account_key.os.getuid", lambda: real_uid + 1)
+        patch_module(monkeypatch, account_key, "os", getuid=lambda: real_uid + 1)
         with caplog.at_level(logging.WARNING, logger="odin.llm"):
             assert opaque_account_key("acct-a", key_path=key_path) is None
         assert any("not owned" in r.getMessage() for r in caplog.records)
@@ -208,7 +210,7 @@ class TestPersistedKeyContract:
             seen.append(fd)
             return real_fsync(fd)
 
-        monkeypatch.setattr("src.llm.account_key.os.fsync", recording_fsync)
+        patch_module(monkeypatch, account_key, "os", fsync=recording_fsync)
         (tmp_path / "k.secret").write_bytes(b"x")
         _fsync_parent(tmp_path / "k.secret")
         assert len(seen) == 1
@@ -271,7 +273,7 @@ class TestKeyEdgeBranches:
         monkeypatch.setattr(
             "src.llm.account_key.tempfile.mkstemp", recording_mkstemp
         )
-        monkeypatch.setattr("src.llm.account_key.os.fchmod", failing_fchmod)
+        patch_module(monkeypatch, account_key, "os", fchmod=failing_fchmod)
         assert opaque_account_key(
             "acct-a", key_path=tmp_path / "k.secret"
         ) is None
@@ -302,7 +304,7 @@ class TestKeyEdgeBranches:
         monkeypatch.setattr(
             "src.llm.account_key.tempfile.mkstemp", recording_mkstemp
         )
-        monkeypatch.setattr("src.llm.account_key.os.fdopen", failing_fdopen)
+        patch_module(monkeypatch, account_key, "os", fdopen=failing_fdopen)
         assert opaque_account_key(
             "acct-a", key_path=tmp_path / "k.secret"
         ) is None
@@ -325,9 +327,7 @@ class TestKeyEdgeBranches:
             reads.append((fd, count))
             return b"x" * 32
 
-        monkeypatch.setattr(
-            "src.llm.account_key.os.read", deceptive_short_read
-        )
+        patch_module(monkeypatch, account_key, "os", read=deceptive_short_read)
         assert opaque_account_key("acct-a", key_path=key_path) is None
         assert reads == []  # fstat size rejects it before any read
         assert key_path.read_bytes() == original
@@ -340,9 +340,7 @@ class TestKeyEdgeBranches:
         key_path.write_bytes(original)
         key_path.chmod(0o600)
 
-        monkeypatch.setattr(
-            "src.llm.account_key.os.read", lambda fd, count: b"x" * 31
-        )
+        patch_module(monkeypatch, account_key, "os", read=lambda fd, count: b"x" * 31)
         assert opaque_account_key("acct-a", key_path=key_path) is None
         assert key_path.read_bytes() == original
 
@@ -381,10 +379,7 @@ class TestKeyEdgeBranches:
             publication_attempts.append((src, dst))
             return real_link(src, dst)
 
-        monkeypatch.setattr(
-            "src.llm.account_key.os.open", missing_then_winner
-        )
-        monkeypatch.setattr("src.llm.account_key.os.link", recording_link)
+        patch_module(monkeypatch, account_key, "os", open=missing_then_winner, link=recording_link)
         result = opaque_account_key("acct-a", key_path=key_path)
         expected = hmac.new(
             winner_material, b"acct-a", sha256
@@ -420,10 +415,9 @@ class TestKeyEdgeBranches:
             publication_attempts.append((src, dst))
             return real_link(src, dst)
 
-        monkeypatch.setattr(
-            "src.llm.account_key.os.open", missing_then_invalid_winner
+        patch_module(
+            monkeypatch, account_key, "os", open=missing_then_invalid_winner, link=recording_link
         )
-        monkeypatch.setattr("src.llm.account_key.os.link", recording_link)
         assert opaque_account_key("acct-a", key_path=key_path) is None
         assert len(publication_attempts) == 1
         assert publication_attempts[0][1] == key_path
@@ -438,7 +432,7 @@ class TestKeyEdgeBranches:
         def failing_read(fd, n):
             raise OSError("simulated read failure")
 
-        monkeypatch.setattr("src.llm.account_key.os.read", failing_read)
+        patch_module(monkeypatch, account_key, "os", read=failing_read)
         with caplog.at_level(logging.WARNING, logger="odin.llm"):
             assert opaque_account_key("acct-a", key_path=key_path) is None
         assert any("Could not read account key" in r.getMessage() for r in caplog.records)
@@ -458,7 +452,7 @@ class TestKeyEdgeBranches:
             key_path.chmod(0o600)
             raise FileExistsError("winner already published")
 
-        monkeypatch.setattr("src.llm.account_key.os.link", racing_link)
+        patch_module(monkeypatch, account_key, "os", link=racing_link)
         assert opaque_account_key("acct-a", key_path=key_path) == winner
         assert key_path.read_bytes() == winner_material  # winner untouched
 

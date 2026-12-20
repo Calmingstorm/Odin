@@ -124,7 +124,7 @@ async def test_partial_native_action_keeps_progress_and_never_replays(tmp_path, 
                 "diagnostics": {"phase": "dispatch", "steps_planned": 5, "steps_completed": 1},
             }
 
-        monkeypatch.setattr(backend, "act", partial)
+        monkeypatch.setattr(backend, "_input_worker", partial)
         result = await controller.act(context, action)
         assert result["status"] == "interrupted"
         assert result["execution"]["released"] is True

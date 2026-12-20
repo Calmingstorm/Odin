@@ -18,6 +18,7 @@ from src.discord.native_tools.media import MediaTools, _safe_discord_attachment_
 from src.tools.execution_outcome import ToolFailure
 from src.tools.hosts import HostRegistry
 from src.web.chat import WebChannelSendError, _WebChannel
+from tests.fakes.stdlib import patch_module
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -390,7 +391,7 @@ class TestReadLocalFile:
         assert data == b"x" * 11
         assert size == 100
 
-    def test_reported_size_is_never_smaller_than_what_was_read(self, tmp_path):
+    def test_reported_size_is_never_smaller_than_what_was_read(self, tmp_path, monkeypatch):
         """A file that shrinks after it was opened: the byte count decides."""
         import os
         import stat as stat_module
@@ -400,9 +401,11 @@ class TestReadLocalFile:
 
         f = tmp_path / "shrinking.bin"
         f.write_bytes(b"x" * 100)
-        with patch.object(media.os, "fstat", return_value=SimpleNamespace(
-                st_mode=stat_module.S_IFREG | 0o644, st_size=3)):
-            data, size = media._read_local_file(str(f), 10)
+        patch_module(
+            monkeypatch, media, "os",
+            fstat=lambda _fd: SimpleNamespace(st_mode=stat_module.S_IFREG | 0o644, st_size=3),
+        )
+        data, size = media._read_local_file(str(f), 10)
         assert (len(data), size) == (11, 11)
         assert os.path.getsize(f) == 100
 
@@ -426,7 +429,7 @@ class TestReadLocalFile:
         with pytest.raises(OSError, match="Not a regular file"):
             await asyncio.wait_for(asyncio.to_thread(_read_local_file, str(pipe), 10), timeout=5)
 
-    def test_the_descriptor_is_closed_on_success_and_on_refusal(self, tmp_path):
+    def test_the_descriptor_is_closed_on_success_and_on_refusal(self, tmp_path, monkeypatch):
         import os
 
         from src.discord.native_tools import media
@@ -441,10 +444,10 @@ class TestReadLocalFile:
             opened.append(fd)
             return fd
 
-        with patch.object(media.os, "open", recording_open):
-            media._read_local_file(str(f), 10)
-            with pytest.raises(IsADirectoryError):
-                media._read_local_file(str(tmp_path), 10)
+        patch_module(monkeypatch, media, "os", open=recording_open)
+        media._read_local_file(str(f), 10)
+        with pytest.raises(IsADirectoryError):
+            media._read_local_file(str(tmp_path), 10)
         assert len(opened) == 2
         for fd in opened:
             with pytest.raises(OSError):

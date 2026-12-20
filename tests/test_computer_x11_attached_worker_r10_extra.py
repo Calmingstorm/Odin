@@ -14,6 +14,7 @@ from src.computer.runtime import x11_attached as attached
 from src.computer.runtime import x11_attached_worker as worker
 from src.computer.runtime import x11_worker_lifecycle as lifecycle
 from src.computer.runtime.x11_capture import Monitor, Topology, _XlibConnection
+from tests.fakes.stdlib import patch_module
 from tests.test_computer_x11_app_scope_r5 import Display
 
 
@@ -157,10 +158,10 @@ def test_script_protocol_without_subprocess_or_real_alarm(native, monkeypatch, m
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(lifecycle, "REVOKED", False)
     monkeypatch.setattr(lifecycle, "process_identity", lambda pid: {"pid": 77})
-    monkeypatch.setattr(lifecycle.os, "getpid", lambda: 77)
     reader = io.BytesIO(payload)
-    monkeypatch.setattr(lifecycle.os, "read", lambda fd, count: reader.read(count))
-    monkeypatch.setattr(lifecycle.select, "select", lambda *args: ([0], [], []))
+    patch_module(monkeypatch, lifecycle, "os", getpid=lambda: 77,
+                 read=lambda fd, count: reader.read(count))
+    patch_module(monkeypatch, lifecycle, "select", select=lambda *args: ([0], [], []))
     runpy.run_path(worker.__file__, run_name="__main__")
     reply = json.loads(output.getvalue())
     alarm.assert_called_once_with(5)
@@ -180,7 +181,7 @@ def test_script_protocol_without_subprocess_or_real_alarm(native, monkeypatch, m
 def test_parent_watch_native_contract(monkeypatch, injector, changed, failed):
     monkeypatch.setattr(lifecycle, "REVOKED", False)
     pids = iter([21, 22 if changed else 21])
-    monkeypatch.setattr(lifecycle.os, "getppid", lambda: next(pids))
+    patch_module(monkeypatch, lifecycle, "os", getppid=lambda: next(pids))
     install, alarm, prctl = Mock(), Mock(), Mock(return_value=-1 if failed else 0)
     monkeypatch.setattr(lifecycle.signal, "signal", install)
     monkeypatch.setattr(lifecycle.signal, "alarm", alarm)
@@ -210,12 +211,12 @@ def test_parent_watch_native_contract(monkeypatch, injector, changed, failed):
 def test_gate_low_level_stream_bounds(monkeypatch, mode, error):
     monkeypatch.setattr(lifecycle, "REVOKED", mode == "revoked")
     clock = iter([0, 3]) if mode == "timeout" else None
-    monkeypatch.setattr(lifecycle.time, "monotonic", lambda: next(clock) if clock else 0)
+    patch_module(monkeypatch, lifecycle, "time", monotonic=lambda: next(clock) if clock else 0)
     payload = {"ok": b'{"ack":7}\n', "eof": b"", "limit": b"x" * 65537,
                "json": b"{\n"}.get(mode, b"")
     reader = io.BytesIO(payload)
     reads = Mock(side_effect=lambda fd, count: reader.read(count))
-    monkeypatch.setattr(lifecycle.os, "read", reads)
+    patch_module(monkeypatch, lifecycle, "os", read=reads)
     polls = [0]
 
     def select_ready(read, write, errors, timeout):
@@ -223,7 +224,7 @@ def test_gate_low_level_stream_bounds(monkeypatch, mode, error):
         polls[0] += 1
         return ([], [], []) if polls[0] == 1 else ([57], [], [])
 
-    monkeypatch.setattr(lifecycle.select, "select", select_ready)
+    patch_module(monkeypatch, lifecycle, "select", select=select_ready)
     if error == "json":
         with pytest.raises(json.JSONDecodeError):
             lifecycle.read_gate(57)
@@ -244,7 +245,7 @@ def test_announce_returns_exact_identity(monkeypatch, pid):
     identity = {"pid": 81 if pid else 72, "start_ticks": 999}
     lookup = Mock(return_value=identity)
     monkeypatch.setattr(lifecycle, "process_identity", lookup)
-    monkeypatch.setattr(lifecycle.os, "getpid", lambda: 72)
+    patch_module(monkeypatch, lifecycle, "os", getpid=lambda: 72)
     monkeypatch.setattr(sys, "__stdout__", output)
     assert lifecycle.announce("injector", pid) is identity
     lookup.assert_called_once_with(identity["pid"])
@@ -256,8 +257,8 @@ def test_announce_returns_exact_identity(monkeypatch, pid):
 def test_acknowledgement_requires_exact_identity(monkeypatch, payload, accepted):
     monkeypatch.setattr(lifecycle, "REVOKED", False)
     reader = io.BytesIO(payload)
-    monkeypatch.setattr(lifecycle.os, "read", lambda fd, count: reader.read(count))
-    monkeypatch.setattr(lifecycle.select, "select", lambda *args: ([0], [], []))
+    patch_module(monkeypatch, lifecycle, "os", read=lambda fd, count: reader.read(count))
+    patch_module(monkeypatch, lifecycle, "select", select=lambda *args: ([0], [], []))
     if accepted:
         assert lifecycle.acknowledge({"pid": 7}) is None
     else:

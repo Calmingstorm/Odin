@@ -151,7 +151,7 @@ async def test_delivery_rechecks_live_binding(live, change):
             await service.validate_delivery(state, block, image)
 
 
-def delivery_runner(service, monkeypatch, response=None):
+def delivery_runner(service, response=None):
     runner = ToolLoopRunner.__new__(ToolLoopRunner)
     runner._get_computer = lambda: service
     runner._tool_executor = service.bot.tool_executor
@@ -165,14 +165,12 @@ def delivery_runner(service, monkeypatch, response=None):
         return result, SimpleNamespace(rebuild_system_prompt=False)
 
     runner._native_tools = SimpleNamespace(handles=lambda _: True, dispatch=dispatch)
-    monkeypatch.setattr("src.tools.runtime_delivery.deliver_runtime_output",
-                        lambda _, result, **kwargs: result)
     return runner
 
 
-async def test_fresh_owned_observe_repairs_only_action_refusal(live, monkeypatch):
+async def test_fresh_owned_observe_repairs_only_action_refusal(live):
     service, state, block, _ = live
-    runner = delivery_runner(service, monkeypatch)
+    runner = delivery_runner(service)
     runner._retire_computer_frames(state)
     assert "Permission denied" in (await runner._run_one_tool(state, call("computer_act")))[
         "content"]
@@ -190,9 +188,9 @@ async def test_fresh_owned_observe_repairs_only_action_refusal(live, monkeypatch
     {"__computer_frame__": {}, "__image_block__": {}, "__prompt__": "bad"},
     {"__image_block__": {}, "__prompt__": "missing computer marker"},
 ])
-async def test_malformed_delivery_is_bounded_and_keeps_refusal(live, monkeypatch, response):
+async def test_malformed_delivery_is_bounded_and_keeps_refusal(live, response):
     service, state, block, _ = live
-    runner = delivery_runner(service, monkeypatch, response)
+    runner = delivery_runner(service, response)
     state._computer_frame_error = True
     result = await runner._run_one_tool(state, block)
     assert result["content"] == "Computer observation rejected; obtain a fresh observation."
@@ -200,10 +198,10 @@ async def test_malformed_delivery_is_bounded_and_keeps_refusal(live, monkeypatch
     assert not state.pending_image_blocks
 
 
-async def test_replayed_image_cannot_repair_via_dispatch(live, monkeypatch):
+async def test_replayed_image_cannot_repair_via_dispatch(live):
     service, state, block, context = live
     image = ComputerIntegration.output_image(await service.controller.observe(context, block.input))
-    runner = delivery_runner(service, monkeypatch, image)
+    runner = delivery_runner(service, image)
     state._computer_frame_error = True
     result = await runner._run_one_tool(state, block)
     assert "observation rejected" in result["content"]
@@ -211,10 +209,10 @@ async def test_replayed_image_cannot_repair_via_dispatch(live, monkeypatch):
     assert not state.pending_image_blocks
 
 
-async def test_malformed_controller_response_refuses_without_stopping(live, monkeypatch):
+async def test_malformed_controller_response_refuses_without_stopping(live):
     service, state, block, _ = live
     service.controller.observe = AsyncMock(return_value={"image_bytes": b"invalid"})
-    runner = delivery_runner(service, monkeypatch)
+    runner = delivery_runner(service)
     state._computer_frame_error = True
     result = await runner._run_one_tool(state, block)
     assert "invalid_observation_response" in result["content"]
@@ -223,7 +221,7 @@ async def test_malformed_controller_response_refuses_without_stopping(live, monk
     assert service.controller.store.get_session(block.input["session_id"]).state == "active"
 
 
-async def test_other_owned_session_response_does_not_clear(live, monkeypatch):
+async def test_other_owned_session_response_does_not_clear(live):
     service, state, block, context = live
     await service.controller.session(context, {"operation": "stop"})
     other = replace(context, owner_id="bob", channel_id="other")
@@ -231,7 +229,7 @@ async def test_other_owned_session_response_does_not_clear(live, monkeypatch):
     response = await service.controller.observe(other, {
         "session_id": session["session_id"], "generation": session["generation"]})
     service.controller.observe = AsyncMock(return_value=response)
-    runner = delivery_runner(service, monkeypatch)
+    runner = delivery_runner(service)
     state._computer_frame_error = True
     result = await runner._run_one_tool(state, block)
     assert "observation rejected" in result["content"]
@@ -239,16 +237,16 @@ async def test_other_owned_session_response_does_not_clear(live, monkeypatch):
     assert not state.pending_image_blocks
 
 
-async def test_legacy_image_and_no_image_fast_path_keep_error(live, monkeypatch):
+async def test_legacy_image_and_no_image_fast_path_keep_error(live):
     service, state, _, _ = live
     state._computer_frame_error = True
     legacy = {"__image_block__": {"type": "image", "source": {}}, "__prompt__": "legacy"}
-    runner = delivery_runner(service, monkeypatch, legacy)
+    runner = delivery_runner(service, legacy)
     assert runner._computer_frames(state, capture=True) == frozenset()
     result = await runner._run_one_tool(state, call("analyze_image"))
     assert "Image loaded" in result["content"]
     assert state.pending_image_blocks == [legacy["__image_block__"]]
     assert state._computer_frame_error
-    runner = delivery_runner(service, monkeypatch, "ordinary output")
+    runner = delivery_runner(service, "ordinary output")
     assert (await runner._run_one_tool(state, call("read_file")))["content"] == "ordinary output"
     assert state._computer_frame_error

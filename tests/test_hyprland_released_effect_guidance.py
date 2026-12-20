@@ -15,7 +15,8 @@ def test_confirmed_release_unknown_effect_reconciles_without_replay():
     assert result["next_action"] == "start_fresh_session_and_reconcile"
     assert result["replay_permitted"] is False
     assert result["status"] == "interrupted"
-    assert "DIFFERENT action" in result["instruction"]
+    assert "Start a fresh authorized session" in result["instruction"]
+    assert "Do not use the closed binding or replay" in result["instruction"]
 
 
 @pytest.mark.parametrize("negative", [

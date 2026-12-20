@@ -1807,6 +1807,11 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
         "fixed absolute -I injector helper with private socket, finite lease and "
         "owned input ledger; no model command, arbitrary executable or relative path"
     ),
+    "src/computer/runtime/x11_launcher.py": (
+        "fixed loginctl probes and operator-permitted system desktop IDs; one trusted "
+        "absolute program as the verified X11 user, no user arguments or shell command "
+        "string, sanitized environment and explicit / cwd for both routes"
+    ),
     "src/computer/runtime/supervisor.py": (
         "fixed systemd-run/bwrap profile and systemctl control argv (optional sudo -n); "
         "validated generated unit names, clean env, no user command; host control "

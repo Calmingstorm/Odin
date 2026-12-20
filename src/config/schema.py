@@ -1576,6 +1576,9 @@ class ComputerUseConfig(BaseModel):
     display: str = ""
     xauthority: str = ""
     monitor_names: list[str] = Field(default_factory=list)
+    open_app_allowlist: list[Annotated[str, Field(strict=True)]] = Field(
+        default_factory=lambda: ["*"], strict=True, max_length=64
+    )
     # Explicit operator binding, not ambient desktop discovery or a tool argument.
     wayland_bus_address: str = ""
     wayland_uid: int | None = Field(default=None, strict=True, ge=0, le=4294967294)
@@ -1702,6 +1705,21 @@ class ComputerUseConfig(BaseModel):
             or len(set(value)) != len(value)
         ):
             raise ValueError("computer.monitor_names must be unique bounded monitor names")
+        return value
+
+    @field_validator("open_app_allowlist")
+    @classmethod
+    def validate_open_app_allowlist(cls, value: list[str]) -> list[str]:
+        if value == ["*"]:
+            return value
+        # Match the exact desktop_id grammar in computer.gui_actions.action_arguments.
+        if (
+            any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop", i) for i in value)
+            or len(set(value)) != len(value)
+        ):
+            raise ValueError(
+                'computer.open_app_allowlist must contain unique exact desktop IDs or only "*"'
+            )
         return value
 
     @field_validator("storage_dir")

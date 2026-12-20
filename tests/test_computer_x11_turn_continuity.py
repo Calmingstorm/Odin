@@ -181,6 +181,7 @@ async def test_unreleased_pause_or_pending_input_never_gets_continuation(tmp_pat
 @pytest.mark.parametrize("bad_image", [False, True])
 @pytest.mark.parametrize("name,values", [
     ("computer_observe", {}),
+    ("computer_observe", {"image_detail": "high"}),
     ("computer_session", {"operation": "start"}),
     ("computer_act", {"operation": "click", "action_id": "old-plan", "x": 1, "y": 1}),
 ])
@@ -227,6 +228,9 @@ async def test_visual_tool_resumes_with_pixels_without_forwarding_old_plan(
                 assert session["session_id"] not in controller._delivered_observations
                 return
             assert "__image_block__" in result
+            assert result["__image_block__"].get("__computer_image_detail__") == values.get(
+                "image_detail"
+            )
             assert '"turn_resumed":true' in result["__prompt__"]
             assert not backend.actions and backend.resumes == 1
             assert backend.captures == 2

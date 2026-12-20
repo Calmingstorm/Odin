@@ -1,6 +1,7 @@
 """Host-admin access to sessions someone else started; synthetic, no desktop connection."""
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -22,6 +23,10 @@ async def test_cross_owner_status_select_and_stop_preserve_actor(rig, monkeypatc
     assert result['owner_id'] == 'foreign-owner'
     assert result.get('input_supported') is not True
     assert result['sessions'][0]['session_id'] == grant.session_id
+    assert result['started_at'] == datetime.fromtimestamp(grant.created_at, UTC).isoformat()
+    assert result['sessions'][0]['started_at'] == result['started_at']
+    assert 'app' not in result['sessions'][0]
+    assert 'monitor_count' not in result
     stop = AsyncMock()
     monkeypatch.setattr(controller, '_stop', stop)
     await controller.operator_session(context(), 'stop', session_id=grant.session_id,
@@ -36,6 +41,31 @@ async def test_cross_owner_status_select_and_stop_preserve_actor(rig, monkeypatc
     # 2026-11-01); this quarantined one is already revoked.
     with pytest.raises(ComputerError, match='grant_revoked'):
         await controller.operator_session(context(), 'pause', session_id=grant.session_id)
+
+
+@pytest.mark.asyncio
+async def test_status_uses_existing_source_grants_and_known_isolated_profile(rig):
+    store, controller, prior = rig
+    store.set_state(prior.session_id, 'closed')
+    isolated = store.create_session(context(), 'drawing')
+    store.set_state(isolated.session_id, 'closed')
+    attached = store.create_session(context(), environment='existing_session')
+    store.set_state(attached.session_id, 'paused')
+    sources = Mock(return_value=[{'width': 1920, 'height': 1080},
+                                 {'width': 1280, 'height': 720}])
+    capture = AsyncMock(side_effect=AssertionError('status must not capture'))
+    controller._live[attached.session_id] = SimpleNamespace(
+        backend=SimpleNamespace(sources=sources, capture=capture), capabilities=None,
+        revoked=False, observations={})
+    result = await controller.operator_session(context(), 'status', session_id=attached.session_id)
+    sources.assert_called_once_with()
+    capture.assert_not_called()
+    assert result['monitor_count'] == 2
+    rows = {row['session_id']: row for row in result['sessions']}
+    assert 'app' not in rows[attached.session_id]
+    assert rows[isolated.session_id]['app'] == 'drawing'
+    assert rows[isolated.session_id]['started_at'] == datetime.fromtimestamp(
+        isolated.created_at, UTC).isoformat()
 
 
 @pytest.mark.asyncio

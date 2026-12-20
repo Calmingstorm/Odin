@@ -35,7 +35,11 @@ def test_catalog_strict_and_request_local():
     assert all(wire["strict"] is True for wire in adapter.wire_tools)
     computer = adapter.wire_tools[-1]["parameters"]
     assert "anyOf" not in computer
-    assert len(computer["properties"]["payload"]["anyOf"]) == 18
+    branches = computer["properties"]["payload"]["anyOf"]
+    assert len(branches) == 20
+    operations = [branch["properties"]["operation"]["const"] for branch in branches]
+    assert operations.count("activate_window") == operations.count("open_app") == 1
+    assert operations.count("click") == 2  # Region and point are still independent shapes.
     key_branch = next(
         branch for branch in computer["properties"]["payload"]["anyOf"]
         if branch["properties"]["operation"]["const"] == "key"

@@ -3390,9 +3390,14 @@ class ToolLoopRunner:
                 error = "computer_observation_rejected"
                 action_receipt = result.get("__computer_action_receipt__")
                 if isinstance(action_receipt, dict):
+                    from ..computer.error_guidance import action_next_step
+
+                    action_receipt = result.get(
+                        "__computer_action_receipt_without_view__", action_receipt
+                    )
                     result = (
-                        "Computer post-action observation rejected; obtain a fresh observation. "
-                        "The action has already settled; do not replay it. Action receipt: "
+                        "Computer post-action observation rejected.\n"
+                        f"Next step: {action_next_step(action_receipt)}\nAction receipt: "
                         + json.dumps(action_receipt, ensure_ascii=True)
                     )
                 else:

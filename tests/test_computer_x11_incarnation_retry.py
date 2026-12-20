@@ -122,7 +122,7 @@ def test_watcher_ipc_revokes_before_new_namespace_and_null_barriers(monkeypatch,
         clock.now += .5
         return read, [], []
 
-    monkeypatch.setattr(worker.select, "select", select)
+    monkeypatch.setattr(worker, "select", SimpleNamespace(select=select))
     worker.watch_topology(config)
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     incarnation = [row for row in records if row.get("event", "").startswith("incarnation_")]

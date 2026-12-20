@@ -176,8 +176,24 @@ def test_approved_audit_vocabulary_is_not_silently_shrunk():
     # Independent of the scanner: removing a code that is no longer emitted
     # must still fail. Update only after reviewing intentional vocabulary edits.
     assert hashlib.sha256("\n".join(sorted(_AUDIT_REASON_CODES)).encode()).hexdigest() == (
+        "a10884ccc009a2d6bc277215624073644d8cdd60099814d8825c7307d24eb1ca"
+    )
+
+
+def test_only_reviewed_desktop_codes_extend_the_previous_vocabulary():
+    additions = {
+        "open_app_preflight_refused",
+        "app_started_window_not_located",
+        "app_window_unfocused",
+        "detail_focused_window_unavailable",
+    }
+    previous = _AUDIT_REASON_CODES - additions
+    assert hashlib.sha256("\n".join(sorted(previous)).encode()).hexdigest() == (
         "05a251474b52e2541cd816145dd42fef5caff251d78b23f60e927259b5d3fb01"
     )
+    for reason in additions:
+        assert audit_reason_code(reason) == reason
+        assert audit_reason_code(f"{reason}: private title") == "computer_rejected"
 
 
 def test_every_allowlisted_code_survives_and_runtime_text_stays_generic():

@@ -655,6 +655,12 @@ class NativeDesktop:
                 optional.add("count")
             if type(action) is dict and action.get("type") in MODIFIED_POINTER:
                 optional.add("modifiers")
+                if (
+                    action["type"] == "polyline"
+                    and action.get("return_visual_sample") is True
+                    and action.get("expected") == {"type": "visual_change"}
+                ):
+                    optional.add("return_visual_sample")
             if (
                 type(action) is not dict
                 or not isinstance(action.get("type"), str)
@@ -749,6 +755,11 @@ class NativeDesktop:
             # cannot replace that authority, and is not itself a target change.
             self._guard()
             before_digest = self._raster_digest.hex()
+            # Verification transport metadata is not a native input parameter.
+            return_visual_sample = action.get("return_visual_sample") is True
+            if return_visual_sample:
+                action = dict(action)
+                action.pop("return_visual_sample")
             if action["type"] == "replace_field_pixels":
                 receipt = self.execute(action, cancelled, started=self._deadline - 1.75)
             else:
@@ -798,6 +809,17 @@ class NativeDesktop:
                         same_app and self._window() == window and after[1:3] == observed_extent
                     )
                     self._guard()
+                    if return_visual_sample:
+                        # The adapter owns the renderer and delivered crop. Give
+                        # it only the post-release sample, never a root verdict.
+                        if same_app:
+                            from .protocol import pack_blob
+
+                            receipt["visual_sample"] = {
+                                "image": pack_blob(after[0]), "mode": after[3],
+                            }
+                        receipt["status"] = "executed"
+                        return receipt
                     after_digest = hashlib.sha256(after[0]).hexdigest()
                     satisfied = same_app and before_digest != after_digest
                     receipt["postcondition"] = {

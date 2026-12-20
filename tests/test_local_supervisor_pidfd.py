@@ -10,14 +10,15 @@ from unittest.mock import Mock
 import pytest
 
 from src.tools import local_supervisor_worker as w
+from tests.fakes.stdlib import patch_module
 
 
 @pytest.fixture
 def worker(monkeypatch):
     selector = Mock()
     selector.select.return_value = []
-    monkeypatch.setattr(w.selectors, 'DefaultSelector', lambda: selector)
-    monkeypatch.setattr(w.os, 'close', Mock())
+    patch_module(monkeypatch, w, 'selectors', DefaultSelector=lambda: selector)
+    patch_module(monkeypatch, w, 'os', close=Mock())
     return w.Worker(Mock())
 
 
@@ -58,7 +59,7 @@ def test_discovery_watches_verified_pin_and_closes_failed_registration(worker, m
     monkeypatch.setattr(w, 'children', lambda pid: {10} if pid == worker.owner else set())
     monkeypatch.setattr(w, 'stat', lambda pid: (worker.owner, 1000))
     monkeypatch.setattr(w, 'dead', lambda pin: False)
-    monkeypatch.setattr(w.os, 'pidfd_open', lambda pid: 110)
+    patch_module(monkeypatch, w, 'os', pidfd_open=lambda pid: 110)
     if registration_error:
         worker.selector.register.side_effect = RuntimeError('fixture')
     assert worker.discover() is not registration_error
@@ -105,9 +106,9 @@ def test_reap_after_consumed_watch_still_closes_descriptor(worker, monkeypatch):
 
 def test_leader_registration_failure_closes_fd_and_retains_cleanup(worker, monkeypatch):
     monkeypatch.setattr(w, 'subreaper', lambda: None)
-    monkeypatch.setattr(w.subprocess, 'Popen', lambda *a, **kw:
-                        SimpleNamespace(pid=10, poll=lambda: 0))
-    monkeypatch.setattr(w.os, 'pidfd_open', lambda pid: 110)
+    patch_module(monkeypatch, w, 'subprocess', Popen=lambda *a, **kw:
+                 SimpleNamespace(pid=10, poll=lambda: 0))
+    patch_module(monkeypatch, w, 'os', pidfd_open=lambda pid: 110)
     worker.selector.register.side_effect = RuntimeError('fixture')
     monkeypatch.setattr(w, 'children', lambda pid: set())
     worker.discover = Mock(return_value=True)

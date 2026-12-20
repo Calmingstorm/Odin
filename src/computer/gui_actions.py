@@ -30,6 +30,8 @@ def crop_arguments(crop, width=None, height=None):
 def action_arguments(inp):
     fields = {
         "focus": {"x", "y"},
+        "activate_window": {"window_choice"},
+        "open_app": {"desktop_id"},
         "click": {"x", "y"},
         "double_click": {"x", "y"},
         "right_click": {"x", "y"},
@@ -61,7 +63,9 @@ def action_arguments(inp):
         crop_arguments(inp["region"])
     if operation in clicks:
         integer(inp.get("count", 2 if operation == "double_click" else 1), 1, 3)
-    if operation == "focus" and inp["expect"] != {"type": "visual_change"}:
+    if operation in {"focus", "activate_window", "open_app"} and inp["expect"] != {
+        "type": "visual_change"
+    }:
         raise ComputerError("focus_visual_verification_required")
     if operation in clicks | {"scroll", "drag", "polyline"}:
         modifiers = inp.get("modifiers", [])
@@ -93,7 +97,16 @@ def action_arguments(inp):
             or any(expected[k] != inp[k] for k in ("x", "y"))
         ):
             raise ComputerError("postcondition_target_mismatch")
-    if operation in {"focus", "click", "double_click", "right_click", "middle_click", "scroll"}:
+    if operation in {"activate_window", "open_app"}:
+        target = inp.get("window_choice", inp.get("desktop_id"))
+        pattern = (
+            r"[0-9a-f]{32}"
+            if operation == "activate_window"
+            else r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop"
+        )
+        if "expected_modal" in inp or type(target) is not str or not re.fullmatch(pattern, target):
+            raise ComputerError("invalid_target")
+    elif operation in {"focus", "click", "double_click", "right_click", "middle_click", "scroll"}:
         if "region" not in inp:
             for key in ("x", "y"):
                 integer(inp[key], 0, 999_999)
@@ -194,7 +207,7 @@ def reconcile_accessible_action(inp, original, current):
     return result
 
 
-def action_payload(inp, observation):
+def action_payload(inp, observation, *, x11=False):
     inp = dict(inp)
     if "region" in inp:
         region = crop_arguments(inp["region"], observation.width, observation.height)
@@ -244,6 +257,10 @@ def action_payload(inp, observation):
             type={"drag": "polyline"}.get(inp["operation"], inp["operation"]),
             expected=dict(inp["expect"]),
         )
+        if x11 and inp["operation"] == "drag":
+            # An attached drag may encounter an XDND icon; isolated drags
+            # verify against the delivered raster. Neither is a paint stroke.
+            payload["ordinary_drag"] = True
         for key in (
             "text",
             "target",

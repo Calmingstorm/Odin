@@ -23,6 +23,7 @@ from .geometry import MAX_SOURCE_DIMENSION, AffineTransform, crop_transform
 
 MAX_PNG_BYTES = 2 * 1024 * 1024
 MAX_FRAME_PIXELS = 2_000_000
+BOX_RASTER_VERSION = "box-v1"
 #: Frames kept in the model's view. Retention is append-only up to this limit,
 #: then drops to the newest half in one step, so earlier messages are not
 #: rewritten on every call. The 2026-11-01 color-dialog loop needed two frames
@@ -40,6 +41,11 @@ class VisionError(ValueError):
 
 def _integer(value: object, minimum: int = 1) -> bool:
     return type(value) is int and minimum <= value <= (2**63 - 1)
+
+
+def valid_raster_version(value: object) -> bool:
+    # None is a legacy/unstamped frame, not an alias for the current renderer.
+    return value is None or (type(value) is str and value == BOX_RASTER_VERSION)
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,7 @@ class FrameMetadata:
     rotation: Literal[0, 90, 180, 270] = 0
     resize_scale: tuple[int, int] = (1, 1)
     resize_rounding: Literal["nearest", "floor"] = "nearest"
+    raster_version: str | None = None
 
     def __post_init__(self) -> None:
         for identity in (self.observation_id, self.session_id, self.source_id):
@@ -129,6 +136,8 @@ class FrameMetadata:
             raise VisionError("Invalid frame resize scale")
         if self.resize_rounding not in ("nearest", "floor"):
             raise VisionError("Invalid frame resize rounding")
+        if not valid_raster_version(self.raster_version):
+            raise VisionError("Invalid frame raster version")
         rectangle = self.source_rectangle
         rw, rh = rectangle.width, rectangle.height
         if self.rotation in (90, 270):
@@ -174,11 +183,15 @@ class FrameMetadata:
             self.source_width,
             self.source_height,
             self.rotation,
+            self.raster_version,
         )
 
     def public(self) -> dict:
+        values = asdict(self)
+        if self.raster_version is None:
+            del values["raster_version"]
         return {
-            **asdict(self),
+            **values,
             "resize_scale": list(self.resize_scale),
             "delivered_to_source": self.delivered_to_source.public(),
         }

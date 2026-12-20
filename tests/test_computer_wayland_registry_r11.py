@@ -79,16 +79,25 @@ def test_kwin_private_fd_contract():
         "org.kde.KWin.EIS.RemoteDesktop", "connectToEIS", "variant", fd=True)
 
 
-def test_kwin_private_fd_bad_cookie_closes(monkeypatch):
+def test_kwin_private_fd_bad_cookie_closes():
+    import errno
     import os
-    close = Mock()
-    monkeypatch.setattr(os, "close", close)
+    from contextlib import suppress
+
+    fd = os.open(os.devnull, os.O_RDONLY)
     result = SimpleNamespace(unpack=lambda: (0, -1))
-    fds = SimpleNamespace(steal_fds=lambda: [91])
+    fds = SimpleNamespace(steal_fds=lambda: [fd])
     trial = SimpleNamespace(call=Mock(return_value=(result, fds)))
-    with pytest.raises(RuntimeError, match="fd_shape_invalid"):
-        kwin.connect(trial, SimpleNamespace(Variant=Mock()))
-    close.assert_called_once_with(91)
+    try:
+        with pytest.raises(RuntimeError, match="fd_shape_invalid"):
+            kwin.connect(trial, SimpleNamespace(Variant=Mock()))
+        with pytest.raises(OSError) as caught:
+            os.fstat(fd)
+        assert caught.value.errno == errno.EBADF
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
 
 
 def test_kwin_without_compiled_eis_plugin_is_named_refusal():

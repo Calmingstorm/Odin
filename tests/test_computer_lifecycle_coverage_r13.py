@@ -16,6 +16,7 @@ import pytest
 from src.computer.runtime import x11_session_lifecycle as session_lifecycle
 from src.computer.runtime import x11_worker_lifecycle as worker_lifecycle
 from src.computer.runtime.x11_attached import AttachedFailure, X11AttachedBackend
+from tests.fakes.stdlib import patch_module
 
 SESSION_PREFIX = "Odin session " + "1" * 32
 
@@ -149,7 +150,7 @@ def test_input_lease_closes_duplicate_when_lease_was_revoked(monkeypatch):
         closed.append(candidate)
         real_close(candidate)
 
-    monkeypatch.setattr(session_lifecycle.os, "close", recording_close)
+    patch_module(monkeypatch, session_lifecycle, "os", close=recording_close)
     try:
         with pytest.raises(RuntimeError, match="session_lease_revoked"):
             with session_lifecycle.input_lease(fd):
@@ -184,7 +185,7 @@ def test_serve_releases_authority_and_detaches_after_controller_eof(monkeypatch)
     from src.computer.runtime import x11_owned_device
 
     monkeypatch.setattr(x11_owned_device, "SessionXTest", lambda *args, **kwargs: native)
-    monkeypatch.setattr(session_lifecycle.select, "select", lambda *args: ([0], [], []))
+    patch_module(monkeypatch, session_lifecycle, "select", select=lambda *args: ([0], [], []))
     monkeypatch.setattr(session_lifecycle, "emit", events.append)
     fd = _lease_fd()
     try:
@@ -210,8 +211,10 @@ def test_serve_revocation_skips_stdin_poll_and_reports_non_idle_creation(monkeyp
     from src.computer.runtime import x11_owned_device
 
     monkeypatch.setattr(x11_owned_device, "SessionXTest", lambda *args, **kwargs: native)
-    monkeypatch.setattr(session_lifecycle.select, "select",
-                        lambda *args: pytest.fail("revoked owner polled controller stdin"))
+    patch_module(
+        monkeypatch, session_lifecycle, "select",
+        select=lambda *args: pytest.fail("revoked owner polled controller stdin"),
+    )
     receipts = []
     monkeypatch.setattr(session_lifecycle, "emit", receipts.append)
     worker_lifecycle.REVOKED = True
@@ -245,11 +248,11 @@ def test_serve_keeps_retrying_lease_and_native_cleanup_after_diagnostic_timeout(
     from src.computer.runtime import x11_owned_device
 
     monkeypatch.setattr(x11_owned_device, "SessionXTest", lambda *args, **kwargs: native)
-    monkeypatch.setattr(session_lifecycle.select, "select", lambda *args: ([0], [], []))
+    patch_module(monkeypatch, session_lifecycle, "select", select=lambda *args: ([0], [], []))
     monkeypatch.setattr(session_lifecycle, "emit", events.append)
     clock = iter([0, 16, 16, 16, 16])
-    monkeypatch.setattr(session_lifecycle.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(session_lifecycle.time, "sleep", lambda seconds: None)
+    patch_module(monkeypatch, session_lifecycle, "time", monotonic=lambda: next(clock),
+                 sleep=lambda seconds: None)
     real_flock = session_lifecycle.fcntl.flock
     attempts = 0
 

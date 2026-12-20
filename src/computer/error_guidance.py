@@ -289,6 +289,10 @@ _AUDIT_REASON_CODES = frozenset(
         "focus_transition_unavailable",
         "focus_not_obtained",
         "focus_requires_new_observation",
+        "open_app_preflight_refused",
+        "app_started_window_not_located",
+        "app_window_unfocused",
+        "detail_focused_window_unavailable",
         "hyprland_resource_absence_unproven",
         "hyprland_plugin_approved_tuple_required",
         "hyprland_plugin_artifact_untrusted",
@@ -639,6 +643,7 @@ def guidance(
     terminal: bool = False,
     safe_receipt: bool = False,
     input_outcome: str | None = None,
+    view_returned: bool = False,
 ) -> dict:
     # A reason selects useful guidance, never establishes dispatch/release facts.
     # Even familiar preflight codes can escape a later capture or batch step.
@@ -646,33 +651,22 @@ def guidance(
     if input_outcome not in _INPUT_OUTCOMES:
         input_outcome = "released_verified" if safe_receipt else "release_unknown"
     terminal = terminal or (not safe_receipt and input_outcome == "release_unknown")
+    inspect = (
+        "Inspect the returned pixels and their binding"
+        if view_returned else "Obtain and inspect a fresh observation and binding"
+    )
     next_action = "operator_intervention_required" if terminal else "observe_fresh"
     instruction = (
         "Stop input. Have the operator inspect safety and release state. RELEASE-ALL "
         "is appropriate only when release is unverified or the input outcome is unknown; "
         "then close the fenced session and start anew with renewed consent and fresh observation."
         if terminal
-        else "The receipt establishes a safe input boundary. This is not task failure. "
-        "Observe once, inspect what happened, then CONTINUE the task with new action ids. "
-        "Do not assume the previous input was sent or released without a receipt."
+        else f"The receipt establishes a safe input boundary. {inspect} before planning new input."
     )
-    if input_outcome == "not_dispatched" and reason in _PREFLIGHT_RETRY:
-        terminal = False
-        next_action = (
-            "observe_fresh"
-            if reason in {"focus_requires_new_observation", "focus_not_obtained"}
-            else "retry_with_supported_operation"
-        )
+    if not terminal and input_outcome == "not_dispatched" and reason in _PREFLIGHT_RETRY:
+        next_action = "retry_with_supported_operation"
         instruction = (
-            "The focus transition was dispatched and input release is verified, but focus is not "
-            "confirmed. It granted no typing authority; obtain and inspect a fresh observation "
-            "before any next action."
-            if reason == "focus_not_obtained"
-            else "The focus transition completed with verified input release. "
-            "It did not grant typing "
-            "authority; obtain and inspect a fresh observation before any next action."
-            if reason == "focus_requires_new_observation"
-            else "Preflight rejected this operation before dispatch; no input was sent. It is safe "
+            "Preflight rejected this operation before dispatch; no input was sent. It is safe "
             "to retry with a supported operation. No input-release intervention is needed."
         )
     if reason in {"hyprland_inventory_owned_recovery_pending", "hyprland_owned_recovery_pending"}:
@@ -713,20 +707,16 @@ def guidance(
         next_action = "observe_fresh"
         instruction = (
             "When owned input release is confirmed, dispatch may still be interrupted and the UI "
-            "effect is not established. Obtain and inspect fresh pixels and their binding "
-            "before planning a DIFFERENT action. If paused, explicitly resume using the "
-            "current session generation before observing. Never repeat the interrupted action. "
+            f"effect is not established. {inspect} before planning a different action. "
             "A confirmed-clean interruption does not require operator input-release intervention."
         )
     elif not terminal and reason == "effect_unknown_reconcile_no_replay":
         next_action = "inspect_session_and_reconcile_effect"
         instruction = (
-            "A released action can still have an uncertain effect. Read session "
-            "status, obtain fresh pixels, and inspect what actually happened before planning "
-            "a DIFFERENT action. If the released session was closed, inventory and start a "
-            "fresh authorized session first; if paused, explicitly resume with current "
-            "generation. Never repeat the uncertain action. Effect uncertainty alone does "
-            "not require operator input-release intervention."
+            "A released action can still have an uncertain effect. "
+            + (f"{inspect} to reconcile what happened." if view_returned else
+               "Check session status before observing: resume if paused, or start fresh if closed.")
+            + " Effect uncertainty alone does not require operator input-release intervention."
         )
     elif not terminal and reason in {
         "unexpected_dialog_transition",
@@ -734,26 +724,29 @@ def guidance(
     }:
         next_action = "inspect_returned_view_and_use_new_modal_binding"
         instruction = (
-            "The dialog requires a fresh explicit binding. Inspect the returned "
-            "pixels and use that NEW observation and its exact expected_modal for a new "
-            "action. If no current pixels were returned, observe again. Never repeat the "
-            "dialog-opening action."
+            f"The dialog requires a fresh explicit binding. {inspect}; use that NEW "
+            "observation and its exact expected_modal only for an observed safe application modal."
         )
     elif not terminal and reason in {"user_active", "x11_recovery_view_required"}:
         next_action = "inspect_returned_view_and_replan"
         instruction = (
-            "The requested action was not dispatched. Recovery yielded to human activity. "
-            "Inspect the returned view; continue only after the user is quiet with a new action."
+            "Recovery yielded to human activity. Wait for the user to finish before acting."
             if reason == "user_active" else
-            "The requested action was not dispatched. Inspect the returned view and plan a "
-            "new action against its binding; movement, resize or changed pixels were not rebased."
+            f"Movement, resize or changed pixels were not rebased. {inspect} before replanning."
         )
+    elif not terminal and reason == "app_started_window_not_located":
+        next_action = "observe_fresh_target"
+        instruction = ("The launch was sent. Do not launch again. Observe an overview and "
+                       "inspect the granted window map; never infer focus from startup.")
+    elif not terminal and reason == "open_app_preflight_refused":
+        next_action = "observe_fresh_target"
+        instruction = ("Launch refused before dispatch. Check the blocker and the current "
+                       "overview's offered desktop IDs. Do not supply an executable or arguments.")
     elif not terminal and reason in {"focus_not_obtained", "focus_requires_new_observation"}:
         next_action = "observe_fresh"
         instruction = (
-            "Input release is verified, but this focus transition grants no typing authority. "
-            "Obtain and inspect a fresh observation and binding before any next action. "
-            "Never replay the focus action."
+            f"{inspect} and verify the intended application and focus before typing. "
+            "The old binding grants no typing authority."
         )
     elif not terminal and reason in _SESSION_STATE:
         next_action = "inspect_session_status"
@@ -774,19 +767,18 @@ def guidance(
     elif not terminal and reason in _GROUP_PREFLIGHT:
         next_action = "observe_fresh"
         instruction = (
-            "The observed application target is stale, "
-            "occluded, or not currently eligible. Observe and inspect the current pixels and "
-            "binding before choosing a new action. Do not act through another application's "
+            "The previous application target is stale, occluded, or ineligible. "
+            f"{inspect} before choosing a new action. Do not act through another application's "
             "window or a desktop panel."
         )
     elif not terminal and reason in _OBSERVATION:
         next_action = "observe_fresh"
-        instruction = (
-            "Observe again and inspect the new pixels and binding before planning new input."
-        )
+        instruction = f"{inspect} before planning new input."
     elif not terminal and reason in _FOCUS:
         next_action = "observe_intended_application"
         instruction = (
+            f"{inspect} and verify the intended application and target. Do not steal focus."
+            if view_returned else
             "Let the user return focus to the intended application, then observe without "
             "crop and verify the application and target. Do not steal focus."
         )
@@ -794,8 +786,7 @@ def guidance(
     recoverable = not terminal
     if recoverable:
         instruction += (
-            " This is not task failure. Inspect fresh evidence, then CONTINUE the task "
-            "with new action ids."
+            " CONTINUE only with new action ids."
         )
     return {
         "recoverable": recoverable,
@@ -1009,7 +1000,7 @@ def audit_outcome_code(result: object, *, succeeded: bool) -> str:
     return audit_reason_code(value)
 
 
-def failure_guidance(result: dict, *, terminal: bool = False) -> dict:
+def failure_guidance(result: dict, *, terminal: bool = False, view_returned: bool = False) -> dict:
     """Keep native reasons and receipts intact, adding a conservative summary."""
     evidence = result.get("verification")
     evidence = evidence if isinstance(evidence, dict) else {}
@@ -1028,6 +1019,7 @@ def failure_guidance(result: dict, *, terminal: bool = False) -> dict:
         terminal=terminal,
         safe_receipt=safe_input_receipt(result),
         input_outcome=outcome,
+        view_returned=view_returned,
     )
     if not summary["terminal"]:
         for source in (result, evidence, result.get("diagnostics")):
@@ -1043,6 +1035,22 @@ def failure_guidance(result: dict, *, terminal: bool = False) -> dict:
             ):
                 summary["next_action"] = source["next_action"]
                 break
+        action = summary["next_action"]
+        if action in {
+            "inspect_new_observation", "inspect_returned_view_and_replan",
+            "inspect_returned_view_without_replaying_action",
+            "inspect_returned_view_and_use_new_modal_binding",
+        } and not view_returned:
+            summary["next_action"] = "observe_fresh"
+        elif view_returned and (
+            action.startswith("observe_") or action == "inspect_session_and_reconcile_effect"
+        ):
+            summary["next_action"] = "inspect_returned_view_and_replan"
+        elif action == "observe_fresh_recovered_binding":
+            summary["instruction"] = (
+                "Observe the recovered application without a crop and verify the target. "
+                "Do not replay the previous action or reuse stale coordinates."
+            )
         execution = result.get("execution")
         if (
             result.get("released") is True
@@ -1054,21 +1062,81 @@ def failure_guidance(result: dict, *, terminal: bool = False) -> dict:
                 "Owned input is cleanly released according to the receipt. "
                 + summary["instruction"]
             )
-        elif (
-            result.get("injected") is False
-            or result.get("sent") is False
-            or isinstance(execution, dict)
-            and (execution.get("injected") is False or execution.get("sent") is False)
-        ):
+        elif outcome == "not_dispatched":
             summary["instruction"] = (
                 "The previous requested input was not sent. " + summary["instruction"]
             )
-        if result.get("fresh_session_required") is True or result.get("state") in {
-            "closed",
-            "cancelled",
-        }:
-            summary["instruction"] += (
-                " Obtain a fresh authorized session before observing; "
-                "do not act on the closed binding."
+        if action == "operator_release_required":
+            summary["instruction"] = "Stop input; have the operator check safety and release."
+        elif action == "start_fresh_session_and_reconcile" or (
+            result.get("fresh_session_required") is True
+            or result.get("state") in {"closed", "cancelled"}
+        ):
+            summary.update(
+                next_action="start_fresh_session_and_reconcile",
+                instruction="Start a fresh authorized session before planning new input. "
+                "Do not use the closed binding or replay the previous action.",
             )
+        elif result.get("state") == "paused":
+            summary.update(
+                next_action="resume",
+                instruction="Resume with the current generation and inspect the resulting view. "
+                "Do not replay the previous action.",
+            )
+        elif reason == "user_active" and action == "inspect_returned_view_and_replan":
+            summary["next_action"] = "wait_for_human"
+        if view_returned and evidence.get("next_action") == "observe_fresh_recovered_binding":
+            # Controller recovery prose is written before it attempts capture.
+            # Project only its guidance fields; keep the native evidence intact.
+            result = {**result, "verification": {
+                key: value for key, value in evidence.items()
+                if key not in {"next_action", "instruction"}
+            }}
     return {**result, **summary}
+
+
+def action_next_step(receipt: dict, view: dict | None = None) -> str:
+    """One recommendation for the foreground result; not input authority."""
+    verification = receipt.get("verification")
+    verification = verification if isinstance(verification, dict) else {}
+    action = receipt.get("next_action") or verification.get("next_action")
+    reason = receipt.get("reason") or verification.get("reason")
+    if action in ("stop", "operator_release_required", "operator_intervention_required") or (
+        safety_terminal(receipt)
+    ):
+        return "Stop input; have the operator inspect safety and release state."
+    if action == "start_fresh_session_and_reconcile" or receipt.get("state") in (
+        "closed", "cancelled",
+    ):
+        return "Start a fresh authorized session if more input is needed; do not replay."
+    if action == "resume" or receipt.get("state") == "paused":
+        return "Resume with the current generation and inspect the resulting view; do not replay."
+    if reason == "user_active" or action in (
+        "wait_for_human", "wait_for_intended_application_then_observe_without_crop",
+        "observe_intended_application",
+    ):
+        return "Wait for the user to finish or restore the intended focus before acting."
+    if view is not None:
+        if reason == "app_window_unfocused":
+            return ("The app opened without focus. Inspect the map and activate its window "
+                    "before typing. Do not launch again.")
+        if view.get("modal") and view.get("modal_kind") != "safe_application":
+            return "Stop input at the unrecognized dialog and let the user handle it."
+        if view.get("focused") is False:
+            return "Inspect the returned view; confirm the intended application before acting."
+        if view.get("input_supported") is False:
+            return "Inspect the returned view; do not act while its input blocker remains."
+        target = "visible menu" if verification.get("menu_visible") is True else (
+            "returned dialog" if view.get("modal") else "returned view"
+        )
+        modal = " and exact expected_modal" if view.get("modal") else ""
+        return f"Inspect the {target}; use its binding{modal} for new input, not replay."
+    if action in ("inspect_session_status", "inspect_session_and_reconcile_effect"):
+        return "Check session status for the current state and generation."
+    if action == "refresh_inventory_and_reselect_target":
+        return "Refresh the target inventory and reselect the intended application."
+    if action == "retry_with_supported_operation":
+        return "Choose a supported operation; do not reuse the rejected action ID."
+    if action in {"observe_again_without_crop", "observe_fresh_recovered_binding"}:
+        return "Observe the intended application without a crop before planning a new action."
+    return "No current view was delivered; observe if more input is needed, and do not replay."

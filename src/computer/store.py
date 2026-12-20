@@ -1892,6 +1892,24 @@ class ComputerStore:
         """Durable launch fence. Native IDs remain private and cannot be replaced."""
         self._record_runtime(grant, descriptor, {"starting", "active", "paused"})
 
+    def complete_reader_identity(self, admitted, current, previous, descriptor, *, pending):
+        """Append exactly one verified identity to the admitted X11 reader launch."""
+        with self.lock:
+            if (admitted.platform != "x11" or admitted.environment != "existing_session"
+                    or admitted.session_id != current.session_id
+                    or self.get_session(current.session_id) != current
+                    or not (current.generation == admitted.generation
+                            and current.state in {"starting", "active", "paused"}
+                            or current.generation == admitted.generation + 1
+                            and current.state in {"paused", "quarantined"})
+                    or previous.get("kind") != "processes"
+                    or previous.get("launch_pending") is not True
+                    or self.runtime_descriptor(current.session_id) != previous
+                    or descriptor.get("launch_pending") is not pending
+                    or len(descriptor.get("processes", ())) != len(previous["processes"]) + 1):
+                raise ComputerError("grant_revoked")
+            self._record_runtime(current, descriptor, {current.state})
+
     def record_reconciliation_runtime(self, grant: SessionGrant, descriptor: dict) -> None:
         """Record only an exact quarantined release-only probe's process lineage.
 

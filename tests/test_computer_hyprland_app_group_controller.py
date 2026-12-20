@@ -69,7 +69,9 @@ async def test_missing_or_old_modal_binding_never_pauses_clean_hyprland(normal, 
     refusal = json.loads(delivered.output)
     assert delivered.ok is False and delivered.uncertain_outcome is False
     assert refusal["recoverable"] is True and refusal["terminal"] is False
-    assert refusal["next_action"] == "inspect_returned_view_and_use_new_modal_binding"
+    assert refusal["next_action"] == "observe_fresh"
+    assert "No current view was delivered" in refusal["next_step"]
+    assert "exact expected_modal" in refusal["instruction"]
     assert refusal["replay_permitted"] is False
     assert "CONTINUE" in refusal["instruction"]
     assert "NEW observation" in refusal["instruction"]

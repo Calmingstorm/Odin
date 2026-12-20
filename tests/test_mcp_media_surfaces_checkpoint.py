@@ -80,7 +80,8 @@ def assert_provider_pairing_and_groups(messages, expected):
     assert [b["tool_use_id"] for b in results] == list(expected)
     assert [b["name"] for b in uses] == ["mcp_fixture_one", "mcp_fixture_two"]
     assert "one" in results[0]["content"] and "two" in results[1]["content"]
-    codex = CodexChatClient._convert_messages_with_tools(None, messages)
+    client = CodexChatClient(auth=object(), model="test")
+    codex = client._convert_messages_with_tools(messages)
     assert [(b["call_id"], b["name"]) for b in codex if b.get("type") == "function_call"] == [
         (b["id"], b["name"]) for b in uses]
     assert [(b["call_id"], b["output"]) for b in codex
@@ -166,7 +167,8 @@ class TestChatApiAndProviderCheckpoint:
 
         # Every supported adapter preserves typed vision, including Kimi's
         # OpenAI-compatible image_url form. Labels remain in two user messages.
-        codex = CodexChatClient._convert_messages_with_tools(None, continuation)
+        client = CodexChatClient(auth=object(), model="test")
+        codex = client._convert_messages_with_tools(continuation)
         assert len([b for item in codex for b in item.get("content", [])
                     if b.get("type") == "input_image"]) == 3
         ollama = OllamaClient(base_url="http://localhost", model="test")._convert_messages(

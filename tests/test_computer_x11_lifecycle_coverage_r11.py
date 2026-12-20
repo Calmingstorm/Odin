@@ -17,6 +17,7 @@ import pytest
 from src.computer.runtime import x11_attached_worker as worker
 from src.computer.runtime import x11_guardian as guardian
 from src.computer.runtime import x11_worker_lifecycle as lifecycle
+from tests.fakes.stdlib import patch_module
 
 
 class Native:
@@ -114,7 +115,7 @@ class InjectorSocket:
 
 def _injector_modules(monkeypatch, native, stream):
     sock = InjectorSocket(stream)
-    monkeypatch.setattr(guardian.socket, "socket", lambda **_kwargs: sock)
+    patch_module(monkeypatch, guardian, "socket", socket=lambda **_kwargs: sock)
     monkeypatch.setattr(lifecycle, "parent_watch", Mock())
     monkeypatch.setattr(lifecycle, "REVOKED", False)
     monkeypatch.setitem(
@@ -138,7 +139,7 @@ def test_injector_independent_dual_ledger_releases_on_controller_eof(monkeypatch
         # injector loop receives one byte at a time and then observes EOF.
         return ([items[0]], [], []) if timeout else ([], [], [])
 
-    monkeypatch.setattr(guardian.select, "select", readiness)
+    patch_module(monkeypatch, guardian, "select", select=readiness)
     guardian.injector(42)
 
     assert ("key", 38, True) in native.calls
@@ -153,13 +154,13 @@ def test_injector_independent_stops_on_revocation_or_fixed_lease(monkeypatch, ca
     native = Native(independent=True)
     stream = InjectorStream(b'{"display_name":":fake","mode":"independent"}\n')
     _injector_modules(monkeypatch, native, stream)
-    monkeypatch.setattr(guardian.select, "select", lambda *_args: ([], [], []))
+    patch_module(monkeypatch, guardian, "select", select=lambda *_args: ([], [], []))
     if cause == "revoked":
         monkeypatch.setattr(lifecycle, "REVOKED", True)
     else:
         # First monotonic call constructs deadline; the next check is expired.
-        monkeypatch.setattr(
-            guardian.time, "monotonic", Mock(side_effect=[0.0, guardian.LEASE_SECONDS])
+        patch_module(
+            monkeypatch, guardian, "time", monotonic=Mock(side_effect=[0.0, guardian.LEASE_SECONDS])
         )
     guardian.injector(42)
     assert native.calls == []
@@ -336,7 +337,7 @@ def test_watch_topology_emits_only_state_changes_then_closes(monkeypatch, capsys
     monkeypatch.setattr(worker, "X11MonitorCapture", lambda *_args, **_kwargs: capture)
     monkeypatch.setattr(worker, "safe_run", lambda *_args: next(records))
     monkeypatch.setattr(worker.signal, "alarm", Mock())
-    monkeypatch.setattr(worker.select, "select", lambda *_args: ([], [], []))
+    patch_module(monkeypatch, worker, "select", select=lambda *_args: ([], [], []))
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO()))
     worker.watch_topology(request)
     replies = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
