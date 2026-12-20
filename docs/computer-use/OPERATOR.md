@@ -318,14 +318,16 @@ claim native identity or semantic text readback. Accessibility enablement alone
 does not certify either field availability or a successful edit.
 
 For a connected shape, send one bounded multi-point polyline. For disconnected
-details, a strokes batch keeps separate action IDs and requires confirmed release
-before the next stroke. Full native dispatch and distributed local path changes may support the
-next preplanned stroke, provided its original start anchor and native binding
-remain valid. Missing path evidence, partial dispatch or an unexpected target
-transition stops the remainder. The result stays **executed, visual review
-required**, not a claim that the intended brush, color or artwork is correct.
-Inspect the final delivered pixels. Cursor movement, toolbar repaint and general
-raster changes are not semantic proof of a painted mark.
+details, use a `strokes` batch with a separate action ID for each stroke. Before
+the next stroke, Odin requires complete native dispatch, confirmed release and
+the same target and geometry. Partial dispatch, uncertain release or an
+unexpected target change stops the batch. Never replay an attempted stroke.
+
+Path evidence is diagnostic. The next stroke can start on earlier paint, and
+a same-color pass or sparse brush can leave no measurable change without
+stopping the batch. The result is **executed, visual review required**. Inspect
+the final pixels to check the brush, color and marks. Cursor movement, toolbar
+repaint and general raster changes do not prove a mark was painted.
 
 For an ordinary `drag` with `visual_change`, the bound before/after raster
 comparison determines the verdict. Path coverage is informational: a file
