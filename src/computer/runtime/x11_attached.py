@@ -2193,6 +2193,7 @@ class X11AttachedBackend:
         before_digest = hashlib.sha256(frame.image_bytes).hexdigest()
         expected = action["expected"]
         kind = expected["type"]
+        native_close = kind == "window_gone"
         evidence = receipt["postcondition"]
         scope = self._scope
 
@@ -2283,8 +2284,6 @@ class X11AttachedBackend:
                     and same_raster_geometry(reply))
 
         def changed(measured, data):
-            if kind == "window_gone":
-                return measured.get("target_disappeared") is True
             if measured["actual"]["after_sha256"] == before_digest:
                 return False
             return kind != "region_changed" or delivered_region_changed(
@@ -2306,6 +2305,11 @@ class X11AttachedBackend:
             # A stable exact scope also proves viewability. An unavailable
             # target query is not disappearance and can be sampled again.
             return state in {None, "viewable", "unavailable"}
+
+        def close_pending(state):
+            # The WM can transfer focus and hide its frame before the client
+            # unmaps. Never infer a close from that handoff or follow a replacement.
+            return target_still_mapped(state) or state == "unviewable"
 
         def dialog_identity(binding):
             if type(binding) is not dict:
@@ -2332,15 +2336,36 @@ class X11AttachedBackend:
         try:
             receipt["sampled_target_changed"] = False
             first, checkpoint, data, state, epoch, first_end, initial_state = await sample()
+            first_reply = checkpoint["reply"]
+            same_source = (
+                state_at_source(dispatch_state)
+                == state_at_source(initial_state)
+                == state_at_source(checkpoint["state"])
+            )
+            if native_close and (
+                not same_source or not same_raster_geometry(first_reply)
+                or not self._post_release_active()
+                or (state == "unmapped" and self._frame_incarnation_epoch is not None
+                    and (first_end is None or not self._incarnation_intact(
+                        self._frame_incarnation_epoch, scope, through=first_end)))
+            ):
+                stop_at_change()
+                return
             evidence.update(first)
             retain(checkpoint, initial_state, epoch, first_end, first)
-            if (state_at_source(dispatch_state) != state_at_source(initial_state)
-                    or state_at_source(initial_state) != state_at_source(checkpoint["state"])
-                    or not self._incarnation_intact(epoch, scope, through=first_end)
-                    or not self._incarnation_intact(self._frame_incarnation_epoch, scope,
-                                                    through=first_end)):
+            if native_close:
+                # Only the original verify_scope's native state decides this
+                # expectation. A different (or absent) input scope is normal.
+                if (not close_pending(state) or receipt.get("injected") is not True
+                        or epoch is None or first_end is None):
+                    return
+                self._post_release_frame = None
+            elif (
+                not same_source or not self._incarnation_intact(epoch, scope, through=first_end)
+                or not self._incarnation_intact(self._frame_incarnation_epoch, scope,
+                                                through=first_end)
+            ):
                 return
-            first_reply = checkpoint["reply"]
             opened = first_reply.get("input_scope") or {}
             opened_identity = dialog_identity(opened)
             transition = first.get("transition", {})
@@ -2353,8 +2378,8 @@ class X11AttachedBackend:
                 and self._post_release_frame is not None
                 and safe_dialog_reply(first_reply)
             )
-            if not settling_dialog and (
-                kind not in {"visual_change", "region_changed", "window_gone"}
+            if not native_close and not settling_dialog and (
+                kind not in {"visual_change", "region_changed"}
                 or not first["target_application_matches"]
                 or transition_observed(first) or changed(first, data)
                 or not target_still_mapped(state) or not stable_reply(first_reply)
@@ -2368,7 +2393,7 @@ class X11AttachedBackend:
             POST_RELEASE_DIALOG_SETTLE_SECONDS if settling_dialog else POST_RELEASE_SETTLE_SECONDS
         )
         deadline = loop.time() + settle_seconds
-        closing = kind == "window_gone" or (kind == "visual_change" and frame.modal is not None)
+        closing = native_close or (kind == "visual_change" and frame.modal is not None)
         source_state = state_at_source(initial_state)
         previous_scope = opened
         previous_digest = first["actual"]["after_sha256"]
@@ -2434,11 +2459,14 @@ class X11AttachedBackend:
                     self._frame_incarnation_epoch, checkpoint["reply"].get("input_scope"),
                     through=end_epoch,
                 )
-                intact = self._incarnation_intact(first_end, scope, through=end_epoch)
+                intact = self._incarnation_intact(
+                    self._frame_incarnation_epoch if native_close else first_end,
+                    scope, through=end_epoch,
+                )
                 # Unmapping does not change the watched incarnation. If an XID
                 # was also recreated or reparented, don't accept its map state.
                 disappeared = state == "destroyed" or (state == "unmapped" and intact)
-                proved_close = kind == "window_gone" and disappeared
+                proved_close = native_close and disappeared
                 measured_return = (
                     kind == "visual_change"
                     and disappeared
@@ -2446,8 +2474,7 @@ class X11AttachedBackend:
                     and changed(later, data)
                 )
                 if same_raster_geometry(checkpoint["reply"]) and (proved_close or measured_return):
-                    # A positive native close supersedes only the previously
-                    # non-transition sample. Bind any return to this exact raster.
+                    # Bind the close and any parent return to this exact sample.
                     receipt["sampled_target_changed"] = True
                     evidence.update(later)
                     if "transition" not in later:
@@ -2455,6 +2482,16 @@ class X11AttachedBackend:
                     self._post_release_frame = None
                     retain(checkpoint, checkpoint["state"], end_epoch, end_epoch, later)
                     return
+                if native_close:
+                    if not same_raster_geometry(checkpoint["reply"]) or not close_pending(state):
+                        stop_at_change()
+                        return
+                    # Keep polling the original client, never the new focus.
+                    # No provisional raster can authorize a subsequent input.
+                    if intact and state in {"viewable", "unviewable"}:
+                        evidence.update(target_state=state,
+                                        target_state_method=later["target_state_method"])
+                    continue
                 if (not intact or not stable_reply(checkpoint["reply"])
                         or not target_still_mapped(state) or transition_observed(later)):
                     stop_at_change()

@@ -249,8 +249,13 @@ async def test_preflight_refusal_skips_verification_and_preserves_refund(tmp_pat
 
         async def refuse(request):
             calls.append(request)
-            return {"status": "unavailable", "reason": "application_scope_changed",
-                    "injected": False, "released": True, "diagnostics": {"phase": "preflight"}}
+            return {
+                "status": "unavailable",
+                "reason": "application_scope_changed",
+                "injected": False,
+                "released": True,
+                "diagnostics": {"phase": "preflight"},
+            }
 
         monkeypatch.setattr(backend, "_input_worker", refuse)
         action.update(operation="key", key="Right")
@@ -514,6 +519,134 @@ async def test_dialog_settle_is_bounded_and_discards_unsettled_raster(tmp_path, 
         assert result["next_observation"]["image_bytes"] == raster(255)
         assert raw["postcondition"]["actual"]["after_sha256"] == sha256(raster(150)).hexdigest()
         assert raw["sampled_target_changed"] is True
+        await assert_no_replay(controller, ctx, request, result, calls)
+
+
+@pytest.mark.parametrize("mode", ["single", "final", "suffix"])
+@pytest.mark.parametrize(
+    "handoff_at,initial,terminal",
+    [
+        (1, "present", "destroyed"),
+        (1, "present", "unmapped"),
+        (1, "unavailable", "unmapped"),
+        (2, "present", "unmapped"),
+    ],
+)
+async def test_window_gone_settles_original_client_before_recovery(
+    tmp_path, monkeypatch, mode, handoff_at, initial, terminal
+):
+    async with handoff(tmp_path, monkeypatch) as rig:
+        controller, ctx, binding, state, calls, backend = rig
+        original = deepcopy(state["binding"])
+        state["prior"] = initial
+        capture = backend._read_worker
+        samples = []
+
+        async def delayed(operation, **kwargs):
+            reply = await capture(operation, **kwargs)
+            if kwargs.get("verify_scope") is None:
+                return reply
+            samples.append(deepcopy(kwargs["verify_scope"]))
+            index = len(samples)
+            if index < handoff_at:
+                reply["input_scope"] = original
+            elif index == 2:
+                # The WM frame is hidden, but the client itself is still mapped.
+                reply.update(
+                    input_scope=None,
+                    input_scope_reason="no_focused_application",
+                    prior_target_state="unviewable",
+                )
+            elif index == 3:
+                reply["prior_target_state"] = terminal
+                state["image"] = raster(255)
+                reply["image"] = base64.b64encode(state["image"]).decode()
+            if terminal == "destroyed" and index == 1:
+                # A structure event can race the first native read. A subsequent
+                # BadWindow is proof; an unmap of a reused XID would not be.
+                backend._incarnation_epoch += 1
+                backend._incarnation_touched[backend._incarnation_epoch] = {original["window"]}
+            return reply
+
+        monkeypatch.setattr(backend, "_read_worker", delayed)
+        monkeypatch.setattr(x11_attached, "POST_RELEASE_SETTLE_INTERVAL", 0)
+        request = request_for(binding, mode, "window_gone")
+        result = await controller.act(ctx, request)
+        assert samples == [original] * 3
+        backend.recover_target.assert_not_awaited()
+        step = result if mode == "single" else result["verification"]["steps"][0]
+        assert step["status"] == "verified"
+        assert step["verification"]["method"] == "native_window_state_after_release"
+        assert step["verification"]["target_disappeared"] is True
+        assert step["verification"]["target_state"] == terminal
+        assert result["next_observation"]["image_bytes"] == raster(255)
+        if mode == "suffix":
+            assert result["verification"]["steps"][1]["reason"] == "sequence_not_dispatched"
+        await assert_no_replay(controller, ctx, request, result, calls)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "present",
+        "unviewable",
+        "unavailable",
+        "replaced",
+        "reuse",
+        "mapping",
+        "first_mapping",
+        "first_reuse",
+    ],
+)
+async def test_window_gone_never_infers_close_from_foreign_focus(tmp_path, monkeypatch, fault):
+    async with handoff(tmp_path, monkeypatch) as rig:
+        controller, ctx, binding, state, calls, backend = rig
+        state["prior"] = "present"
+        capture = backend._read_worker
+        events = []
+
+        async def pending(operation, **kwargs):
+            reply = await capture(operation, **kwargs)
+            if kwargs.get("verify_scope") is None:
+                return reply
+            events.append("sample")
+            if fault == "first_mapping":
+                reply["prior_target_state"] = "destroyed"
+                reply["delivered_to_source"]["a"] = [3, 1]
+            elif len(events) == 1 and fault in {"reuse", "first_reuse"}:
+                backend._incarnation_epoch += 1
+                backend._incarnation_touched[backend._incarnation_epoch] = {90}
+                if fault == "first_reuse":
+                    reply["prior_target_state"] = "unmapped"
+            if len(events) >= 2:
+                reply["prior_target_state"] = fault
+                if fault in {"reuse", "mapping"}:
+                    reply["prior_target_state"] = "unmapped"
+                if fault == "mapping":
+                    reply["delivered_to_source"]["a"] = [3, 1]
+            return reply
+
+        async def recover(*args):
+            events.append("recover")
+            return {"status": "target_changed", "focus_requested": False, "attempts": 0}
+
+        monkeypatch.setattr(backend, "_read_worker", pending)
+        monkeypatch.setattr(backend.recover_target, "side_effect", recover)
+        monkeypatch.setattr(x11_attached, "POST_RELEASE_SETTLE_INTERVAL", 0)
+        request = request_for(binding, "single", "window_gone")
+        result = await controller.act(ctx, request)
+        count = 1 + x11_attached.POST_RELEASE_RESAMPLES
+        if fault.startswith("first_"):
+            count = 1
+        elif fault in {"replaced", "reuse", "mapping"}:
+            count = 2
+        assert events == ["sample"] * count + ["recover"]
+        assert result["status"] != "verified"
+        assert result["verification"].get("target_disappeared") is not True
+        assert result["verification"].get("method") != "raster_digest_after_release"
+        if fault in {"present", "unviewable"}:
+            assert result["verification"]["method"] == "native_window_state_after_release"
+            assert result["verification"]["target_disappeared"] is False
         await assert_no_replay(controller, ctx, request, result, calls)
 
 

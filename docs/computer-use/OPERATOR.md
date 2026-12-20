@@ -347,7 +347,10 @@ suffix is sent across a window transition.
 
 If an expected repaint or window close has not happened yet, the attached X11
 backend may take up to three more read-only samples within 450 ms after the first
-sample. For a newly opened safe application dialog it allows up to 800 ms for
+sample. For `window_gone`, it checks the original client before attempting
+focus recovery, even if another application already has focus. Only destruction
+or unmapping of the client counts, not focus loss or a hidden window frame.
+For a newly opened safe application dialog it allows up to 800 ms for
 two consecutive views to agree on geometry and pixels. It preserves the opening
 transition and discards an unsettled cached view rather than reusing it. Neither
 path repeats input.

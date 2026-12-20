@@ -358,6 +358,9 @@ def effect_receipt(raw, observation, expected, target=None):
         # verify this effect across the sampled identity/safety boundary.
         if result["status"] not in {"unknown", "interrupted", "unavailable"}:
             result["status"] = "executed"
+        if kind == "window_gone":
+            # A raster comparison is not a native close measurement.
+            result["verification"] = {}
         result["verification"].update(
             status="unavailable",
             type=kind,
@@ -414,6 +417,7 @@ def effect_receipt(raw, observation, expected, target=None):
         }:
             satisfied = evidence["target_state"] in {"destroyed", "unmapped"}
             method = "native_window_state_after_release"
+            result["verification"]["target_state"] = evidence["target_state"]
             result["verification"]["target_disappeared"] = satisfied
     elif kind in {"dialog_appeared", "menu_appeared"} and native_binding and same_app:
         transition = evidence.get("transition")
