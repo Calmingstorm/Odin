@@ -2210,7 +2210,7 @@ class X11AttachedBackend:
             }
             if same_app and transition is not None:
                 measured["transition"] = transition
-            if native_state in {"destroyed", "unmapped", "viewable"}:
+            if native_state in {"destroyed", "unmapped", "viewable", "unviewable"}:
                 measured.update(target_state=native_state,
                                 target_state_method="native_window_state_after_release")
             if native_state in {"destroyed", "unmapped"}:

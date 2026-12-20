@@ -756,7 +756,13 @@ class AppScope:
             return "destroyed"
         if process != expected["process"]:
             return "replaced"
-        return "present" if attributes.map_state == X.IsViewable else "unmapped"
+        # A mapped client is unviewable when an ancestor (e.g. its WM frame)
+        # is unmapped. That does not unmap the client itself.
+        return {
+            X.IsViewable: "present",
+            X.IsUnviewable: "unviewable",
+            X.IsUnmapped: "unmapped",
+        }.get(attributes.map_state, "unavailable")
 
     def inspect(self, monitor):
         """Return private binding and a public-safe, explicit refusal reason."""

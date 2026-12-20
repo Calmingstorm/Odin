@@ -410,6 +410,7 @@ def effect_receipt(raw, observation, expected, target=None):
             "destroyed",
             "unmapped",
             "viewable",
+            "unviewable",
         }:
             satisfied = evidence["target_state"] in {"destroyed", "unmapped"}
             method = "native_window_state_after_release"
