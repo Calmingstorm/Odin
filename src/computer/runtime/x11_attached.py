@@ -246,7 +246,8 @@ class X11AttachedBackend:
         self._reapers = {}
         self._read_lock = asyncio.Lock()
         self._read_child = None
-        self._read_release_unverified = False  # Separate from input-only release evidence.
+        # Retain the exact reader even after its pipe and capture job are gone.
+        self._reader_children = set()
         self._release_failed = False
         self._persistent_devices = False
         self._device_state = "not_created"
@@ -505,9 +506,13 @@ class X11AttachedBackend:
                 if not await self._identities_gone(child):
                     raise AttachedFailure("privileged_worker_remaining")
             except Exception:
-                self._release_failed = True
+                # A reader cannot inject. Keep its unsettled ownership, not a
+                # permanent negative input receipt, until a later exact check.
+                if child not in self._reader_children:
+                    self._release_failed = True
             else:
                 self._children.discard(child)
+                self._reader_children.discard(child)
             return
         if child.returncode is None:
             try:
@@ -527,6 +532,7 @@ class X11AttachedBackend:
                     self._release_failed = True
                     return
         self._children.discard(child)
+        self._reader_children.discard(child)
 
     async def _read_worker(self, operation, *, selected=None, crop=None, verify_scope=None):
         return await self._work(
@@ -749,12 +755,11 @@ class X11AttachedBackend:
             if child is not None and child.returncode is not None:
                 self._revoke_reader()
                 await self._reap(child)
-                self._read_release_unverified = child in self._children
             if self._closed or self._paused or revoked.is_set():
                 raise AttachedFailure("capture_revoked")
             if self._topology_error:
                 raise ComputerError(self._topology_error)
-            if self._read_release_unverified:
+            if self._reader_children - {self._read_child}:
                 raise AttachedFailure("capture_worker_failed_or_revoked")
             return await self._read_exchange(revoked, request)
 
@@ -790,6 +795,7 @@ class X11AttachedBackend:
                             await self._worker_ready(child, "capture")
                     finally:
                         self._children.add(child)
+                        self._reader_children.add(child)
                     self._workers[revoked] = child
                     self._read_child = child
             else:
@@ -843,7 +849,6 @@ class X11AttachedBackend:
                 self._read_child = None
                 child.stdin.close()
                 await self._reap(child)
-                self._read_release_unverified = child in self._children
 
     async def _start_device_lifecycle(self):
         ready = asyncio.get_running_loop().create_future()
@@ -2705,7 +2710,11 @@ class X11AttachedBackend:
         for child in tuple(self._guardians):
             child.stdin.close()
         for child in tuple(self._children):
-            if child not in self._reapers:
+            owner = self._reapers.get(child)
+            if owner is None or (
+                owner.done() and child in self._reader_children
+                and self._runtime_sudo and self._worker_identities.get(child)
+            ):
                 self._reapers[child] = asyncio.create_task(self._reap_owned(child))
         tasks = set(self._jobs) | {t for t in self._reapers.values() if not t.done()}
         if tasks:
@@ -2804,6 +2813,8 @@ class X11AttachedBackend:
             safe_children = {self._workers.get(revoked)
                              for kind, revoked in self._jobs.values()
                              if kind in {"capture", "topology"}}
+            safe_children.update(child for child in self._reader_children
+                                 if self._runtime_sudo and self._worker_identities.get(child))
             if reader is not None:
                 safe_children.add(reader)
             if (self._guardians

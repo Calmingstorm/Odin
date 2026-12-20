@@ -449,14 +449,38 @@ def test_reader_completion_requires_exact_pending_prefix_and_generation(tmp_path
 
 
 @pytest.mark.parametrize("failure", ["idle_exit", "bad_reply"])
-async def test_unverified_privileged_reader_exit_refuses_to_spawn_replacement(monkeypatch, failure):
+@pytest.mark.parametrize("outcome", ["remaining", "gone", "guardian_failed", "reconcile"])
+async def test_unverified_privileged_reader_exit_refuses_to_spawn_replacement(
+    monkeypatch, failure, outcome
+):
     child = ReaderChild()
     replacement = ReaderChild()
     spawn = install(monkeypatch, child, replacement)
     b = backend(runtime_sudo=True)
-    ready = AsyncMock()
+    identity = {"pid": 10001, "start_ticks": 30}
+    exited = False
+
+    def lookup(pid):
+        assert pid == identity["pid"]
+        if exited:
+            raise FileNotFoundError
+        return identity.copy()
+
+    def remember(wrapper, role):
+        b._worker_identities[wrapper] = [identity.copy()]
+
+    ready = AsyncMock(side_effect=remember)
     monkeypatch.setattr(b, "_worker_ready", ready)
-    monkeypatch.setattr(b, "_identities_gone", AsyncMock(return_value=False))
+    monkeypatch.setattr(recovery, "process_identity", lookup)
+    verify = b._identities_gone
+
+    async def check(wrapper):
+        assert wrapper is child and wrapper.returncode == 1
+        assert b._worker_identities[wrapper] == [identity]
+        return await verify(wrapper, timeout=0)
+
+    checks = AsyncMock(side_effect=check)
+    monkeypatch.setattr(b, "_identities_gone", checks)
     try:
         await b._read_worker("sources")
         ready.assert_awaited_once_with(child, "capture")
@@ -479,11 +503,31 @@ async def test_unverified_privileged_reader_exit_refuses_to_spawn_replacement(mo
             with pytest.raises(attached.AttachedFailure, match="capture_worker_failed_or_revoked"):
                 await b._read_worker("sources")
         assert child.closed and len(child.writes) == (1 if failure == "idle_exit" else 2)
-        assert b._read_child is None and child in b._children and b._release_failed
+        assert b._read_child is None and child in b._children and not b._release_failed
+        assert checks.await_count == 1 and spawn.await_count == 1
+        assert (await b.detach())["state"] == "quarantined"
+        assert checks.await_count == 2 and child in b._children
+        exited = outcome != "remaining"
+        b._release_failed = outcome in {"guardian_failed", "reconcile"}
+        if outcome == "reconcile":
+            from tests.test_computer_x11_live_reconcile_proof import backend as proof_backend
+
+            fixture = proof_backend()
+            b._device_identity = fixture._device_identity
+            b._runtime_descriptor = fixture._runtime_descriptor
+            b._reconciliation_census = fixture._reconciliation_census
+            b._query_shared_all_up = fixture._query_shared_all_up
+            assert (await b.reconcile_owned_cleanup())["reconciled"]
+            assert b._reconciliation_census.await_count == 2 and b._release_failed
+        first, second = await asyncio.gather(b.detach(), b.detach())
+        assert first == second and checks.await_count == 3
+        assert first["stopped"] is (outcome in {"gone", "reconcile"})
+        assert (child in b._children) is not exited
+        assert b._release_failed is (outcome in {"guardian_failed", "reconcile"})
         assert spawn.await_count == 1
     finally:
         replacement.exit(0)
-        assert (await b.detach())["state"] == "quarantined"
+        await b.detach()
 
 
 @pytest.mark.parametrize("operation", ["pause", "close", "turn_end"])
