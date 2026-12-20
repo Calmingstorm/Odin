@@ -1,12 +1,14 @@
 """Headless X11 launcher coverage: registration bytes are real, effects are not."""
 
 import errno
+import io
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -93,7 +95,8 @@ def install(tmp_path, monkeypatch):
     editor, paint, wrapper, logind = (
         binaries / name for name in ("editor", "paint", "wrapper", "loginctl")
     )
-    for exe in (editor, paint, logind):
+    runner, env, python = (binaries / name for name in ("systemd-run", "env", "python3"))
+    for exe in (editor, paint, logind, runner, env, python):
         exe.write_bytes(b"\x7fELFtest fixture, not an executable")
         exe.chmod(0o755)
     wrapper.write_text("#!/bin/sh\nexit 1\n")
@@ -119,6 +122,9 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "_LOCAL_APPLICATIONS", local)
     monkeypatch.setattr(launcher, "_SYSTEM_PATH", (binaries,))
     monkeypatch.setattr(launcher, "_LOGINCTL", logind)
+    monkeypatch.setattr(launcher, "_SYSTEMD_RUN", runner)
+    monkeypatch.setattr(launcher, "_ENV_PROGRAM", env)
+    monkeypatch.setattr(launcher, "_PYTHON", python)
     api = SimpleNamespace(**vars(os))
     api.getxattr = getxattr
     api.geteuid = lambda: UID
@@ -140,6 +146,9 @@ def install(tmp_path, monkeypatch):
         xattrs=xattrs,
         account=account,
         logind=logind,
+        runner=runner,
+        env=env,
+        python=python,
     )
 
 
@@ -323,8 +332,7 @@ def test_unapproved_registration_bytes_remove_offer(install, entry):
 def test_unsupported_exec_never_offered_or_dispatched(launcher_session, command):
     install = launcher_session
     # Real candidates ensure wrappers aren't rejected merely for being absent.
-    for name in ("env", "sh"):
-        (install.binaries / name).hardlink_to(install.editor)
+    (install.binaries / "sh").hardlink_to(install.editor)
     (install.binaries / "environment-alias").symlink_to("env")
     _registration(install.system / EDITOR, command.format(bin=install.binaries))
     assert launcher.available_apps(CONFIG) == PAINT_ONLY
@@ -393,20 +401,23 @@ def test_first_path_match_is_decisive_and_ambient_path_is_never_used(install, mo
     assert EDITOR not in launcher.available_apps(CONFIG)
 
 
-def test_launch_session_uses_xres_start_time_and_session_not_command_name(monkeypatch, tmp_path):
+def test_launch_matches_xres_ticks_and_exact_user_service_not_helper_pid(monkeypatch, tmp_path):
     monkeypatch.setattr(
         launcher, "Path", lambda value: tmp_path if value == "/proc" else pytest.fail()
     )
-    leader = launcher.Launch(SimpleNamespace(pid=77), "fixture", ())
+    group = "/user.slice/user-4123.slice/user@4123.service/app.slice/odin-editor-fixture.service"
+    launched = launcher.Launch(group, "fixture", ())
     process = {"pid": 123, "start_ticks": 99}
     proc = tmp_path / "123"
     proc.mkdir()
-    assert not launcher.in_launch_session(leader, process)
+    assert not launcher.in_launch_session(launched, process)
     (proc / "stat").write_bytes(b"123 (name ) with spaces) S 111 88 77 " + b"0 " * 15 + b"99\n")
-    assert launcher.in_launch_session(leader, process)
-    assert not launcher.in_launch_session(leader, {**process, "start_ticks": 100})
-    leader.child.pid = 88
-    assert not launcher.in_launch_session(leader, process)
+    for wrong in ("/system.slice/odin.service", group + "-other", group.replace("4123", "4124")):
+        (proc / "cgroup").write_text(f"0::{wrong}\n")
+        assert not launcher.in_launch_session(launched, process)
+    (proc / "cgroup").write_text(f"0::{group}\n")
+    assert launcher.in_launch_session(launched, process)
+    assert not launcher.in_launch_session(launched, {**process, "start_ticks": 100})
 
 
 def test_logind_lists_then_verifies_every_session_with_fixed_environment(
@@ -516,17 +527,75 @@ def test_session_uid_requires_one_unambiguous_active_local_x11_user(
 
 @pytest.fixture
 def launcher_session(install, subprocess_boundary):
-    subprocess_boundary.run.side_effect = lambda argv, **kwargs: SimpleNamespace(
-        stdout=b"c2\n" if "list-sessions" in argv else _record().encode(),
-    )
+    install.spawn = Mock()
+
+    def run(argv, **kwargs):
+        if argv[0] == str(install.logind):
+            output = b"c2\n" if "list-sessions" in argv else _record().encode()
+            return SimpleNamespace(stdout=output)
+        assert argv[0] == str(install.runner)
+        return install.spawn(argv, **kwargs)
+
+    subprocess_boundary.run.side_effect = run
     runtime = Path(f"/run/user/{UID}")
     install.info[Path("/run")] = _stat(stat.S_IFDIR | 0o755)
     install.info[Path("/run/user")] = _stat(stat.S_IFDIR | 0o755)
     install.info[runtime] = _stat(stat.S_IFDIR | 0o700, uid=UID)
     install.info[runtime / "bus"] = _stat(stat.S_IFSOCK | 0o600, uid=UID)
     install.info[Path("/authority-fixture")] = _stat(stat.S_IFREG | 0o600, uid=UID)
-    install.spawn = subprocess_boundary.Popen
     return install
+
+
+@pytest.mark.parametrize("program", ["runner", "python", "env"])
+def test_untrusted_service_helper_refused_before_guard(launcher_session, program):
+    fixture = launcher_session
+    fixture.info[getattr(fixture, program)] = _stat(stat.S_IFREG | 0o775)
+    guard = Mock()
+    with pytest.raises(launcher.LauncherError, match="^desktop_session_environment_unverified$"):
+        launcher.launch(CONFIG, EDITOR, before_effect=guard)
+    guard.assert_not_called()
+    fixture.spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", [None, "uid", "odin", "different-unit", "exec"])
+def test_service_waits_for_editor_exec_only_inside_its_user_cgroup(launcher_session, problem):
+    fixture = launcher_session
+    _registration(fixture.system / EDITOR, "editor --mode=page --zoom 2 %U")
+    launched = launcher.launch(CONFIG, EDITOR, before_effect=Mock())
+    argv = fixture.spawn.call_args.args[0]
+    code = argv.index("-c") + 1
+    group = launched.cgroup
+    if problem == "odin":
+        group = "/system.slice/odin.service"
+    if problem == "different-unit":
+        group += "-another"
+    user = UID + 1 if problem == "uid" else UID
+    # Exercise the actual fixed bootstrap, never open /proc or execute a program.
+    with (
+        patch.object(sys, "argv", ["-c", *argv[code + 1 :]]),
+        patch.object(os, "getresuid", return_value=(user,) * 3),
+        patch.object(subprocess, "Popen") as editor,
+    ):
+        files = {"open": Mock(return_value=io.StringIO(f"0::{group}\n"))}
+        if problem in {"uid", "odin", "different-unit"}:
+            with pytest.raises(SystemExit, match="^1$"):
+                exec(argv[code], files)
+            editor.assert_not_called()
+            return
+        if problem == "exec":
+            editor.side_effect = PermissionError
+            with pytest.raises(PermissionError):
+                exec(argv[code], files)
+        else:
+            exec(argv[code], files)
+        files["open"].assert_called_once_with("/proc/self/cgroup")
+        editor.assert_called_once_with(
+            [str(fixture.editor), "--mode=page", "--zoom", "2"],
+            cwd="/",
+            close_fds=True,
+            start_new_session=True,
+            umask=0o022,
+        )
 
 
 @pytest.mark.parametrize("root_worker", [False, True])
@@ -537,8 +606,7 @@ def test_launch_dispatches_one_fixed_argv_in_clean_environment_after_guard(
 ):
     fixture = launcher_session
     stage = []
-    child = SimpleNamespace(pid=937)
-    fixture.spawn.side_effect = lambda *args, **kwargs: stage.append("spawn") or child
+    fixture.spawn.side_effect = lambda *args, **kwargs: stage.append("spawn")
     monkeypatch.setenv("LD_PRELOAD", "ambient-hook")
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "ambient-bus")
     if root_worker:
@@ -557,11 +625,48 @@ def test_launch_dispatches_one_fixed_argv_in_clean_environment_after_guard(
         launched = launcher.launch(config, EDITOR, before_effect=lambda: stage.append("guard"))
         identity = {}
         assert launched.classes == ("editor", "org.example.editor")
-    assert launched.child is child
     assert launched.startup_id.startswith("odin-") and launched.startup_id.endswith("_TIME0")
+    token = launched.startup_id.removeprefix("odin-").removesuffix("_TIME0")
+    assert len(token) == 32 and int(token, 16) >= 0
+    unit = f"odin-editor-{token}.service"
+    assert launched.cgroup == f"/user.slice/user-{UID}.slice/user@{UID}.service/app.slice/{unit}"
     assert stage == ["guard", "spawn"]
+    env = fixture.spawn.call_args.kwargs["env"]
     fixture.spawn.assert_called_once_with(
-        [str(executable)],
+        [
+            str(fixture.runner),
+            "--user",
+            "--quiet",
+            "--no-ask-password",
+            "--collect",
+            "--description=Odin X11 application",
+            f"--unit={unit}",
+            "--slice=app.slice",
+            "--service-type=forking",
+            "--property=GuessMainPID=no",
+            "--property=ExitType=cgroup",
+            "--property=Restart=no",
+            "--property=WorkingDirectory=/",
+            "--property=UMask=0022",
+            "--property=StandardInput=null",
+            "--property=StandardOutput=null",
+            "--property=StandardError=null",
+            "--expand-environment=no",
+            "--",
+            str(fixture.env),
+            "-i",
+            *(f"{k}={v}" for k, v in env.items()),
+            str(fixture.python),
+            "-I",
+            "-S",
+            "-c",
+            launcher._SERVICE_START,
+            str(UID),
+            launched.cgroup,
+            str(executable),
+        ],
+        check=True,
+        timeout=2.0,
         cwd="/",
         env={
             "PATH": str(fixture.binaries),
@@ -607,7 +712,8 @@ def test_dispatch_preserves_literal_arguments(launcher_session, command, argumen
     fixture.spawn.side_effect = None
     launcher.launch(CONFIG, EDITOR, before_effect=lambda: None)
     assert fixture.spawn.call_count == 1
-    assert fixture.spawn.call_args.args == ([str(fixture.editor), *arguments],)
+    argv = fixture.spawn.call_args.args[0]
+    assert argv[argv.index(launcher._SERVICE_START) + 3 :] == [str(fixture.editor), *arguments]
     assert fixture.spawn.call_args.kwargs["shell"] is False
 
 
@@ -626,7 +732,8 @@ def test_new_registration_dispatches_only_the_program_even_with_actions(launcher
     fixture.spawn.side_effect = None
     launcher.launch(CONFIG, app, before_effect=lambda: None)
     assert fixture.spawn.call_count == 1
-    assert fixture.spawn.call_args.args == ([str(executable)],)
+    argv = fixture.spawn.call_args.args[0]
+    assert argv[argv.index(launcher._SERVICE_START) + 3 :] == [str(executable)]
     assert fixture.spawn.call_args.kwargs["shell"] is False
 
 
@@ -700,7 +807,17 @@ def test_launch_refuses_before_effect_on_identity_and_installation_failures(
     fixture.spawn.assert_not_called()
 
 
-def test_launch_guard_can_refuse_and_spawn_failure_is_redacted_without_retry(launcher_session):
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("native error with private contents"),
+        subprocess.CalledProcessError(1, "private user service"),
+        subprocess.TimeoutExpired("private user service", 2),
+    ],
+)
+def test_launch_guard_can_refuse_and_spawn_failure_is_redacted_without_retry(
+    launcher_session, failure
+):
     fixture = launcher_session
     guard = Mock(side_effect=RuntimeError("target_changed"))
     with pytest.raises(RuntimeError, match="^target_changed$"):
@@ -708,7 +825,7 @@ def test_launch_guard_can_refuse_and_spawn_failure_is_redacted_without_retry(lau
     guard.assert_called_once_with()
     fixture.spawn.assert_not_called()
     guard.reset_mock(side_effect=True)
-    fixture.spawn.side_effect = OSError("native error with private contents")
+    fixture.spawn.side_effect = failure
     with pytest.raises(launcher.LauncherError, match="^desktop_app_dispatch_failed$") as exc:
         launcher.launch(CONFIG, EDITOR, before_effect=guard)
     assert exc.value.__suppress_context__

@@ -275,8 +275,14 @@ move to a listed application. An unknown focus owner is still a blocker.
   The registration and program (including scripts and link targets) must be
   root-owned and protected from group and other writes. The launcher rechecks
   eligibility and starts the app as the verified local session user, never as
-  root, with a clean environment and umask `022`.
-  It looks for a visible window for up to five seconds using process lineage,
+  root, with a clean environment and umask `022`. This requires the user's
+  systemd manager and bus, `systemd-run` with `--expand-environment=no`
+  (systemd 254+), system Python 3 and the standard cgroup v2 user hierarchy.
+  A transient service under that user's `app.slice` owns the editor independently
+  of Odin. If that launch fails, there is no direct-process fallback or retry.
+  The [disposable VM proof](../../scripts/computer-feasibility/x11-launch-ownership.py)
+  checks survival across controller teardown without touching a working desktop.
+  Odin looks for a visible window for up to five seconds using exact unit membership,
   a startup ID, or a newly visible or newly focused matching window class.
   If a window is missing or unfocused, inspect the overview before considering
   activation. Do not launch again to resolve uncertainty.

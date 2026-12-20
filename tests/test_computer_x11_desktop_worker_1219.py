@@ -139,11 +139,11 @@ def worker(monkeypatch):
         assert desktop_id == APP and expected_uid == UID
         before_effect()
         spawn()
-        return Launch(SimpleNamespace(pid=87), "fixture-startup-id", ("editor",))
+        return Launch("/fixture/editor.service", "fixture-startup-id", ("editor",))
 
     launch_adapter = Mock(side_effect=launch)
     monkeypatch.setattr(desktop, "launch", launch_adapter)
-    matches = Mock(side_effect=lambda launched, process: launched.child.pid == process["pid"])
+    matches = Mock(side_effect=lambda launched, process: process["pid"] == 87)
     monkeypatch.setattr(desktop, "in_launch_session", matches)
     prior, target = _scope(20), _scope(30)
     request = {
@@ -519,6 +519,22 @@ def test_launch_adapter_failure_before_guard_has_no_attempt(worker, blocker, sta
     assert w.run() == _receipt(status)
     w.spawn.assert_not_called()
     w.discover.assert_not_called()
+
+
+def test_failed_user_service_start_is_attempted_without_window_guess_or_retry(worker):
+    w = worker
+    _open(w)
+
+    def failed_start(*args, before_effect, **kwargs):
+        before_effect()
+        w.spawn()
+        raise LauncherError("desktop_app_dispatch_failed")
+
+    w.launch.side_effect = failed_start
+    assert w.run() == _receipt("unavailable", attempted=True)
+    w.spawn.assert_called_once_with()
+    assert w.discover.call_count == 1
+    w.matches.assert_not_called()
 
 
 def test_launch_adapter_may_request_the_effect_guard_only_once(worker):

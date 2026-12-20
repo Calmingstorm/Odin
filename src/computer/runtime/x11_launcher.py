@@ -23,6 +23,9 @@ from typing import TypedDict
 _APPLICATIONS = Path("/usr/share/applications")
 _LOCAL_APPLICATIONS = Path("/usr/local/share/applications")
 _LOGINCTL = Path("/usr/bin/loginctl")
+_SYSTEMD_RUN = Path("/usr/bin/systemd-run")
+_ENV_PROGRAM = Path("/usr/bin/env")
+_PYTHON = Path("/usr/bin/python3")
 _SYSTEM_PATH = (Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"))
 _DESKTOP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,110}\.desktop")
 _LITERAL_ARG = re.compile(r"(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*=)?[A-Za-z0-9_./+@,:-]+")
@@ -45,9 +48,9 @@ class _App:
 
 @dataclass(frozen=True)
 class Launch:
-    """Private evidence for one dispatch. Keep the session leader unreaped while locating."""
+    """Private evidence for one dispatch, not the PID of the systemd client."""
 
-    child: subprocess.Popen[bytes]
+    cgroup: str
     startup_id: str
     classes: tuple[str, ...]
 
@@ -319,15 +322,18 @@ def _catalog(user_entries: int | None) -> dict[str, tuple[str, ...]]:
 
 
 def in_launch_session(launch: Launch, process: dict) -> bool:
-    """The child starts a new POSIX session, inherited across wrapper execs/forks.
+    """Match the XRes process to this exact, single-use desktop user service.
 
-    Compare /proc session and start ticks in one read to the XRes process proof.
-    An unrelated existing instance needs separate startup or window evidence.
+    Forks and execs inherit the unit, even across setsid. Read start ticks last
+    so PID reuse since the XRes snapshot cannot borrow the new owner's unit.
     """
     try:
-        data = (Path("/proc") / str(process["pid"]) / "stat").read_bytes()
+        proc = Path("/proc") / str(process["pid"])
+        if f"0::{launch.cgroup}" not in (proc / "cgroup").read_text().splitlines():
+            return False
+        data = (proc / "stat").read_bytes()
         fields = data[data.rindex(b")") + 2 :].split()
-        return int(fields[3]) == launch.child.pid and int(fields[19]) == process["start_ticks"]
+        return fields[0] not in {b"Z", b"X", b"x"} and int(fields[19]) == process["start_ticks"]
     except (OSError, KeyError, IndexError, ValueError):
         return False
 
@@ -480,6 +486,21 @@ def _launch_context(
     return env, identity
 
 
+# A user manager cannot generally migrate a --scope caller out of system.slice.
+# Have it fork here instead. Type=forking waits for this fixed bootstrap to exit;
+# Type=exec alone would only confirm exec of env, even if the editor cannot run.
+# Pass data as separate argv, never Python source or a shell command. The desktop
+# user need not be able to read Odin's installation or import its dependencies.
+_SERVICE_START = """\
+import os, subprocess, sys
+uid = int(sys.argv[1])
+with open('/proc/self/cgroup') as groups:
+    if os.getresuid() != (uid, uid, uid) or '0::' + sys.argv[2] not in groups.read().splitlines():
+        sys.exit(1)
+subprocess.Popen(sys.argv[3:], cwd='/', close_fds=True, start_new_session=True, umask=0o022)
+"""
+
+
 def launch(
     config: Mapping[str, object],
     desktop_id: str,
@@ -511,13 +532,55 @@ def launch(
     if app is None:
         raise LauncherError("desktop_app_not_available")
     env, identity = _launch_context(display, authority, uid, account, home)
-    startup_id = "odin-" + secrets.token_hex(16) + "_TIME0"
+    try:
+        for program in (_SYSTEMD_RUN, _ENV_PROGRAM, _PYTHON):
+            _executable(program)
+    except (OSError, LauncherError):
+        raise LauncherError("desktop_session_environment_unverified") from None
+    token = secrets.token_hex(16)
+    unit = f"odin-editor-{token}.service"
+    cgroup = f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}"
+    startup_id = f"odin-{token}_TIME0"
     env["DESKTOP_STARTUP_ID"] = startup_id
-    argv = [str(app.executable), *app.arguments]
+    argv = [
+        str(_SYSTEMD_RUN),
+        "--user",
+        "--quiet",
+        "--no-ask-password",
+        "--collect",
+        "--description=Odin X11 application",
+        f"--unit={unit}",
+        "--slice=app.slice",
+        "--service-type=forking",
+        "--property=GuessMainPID=no",
+        "--property=ExitType=cgroup",
+        "--property=Restart=no",
+        "--property=WorkingDirectory=/",
+        "--property=UMask=0022",
+        "--property=StandardInput=null",
+        "--property=StandardOutput=null",
+        "--property=StandardError=null",
+        "--expand-environment=no",
+        "--",
+        str(_ENV_PROGRAM),
+        "-i",
+        *(f"{key}={value}" for key, value in env.items()),
+        str(_PYTHON),
+        "-I",
+        "-S",
+        "-c",
+        _SERVICE_START,
+        str(uid),
+        cgroup,
+        str(app.executable),
+        *app.arguments,
+    ]
     before_effect()
     try:
-        child = subprocess.Popen(
+        subprocess.run(
             argv,
+            check=True,
+            timeout=2.0,
             cwd="/",
             env=env,
             stdin=subprocess.DEVNULL,
@@ -531,4 +594,4 @@ def launch(
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         raise LauncherError("desktop_app_dispatch_failed") from None
-    return Launch(child, startup_id, app.classes)
+    return Launch(cgroup, startup_id, app.classes)
