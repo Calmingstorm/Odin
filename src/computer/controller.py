@@ -297,11 +297,27 @@ class ComputerController:
         self.store.record_runtime(grant, prepare(grant.session_id))
         launch_grant = grant
         launch_preparation = None
+        reader_launch = None
+        reader_owner = getattr(backend, "reader_launch_owner", None)
 
         def persist(descriptor):
-            nonlocal launch_grant, launch_preparation
+            nonlocal launch_grant, launch_preparation, reader_launch
             live = self._live.get(grant.session_id)
             current = self.store.get_session(grant.session_id)
+            reader, privileged = reader_owner() if callable(reader_owner) else (None, False)
+            if reader is not None and reader_launch is not None and reader_launch[0] is reader:
+                _, admitted, previous, pending = reader_launch
+                if live is None or live.backend is not backend:
+                    raise ComputerError("grant_revoked")
+                if live.revoked or current.generation != admitted.generation:
+                    # Completion is bookkeeping only, even if detach has not
+                    # yet reached this job. Never send the first read.
+                    reader.set()
+                self.store.complete_reader_identity(
+                    admitted, current, previous, descriptor, pending=pending
+                )
+                reader_launch = (reader, admitted, deepcopy(descriptor), False) if pending else None
+                return
             if (live is None or live.backend is not backend
                     or live.revoked and not recovery_preparing(live, current)):
                 raise ComputerError("grant_revoked")
@@ -316,6 +332,8 @@ class ComputerController:
             ):
                 raise ComputerError("grant_revoked")
             self.store.record_runtime(launch_grant, descriptor)
+            if reader is not None and descriptor.get("launch_pending") is True:
+                reader_launch = (reader, current, deepcopy(descriptor), privileged)
 
         backend.runtime_identity_callback = persist
 

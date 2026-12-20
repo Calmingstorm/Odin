@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 from src.computer.controller import ComputerController
-from src.computer.models import ComputerError, RequestContext
+from src.computer.models import ComputerError, LiveSession, RequestContext
 from src.computer.runtime import recovery
 from src.computer.runtime import x11_attached as attached
 from src.computer.store import ComputerStore
@@ -292,6 +292,160 @@ async def test_pause_during_pending_spawn_owns_returned_child_before_settlement(
     finally:
         finish.set()
         await b.detach()
+
+
+@pytest.mark.parametrize("stopped_at", ["spawn", "identity", "before_detach"])
+async def test_controller_stop_accounts_only_for_pending_privileged_reader(
+    monkeypatch, tmp_path, stopped_at
+):
+    child = ReaderChild()
+    child.pid = 5001
+    wrapper = {"pid": child.pid, "start_ticks": 101}
+    worker = {"pid": 5002, "start_ticks": 102}
+    admitted, finish, stopping = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    b = backend(runtime_sudo=True)
+    store = ComputerStore(tmp_path / "state.db", tmp_path / "evidence")
+    controller = ComputerController(store, lambda _: b, lambda _: True, enabled=True)
+    ctx = RequestContext("owner", "channel", "turn", "host")
+    # Isolate startup only. Exercise the real reader, identity gate, durable
+    # controller callbacks and stop receipt with a delayed fake sudo process.
+    grant = store.create_session(ctx, "drawing", platform="x11", environment="existing_session")
+    sid = grant.session_id
+    controller._live[sid] = LiveSession(b, controller.monotonic() + 30, capabilities=b.capabilities)
+    controller._prepare_runtime(grant, b)
+    store.set_state(sid, "active")
+
+    async def spawn(*argv, **kwargs):
+        assert argv[-1] == "--persistent" and "--identity-gate" in argv
+        if stopped_at != "identity":
+            admitted.set()
+            await finish.wait()
+        return child
+
+    async def ready():
+        if stopped_at == "identity":
+            admitted.set()
+            await finish.wait()
+        assert not child.closed
+        return encode({"ready": "capture", "identity": worker})
+
+    def identity(pid):
+        if child.done.is_set():
+            raise FileNotFoundError
+        return {5001: wrapper, 5002: worker}[pid]
+
+    def proc_text(path, *args, **kwargs):
+        if str(path) == "/proc/5002/status":
+            return "Uid:\t0 0 0 0"
+        if str(path) == "/proc/5002/stat":
+            return "5002 (reader) S 5001"
+        return original_text(path, *args, **kwargs)
+
+    async def wait():
+        assert child.closed and not child.writes
+        child.exit(0)
+        return 0
+
+    async def detach():
+        stopping.set()
+        if stopped_at == "before_detach":
+            await asyncio.wait_for(child.done.wait(), 1)
+        return await original_detach()
+
+    original_text, original_detach = attached.Path.read_text, b.detach
+    spawns = AsyncMock(side_effect=spawn)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawns)
+    monkeypatch.setattr(child, "readline", ready)
+    monkeypatch.setattr(child, "wait", wait)
+    monkeypatch.setattr(attached.Path, "read_text", proc_text)
+    monkeypatch.setattr(recovery, "process_identity", identity)
+    monkeypatch.setattr(b, "detach", detach)
+    read = asyncio.create_task(b._read_worker("sources"))
+    try:
+        await asyncio.wait_for(admitted.wait(), 1)
+        pending = store.runtime_descriptor(sid)
+        assert pending["launch_pending"] is True
+        assert pending["processes"] == ([wrapper] if stopped_at == "identity" else [])
+        stop = asyncio.create_task(
+            controller.session(ctx, {"operation": "stop", "session_id": sid})
+        )
+        await asyncio.wait_for(stopping.wait(), 1)
+        assert store.get_session(sid).state == "quarantined"
+        with pytest.raises(ComputerError, match="grant_revoked"):
+            b._record_spawn()
+        with pytest.raises(ComputerError, match="grant_revoked"):
+            b._record_spawn(identity=worker)
+        assert store.runtime_descriptor(sid) == pending
+        finish.set()
+        with pytest.raises(attached.AttachedFailure, match="capture_revoked"):
+            await asyncio.wait_for(read, 1)
+        assert (await asyncio.wait_for(stop, 1))["state"] == "cancelled"
+        assert store.runtime_descriptor(sid) == {
+            **pending, "processes": [wrapper, worker], "launch_pending": False
+        }
+        assert store.cleanup(sid)["complete"] is True
+        assert spawns.await_count == 1 and not child.writes and child.closed
+        assert child.done.is_set() and not b._children and not b._jobs
+    finally:
+        finish.set()
+        await controller.close()
+        store.close()
+
+
+async def test_pending_reader_completion_cannot_follow_a_replaced_backend(tmp_path):
+    b = backend(runtime_sudo=True)
+    store = ComputerStore(tmp_path / "state.db", tmp_path / "evidence")
+    controller = ComputerController(store, lambda _: b, lambda _: True, enabled=True)
+    ctx = RequestContext("owner", "channel", "turn", "host")
+    grant = store.create_session(ctx, "drawing", platform="x11", environment="existing_session")
+    sid = grant.session_id
+    task = asyncio.current_task()
+    try:
+        controller._live[sid] = LiveSession(b, controller.monotonic() + 30)
+        controller._prepare_runtime(grant, b)
+        async with b._spawn_lock:
+            b._jobs[task] = ("capture", asyncio.Event())
+            b._record_spawn()
+            pending = store.runtime_descriptor(sid)
+            controller._live.pop(sid)
+            with pytest.raises(ComputerError, match="grant_revoked"):
+                b._record_spawn(identity={"pid": 5001, "start_ticks": 101}, pending=True)
+            assert store.runtime_descriptor(sid) == pending
+    finally:
+        b._jobs.pop(task, None)
+        await controller.close()
+        store.close()
+
+
+def test_reader_completion_requires_exact_pending_prefix_and_generation(tmp_path):
+    store = ComputerStore(tmp_path / "state.db", tmp_path / "evidence")
+    try:
+        ctx = RequestContext("owner", "channel", "turn", "host")
+        admitted = store.create_session(
+            ctx, "drawing", platform="x11", environment="existing_session"
+        )
+        sid = admitted.session_id
+        wrapper = {"pid": 5001, "start_ticks": 101}
+        worker = {"pid": 5002, "start_ticks": 102}
+        pending = {**backend().startup_descriptor(sid), "processes": [wrapper],
+                   "launch_pending": True}
+        store.record_runtime(admitted, pending)
+        stopped = store.set_state(sid, "quarantined", revoke=True)
+        complete = {**pending, "processes": [wrapper, worker], "launch_pending": False}
+        for bad in (pending, {**complete, "processes": [worker]},
+                    {**complete, "processes": [worker, wrapper]},
+                    {**complete, "processes": [wrapper, worker, worker]},
+                    {**complete, "input_was_enabled": True}):
+            with pytest.raises(ComputerError):
+                store.complete_reader_identity(admitted, stopped, pending, bad, pending=False)
+        assert store.runtime_descriptor(sid) == pending
+        later = store.set_state(sid, "quarantined", revoke=True)
+        for stale in (stopped, later):
+            with pytest.raises(ComputerError, match="grant_revoked"):
+                store.complete_reader_identity(admitted, stale, pending, complete, pending=False)
+        assert store.runtime_descriptor(sid) == pending
+    finally:
+        store.close()
 
 
 @pytest.mark.parametrize("failure", ["idle_exit", "bad_reply"])

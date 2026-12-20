@@ -391,6 +391,13 @@ class X11AttachedBackend:
             self.runtime_identity_callback(copy.deepcopy(descriptor))
         self._runtime_descriptor = descriptor
 
+    def reader_launch_owner(self):
+        """Only the serialized persistent reader owner may complete its launch."""
+        job = self._jobs.get(asyncio.current_task())
+        if job and job[0] == "capture" and self._spawn_lock.locked():
+            return job[1], self._runtime_sudo
+        return None, False
+
     def _worker_argv(self, filename):
         if filename not in {
             "x11_attached_worker.py",
@@ -774,12 +781,17 @@ class X11AttachedBackend:
                         start_new_session=True,
                         limit=MAX_REPLY + 1,
                     )
-                    self._children.add(child)
+                    # The shielded capture job owns the gated child until its
+                    # identity is recorded. Premature EOF can destroy the only
+                    # opportunity to verify the privileged descendant in proc.
+                    try:
+                        self._record_spawn(child, pending=self._runtime_sudo)
+                        if self._runtime_sudo:
+                            await self._worker_ready(child, "capture")
+                    finally:
+                        self._children.add(child)
                     self._workers[revoked] = child
                     self._read_child = child
-                    self._record_spawn(child, pending=self._runtime_sudo)
-                    if self._runtime_sudo:
-                        await self._worker_ready(child, "capture")
             else:
                 start_ns = time.monotonic_ns()
                 self._workers[revoked] = child
