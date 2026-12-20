@@ -245,6 +245,13 @@ def drag_stack(reparented):
     icon.props["_NET_WM_WINDOW_TYPE"] = [DND]
     icon.override = True
     display.root.children.append(icon)
+    install_drag_geometry(display)
+    display.root.child = icon
+    display.pointer = DESTINATION
+    return display, checker, monitor, frame, icon
+
+
+def install_drag_geometry(display):
     for win in display.windows.values():
         stack_geometry(win)
 
@@ -264,9 +271,6 @@ def drag_stack(reparented):
 
         if win is not display.root:
             win.translate_coords = translate
-    display.root.child = icon
-    display.pointer = DESTINATION
-    return display, checker, monitor, frame, icon
 
 
 @pytest.mark.parametrize("hit", ["icon", "client"])

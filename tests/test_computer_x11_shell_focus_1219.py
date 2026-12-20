@@ -3,10 +3,12 @@
 import asyncio
 import json
 import sys
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from Xlib.ext import shape
 
 from src.computer.controller import ComputerController
 from src.computer.integration import ComputerIntegration
@@ -15,6 +17,7 @@ from src.computer.runtime import (
     x11_app_scope,
     x11_attached,
     x11_desktop,
+    x11_guardian,
     x11_launcher,
     x11_owned_device,
     x11_windows,
@@ -23,6 +26,7 @@ from src.computer.runtime import x11_attached_worker as worker
 from src.computer.runtime.x11_capture import Monitor, Topology
 from src.computer.runtime.x11_recovery import recoverable_scope, scope_windows
 from src.computer.store import ComputerStore
+from tests.test_computer_dispatch_cleanup_r19 import Helper
 from tests.test_computer_dispatch_r3 import dispatch_state, facade
 from tests.test_computer_native_vision_r5 import client, serving
 from tests.test_computer_review_r3 import call, delivery_runner
@@ -30,6 +34,8 @@ from tests.test_computer_slice4_contract import catalog, settings
 from tests.test_computer_x11_app_scope_r5 import Window
 from tests.test_computer_x11_attached_worker_r10_extra import native as native  # fixture
 from tests.test_computer_x11_attached_worker_r10_extra import request
+from tests.test_computer_x11_lifecycle_coverage_r11 import Native
+from tests.test_computer_x11_scope_proofs_1219 import DND, add_window, install_drag_geometry
 
 DESKTOP, DOCK, DIALOG, NORMAL, MODAL, HIDDEN = range(700, 706)
 APP = "files.desktop"
@@ -42,6 +48,7 @@ def scene(native, monkeypatch):
     atoms = {
         "_NET_WM_WINDOW_TYPE_DESKTOP": DESKTOP,
         "_NET_WM_WINDOW_TYPE_DOCK": DOCK,
+        "_NET_WM_WINDOW_TYPE_DND": DND,
         "_NET_WM_WINDOW_TYPE_DIALOG": DIALOG,
         "_NET_WM_WINDOW_TYPE_NORMAL": NORMAL,
         "_NET_WM_STATE_MODAL": MODAL,
@@ -379,3 +386,109 @@ async def test_start_observe_activate_and_bind_new_focus(scene, attached, kind):
     assert backend.recovery_binding()["scope"]["focus_window"] == scene.files_leaf.id
     backend._recovery_worker_owned.assert_awaited_once()
     scene.display.root.send_event.assert_called_once()
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["activate-files", "already-focused"])
+@pytest.mark.parametrize("icon_owner", ["files", "desktop"])
+async def test_drag_proves_settled_icon_on_current_client_before_next_move(
+    scene, attached, monkeypatch, switch, icon_owner
+):
+    controller, backend = attached
+    ctx = RequestContext("owner", "channel", "turn", "host")
+    display, files = scene.display, scene.files
+    if not switch:
+        display.focus = scene.files_leaf
+    view = await controller.session(ctx, {"operation": "start"})
+
+    async def delivered(view):
+        obs = controller._live[view["session_id"]].observations[view["observation_id"]]
+        await controller.validate_observation_delivery(ctx, obs.frame_metadata, obs.image_sha256)
+        return visual_binding(view)
+
+    if switch:
+        result = await controller.act(
+            ctx,
+            dict(
+                await delivered(view),
+                operation="activate_window",
+                window_choice=view["window_map"]["windows"][0]["window_choice"],
+                action_id="activate",
+            ),
+        )
+        assert result["verification"]["focus_confirmed"]
+        view = result["next_observation"]
+
+    # An icon over the first held vertex only. The next destination
+    # is clear even for a foreign overlay, so a destination-only check is unsafe.
+    points = [[260 - 20 * i, 80] for i in range(11)]
+    root, frame = display.root, files.parent
+    root.child, frame.child, files.child = frame, files, scene.files_leaf
+    frame.children, files.children = [files], [scene.files_leaf]
+    owner = files if icon_owner == "files" else scene.desktop
+    icon = add_window(display, 41, root, display.owners[owner.id], (235, 75, 10, 10))
+    icon.props["_NET_WM_WINDOW_TYPE"] = [DND]
+    icon.override = True
+    install_drag_geometry(display)
+    monkeypatch.setattr(sys.modules["Xlib.ext"], "shape", shape, raising=False)
+
+    device, now = Native(), [0.0]
+    helper = Helper(device, now, startup=0, move_latency=0)
+    device.identity = lambda: [1]
+    device.query_pointer = lambda wid: display.windows[wid].query_pointer()
+    monkeypatch.setattr(x11_owned_device, "open_input", lambda *a, **kw: device)
+    monkeypatch.setattr(x11_guardian, "InjectionHelper", lambda *a, **kw: helper)
+    monkeypatch.setattr(
+        x11_guardian, "Guardian", partial(x11_guardian.Guardian, clock=lambda: now[0])
+    )
+    monkeypatch.setattr(
+        x11_guardian, "time", SimpleNamespace(sleep=lambda dt: now.__setitem__(0, now[0] + dt))
+    )
+    move, tree = device.move, root.query_tree
+    first_motion = None
+
+    def motion(x, y):
+        nonlocal first_motion
+        move(x, y)
+        display.pointer = (x, y)
+        if [x, y] == points[1]:
+            first_motion = now[0]
+
+    def stack():
+        # GTK maps the icon asynchronously. A pair of reads taken immediately
+        # after motion straddles the map. By the next paced move it is stable.
+        if first_motion is not None and icon not in root.children:
+            before = tree()
+            root.children = [*root.children, icon]
+            if now[0] - first_motion < 0.010:
+                return before
+        return tree()
+
+    device.move, root.query_tree = motion, stack
+
+    async def inject(job):
+        assert job["scope"] == scene.scope.snapshot(scene.monitor)
+        assert job["scope"]["window"] == files.id
+        assert job["scope"]["focus_window"] == scene.files_leaf.id
+        assert job["action"]["ordinary_drag"] is True
+        receipt = x11_guardian.execute(job, controller_fd=None)
+        monkeypatch.setattr(worker.AttachedConnection, "image", lambda *_: b"\x00" * 320 * 240 * 3)
+        return receipt
+
+    monkeypatch.setattr(backend, "_input_worker", inject)
+    result = await controller.act(
+        ctx,
+        dict(
+            await delivered(view), operation="drag", action_id="move", points=points, duration=0.63
+        ),
+    )
+    assert helper.fenced and not device.held()["buttons"] and result["execution"]["released"]
+    assert icon in root.children
+    moves = [list(call[1:]) for call in device.calls if call[0] == "move"]
+    if icon_owner == "files":
+        assert result["diagnostics"]["steps_completed"] == 23, result["diagnostics"]
+        assert result["status"] == "verified"
+        assert moves == points
+    else:
+        assert result["diagnostics"]["reason"] == "pointer_scope_changed"
+        assert not result["diagnostics"]["replay_allowed"]
+        assert result["status"] == "interrupted" and moves == points[:2]

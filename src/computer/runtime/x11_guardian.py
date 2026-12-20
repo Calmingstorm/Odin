@@ -869,14 +869,26 @@ def _execute(request, *, controller_fd=0, authorize=None):
                     rx, ry, rw, rh = expected["rect"]
                     if not (rx <= x < rx + rw and ry <= y < ry + rh):
                         raise GuardianFailure("point_outside_application")
-                scope.assert_snapshot(expected, monitor)
                 if ordinary_drag and pointer[0] is not None:
+                    # GTK maps/moves its XDND icon asynchronously after motion.
+                    # Prove the owned hit after the paced wait, immediately before
+                    # proving the next destination, not while the icon is mapping.
+                    scope.assert_snapshot(
+                        expected, monitor, point=pointer[0], pointer_query=native.query_pointer,
+                        held_drag=True,
+                    )
                     scope.assert_drag_destination(expected, (x, y))
+                else:
+                    scope.assert_snapshot(expected, monitor)
                 pointer[0] = (x, y)
             else:
                 if pointer[0] is not None:
                     if native.pointer() != pointer[0]:
                         raise GuardianFailure("shared_pointer_changed")
+                    if ordinary_drag and step[0] == "wait":
+                        # Still check the exact focused client at wait entry.
+                        scope.assert_snapshot(expected, monitor)
+                        return
                     scope.assert_snapshot(
                         expected,
                         monitor,
@@ -885,8 +897,6 @@ def _execute(request, *, controller_fd=0, authorize=None):
                         **(
                             {"require_focused_window": True}
                             if request["action"]["type"] == "replace_field_pixels"
-                            else {"held_drag": True}
-                            if ordinary_drag and step[0] == "wait"
                             else {"allow_decoration": True}
                             if (step[0] == "button" and request["action"]["type"] == "click"
                                 and request["action"].get("count", 1) == 1
