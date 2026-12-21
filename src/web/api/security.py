@@ -548,14 +548,20 @@ def register_api_tokens(routes: web.RouteTableDef, bot) -> None:
                 ham = getattr(bot, "host_access_manager", None)
                 if ham and dh not in ham.available_hosts:
                     return web.json_response({"error": f"unknown default_host: {dh}"}, status=400)
-                ah = kwargs.get("allowed_hosts")
-                if ah is None:
-                    existing = tm.get(uid)
-                    ah = existing.allowed_hosts if existing else None
-                if isinstance(ah, list) and dh not in ah:
-                    return web.json_response(
-                        {"error": "default_host must be in allowed_hosts"}, status=400
-                    )
+        if "allowed_hosts" in kwargs or "default_host" in kwargs:
+            # Check the pair the token will hold after this update. A submitted
+            # allowed_hosts of null means unrestricted (it is not "omitted"), and
+            # narrowing the hosts alone must not leave a default outside them.
+            existing = tm.get(uid)
+            ah = (kwargs["allowed_hosts"] if "allowed_hosts" in kwargs
+                  else existing.allowed_hosts if existing else None)
+            dh = (kwargs["default_host"] if "default_host" in kwargs
+                  else existing.default_host if existing else "")
+            if dh and isinstance(ah, list) and dh not in ah:
+                error = ("default_host must be in allowed_hosts" if "default_host" in kwargs
+                         else f"default_host '{dh}' is not in the new allowed_hosts; "
+                              "send default_host too (empty clears it)")
+                return web.json_response({"error": error}, status=400)
         if not kwargs:
             return web.json_response({"error": "no fields to update"}, status=400)
         ws_mgr = request.app.get("ws_manager")

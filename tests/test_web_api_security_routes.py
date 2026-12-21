@@ -802,6 +802,38 @@ class TestTokenRoute503AndTeardown:
                                 json={"default_host": "beta"})).status == 400  # not in allowed
 
     @pytest.mark.asyncio
+    async def test_null_allowed_hosts_clears_the_restriction_with_a_new_default(self, tmp_path):
+        """#875: an explicit null is "unrestricted", not "omitted"."""
+        bot = _make_bot(tmp_path)
+        await bot.api_token_manager.create_token("svc", allowed_hosts=["alpha"],
+                                                 default_host="alpha")
+        async with TestClient(TestServer(_app(bot))) as c:
+            r = await c.put("/api/tokens/svc",
+                            json={"allowed_hosts": None, "default_host": "beta"})
+            assert r.status == 200, await r.text()
+        token = bot.api_token_manager.get("svc")
+        assert token.allowed_hosts is None and token.default_host == "beta"
+
+    @pytest.mark.asyncio
+    async def test_narrowing_hosts_cannot_strand_the_default_host(self, tmp_path):
+        bot = _make_bot(tmp_path)
+        await bot.api_token_manager.create_token("svc", allowed_hosts=["alpha", "beta"],
+                                                 default_host="alpha")
+        async with TestClient(TestServer(_app(bot))) as c:
+            narrowed = await c.put("/api/tokens/svc", json={"allowed_hosts": ["beta"]})
+            assert narrowed.status == 400
+            assert "default_host 'alpha'" in (await narrowed.json())["error"]
+            assert bot.api_token_manager.get("svc").allowed_hosts == ["alpha", "beta"]
+            # Sending the default too (or clearing it) is accepted.
+            assert (await c.put("/api/tokens/svc", json={
+                "allowed_hosts": ["beta"], "default_host": "beta"})).status == 200
+            assert (await c.put("/api/tokens/svc", json={
+                "allowed_hosts": [], "default_host": ""})).status == 200
+            assert (await c.put("/api/tokens/svc", json={"allowed_hosts": ["alpha"]})).status == 200
+        token = bot.api_token_manager.get("svc")
+        assert token.allowed_hosts == ["alpha"] and token.default_host == ""
+
+    @pytest.mark.asyncio
     async def test_audit_failure_never_breaks_the_operation(self, tmp_path):
         # A raising audit sink must not fail the permission/host change — the
         # except-pass around every audit call is a resilience property.
