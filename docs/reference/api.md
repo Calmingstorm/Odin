@@ -16,9 +16,9 @@ This describes the normal authenticated deployment. With no configured tokens (i
 
 | Method | Path | Owning module / handler source | Admin-gated | Purpose |
 | --- | --- | --- | --- | --- |
-| POST | /api/auth/login | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L646) | No | — |
-| POST | /api/auth/logout | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L736) | No | — |
-| GET | /api/auth/session | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L758) | No | — |
+| POST | /api/auth/login | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L652) | No | — |
+| POST | /api/auth/logout | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L742) | No | — |
+| GET | /api/auth/session | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L764) | No | — |
 | GET | /api/setup/status | [src.web.api.config&#95;admin](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/config_admin.py#L182) | Yes | Check whether first-boot setup is needed. |
 | POST | /api/setup/complete | [src.web.api.config&#95;admin](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/config_admin.py#L199) | Yes | Receive wizard data and report restart-required settings, without restarting. |
 | POST | /api/setup/listener | [src.web.api.config&#95;admin](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/config_admin.py#L336) | Yes | Reauthenticate a raw admin bearer and consent to web.host on next restart. |
@@ -95,13 +95,13 @@ This describes the normal authenticated deployment. With no configured tokens (i
 | POST | /api/skills | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L53) | Yes | — |
 | PUT | /api/skills/&#123;name&#125; | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L79) | Yes | — |
 | POST | /api/skills/&#123;name&#125;/test | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L100) | Yes | — |
-| DELETE | /api/skills/&#123;name&#125; | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L132) | Yes | — |
-| GET | /api/skills/&#123;name&#125; | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L148) | Yes | — |
-| POST | /api/skills/validate | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L156) | Yes | — |
-| POST | /api/skills/&#123;name&#125;/enable | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L171) | Yes | — |
-| POST | /api/skills/&#123;name&#125;/disable | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L181) | Yes | — |
-| GET | /api/skills/&#123;name&#125;/config | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L191) | Yes | — |
-| PUT | /api/skills/&#123;name&#125;/config | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L202) | Yes | — |
+| DELETE | /api/skills/&#123;name&#125; | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L134) | Yes | — |
+| GET | /api/skills/&#123;name&#125; | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L150) | Yes | — |
+| POST | /api/skills/validate | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L158) | Yes | — |
+| POST | /api/skills/&#123;name&#125;/enable | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L173) | Yes | — |
+| POST | /api/skills/&#123;name&#125;/disable | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L183) | Yes | — |
+| GET | /api/skills/&#123;name&#125;/config | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L193) | Yes | — |
+| PUT | /api/skills/&#123;name&#125;/config | [src.web.api.skills&#95;api](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/skills_api.py#L204) | Yes | — |
 | GET | /api/mcp/servers | [src.web.api.integrations](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/integrations.py#L231) | Yes | — |
 | GET | /api/mcp/servers/&#123;name&#125;/tools | [src.web.api.integrations](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/integrations.py#L235) | Yes | — |
 | POST | /api/mcp/servers | [src.web.api.integrations](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/integrations.py#L243) | Yes | — |
@@ -151,7 +151,7 @@ This describes the normal authenticated deployment. With no configured tokens (i
 | GET | /api/agents/&#123;agent&#95;id&#125;/lineage | [src.web.api.agents&#95;loops](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/agents_loops.py#L492) | Yes | — |
 | GET | /api/agents/&#123;agent&#95;id&#125;/descendants | [src.web.api.agents&#95;loops](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/agents_loops.py#L502) | Yes | — |
 | GET | /api/processes | [src.web.api.agents&#95;loops](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/agents_loops.py#L519) | Yes | — |
-| DELETE | /api/processes/&#123;pid&#125; | [src.web.api.agents&#95;loops](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/agents_loops.py#L551) | Yes | — |
+| DELETE | /api/processes/&#123;pid&#125; | [src.web.api.agents&#95;loops](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/agents_loops.py#L553) | Yes | — |
 | GET | /api/audit | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/observability.py#L315) | Yes | — |
 | GET | /api/audit/diffs | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/observability.py#L338) | Yes | — |
 | GET | /api/audit/verify | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/observability.py#L352) | Yes | — |
@@ -225,8 +225,8 @@ This describes the normal authenticated deployment. With no configured tokens (i
 | DELETE | /api/tokens/unusable/&#123;index&#125; | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L375) | Yes + local | — |
 | POST | /api/tokens | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L410) | Yes + local | — |
 | PUT | /api/tokens/&#123;user&#95;id&#125; | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L495) | Yes + local | — |
-| POST | /api/tokens/&#123;user&#95;id&#125;/regenerate | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L582) | Yes + local | — |
-| DELETE | /api/tokens/&#123;user&#95;id&#125; | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L610) | Yes + local | — |
+| POST | /api/tokens/&#123;user&#95;id&#125;/regenerate | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L588) | Yes + local | — |
+| DELETE | /api/tokens/&#123;user&#95;id&#125; | [src.web.api.security](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/security.py#L616) | Yes + local | — |
 | GET | /api/recovery/stats | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/observability.py#L449) | Yes | — |
 | GET | /api/recovery/recent | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/observability.py#L456) | Yes | — |
 | GET | /api/freshness/stats | [src.web.api.observability](https://github.com/Calmingstorm/Odin/blob/3aefd8d5f50660d4ea0d6b892ef8c8a896debddb/src/web/api/observability.py#L471) | Yes | — |
