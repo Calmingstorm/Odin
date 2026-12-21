@@ -7,7 +7,10 @@ an unexpected command raises. Nothing is installed, restarted or downloaded.
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -85,7 +88,7 @@ class FakeSystem:
         self.http_errors: dict[str, tuple[int, dict]] = {}
         self.deb_fields = {"odin_4.40.1_amd64.deb": ("odin", "4.40.1", "amd64"),
                            "odin_4.40.0_amd64.deb": ("odin", "4.40.0", "amd64")}
-        # apt-get install outcome per package version: (returncode, new dpkg state)
+        # Install outcome per package version: (returncode, new dpkg state)
         self.install_results = {"4.40.1": (0, ("ii", "4.40.1")),
                                 "4.40.0": (0, ("ii", "4.40.0"))}
         self.props = lambda fake: (
@@ -122,10 +125,14 @@ class FakeSystem:
             return _Done(argv, 0, f"Package: {package}\nVersion: {version}\nArchitecture: {arch}\n")
         if argv[:2] == ["apt-get", "update"]:
             return _Done(argv, 0, "Hit:1 http://deb.example.test stable InRelease\n")
-        if argv[:2] == ["apt-get", "install"]:
+        if argv[:2] in (["apt-get", "install"], ["dpkg", "--install"]):
             deb = argv[-1]
             assert env and env["DEBIAN_FRONTEND"] == "noninteractive"
             assert env["NEEDRESTART_SUSPEND"] == "1"
+            if argv[0] == "dpkg":
+                assert env["DPKG_FRONTEND_LOCKED"] == "1"
+            else:
+                assert "DPKG_FRONTEND_LOCKED" not in env
             version = os.path.basename(deb).split("_")[1]
             if self.on_install is not None:
                 self.on_install(self, version)
@@ -154,7 +161,17 @@ class FakeSystem:
 
     # -- helpers -----------------------------------------------------------------
     def installs(self) -> list[list[str]]:
-        return [call for call in self.calls if call[:2] == ["apt-get", "install"]]
+        return [call for call in self.calls
+                if call[:2] in (["apt-get", "install"], ["dpkg", "--install"])]
+
+
+@pytest.fixture(autouse=True)
+def frontend_lock(job_module, tmp_path, monkeypatch):
+    """Never touch the host's dpkg frontend lock, even when running as root."""
+    path = tmp_path / "lock-frontend"
+    path.touch()
+    monkeypatch.setattr(job_module, "DPKG_FRONTEND_LOCK", str(path), raising=False)
+    return path
 
 
 @pytest.fixture
@@ -255,8 +272,6 @@ def test_a_symlinked_request_folder_is_refused(job_module, paths, tmp_path):
 
 
 def test_a_busy_lock_leaves_the_request_queued(job_module, paths):
-    import fcntl
-
     _request(paths)
     fd = os.open(os.path.join(paths["state_dir"], ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -430,7 +445,7 @@ def test_a_failed_install_rolls_back_to_the_previous_release(job_module, paths):
     installs = fake.installs()
     assert [call[-1].rsplit("/", 1)[-1] for call in installs] == [
         "odin_4.40.1_amd64.deb", "odin_4.40.0_amd64.deb"]
-    assert "--allow-downgrades" in installs[1]
+    assert installs[1][:-1] == ["dpkg", "--install", "--force-confdef", "--force-confold"]
     assert fake.installed == ("ii", "4.40.0")
 
 
@@ -520,17 +535,49 @@ def test_rollback_failure_is_reported_and_odin_is_started(job_module, paths):
     assert ["systemctl", "start", "--no-block", "odin.service"] in fake.calls
 
 
-def test_without_a_rollback_package_a_failure_says_so(job_module, paths):
+@pytest.mark.parametrize(("problem", "diagnostic"), [
+    ("missing release", "GitHub has no such release file"),
+    ("missing download", "GitHub has no such release file"),
+    ("truncated stream", "IncompleteRead"),
+    ("bad digest", "did not match GitHub's SHA-256"),
+    ("bad package", "not the odin 4.40.0 package"),
+])
+def test_without_a_verified_rollback_package_nothing_is_installed(
+        job_module, paths, problem, diagnostic):
     _request(paths)
     fake = FakeSystem()
-    fake.http_errors[f"{SOURCE}/releases/tags/v4.40.0"] = (404, {})
-    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    release_url = f"{SOURCE}/releases/tags/v4.40.0"
+    download_url = "https://github.example.test/download/4.40.0.deb"
+    if problem == "missing release":
+        fake.http_errors[release_url] = (404, {})
+    elif problem == "missing download":
+        fake.http_errors[download_url] = (404, {})
+    elif problem == "truncated stream":
+        class Truncated(io.BytesIO):
+            def read(self, _size):
+                raise http.client.IncompleteRead(b"partial", len(OLD))
+
+        open_response = fake.urlopen
+
+        def urlopen(url, **kwargs):
+            return Truncated() if url == download_url else open_response(url, **kwargs)
+
+        fake.urlopen = urlopen
+    elif problem == "bad digest":
+        fake.responses[download_url] = b"x" * len(OLD)
+    else:
+        fake.deb_fields["odin_4.40.0_amd64.deb"] = ("odin", "4.39.9", "amd64")
+
     assert _job(job_module, fake, paths).run() == 1
     status = _status(paths)
     assert status["state"] == "failed"
-    assert "No rollback package was available." in status["message"]
+    assert "Could not prepare the rollback package for Odin 4.40.0" in status["message"]
+    assert "Nothing was installed; try again later, or update by hand." in status["message"]
+    assert any(diagnostic in line for line in status["log_tail"])
     assert status["rollback_available"] is False
-    assert len(fake.installs()) == 1
+    assert not any(call[0] == "apt-get" for call in fake.calls)
+    assert fake.installs() == [] and fake.installed == ("ii", "4.40.0")
+    assert os.listdir(paths["cache_dir"]) == []
 
 
 def test_odin_not_running_before_is_installed_without_a_start_check(job_module, paths):
@@ -660,6 +707,96 @@ def test_another_installation_during_the_update_is_never_rolled_back(job_module,
     assert "changed the odin package to 4.40.2" in status["message"]
     assert "nothing was rolled back" in status["message"]
     assert len(fake.installs()) == 1 and fake.installed == ("ii", "4.40.2")
+
+
+def test_rollback_holds_the_frontend_lock_from_ownership_check_through_install(
+        job_module, paths, frontend_lock, monkeypatch):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    job = _job(job_module, fake, paths)
+    real_lockf = fcntl.lockf
+    lock_fd = None
+    rollback_queries = []
+
+    def lockf(fd, flags):
+        nonlocal lock_fd
+        assert flags == fcntl.LOCK_EX | fcntl.LOCK_NB
+        assert os.path.samestat(os.fstat(fd), frontend_lock.stat())
+        real_lockf(fd, flags)
+        lock_fd = fd
+
+    def lock_is_held():
+        try:
+            return lock_fd is not None and os.path.samestat(os.fstat(lock_fd), frontend_lock.stat())
+        except OSError:
+            return False
+
+    run = fake.run
+
+    def run_checked(argv, **kwargs):
+        if argv[:2] == ["dpkg-query", "-W"] and fake.installed == ("iF", "4.40.1"):
+            rollback_queries.append(lock_is_held())
+        if argv[:2] == ["dpkg", "--install"]:
+            assert lock_is_held()
+        return run(argv, **kwargs)
+
+    report = job.report
+
+    def report_with_competing_apt(state, message, **extra):
+        if state == "rolling_back" and not lock_is_held():
+            # This competing apt run would win between the check and downgrade.
+            fake.installed = ("ii", "4.40.2")
+        report(state, message, **extra)
+
+    monkeypatch.setattr(fcntl, "lockf", lockf)
+    monkeypatch.setattr(fake, "run", run_checked)
+    monkeypatch.setattr(job, "report", report_with_competing_apt)
+    assert job.run() == 1
+    assert _status(paths)["state"] == "rolled_back"
+    assert fake.installed == ("ii", "4.40.0")
+    assert rollback_queries == [True]
+    assert not lock_is_held()
+
+
+@pytest.mark.parametrize("lock_error", [errno.EAGAIN, errno.EACCES])
+def test_a_busy_frontend_lock_refuses_rollback(job_module, paths, monkeypatch, lock_error):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+
+    def busy(fd, _flags):
+        raise OSError(lock_error, os.strerror(lock_error))
+
+    monkeypatch.setattr(fcntl, "lockf", busy)
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert "Could not lock dpkg" in status["message"]
+    assert "nothing was rolled back" in status["message"]
+    assert len(fake.installs()) == 1 and fake.installed == ("iF", "4.40.1")
+
+
+def test_a_missing_frontend_lock_refuses_rollback(job_module, paths, frontend_lock):
+    frontend_lock.unlink()
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed" and "Could not lock dpkg" in status["message"]
+    assert len(fake.installs()) == 1 and fake.installed == ("iF", "4.40.1")
+    assert not frontend_lock.exists()
+
+
+def test_a_removed_target_is_not_automatically_reinstalled(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("rc", "4.40.1"))
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed" and "nothing was rolled back" in status["message"]
+    assert len(fake.installs()) == 1 and fake.installed == ("rc", "4.40.1")
 
 
 def test_a_package_change_during_the_download_installs_nothing(job_module, paths):

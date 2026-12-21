@@ -4,10 +4,11 @@
 It runs as root in odin-update.service, which odin-update.path starts when
 Odin's WebUI writes an update request. Odin can ask for exactly one thing: an
 official release version. This job checks that request, downloads that
-release's package from GitHub, verifies it against GitHub's published SHA-256,
-installs it with apt and confirms that Odin stays up. If the install fails or
-Odin will not stay up, it reinstalls the version that was running. Progress
-goes to /var/lib/odin-update/status.json, which Odin's Update page reads.
+release's package and the installed version's package from GitHub, verifies
+both against GitHub's published SHA-256, then installs the update with apt and
+confirms that Odin stays up. If the install fails or Odin will not stay up, it
+can reinstall the previous version under the dpkg frontend lock. Progress goes
+to /var/lib/odin-update/status.json, which Odin's Update page reads.
 
 It uses only the standard library on the system interpreter, because Odin's
 own Python environment is replaced while the package installs. It never runs
@@ -19,6 +20,7 @@ from __future__ import annotations
 import datetime as _dt
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -40,6 +42,7 @@ REQUEST_NAME = "request"
 REQUEST_PATH = f"{REQUEST_DIR}/{REQUEST_NAME}"
 STATE_DIR = "/var/lib/odin-update"
 CACHE_DIR = "/var/cache/odin-update"
+DPKG_FRONTEND_LOCK = "/var/lib/dpkg/lock-frontend"
 PACKAGE = "odin"
 SERVICE = "odin.service"
 DEFAULT_SOURCE = "https://api.github.com/repos/Calmingstorm/Odin"
@@ -361,18 +364,32 @@ class Job:
                     "continuing with the existing lists"]
         return []
 
-    def apt_install(self, deb: str, *, allow_downgrades: bool = False) -> tuple[bool, list[str]]:
+    def apt_install(self, deb: str) -> tuple[bool, list[str]]:
         argv = [
             "apt-get", "install", "-y", "-q",
             "-o", f"DPkg::Lock::Timeout={APT_LOCK_TIMEOUT}",
             "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold",
+            deb,
         ]
-        if allow_downgrades:
-            argv.append("--allow-downgrades")
-        argv.append(deb)
+        return self._install(argv, APT_ENV)
+
+    @staticmethod
+    def _lock_dpkg_frontend() -> int:
+        """Take the same POSIX record lock that apt and dpkg use, not a flock."""
+        fd = os.open(DPKG_FRONTEND_LOCK, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            result = self._command(argv, timeout=APT_INSTALL_TIMEOUT, env=APT_ENV)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"{DPKG_FRONTEND_LOCK} is not a regular file")
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def _install(self, argv: list[str], env: dict) -> tuple[bool, list[str]]:
+        try:
+            result = self._command(argv, timeout=APT_INSTALL_TIMEOUT, env=env)
         except UpdateError as exc:
             note = "If dpkg reports an interrupted install, run: sudo dpkg --configure -a"
             return False, [*exc.log_tail, str(exc), note]
@@ -508,27 +525,22 @@ class Job:
         arch = self.architecture()
         was_active = self.service_active()
         new_asset = self.release_asset(target, arch)
-        notes: list[str] = []
-        try:
-            old_asset: Asset | None = self.release_asset(previous, arch)
-        except UpdateError as exc:
-            old_asset = None
-            notes.append(f"No rollback package: {exc}")
-        self.report("downloading", f"Downloading Odin {target}.")
+        self.report("downloading", f"Downloading Odin {target} and the rollback package.")
         self._make_work_dir()
         new_deb = self.download(new_asset)
         self.check_package(new_deb, target, arch)
-        old_deb: str | None = None
-        if old_asset is not None:
-            try:
-                old_deb = self.download(old_asset)
-                self.check_package(old_deb, previous, arch)
-            except UpdateError as exc:
-                old_deb = None
-                notes.append(f"No rollback package: {exc}")
-        self.status["rollback_available"] = old_deb is not None
-        self.report("installing", f"Installing Odin {target} with apt.", log_tail=notes)
-        notes += self.apt_update()
+        try:
+            old_deb = self.download(self.release_asset(previous, arch))
+            self.check_package(old_deb, previous, arch)
+        except (UpdateError, OSError, http.client.HTTPException, ValueError) as exc:
+            details = exc.log_tail if isinstance(exc, UpdateError) else []
+            raise UpdateError(
+                f"Could not prepare the rollback package for Odin {previous}. "
+                "Nothing was installed; try again later, or update by hand.",
+                [*details, *tail_lines(str(exc))],
+            ) from exc
+        self.report("installing", f"Installing Odin {target} with apt.", rollback_available=True)
+        notes = self.apt_update()
         if self.installed() != ("ii", previous):
             raise UpdateError(f"The odin package changed while Odin {target} was being "
                               "downloaded, so nothing was installed.", notes)
@@ -564,31 +576,50 @@ class Job:
             self._command(["systemctl", "reset-failed", SERVICE])
             self._command(["systemctl", "start", "--no-block", SERVICE])
 
-    def recover(self, reason: str, tail: list[str], old_deb: str | None, previous: str,
+    def recover(self, reason: str, tail: list[str], old_deb: str, previous: str,
                 target: str, was_active: bool) -> int:
-        found = self.installed()
-        if found == ("ii", previous):
-            # apt stopped before it changed the package: nothing to roll back.
-            self._start_if_down(was_active)
-            raise UpdateError(f"{reason} Nothing was changed; Odin {previous} is still installed.",
-                              tail)
-        if found is None or found[1] != target:
-            # Someone else installed another version meanwhile: not ours to undo.
-            self._start_if_down(was_active)
-            now = found[1] if found else "nothing"
-            raise UpdateError(f"{reason} Another installation changed the odin package to {now} "
-                              "during this update, so nothing was rolled back.", tail)
-        if old_deb is None:
-            self._start_if_down(was_active)
-            raise UpdateError(f"{reason} No rollback package was available.", tail)
-        self.report("rolling_back", f"{reason} Reinstalling Odin {previous}.", log_tail=tail)
-        ok, rollback_tail = self.apt_install(old_deb, allow_downgrades=True)
-        if not ok or self.installed_version() != previous:
-            self._start_if_down(was_active)
-            raise UpdateError(f"{reason} Reinstalling Odin {previous} also failed.",
-                              tail + rollback_tail)
+        try:
+            fd = self._lock_dpkg_frontend()
+        except OSError as exc:
+            raise UpdateError(
+                f"{reason} Could not lock dpkg to check the odin package, "
+                "so nothing was rolled back.",
+                [*tail, *tail_lines(str(exc))],
+            ) from exc
+        problem = None
+        try:
+            found = self.installed()
+            if found == ("ii", previous):
+                # apt stopped before it changed the package: nothing to roll back.
+                problem = f"Nothing was changed; Odin {previous} is still installed."
+            elif found is None or found[1] != target:
+                now = found[1] if found else "nothing"
+                raise UpdateError(
+                    f"{reason} Another installation changed the odin package to {now} "
+                    "during this update, so nothing was rolled back.", tail,
+                )
+            elif not re.fullmatch(r"i[HUFWti]R?", found[0]):
+                # Version alone is insufficient: dpkg also reports it after removal.
+                raise UpdateError(f"{reason} Odin {target} has dpkg status '{found[0]}', "
+                                  "so nothing was rolled back.", tail)
+            else:
+                self.report("rolling_back", f"{reason} Reinstalling Odin {previous}.",
+                            log_tail=tail)
+                # apt would try to acquire the lock again. dpkg honors our frontend
+                # lock and still takes its own backend lock for the actual install.
+                ok, rollback_tail = self._install(
+                    ["dpkg", "--install", "--force-confdef", "--force-confold", old_deb],
+                    {**APT_ENV, "DPKG_FRONTEND_LOCKED": "1"},
+                )
+                if not ok or self.installed_version() != previous:
+                    problem = f"Reinstalling Odin {previous} also failed."
+                    tail += rollback_tail
+        finally:
+            os.close(fd)
+        self._start_if_down(was_active)
+        if problem:
+            raise UpdateError(f"{reason} {problem}", tail)
         if was_active:
-            self._start_if_down(was_active)
             stable, why = self.wait_stable()
             if not stable:
                 raise UpdateError(

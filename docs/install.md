@@ -90,9 +90,9 @@ The WebUI's **System → Update** page checks GitHub for the newest release and,
 **Package (.deb) installs** hand the update to a small root job that the package installs: `odin-update.path` starts `odin-update.service`, which runs `/usr/libexec/odin-update`. It runs outside Odin's own service, so the package's restart of Odin cannot cut it short. The job:
 
 1. takes only a release version from Odin, and only a newer one than the installed package;
-2. downloads `odin_<version>_amd64.deb` from this repository's GitHub release and checks it against GitHub's published SHA-256 and the package's own name, version and architecture;
-3. installs it with `apt-get`, waiting up to 10 minutes if another apt run (for example, automatic updates) holds the lock;
-4. confirms that Odin stays up for 30 seconds, and if the install fails or the new version does not stay up, reinstalls the version that was running (downloaded and checked before the install; every official release has one) and starts Odin again. It never undoes a version that another installation put in place meanwhile.
+2. downloads `odin_<version>_amd64.deb` from this repository's GitHub releases for both the requested and currently installed versions, and checks each against GitHub's published SHA-256 and the package's own name, version and architecture. If the rollback package cannot be downloaded and verified, nothing is installed; try again later or update by hand;
+3. installs the requested version with `apt-get`, waiting up to 10 minutes if another apt run (for example, automatic updates) holds the lock;
+4. confirms that Odin stays up for 30 seconds. If the install fails or the new version does not stay up, it checks the installed package and reinstalls the previous Odin package under the same dpkg frontend lock, then starts Odin again if it was running before. If it cannot acquire the lock or the package no longer matches the update, it does not attempt the rollback. Rollback reinstalls only Odin, not any dependencies that apt changed.
 
 Configuration and data are preserved, as with any upgrade. The job's log is in `journalctl -u odin-update`. Packages older than Odin 4.40.0 do not have the job, so install that version once by hand. To turn one-click updates off, run `sudo systemctl disable --now odin-update.path`; the Update page then shows the manual commands, and later upgrades keep that choice.
 
