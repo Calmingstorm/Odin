@@ -16,6 +16,7 @@ from aiohttp import web
 
 from ...json_store import StoreCorruptError
 from ...odin_log import get_logger
+from ...permissions.token_manager import TokenHostConflictError
 from ..api_common import admin_gate
 
 log = get_logger("web.api")
@@ -548,31 +549,23 @@ def register_api_tokens(routes: web.RouteTableDef, bot) -> None:
                 ham = getattr(bot, "host_access_manager", None)
                 if ham and dh not in ham.available_hosts:
                     return web.json_response({"error": f"unknown default_host: {dh}"}, status=400)
-        if "allowed_hosts" in kwargs or "default_host" in kwargs:
-            # Check the pair the token will hold after this update. A submitted
-            # allowed_hosts of null means unrestricted (it is not "omitted"), and
-            # narrowing the hosts alone must not leave a default outside them.
-            existing = tm.get(uid)
-            ah = (kwargs["allowed_hosts"] if "allowed_hosts" in kwargs
-                  else existing.allowed_hosts if existing else None)
-            dh = (kwargs["default_host"] if "default_host" in kwargs
-                  else existing.default_host if existing else "")
-            if dh and isinstance(ah, list) and dh not in ah:
-                error = ("default_host must be in allowed_hosts" if "default_host" in kwargs
-                         else f"default_host '{dh}' is not in the new allowed_hosts; "
-                              "send default_host too (empty clears it)")
-                return web.json_response({"error": error}, status=400)
         if not kwargs:
             return web.json_response({"error": "no fields to update"}, status=400)
         ws_mgr = request.app.get("ws_manager")
         policy_changed = bool(
             set(kwargs) & {"tier", "allowed_tools", "allowed_hosts", "default_host"}
         )
-        if ws_mgr and policy_changed:
-            async with ws_mgr.policy_change(uid):
+        # The token manager checks the merged allowed_hosts/default_host pair under
+        # its own lock (an explicit null is "unrestricted", not "omitted"). A refusal
+        # leaves policy_change before it publishes, so no session is revoked.
+        try:
+            if ws_mgr and policy_changed:
+                async with ws_mgr.policy_change(uid):
+                    identity = await tm.update_token(uid, **kwargs)
+            else:
                 identity = await tm.update_token(uid, **kwargs)
-        else:
-            identity = await tm.update_token(uid, **kwargs)
+        except TokenHostConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
         if identity is None:
             return web.json_response({"error": "token not found"}, status=404)
         if ws_mgr and policy_changed:

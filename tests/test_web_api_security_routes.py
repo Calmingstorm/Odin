@@ -7,6 +7,8 @@ ApiTokenManager on tmp files), so the handlers exercise genuine behavior.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,6 +16,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from src.config.persistence import config_transaction
 from src.permissions.host_access import HostAccessManager
 from src.permissions.manager import PermissionManager
 from src.permissions.token_manager import ApiTokenManager
@@ -832,6 +835,66 @@ class TestTokenRoute503AndTeardown:
             assert (await c.put("/api/tokens/svc", json={"allowed_hosts": ["alpha"]})).status == 200
         token = bot.api_token_manager.get("svc")
         assert token.allowed_hosts == ["alpha"] and token.default_host == ""
+
+    @pytest.mark.asyncio
+    async def test_queued_host_updates_cannot_combine_into_a_stranded_default(self, tmp_path):
+        """Two updates queued behind a config save are each checked on the merged record."""
+        bot = _make_bot(tmp_path)
+        await bot.api_token_manager.create_token("svc", allowed_hosts=["alpha"],
+                                                 default_host="alpha")
+        async with TestClient(TestServer(_app(bot))) as c:
+            async with config_transaction():
+                first = asyncio.create_task(c.put(
+                    "/api/tokens/svc", json={"allowed_hosts": None, "default_host": "beta"}))
+                await asyncio.sleep(0.05)
+                second = asyncio.create_task(c.put(
+                    "/api/tokens/svc", json={"allowed_hosts": ["alpha"]}))
+                await asyncio.sleep(0.05)
+            first, second = await first, await second
+            assert (first.status, second.status) == (200, 400)
+            assert "default_host 'beta'" in (await second.json())["error"]
+        for manager in (bot.api_token_manager, ApiTokenManager(path=str(tmp_path / "tokens.json"))):
+            token = manager.get("svc")
+            assert token.allowed_hosts is None and token.default_host == "beta"
+
+    @pytest.mark.asyncio
+    async def test_refused_host_update_publishes_no_policy_change(self, tmp_path):
+        bot = _make_bot(tmp_path)
+        await bot.api_token_manager.create_token("svc", allowed_hosts=["alpha", "beta"],
+                                                 default_host="alpha")
+        fence = SimpleNamespace(published=0, closed=0)
+
+        @contextlib.asynccontextmanager
+        async def policy_change(user_id):
+            yield
+            fence.published += 1
+
+        async def close_by_user_id(user_id):
+            fence.closed += 1
+
+        fence.policy_change, fence.close_by_user_id = policy_change, close_by_user_id
+        app = _app(bot)
+        app["ws_manager"] = fence
+        async with TestClient(TestServer(app)) as c:
+            refused = await c.put("/api/tokens/svc", json={"allowed_hosts": ["beta"]})
+            assert refused.status == 400
+            assert (fence.published, fence.closed) == (0, 0)
+            accepted = await c.put("/api/tokens/svc", json={"allowed_hosts": ["alpha"]})
+            assert accepted.status == 200
+            assert (fence.published, fence.closed) == (1, 1)
+
+    @pytest.mark.asyncio
+    async def test_unrelated_edit_leaves_an_older_inconsistent_record_editable(self, tmp_path):
+        bot = _make_bot(tmp_path)
+        await bot.api_token_manager.create_token("svc", allowed_hosts=["alpha"],
+                                                 default_host="alpha")
+        manager = bot.api_token_manager
+        stored = manager._tokens["svc"]
+        legacy = stored.identity.model_copy(update={"allowed_hosts": ["beta"]})  # pre-fix state
+        manager._tokens["svc"] = type(stored)(stored.token_hash, stored.token_prefix, legacy)
+        async with TestClient(TestServer(_app(bot))) as c:
+            assert (await c.put("/api/tokens/svc", json={"label": "renamed"})).status == 200
+            assert (await c.put("/api/tokens/svc", json={"allowed_hosts": ["beta"]})).status == 400
 
     @pytest.mark.asyncio
     async def test_audit_failure_never_breaks_the_operation(self, tmp_path):
