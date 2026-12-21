@@ -50,3 +50,20 @@ def test_unreadable_zone_or_time_keeps_the_stored_value():
                     "timezone": "Europe/Paris", "next_run": "not a time"})
     assert "in Not/AZone) | next: 2026-12-22T14:00:00+00:00 |" in out
     assert "in Europe/Paris) | next: not a time |" in out
+
+
+def test_six_field_cron_keeps_its_seconds_on_the_local_clock():
+    out = _listing({"id": "d1", "description": "s", "cron": "0 9 * * * 45",
+                    "timezone": "America/New_York", "next_run": "2026-12-22T14:00:45+00:00"})
+    assert "next: 2026-12-22T14:00:45+00:00 (2026-12-22 09:00:45 EST)" in out
+
+
+def test_only_cron_entries_are_converted_and_an_overflow_keeps_the_stored_value():
+    out = _listing(
+        {"id": "e1", "description": "far", "run_at": "9999-12-31T23:00:00+00:00",
+         "timezone": "Asia/Tokyo", "next_run": "9999-12-31T23:00:00+00:00"},
+        {"id": "e2", "description": "far cron", "cron": "0 23 31 12 *", "timezone": "Asia/Tokyo",
+         "next_run": "9999-12-31T23:00:00+00:00"},
+    )
+    assert "(one-time) | next: 9999-12-31T23:00:00+00:00 |" in out
+    assert "in Asia/Tokyo) | next: 9999-12-31T23:00:00+00:00 |" in out

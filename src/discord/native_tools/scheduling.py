@@ -27,9 +27,12 @@ def _local_time(next_run, tz_name) -> str:
         when = datetime.fromisoformat(next_run)
         if when.tzinfo is None:
             return ""
-        return when.astimezone(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M %Z")
-    except (ValueError, KeyError):
+        local = when.astimezone(ZoneInfo(tz_name))
+    except (ValueError, KeyError, OverflowError):
         return ""
+    # Seconds only when the schedule uses them (a six-field cron), so distinct
+    # runs stay distinct without cluttering the usual whole-minute times.
+    return local.strftime("%Y-%m-%d %H:%M:%S %Z" if local.second else "%Y-%m-%d %H:%M %Z")
 
 
 class SchedulingTools:
@@ -177,9 +180,10 @@ class SchedulingTools:
             else:
                 stype = "one-time"
             next_run = s.get("next_run", "on trigger" if s.get("trigger") else "N/A")
-            local = _local_time(next_run, s.get("timezone"))
-            if local:
-                next_run = f"{next_run} ({local})"
+            if s.get("cron") and not s.get("trigger"):
+                local = _local_time(next_run, s.get("timezone"))
+                if local:
+                    next_run = f"{next_run} ({local})"
             last_run = s.get("last_run", "never")
             paused_tag = " **[PAUSED]**" if s.get("paused") else ""
             inert_reason = f" | inert: {s['inert_reason']}" if s.get("inert_reason") else ""
