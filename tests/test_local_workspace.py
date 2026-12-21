@@ -1827,7 +1827,14 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
         "/workspace cwd and :77 env; input uses validated arguments and type -- text, "
         "not a shell; containment depends on worker/profile, not this helper alone"
     ),
-    "src/web/api/self_update.py": "argv-form git/gh during self-update, inside the install",
+    "src/web/api/self_update.py": "argv-form git/pip during self-update, inside the install",
+    "src/updates/install_kind.py": (
+        "fixed read-only argv probes (git rev-parse, dpkg-query -S) on the install path"
+    ),
+    "src/updates/package_update.py": (
+        "fixed read-only argv systemctl is-active for the two update units; the root "
+        "update job itself runs in its own systemd unit, not from Odin"
+    ),
     "src/computer/runtime/wayland_guardian.py": (
         "operator-pinned trusted native guardian and inherited EI FD; absolute argv, "
         "sanitized environment, UID drop, no shell or arbitrary command; writes only IPC"
