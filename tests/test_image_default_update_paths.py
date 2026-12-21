@@ -114,6 +114,10 @@ def tiny_repo(tmp_path, monkeypatch):
         if args == ["fetch", "--tags", "origin"]:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         assert args in (["rev-parse", "--is-inside-work-tree"],
+                        ["symbolic-ref", "-q", "HEAD"],
+                        ["rev-parse", "--verify", "-q", "refs/heads/master"],
+                        ["update-ref", "refs/heads/master", old],
+                        ["symbolic-ref", "HEAD", "refs/heads/master"],
                         ["ls-files", "--error-unmatch", "-t", "--", "config.yml"],
                         ["ls-files", "--error-unmatch", "-t", "--", ".env"],
                         ["diff", "--name-only", "HEAD"], ["checkout", "--", "config.yml"],

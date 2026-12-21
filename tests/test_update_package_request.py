@@ -97,9 +97,11 @@ def test_oversized_or_symlinked_status_reads_as_none(layout, tmp_path, monkeypat
 
 def test_an_unfinished_report_without_a_running_job_is_interrupted(layout):
     _, status, units = layout
-    _write_status(status, id="abc", state="installing", message="Installing")
+    _write_status(status, id="abc", state="installing", message="Installing",
+                  updated_at="2026-12-21T22:00:00Z", finished_at=None)
     record = pkg.effective_status()
     assert record["state"] == "interrupted" and "stopped before" in record["message"]
+    assert record["finished_at"] == "2026-12-21T22:00:00Z", "a fresh page visit must still see it"
     units[pkg.JOB_UNIT] = "activating"
     assert pkg.effective_status()["state"] == "installing"
     _write_status(status, id="abc", state="done", message="Updated")
@@ -176,3 +178,18 @@ def test_unwritable_folder_is_a_plain_error(layout):
     finally:
         request_dir.chmod(0o700)
     assert list(request_dir.iterdir()) == []
+
+
+def test_a_report_finished_between_the_read_and_the_unit_check_is_not_interrupted(
+        layout, monkeypatch):
+    """Odin's review: the job can finish after the first read; read again before
+    calling it interrupted."""
+    _, status, units = layout
+    _write_status(status, id="abc", state="restarting", message="checking")
+
+    def finishing_check():
+        _write_status(status, id="abc", state="done", message="Updated to Odin 4.40.1.")
+        return False
+
+    monkeypatch.setattr(pkg, "job_running", finishing_check)
+    assert pkg.effective_status()["state"] == "done"

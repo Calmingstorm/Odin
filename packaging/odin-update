@@ -35,7 +35,9 @@ import urllib.request
 from collections import deque
 from dataclasses import dataclass
 
-REQUEST_PATH = "/var/lib/odin/update/request"
+REQUEST_DIR = "/var/lib/odin/update"
+REQUEST_NAME = "request"
+REQUEST_PATH = f"{REQUEST_DIR}/{REQUEST_NAME}"
 STATE_DIR = "/var/lib/odin-update"
 CACHE_DIR = "/var/cache/odin-update"
 PACKAGE = "odin"
@@ -160,11 +162,11 @@ class System:
 
 class Job:
     def __init__(self, system: System, *, source: str = DEFAULT_SOURCE,
-                 request_path: str = REQUEST_PATH, state_dir: str = STATE_DIR,
+                 request_dir: str = REQUEST_DIR, state_dir: str = STATE_DIR,
                  cache_dir: str = CACHE_DIR):
         self.system = system
         self.source = source.rstrip("/")
-        self.request_path = request_path
+        self.request_dir = request_dir
         self.state_dir = state_dir
         self.cache_dir = cache_dir
         self.status_path = os.path.join(state_dir, "status.json")
@@ -198,33 +200,56 @@ class Job:
 
     # -- request ----------------------------------------------------------------
 
-    def _remove_request(self) -> None:
+    @staticmethod
+    def _discard(folder: int, name: str) -> None:
+        """Remove one claimed entry; never recursively, never through a link."""
         try:
-            os.unlink(self.request_path)
-        except FileNotFoundError:
-            return
+            os.unlink(name, dir_fd=folder)
         except IsADirectoryError:
-            if getattr(shutil.rmtree, "avoids_symlink_attacks", False):
-                shutil.rmtree(self.request_path, ignore_errors=True)
+            try:
+                os.rmdir(name, dir_fd=folder)
+            except OSError:
+                pass  # left to its owner; it no longer matches the path unit
+        except OSError:
+            pass
 
     def consume_request(self) -> tuple[Request | None, str | None]:
-        """Read and remove the request file: (request, None) or (None, why)."""
+        """Claim the request atomically, then read it: (request, None) or (None, why).
+
+        Odin's account owns the request folder, so only its last two path parts can
+        be changed under the job. The folder is opened without following a link,
+        every later step is relative to it, and the request is renamed before it is
+        read: Odin's withdrawal (an unlink of the request name) then either wins
+        before the claim or fails because the job already has it.
+        """
         try:
-            fd = os.open(self.request_path,
-                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            folder = os.open(self.request_dir,
+                             os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except FileNotFoundError:
             return None, None
         except OSError as exc:
-            self._remove_request()
-            return None, f"The update request could not be opened ({exc.strerror})."
+            return None, f"The update request folder is unusable ({exc.strerror})."
         try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                return None, "The update request was not a regular file."
-            data = os.read(fd, MAX_REQUEST_BYTES + 1)
+            claimed = f".claimed-{os.getpid()}-{time.monotonic_ns()}"
+            try:
+                os.rename(REQUEST_NAME, claimed, src_dir_fd=folder, dst_dir_fd=folder)
+            except FileNotFoundError:
+                return None, None
+            try:
+                fd = os.open(claimed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                             dir_fd=folder)
+            except OSError as exc:
+                self._discard(folder, claimed)
+                return None, f"The update request could not be opened ({exc.strerror})."
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None, "The update request was not a regular file."
+                data = os.read(fd, MAX_REQUEST_BYTES + 1)
+            finally:
+                os.close(fd)
+                self._discard(folder, claimed)
         finally:
-            os.close(fd)
-            self._remove_request()
+            os.close(folder)
         if len(data) > MAX_REQUEST_BYTES:
             return None, "The update request was too large."
         try:
@@ -504,13 +529,16 @@ class Job:
         self.status["rollback_available"] = old_deb is not None
         self.report("installing", f"Installing Odin {target} with apt.", log_tail=notes)
         notes += self.apt_update()
+        if self.installed() != ("ii", previous):
+            raise UpdateError(f"The odin package changed while Odin {target} was being "
+                              "downloaded, so nothing was installed.", notes)
         ok, tail = self.apt_install(new_deb)
         if not ok:
             return self.recover(f"apt could not install Odin {target}.", notes + tail,
-                                old_deb, previous, was_active)
+                                old_deb, previous, target, was_active)
         if self.installed_version() != target:
             return self.recover(f"apt finished but Odin {target} is not installed.",
-                                notes + tail, old_deb, previous, was_active)
+                                notes + tail, old_deb, previous, target, was_active)
         if was_active:
             self.report("restarting", f"Odin {target} is installed; checking that it stays up.",
                         log_tail=notes + tail)
@@ -518,7 +546,7 @@ class Job:
             stable, why = self.wait_stable()
             if not stable:
                 return self.recover(f"Odin {target} did not stay up: {why}.", notes + tail,
-                                    old_deb, previous, was_active)
+                                    old_deb, previous, target, was_active)
             self.report("done", f"Updated to Odin {target}.", log_tail=notes)
         else:
             self.report("done", f"Installed Odin {target}. Odin was not running; start it "
@@ -537,12 +565,19 @@ class Job:
             self._command(["systemctl", "start", "--no-block", SERVICE])
 
     def recover(self, reason: str, tail: list[str], old_deb: str | None, previous: str,
-                was_active: bool) -> int:
-        if self.installed() == ("ii", previous):
+                target: str, was_active: bool) -> int:
+        found = self.installed()
+        if found == ("ii", previous):
             # apt stopped before it changed the package: nothing to roll back.
             self._start_if_down(was_active)
             raise UpdateError(f"{reason} Nothing was changed; Odin {previous} is still installed.",
                               tail)
+        if found is None or found[1] != target:
+            # Someone else installed another version meanwhile: not ours to undo.
+            self._start_if_down(was_active)
+            now = found[1] if found else "nothing"
+            raise UpdateError(f"{reason} Another installation changed the odin package to {now} "
+                              "during this update, so nothing was rolled back.", tail)
         if old_deb is None:
             self._start_if_down(was_active)
             raise UpdateError(f"{reason} No rollback package was available.", tail)
@@ -559,8 +594,12 @@ class Job:
                 raise UpdateError(
                     f"{reason} Odin {previous} was reinstalled but did not stay up: {why}.", tail,
                 )
-        self.report("rolled_back", f"{reason} Odin {previous} was reinstalled and is running.",
-                    log_tail=tail)
+        if was_active:
+            outcome = f"{reason} Odin {previous} was reinstalled and is running."
+        else:
+            outcome = (f"{reason} Odin {previous} was reinstalled; Odin was not running before "
+                       "the update.")
+        self.report("rolled_back", outcome, log_tail=tail)
         return 1
 
     # -- entry point ----------------------------------------------------------------

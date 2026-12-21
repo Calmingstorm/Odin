@@ -49,6 +49,7 @@ export default {
     const gaveUp = ref(false);
     const sessionLost = ref(false);
     const refused = ref(false);
+    let followId = '';
     let timer = null;
     let unreachableSince = 0;
     let stopped = false;
@@ -97,6 +98,9 @@ export default {
 
     function showRecord(record) {
       if (!record || record.state === 'idle') return;
+      // While following an update, only its own reports count; an earlier one's
+      // result must not end the wait or trigger a reload.
+      if (followId && record.id && record.id !== followId) return;
       if (ACTIVE.includes(record.state)) {
         followed.value = true;
         progress.value = record;
@@ -133,7 +137,7 @@ export default {
           setTimeout(() => location.reload(), 2500);
           return;
         }
-        if (ACTIVE.includes(state)) schedule();
+        if (ACTIVE.includes(state) || (followId && data.update?.id !== followId)) schedule();
       } catch (e) {
         if (e?.name === 'AuthError') {
           sessionLost.value = true;
@@ -198,6 +202,7 @@ export default {
       refused.value = false;
       try {
         const data = await api.post('/api/update/apply', { version: 'latest' });
+        followId = data.request_id || '';
         followed.value = true;
         progress.value = {
           state: installType.value === 'git' ? 'installing' : 'checking',

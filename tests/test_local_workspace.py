@@ -1828,6 +1828,13 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
         "not a shell; containment depends on worker/profile, not this helper alone"
     ),
     "src/web/api/self_update.py": "argv-form git/pip during self-update, inside the install",
+    "src/updates/git_update.py": (
+        "argv-form git (ls-files, update-index, checkout, merge, update-ref, reset) on the "
+        "install checkout during self-update; no shell, inside the install"
+    ),
+    "src/updates/git_recovery.py": (
+        "argv-form git update-index --skip-worktree for the preserved files at startup"
+    ),
     "src/updates/install_kind.py": (
         "fixed read-only argv probes (git rev-parse, dpkg-query -S) on the install path"
     ),

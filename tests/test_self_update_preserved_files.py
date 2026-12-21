@@ -8,6 +8,7 @@ skip-worktree semantics the handler relies on.
 """
 
 import asyncio
+import json
 import os
 import subprocess
 from types import SimpleNamespace
@@ -156,8 +157,9 @@ async def test_a_failed_tracking_probe_rolls_back(tmp_path, monkeypatch, code):
     assert status == 202
     assert report["state"] == "failed"
     assert report["message"] == "preserved config checkout failed"
-    assert any("reset" in cmd for cmd in calls)
-    assert not any("fetch" in cmd for cmd in calls)
+    # Nothing was moved or checked out, so there is nothing to reset.
+    assert not any("reset" in cmd or "merge" in cmd for cmd in calls)
+    assert _checkouts(calls) == []
     restart.assert_not_called()
     assert scheduled == []
     assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
@@ -189,9 +191,10 @@ async def test_a_failed_reset_of_a_tracked_file_rolls_back_whatever_its_text(
     assert status == 202
     assert report["state"] == "failed"
     assert report["message"] == "preserved config checkout failed"
-    assert not any("fetch" in cmd for cmd in calls)
+    assert not any("merge" in cmd for cmd in calls)
     restart.assert_not_called()
     assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert not (tmp_path / ".config.yml.odin-update-backup").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -408,3 +411,138 @@ async def test_skip_worktree_flag_failures_roll_back_with_the_reason(
     assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
     restart.assert_not_called()
     assert scheduled == []
+
+
+
+async def test_real_git_an_older_release_is_refused(tmp_path, monkeypatch):
+    """Odin's review: the git path did not enforce the newer-release guard."""
+    install, _release = _release_fixture(tmp_path, monkeypatch)
+    # The checkout's own pyproject.toml names its version.
+    (install / "pyproject.toml").write_text('[project]\nname = "fixture"\nversion = "1.0.1"\n')
+    _git(install, "commit", "-qam", "declare 1.0.1")
+    before = _git(install, "rev-parse", "HEAD")
+
+    status, report, restart, scheduled = await _apply(monkeypatch, install, "v1.0.0")
+
+    assert status == 409 and report == {"state": "idle"}
+    assert _git(install, "rev-parse", "HEAD") == before
+    restart.assert_not_called()
+
+
+async def test_real_git_failed_update_from_a_detached_head_leaves_master_alone(
+    tmp_path, monkeypatch,
+):
+    """Odin's review: the rollback always reset master to the starting commit."""
+    install, _release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    (install / "local.txt").write_text("local work\n")
+    _git(install, "add", "local.txt")
+    _git(install, "commit", "-qm", "local commit on master")
+    master_before = _git(install, "rev-parse", "master")
+    _git(install, "checkout", "-q", "--detach", "v1.0.0")
+    detached = _git(install, "rev-parse", "HEAD")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+
+    status, report, restart, _scheduled = await _apply(monkeypatch, install, "v9.9.9")
+
+    assert status == 202 and report["state"] == "failed", report
+    assert _git(install, "rev-parse", "master") == master_before
+    assert _git(install, "rev-parse", "HEAD") == detached
+    assert subprocess.run(["git", "-C", str(install), "symbolic-ref", "-q", "HEAD"],
+                          capture_output=True).returncode == 1, "HEAD is detached again"
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    restart.assert_not_called()
+
+
+@pytest.mark.parametrize("version, expected_state", [("v1.0.1", "restarting"),
+                                                     ("v9.9.9", "failed")])
+async def test_real_git_a_symlinked_config_stays_a_symlink(
+    tmp_path, monkeypatch, version, expected_state,
+):
+    """Odin's review: checkout replaced an operator's config symlink with a file."""
+    install, _release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    real = tmp_path / "secrets" / "config.yml"
+    real.parent.mkdir()
+    real.write_bytes(OPERATOR_CONFIG)
+    (install / "config.yml").unlink()
+    (install / "config.yml").symlink_to(real)
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+
+    status, report, _restart, _scheduled = await _apply(monkeypatch, install, version)
+
+    assert status == 202 and report["state"] == expected_state, report
+    assert (install / "config.yml").is_symlink()
+    assert os.readlink(install / "config.yml") == str(real)
+    assert real.read_bytes() == OPERATOR_CONFIG
+    assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+
+
+async def test_real_git_an_update_killed_mid_swap_is_put_right_at_the_next_start(
+    tmp_path, monkeypatch,
+):
+    """Odin's review: the only backup lived in memory. Now the files are moved aside
+    on disk with a manifest, and the next start moves them back."""
+    from src.updates import git_recovery, git_update
+
+    install, _release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    os.chmod(install / "config.yml", 0o600)
+    start = git_update.capture_start(str(install), _git(install, "rev-parse", "HEAD"))
+    entries = git_update.tracked_preserved(str(install))
+    # The update dies after moving the operator file aside (git wrote its template).
+    git_update._write_manifest(str(install), "update to v1.0.1", start, entries)
+    git_update._swap_out(str(install), entries, [])
+    _git(install, "checkout", "--", "config.yml")
+    assert (install / "config.yml").read_text() == "template: 1\n"
+
+    note = git_recovery.recover_interrupted_update(install)
+
+    assert note and "config.yml were put back" in note
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert oct(os.stat(install / "config.yml").st_mode & 0o777) == "0o600"
+    assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    assert not (install / "data" / "update-recovery.json").exists()
+    record = json.loads((install / "data" / "update-status.json").read_text())
+    assert record["state"] == "interrupted"
+    assert git_recovery.recover_interrupted_update(install) is None, "a second start is a no-op"
+
+
+async def test_real_git_cancellation_during_the_fetch_changes_nothing(tmp_path, monkeypatch):
+    """Odin's review: cancelling during fetch left the template in place and the
+    status at installing. Fetch now runs before anything is touched."""
+    import threading
+
+    install, _release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    (install / "data").mkdir()
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    monkeypatch.setattr(self_update, "_repo_root", lambda: str(install))
+    monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+    monkeypatch.setattr(self_update.restart, "request_restart",
+                        Mock(side_effect=AssertionError("no restart")))
+    entered, release = threading.Event(), threading.Event()
+    real_run = subprocess.run
+
+    def slow_fetch(cmd, **kwargs):
+        if "fetch" in cmd:
+            entered.set()
+            release.wait(10)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(self_update.subprocess, "run", slow_fetch)
+    routes = web.RouteTableDef()
+    self_update.register_self_update(routes, SimpleNamespace())
+    app = web.Application()
+    app.add_routes(routes)
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.post("/api/update/apply", json={"version": "v1.0.1"})).status == 202
+        await asyncio.to_thread(entered.wait, 10)
+        for task in list(self_update._jobs):
+            task.cancel()
+        release.set()
+        await asyncio.gather(*list(self_update._jobs), return_exceptions=True)
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    record = json.loads((install / "data" / "update-status.json").read_text())
+    assert record["state"] == "interrupted"

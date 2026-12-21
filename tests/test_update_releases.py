@@ -130,3 +130,35 @@ def test_version_tuple():
     assert releases.version_tuple(" 4.39.0-dev ") == (4, 39, 0)
     assert releases.version_tuple(None) is None
     assert releases.version_tuple("x4.39.0") is None
+
+
+async def test_a_reply_delivered_in_pieces_is_read_to_the_end(monkeypatch):
+    """Odin's review: StreamReader.read(n) returns what has arrived so far, so a
+    valid release description sent in two chunks was rejected as invalid JSON."""
+    import asyncio
+    import json
+
+    body = json.dumps({"tag_name": "v4.40.0", "body": "x" * 5000,
+                       "html_url": "https://github.com/Calmingstorm/Odin/releases/tag/v4.40.0"})
+
+    async def latest(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/json"})
+        await response.prepare(request)
+        await response.write(body[:100].encode())
+        await asyncio.sleep(0.05)
+        await response.write(body[100:].encode())
+        await response.write_eof()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/repos/Calmingstorm/Odin/releases/latest", latest)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        monkeypatch.setattr(releases, "GITHUB_REPO_API",
+                            str(server.make_url("/repos/Calmingstorm/Odin")))
+        releases.clear_cache()
+        release = await releases.latest_release()
+        assert release.tag == "v4.40.0" and len(release.body) == 5000
+    finally:
+        await server.close()

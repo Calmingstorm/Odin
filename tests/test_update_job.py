@@ -159,10 +159,14 @@ class FakeSystem:
 
 @pytest.fixture
 def paths(tmp_path):
-    state, cache = tmp_path / "state", tmp_path / "cache"
+    state, cache, requests = tmp_path / "state", tmp_path / "cache", tmp_path / "update"
     state.mkdir()
-    return {"request_path": str(tmp_path / "request"), "state_dir": str(state),
-            "cache_dir": str(cache)}
+    requests.mkdir(mode=0o700)
+    return {"request_dir": str(requests), "state_dir": str(state), "cache_dir": str(cache)}
+
+
+def _request_path(paths) -> str:
+    return os.path.join(paths["request_dir"], "request")
 
 
 def _job(module, fake, paths):
@@ -174,7 +178,7 @@ def _status(paths) -> dict:
 
 
 def _request(paths, version="4.40.1", request_id="a1b2c3d4e5f60718"):
-    Path(paths["request_path"]).write_text(json.dumps({"id": request_id, "version": version}))
+    Path(_request_path(paths)).write_text(json.dumps({"id": request_id, "version": version}))
 
 
 # -- requests ---------------------------------------------------------------------
@@ -198,10 +202,10 @@ def test_no_request_is_a_quiet_no_op(job_module, paths):
     (b"{" + b" " * 2000 + b"}", "too large"),
 ])
 def test_bad_requests_are_refused_removed_and_reported(job_module, paths, content, problem):
-    Path(paths["request_path"]).write_bytes(content)
+    Path(_request_path(paths)).write_bytes(content)
     fake = FakeSystem()
     assert _job(job_module, fake, paths).run() == 1
-    assert not os.path.lexists(paths["request_path"])
+    assert os.listdir(paths["request_dir"]) == [], "the claimed request was not removed"
     status = _status(paths)
     assert status["state"] == "failed" and problem in status["message"]
     assert fake.calls == [] and fake.urls == []
@@ -210,22 +214,44 @@ def test_bad_requests_are_refused_removed_and_reported(job_module, paths, conten
 def test_symlinked_request_is_never_followed(job_module, paths, tmp_path):
     target = tmp_path / "elsewhere"
     target.write_text(json.dumps({"id": "a1b2c3d4", "version": "4.40.1"}))
-    os.symlink(target, paths["request_path"])
+    os.symlink(target, _request_path(paths))
     fake = FakeSystem()
     assert _job(job_module, fake, paths).run() == 1
-    assert not os.path.lexists(paths["request_path"])
+    assert os.listdir(paths["request_dir"]) == []
     assert target.exists(), "the link target must be untouched"
     assert _status(paths)["state"] == "failed"
     assert fake.calls == []
 
 
-def test_directory_request_is_refused_and_removed(job_module, paths):
-    os.mkdir(paths["request_path"])
-    Path(paths["request_path"], "inner").write_text("x")
+def test_directory_request_is_refused_without_recursive_deletion(job_module, paths):
+    os.mkdir(_request_path(paths))
+    Path(_request_path(paths), "inner").write_text("x")
     fake = FakeSystem()
     assert _job(job_module, fake, paths).run() == 1
-    assert not os.path.lexists(paths["request_path"])
+    assert not os.path.lexists(_request_path(paths)), "it would trigger the job again"
+    left = [name for name in os.listdir(paths["request_dir"]) if name.startswith(".claimed-")]
+    assert len(left) == 1 and Path(paths["request_dir"], left[0], "inner").read_text() == "x"
     assert "regular file" in _status(paths)["message"]
+
+
+def test_an_empty_directory_request_is_removed(job_module, paths):
+    os.mkdir(_request_path(paths))
+    assert _job(job_module, FakeSystem(), paths).run() == 1
+    assert os.listdir(paths["request_dir"]) == []
+
+
+def test_a_symlinked_request_folder_is_refused(job_module, paths, tmp_path):
+    """Odin's account owns the folder's parent: a swapped-in link must not be followed."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "request").write_text(json.dumps({"id": "a1b2c3d4", "version": "4.40.1"}))
+    os.rmdir(paths["request_dir"])
+    os.symlink(elsewhere, paths["request_dir"])
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 1
+    assert "folder is unusable" in _status(paths)["message"]
+    assert (elsewhere / "request").exists(), "nothing behind the link was touched"
+    assert fake.calls == []
 
 
 def test_a_busy_lock_leaves_the_request_queued(job_module, paths):
@@ -237,7 +263,7 @@ def test_a_busy_lock_leaves_the_request_queued(job_module, paths):
         fcntl.flock(fd, fcntl.LOCK_EX)
         fake = FakeSystem()
         assert _job(job_module, fake, paths).run() == 0
-        assert os.path.exists(paths["request_path"])
+        assert os.path.exists(_request_path(paths))
         assert fake.calls == []
     finally:
         os.close(fd)
@@ -616,3 +642,48 @@ def test_the_job_parses_on_python_3_11():
 
     ast.parse(JOB_PATH.read_text(), feature_version=(3, 11))
     assert os.access(JOB_PATH, os.X_OK), "the packaged job must stay executable"
+
+
+def test_another_installation_during_the_update_is_never_rolled_back(job_module, paths):
+    """Odin's review: rollback must not undo a version this update did not install."""
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, None)
+
+    def someone_else(fake_system, version):
+        fake_system.installed = ("ii", "4.40.2")  # an administrator's own apt run
+
+    fake.on_install = someone_else
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert "changed the odin package to 4.40.2" in status["message"]
+    assert "nothing was rolled back" in status["message"]
+    assert len(fake.installs()) == 1 and fake.installed == ("ii", "4.40.2")
+
+
+def test_a_package_change_during_the_download_installs_nothing(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    real_run = fake.run
+
+    def run(argv, **kwargs):
+        if argv[:2] == ["apt-get", "update"]:
+            fake.installed = ("ii", "4.40.5")
+        return real_run(argv, **kwargs)
+
+    fake.run = run
+    assert _job(job_module, fake, paths).run() == 1
+    assert "changed while Odin 4.40.1 was being downloaded" in _status(paths)["message"]
+    assert fake.installs() == []
+
+
+def test_a_rollback_while_odin_was_stopped_says_so(job_module, paths):
+    _request(paths)
+    fake = FakeSystem(active=False)
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "rolled_back"
+    assert status["message"].endswith("Odin was not running before the update.")
+    assert "is running" not in status["message"]

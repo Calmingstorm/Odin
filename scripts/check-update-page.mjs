@@ -155,6 +155,26 @@ async function fresh(statusReply, checkReply = CHECK) {
   assert.equal(reloaded, 1);
 }
 
+// --- An earlier update's result never ends the wait for this one ---------
+{
+  const state = await fresh(idle);
+  script = [{ match: 'POST /api/update/apply', status: 202,
+              body: { status: 'started', install_type: 'package', version: 'v4.40.0', request_id: 'new' } }];
+  await state.startUpdate();
+  reloaded = 0;
+  script = [{ match: 'GET /api/update/status',
+              body: status({ id: 'old', state: 'done', target: '4.39.0', message: 'Updated to Odin 4.39.0.',
+                             finished_at: new Date().toISOString() }) }];
+  await state.pollOnce();
+  assert.equal(state.updating.value, true, "an earlier update's done ended this one");
+  assert.notEqual(timers.at(-1).ms, 2500, "an earlier update's done scheduled a reload");
+  assert.equal(timers.at(-1).ms, 2000, 'polling stopped on a foreign report');
+  script = [{ match: 'GET /api/update/status',
+              body: status({ id: 'new', state: 'downloading', target: '4.40.0', message: 'Downloading.' }) }];
+  await state.pollOnce();
+  assert.match(await render(state), /Downloading\./);
+}
+
 // --- A rollback shows why, the log and the manual commands ---------------
 {
   const running = status({ id: 'r2', state: 'installing', target: '4.40.0', previous: '4.39.0',

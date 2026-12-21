@@ -94,14 +94,19 @@ def job_running() -> bool:
 def effective_status() -> dict | None:
     """The job's report, marking an unfinished one whose job is gone as interrupted."""
     record = read_status()
-    if record and record.get("state") in ACTIVE_STATES and not job_running():
-        record = {
-            **record,
-            "state": "interrupted",
-            "message": "The update job stopped before it reported a result (for example, "
-                       "the machine restarted during the update).",
-        }
-    return record
+    if not record or record.get("state") not in ACTIVE_STATES or job_running():
+        return record
+    # The job may have written its final report between the read and the check.
+    record = read_status()
+    if not record or record.get("state") not in ACTIVE_STATES:
+        return record
+    return {
+        **record,
+        "state": "interrupted",
+        "message": "The update job stopped before it reported a result (for example, "
+                   "the machine restarted during the update).",
+        "finished_at": record.get("finished_at") or record.get("updated_at"),
+    }
 
 
 def request_update(version: str, *, ack_timeout: float = ACK_TIMEOUT) -> str:

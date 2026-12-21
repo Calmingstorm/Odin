@@ -102,14 +102,21 @@ async def latest_release(*, force: bool = False, user_agent: str = "Odin") -> Re
                 if response.status != 200:
                     raise ReleaseLookupError(
                         f"GitHub answered HTTP {response.status} to the update check.")
-                raw = await response.content.read(MAX_BODY_BYTES + 1)
+                # read(n) returns whatever has arrived so far; read to the end.
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    size += len(chunk)
+                    if size > MAX_BODY_BYTES:
+                        raise ReleaseLookupError(
+                            "GitHub's release description was unexpectedly large.")
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
     except ReleaseLookupError:
         raise
     except (aiohttp.ClientError, TimeoutError, OSError) as exc:
         raise ReleaseLookupError(
             f"Could not reach GitHub to check for updates ({type(exc).__name__}).") from exc
-    if len(raw) > MAX_BODY_BYTES:
-        raise ReleaseLookupError("GitHub's release description was unexpectedly large.")
     try:
         data = json.loads(raw)
     except ValueError as exc:

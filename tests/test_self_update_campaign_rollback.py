@@ -78,14 +78,24 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
         assert response.status == 202
         report = await _report(client)
         assert report["state"] == "failed"
-        if rollback_raises:
-            assert "rollback" in report["message"]
+        # The refs can only have moved once the merge step ran: then a rollback
+        # runs (and its own failure is named); before it there is nothing to undo.
+        if stage in ("merge", "pip"):
+            assert any("reset" in cmd for cmd in calls)
+            if rollback_raises:
+                assert "rollback" in report["message"]
+        else:
+            assert not any("reset" in cmd for cmd in calls)
     assert config.read_bytes() == b"operator config\xff"
     assert env.read_bytes() == b"operator env\xfe"
-    assert any("reset" in cmd for cmd in calls)
+    assert not (tmp_path / ".config.yml.odin-update-backup").exists()
 
 
-async def test_rollback_reports_operator_restore_error_without_restart(tmp_path, monkeypatch):
+async def test_a_file_that_cannot_be_moved_back_stays_saved_and_is_named(tmp_path, monkeypatch):
+    """If moving the operator file back fails, it stays saved beside the original,
+    the recovery manifest stays for the next start, and the report names both."""
+    from src.updates import git_update
+
     config = tmp_path / "config.yml"
     config.write_bytes(b"operator configuration")
     calls = []
@@ -96,16 +106,25 @@ async def test_rollback_reports_operator_restore_error_without_restart(tmp_path,
             "true" if "--is-inside-work-tree" in cmd
             else "old-ref" if "rev-parse" in cmd else ""
         )
-        return SimpleNamespace(
-            returncode=1 if "fetch" in cmd else 0, stdout=stdout, stderr="mock failure",
-        )
+        if "ls-files" in cmd:
+            code = 0 if cmd[-1] == "config.yml" else 1
+            return SimpleNamespace(returncode=code, stdout=b"H config.yml\n", stderr=b"")
+        return SimpleNamespace(returncode=1 if "merge" in cmd else 0, stdout=stdout,
+                               stderr="mock failure")
+
+    real_replace = git_update.os.replace
+
+    def refuse_move_back(src, dst):
+        if str(src).endswith(git_update.BACKUP_SUFFIX):
+            raise OSError("moving back denied")
+        return real_replace(src, dst)
 
     monkeypatch.setattr("src.web.api.self_update._repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(
         "src.web.api.self_update._ensure_local_workspace_for_update", lambda *_: None,
     )
     monkeypatch.setattr("src.web.api.self_update.subprocess.run", run)
-    monkeypatch.setattr(self_update, "_restore_file", Mock(side_effect=OSError("restore denied")))
+    monkeypatch.setattr(git_update.os, "replace", refuse_move_back)
     restart = Mock(side_effect=AssertionError("no restart"))
     monkeypatch.setattr("src.web.api.self_update.restart.request_restart", restart)
     monkeypatch.setattr(
@@ -119,8 +138,12 @@ async def test_rollback_reports_operator_restore_error_without_restart(tmp_path,
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
         assert response.status == 202
         report = await _report(client)
-        assert report["state"] == "failed"
-        assert "restoring config.yml failed" in report["message"]
+    monkeypatch.undo()
+    assert report["state"] == "failed"
+    assert ("restoring config.yml failed (it is saved as .config.yml.odin-update-backup)"
+            in report["message"])
+    assert (tmp_path / ".config.yml.odin-update-backup").read_bytes() == b"operator configuration"
+    assert (tmp_path / "data" / "update-recovery.json").exists(), "the next start restores it"
     assert any("reset" in cmd for cmd in calls)
     restart.assert_not_called()
 

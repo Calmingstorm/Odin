@@ -92,7 +92,7 @@ The WebUI's **System → Update** page checks GitHub for the newest release and,
 1. takes only a release version from Odin, and only a newer one than the installed package;
 2. downloads `odin_<version>_amd64.deb` from this repository's GitHub release and checks it against GitHub's published SHA-256 and the package's own name, version and architecture;
 3. installs it with `apt-get`, waiting up to 10 minutes if another apt run (for example, automatic updates) holds the lock;
-4. confirms that Odin stays up for 30 seconds, and if the install fails or the new version does not stay up, reinstalls the version that was running.
+4. confirms that Odin stays up for 30 seconds, and if the install fails or the new version does not stay up, reinstalls the version that was running (downloaded and checked before the install; every official release has one) and starts Odin again. It never undoes a version that another installation put in place meanwhile.
 
 Configuration and data are preserved, as with any upgrade. The job's log is in `journalctl -u odin-update`. Packages older than Odin 4.40.0 do not have the job, so install that version once by hand. To turn one-click updates off, run `sudo systemctl disable --now odin-update.path`; the Update page then shows the manual commands, and later upgrades keep that choice.
 
@@ -103,7 +103,7 @@ curl -LO https://github.com/Calmingstorm/Odin/releases/download/vX.Y.Z/odin_X.Y.
 sudo apt install ./odin_X.Y.Z_amd64.deb
 ```
 
-**Git checkouts** update in place: the button fetches the release tag, fast-forwards `master`, reinstalls dependencies and restarts Odin. `config.yml` and `.env` keep their contents and permissions, including a `config.yml` marked skip-worktree. The update is refused when the worktree has other local changes.
+**Git checkouts** update in place: the button fetches the release tag, fast-forwards `master`, reinstalls dependencies and restarts Odin. Only a release newer than the checkout's own version is installed, one update at a time. `config.yml` and `.env` are moved aside while git rewrites the templates and moved back afterwards, so they keep their contents, permissions, symlinks and skip-worktree flag; a manifest in `data/` records the move, and if Odin is stopped in the middle, the next start moves them back. A failed update returns `HEAD`, the branch you were on and `master` to where they were. The update is refused when the worktree has other local changes.
 
 **Docker** builds its image from your checkout, so update on the host: run `git pull --ff-only`, then `docker compose up -d --build`, in the folder that holds `docker-compose.yml`. The Update page shows these commands instead of a button.
 

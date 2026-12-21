@@ -561,23 +561,6 @@ def test_bytecode_cleanup_stays_out_of_the_environment_git_and_data(tmp_path):
 
 
 class TestRestoreAndRecordEdges:
-    def test_an_operator_symlink_is_written_through_and_kept(self, tmp_path):
-        target = tmp_path / "real-config.yml"
-        target.write_bytes(b"template\n")
-        link = tmp_path / "config.yml"
-        link.symlink_to(target)
-        self_update._restore_file(link, b"operator: secret\n", 0o600)
-        assert link.is_symlink()
-        assert target.read_bytes() == b"operator: secret\n"
-        assert oct(target.stat().st_mode & 0o777) == "0o600"
-
-    def test_a_failed_replace_leaves_no_temporary_file(self, tmp_path):
-        blocker = tmp_path / "config.yml"
-        blocker.mkdir()  # os.replace onto a directory fails
-        with pytest.raises(OSError):
-            self_update._restore_file(blocker, b"operator\n", 0o600)
-        assert [p.name for p in tmp_path.iterdir()] == ["config.yml"]
-
     def test_an_unwritable_status_record_is_only_a_warning(self, tmp_path, caplog):
         (tmp_path / "data" / "update-status.json").mkdir(parents=True)
         self_update._save_git_record(str(tmp_path), {"state": "installing"})
@@ -609,3 +592,122 @@ class TestApplyPackageEdges:
         async with TestClient(TestServer(_app())) as c:
             r = await c.post("/api/update/apply", json={"version": "4.40; reboot"})
             assert r.status == 400 and "Invalid version format" in (await r.json())["error"]
+
+
+
+class TestGitAdmission:
+    async def test_two_simultaneous_requests_admit_exactly_one(self, monkeypatch, restart_calls):
+        """Odin's review reproduced [202, 202]: both passed the running check
+        before either created its task."""
+        monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+        base = _git()
+
+        def slow_preflight(cmd, **kw):
+            if "diff" in cmd:
+                time.sleep(0.3)
+            return base(cmd, **kw)
+
+        with patch("subprocess.run", side_effect=slow_preflight):
+            async with TestClient(TestServer(_app())) as c:
+                first, second = await asyncio.gather(
+                    c.post("/api/update/apply", json={"version": "v99.0.0"}),
+                    c.post("/api/update/apply", json={"version": "v99.0.0"}))
+                await self_update.drain_update_jobs()
+        assert sorted([first.status, second.status]) == [202, 409]
+
+    @pytest.mark.parametrize("declared, version, status", [
+        ("99.0.0", "v99.0.0", 409), ("99.0.0", "v98.9.9", 409), ("99.0.0", "v99.0.1", 202)])
+    async def test_the_checkouts_own_version_must_be_older(
+            self, sandbox, monkeypatch, restart_calls, declared, version, status):
+        monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+        (sandbox.root / "pyproject.toml").write_text(f'[project]\nversion = "{declared}"\n')
+        calls = []
+        with patch("subprocess.run", side_effect=_git(calls=calls)):
+            async with TestClient(TestServer(_app())) as c:
+                r = await c.post("/api/update/apply", json={"version": version})
+                body = await r.json()
+                await self_update.drain_update_jobs()
+        assert r.status == status
+        if status == 409:
+            assert "only installs newer releases" in body["error"]
+            assert _mutations(calls) == []
+
+    async def test_an_unrecovered_earlier_update_is_refused(self, sandbox, monkeypatch):
+        monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+        (sandbox.root / "data").mkdir()
+        (sandbox.root / "data" / "update-recovery.json").write_text("{}")
+        calls = []
+        with patch("subprocess.run", side_effect=_git(calls=calls)):
+            async with TestClient(TestServer(_app())) as c:
+                r = await c.post("/api/update/apply", json={"version": "v99.0.0"})
+                body = await r.json()
+        assert r.status == 409 and "did not finish" in body["error"]
+        assert _mutations(calls) == []
+
+    async def test_the_report_has_a_state_and_id_the_moment_it_starts(
+            self, monkeypatch, restart_calls):
+        """Odin's review: the first record had no state, so the page stopped polling."""
+        monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+        gate = threading.Event()
+        base = _git()
+
+        def held_fetch(cmd, **kw):
+            if "fetch" in cmd:
+                gate.wait(10)
+            return base(cmd, **kw)
+
+        with patch("subprocess.run", side_effect=held_fetch):
+            async with TestClient(TestServer(_app())) as c:
+                started = await (await c.post("/api/update/apply",
+                                              json={"version": "v99.0.0"})).json()
+                update = (await _status(c))["update"]
+                gate.set()
+                await self_update.drain_update_jobs()
+        assert update["state"] == "installing" and update["id"] == started["request_id"]
+
+    async def test_an_unfinished_report_from_an_earlier_process_reads_interrupted(self, sandbox):
+        (sandbox.root / "data").mkdir()
+        record = {"state": "installing", "target": "v99.0.0", "process": "an-earlier-process",
+                  "updated_at": "2026-12-21T22:00:00Z", "message": "Moving to v99.0.0."}
+        (sandbox.root / "data" / "update-status.json").write_text(json.dumps(record))
+        with patch("subprocess.run", side_effect=_git()):
+            async with TestClient(TestServer(_app())) as c:
+                body = await _status(c)
+        assert body["update"]["state"] == "interrupted"
+        assert body["update"]["finished_at"] == "2026-12-21T22:00:00Z"
+        assert "manual" in body
+
+
+class TestGitRollbackEdges:
+    async def test_a_rollback_that_raises_is_named_with_the_original_failure(
+            self, monkeypatch, tmp_path, restart_calls):
+        from src.updates import git_update
+
+        monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+        pip = tmp_path / ".venv" / "bin" / "pip"
+        pip.parent.mkdir(parents=True)
+        pip.touch()
+
+        def failing_pip(cmd, **kw):
+            if str(cmd[0]).endswith("pip"):
+                return CompletedProcess(cmd, 1, stdout="", stderr="no wheel")
+            return _git()(cmd, **kw)
+
+        monkeypatch.setattr(git_update, "roll_back",
+                            Mock(side_effect=RuntimeError("index locked")))
+        with patch("subprocess.run", side_effect=failing_pip):
+            async with TestClient(TestServer(_app())) as c:
+                assert (await c.post("/api/update/apply",
+                                     json={"version": "v99.0.0"})).status == 202
+                await self_update.drain_update_jobs()
+                update = (await _status(c))["update"]
+        assert update["state"] == "failed"
+        assert update["message"] == ("dependency install failed: no wheel; rollback stopped: "
+                                     "index locked")
+
+    def test_a_finished_record_from_an_earlier_process_is_left_as_it_is(self):
+        record = {"state": "failed", "process": "an-earlier-process", "message": "x"}
+        assert self_update._settle(record, "4.39.0") is record
+
+    def test_bytes_are_decoded_for_reports(self):
+        assert self_update._decode(b"fatal: \xff") == "fatal: \ufffd"

@@ -314,6 +314,7 @@
  "tests/test_ssh_known_hosts_options.py": 1.5,
  "tests/test_successful_retry_provenance.py": 0.1,
  "tests/test_ui_templates.py": 0.3,
+ "tests/test_update_git_recovery.py": 0.0,
  "tests/test_update_install_kind.py": 0.0,
  "tests/test_update_job.py": 0.2,
  "tests/test_update_package_request.py": 0.2,
