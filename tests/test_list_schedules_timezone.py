@@ -67,3 +67,9 @@ def test_only_cron_entries_are_converted_and_an_overflow_keeps_the_stored_value(
     )
     assert "(one-time) | next: 9999-12-31T23:00:00+00:00 |" in out
     assert "in Asia/Tokyo) | next: 9999-12-31T23:00:00+00:00 |" in out
+
+
+def test_a_stored_time_without_an_offset_is_shown_as_stored():
+    out = _listing({"id": "f1", "description": "naive", "cron": "0 9 * * *",
+                    "timezone": "America/New_York", "next_run": "2026-12-22T14:00:00"})
+    assert "in America/New_York) | next: 2026-12-22T14:00:00 |" in out
