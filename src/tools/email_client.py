@@ -306,6 +306,24 @@ def _format_refusals(refusals: list[dict]) -> str:
     )
 
 
+def _select_folder(conn, folder: str) -> None:
+    """SELECT a mailbox read-only, quoted for IMAP, and refuse what the server refuses.
+
+    An unselected mailbox used to surface only as a later SEARCH or FETCH error
+    ("illegal in state AUTH"), which never named the folder (#867).
+    """
+    if any(ch in folder for ch in "\r\n\0"):
+        raise RuntimeError("IMAP folder name must not contain line breaks")
+    quoted = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    status, data = conn.select(quoted, readonly=True)
+    if status != "OK":
+        detail = " ".join(
+            item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+            for item in (data or []) if item is not None
+        ).strip()
+        raise RuntimeError(f"IMAP could not open folder '{folder}': {detail[:200] or status}")
+
+
 def search_email(
     *,
     imap_host: str,
@@ -326,7 +344,7 @@ def search_email(
 
     try:
         conn.login(username, password)
-        conn.select(f'"{folder}"', readonly=True)
+        _select_folder(conn, folder)
 
         if _GMAIL_HOST_MARKER in imap_host.lower():
             escaped = query.replace("\\", "\\\\").replace('"', '\\"')
@@ -385,7 +403,7 @@ def read_email(
 
     try:
         conn.login(username, password)
-        conn.select(f'"{folder}"', readonly=True)
+        _select_folder(conn, folder)
 
         status, msg_data = conn.uid("FETCH", uid, "(RFC822)")
         if status != "OK" or not msg_data or not msg_data[0]:
@@ -428,7 +446,7 @@ def list_recent(
 
     try:
         conn.login(username, password)
-        conn.select(f'"{folder}"', readonly=True)
+        _select_folder(conn, folder)
 
         status, data = conn.uid("SEARCH", None, "ALL")  # type: ignore[arg-type]  # stdlib None-charset idiom; IMAP4._command skips None
         if status != "OK":
