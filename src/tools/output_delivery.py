@@ -72,11 +72,11 @@ def evidence_digest(text: str) -> str:
             if index:
                 digest.update(b"\n\n")
             for start in range(0, len(part), 65536):
-                digest.update(part[start:start + 65536].encode("utf-8"))
+                digest.update(part[start:start + 65536].encode("utf-8", "surrogatepass"))
         return digest.hexdigest()
     canonical = "\n\n".join(scrub_output_secrets(str(m)) for m in matches) if matches else (
         scrub_output_secrets(str(text)))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def delivery_failure(reason, status="unknown", *, text="", budget=12000):
@@ -291,8 +291,33 @@ def render_binary_page(snapshot, *, offset=0, budget=12000, limit=4000):
     return finished(low)
 
 
+def valid_unicode(text):
+    """Escape lone UTF-16 surrogates (#872) so a result can be stored and sent.
+
+    A JavaScript string cut mid-emoji reaches Python as an unpaired surrogate,
+    which has no UTF-8 form. It is escaped as text the way MCP results already
+    are (#807); valid text is returned as the same object.
+    """
+    def fixed(value):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+    try:
+        text.encode("utf-8")
+        if not isinstance(text, RankedOutput):
+            return text
+        for match in text.matches:
+            match.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        if isinstance(text, RankedOutput):
+            return RankedOutput(fixed(str(text)), matches=tuple(fixed(m) for m in text.matches),
+                                recovery_required=text.recovery_required)
+        return fixed(str(text))
+
+
 def deliver(text, *, store=None, owner="", channel="", tool="", hosts=(),
             status="succeeded", budget=12000):
+    text = valid_unicode(text)
     matches = getattr(text, "matches", ())
     recovery_required = getattr(text, "recovery_required", bool(matches))
     # Hash the FULL canonical captured evidence, never the delivered envelope

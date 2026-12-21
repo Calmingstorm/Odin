@@ -43,7 +43,13 @@ from .output_authorization import (
     request_scope_id,
     tool_scope_allows,
 )
-from .output_delivery import DeliveredOutput, deliver, delivery_scope, get_delivery_budget
+from .output_delivery import (
+    DeliveredOutput,
+    deliver,
+    delivery_scope,
+    get_delivery_budget,
+    valid_unicode,
+)
 from .output_streamer import ToolOutputStreamer, call_stream_ids, current_tool_timeout
 from .post_validation import annotate_if_mutation
 from .recovery import (
@@ -736,6 +742,8 @@ class ToolExecutor:
             return text
         if tool_name == "manage_process" and tool_input.get("action") == "poll":
             return text
+        # Before either branch: the refusal below keeps evidence from the text too.
+        text = valid_unicode(text)
         config = getattr(self, "config", None)
         budget = get_delivery_budget(config) if budget is None else budget
         if config is None:
