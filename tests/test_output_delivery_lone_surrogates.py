@@ -50,6 +50,49 @@ def test_deliver_returns_encodable_text():
     out.encode("utf-8")
 
 
+@pytest.mark.parametrize("recovery_required", [True, False])
+def test_inline_ranked_summary_does_not_also_pay_for_matches(recovery_required):
+    match = "m" * 6000 + "\ud83d"
+    ranked = RankedOutput("Header: " + match, matches=(match,), recovery_required=recovery_required)
+    out = deliver(ranked)
+    assert out.encode("utf-8") == b"Header: " + b"m" * 6000 + b"\\ud83d"
+
+
+def test_inline_escaped_display_uses_characters_even_with_tiny_store(tmp_path):
+    store = OutputStore(tmp_path / "tiny.sqlite3", per_result_bytes=1)
+    text = "😀" * 1018 + "\ud83d"
+    assert deliver(text, store=store, budget=1024, owner="u") == "😀" * 1018 + "\\ud83d"
+    assert not store.path.exists()
+
+
+def test_ranked_quota_counts_escaped_matches_and_separator_not_summary(tmp_path):
+    matches = ("z" * 1000 + "\ud83d", "é")
+    ranked = RankedOutput("Z" * 99 + "\ud83d", matches=matches)
+    expected = "z" * 1000 + "\\ud83d\n\né"
+    store = OutputStore(tmp_path / "ranked.sqlite3", per_result_bytes=len(expected.encode()))
+    out = deliver(ranked, store=store, owner="u", channel="c")
+    summary, cursor = out.split("\nfull matches: get_tool_output cursor=")
+    assert summary == "Z" * 99 + "\\ud83d"
+    snapshot, offset = store.read(cursor, owner="u", channel="c", authorize=lambda *_: True)
+    assert offset == 0 and snapshot.text == expected
+    assert snapshot.boundaries == (1008, 1009)
+
+    store.per_result_bytes -= 1
+    refused = deliver(ranked, store=store, owner="u", channel="c")
+    page = json.loads(refused)
+    assert "Per-result" in page["error"] and page["cursor"] is None
+    source = "\n\n".join(matches).encode("utf-8", "surrogatepass")
+    assert refused.evidence_digest == hashlib.sha256(b"unretainable-source\0" + source).hexdigest()
+
+
+def test_escaped_summary_over_display_budget_pages_only_the_matches(tmp_path):
+    store = OutputStore(tmp_path / "ranked.sqlite3")
+    ranked = RankedOutput("s" * 1023 + "\ud83d", matches=("one\ud83d", "two"))
+    page = json.loads(deliver(ranked, store=store, budget=1024, owner="u"))
+    assert page["head"] == "one\\ud83d\n\ntwo"
+    assert page["matches"]["showing"] == 2
+
+
 @pytest.mark.parametrize("handler_result", [LONE, ToolFailure("Error: half " + "\ud83d")])
 async def test_executor_settles_a_result_holding_a_lone_surrogate(tmp_path, handler_result):
     ex = ToolExecutor(memory_path=str(tmp_path / "memory.json"))
@@ -63,6 +106,15 @@ async def test_executor_settles_a_result_holding_a_lone_surrogate(tmp_path, hand
     result.output.encode("utf-8")
     assert "\\ud83d" in result.output
     assert result.ok is not isinstance(handler_result, ToolFailure)
+
+
+async def test_failed_list_delete_escapes_error_metadata(tmp_path):
+    ex = ToolExecutor(memory_path=str(tmp_path / "memory.json"))
+    result = await ex.execute("manage_list", {"action": "delete", "list_name": "test\ud83d"},
+                              user_id="u1")
+    assert not result.ok
+    assert "test\\ud83d" in result.output and "test\\ud83d" in result.error
+    json.dumps(result.as_dict(), ensure_ascii=False).encode("utf-8")
 
 
 # The check must not copy large valid results: oversized output is refused
@@ -99,6 +151,29 @@ def test_oversized_malformed_text_gets_the_bounded_refusal(tmp_path):
     out.encode("utf-8")
     assert json.loads(out)["tail"]["text"].endswith("\ud83d tail")
     assert peak < 4 * MIB, peak
+
+
+@pytest.mark.parametrize("quota", ["Per-result", "Global"])
+def test_multibyte_malformed_log_exceeds_byte_quota_not_character_count(tmp_path, quota):
+    store = OutputStore(tmp_path / "out.sqlite3")
+    if quota == "Global":
+        store.global_bytes = 4 * MIB
+        store.per_result_bytes = 8 * MIB
+    line = "Reply: More text here. \U0001f600\n"
+    text = line * 155000 + "\ud83d"
+    assert len(text) < min(store.per_result_bytes, store.global_bytes) < len(line.encode()) * 155000
+    out, peak = _peak(lambda: deliver(text, store=store, owner="u", channel="c", tool="t"))
+    page = json.loads(out)
+    assert page["retention"] == "failed" and page["cursor"] is None
+    assert quota in page["error"]
+    assert page["tail"]["text"].endswith(line + "\ud83d")
+    assert peak < 4 * MIB, peak
+    expected = hashlib.sha256(b"unretainable-source\0")
+    for _ in range(155):
+        expected.update(line.encode() * 1000)
+    expected.update("\ud83d".encode("utf-8", "surrogatepass"))
+    assert out.evidence_digest == expected.hexdigest()
+    assert not store.path.exists()
 
 
 async def test_executor_does_not_copy_a_large_valid_result(tmp_path):

@@ -146,6 +146,39 @@ async def test_initial_retrieval_unavailable_is_honest(tmp_path):
         assert page["retention"] == "failed" and page["cursor"] is None
 
 
+@pytest.mark.parametrize("budget", [1024, 12000])
+async def test_escaped_note_needs_live_retrieval_grant_before_retention(tmp_path, budget):
+    ex = ToolExecutor(ToolsConfig(tool_output_max_chars=budget),
+                      memory_path=str(tmp_path / "memory.json"))
+    bot, identity, manager = await web_principal(tmp_path, allowed_tools=["memory_manage"])
+    request = SimpleNamespace(path="/api/execute", headers={
+        "Authorization": f"Bearer {identity.token}"})
+    prefix = "**note** (personal): "
+    value = "A" * (budget - len(prefix) - 1) + "\ud83d"
+    get_note = {"action": "get", "key": "note"}
+    with web_output_scope(bot, request), execution_delivery_scope("owner", "channel-a"):
+        saved = await ex.execute("memory_manage", {"action": "save", "key": "note", "value": value},
+                                 user_id="owner")
+        assert saved.ok
+        result = await ex.execute("memory_manage", get_note, user_id="owner")
+        page = json.loads(result.output)
+        assert page["retention"] == "failed" and page["cursor"] is None
+        assert "not authorized" in page["error"]
+        assert not ex._ensure_output_store().path.exists()
+
+        await manager.update_token("owner", allowed_tools=["memory_manage", "get_tool_output"])
+        result = await ex.execute("memory_manage", get_note, user_id="owner")
+        page = json.loads(result.output)
+        assert page["retention"] == "retained" and page["cursor"]
+        rebuilt = page["head"]
+        while page["cursor"]:
+            continuation = await retrieve(ex, page["cursor"])
+            assert continuation.ok
+            page = json.loads(continuation.output)
+            rebuilt += page["text"]
+        assert rebuilt == prefix + value[:-1] + "\\ud83d"
+
+
 async def test_execute_ephemeral_conversation_has_stable_evidence_scope(tmp_path):
     ex = executor(tmp_path)
     bot, identity, manager = await web_principal(tmp_path)

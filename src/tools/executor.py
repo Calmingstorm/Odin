@@ -48,6 +48,7 @@ from .output_delivery import (
     deliver,
     delivery_scope,
     get_delivery_budget,
+    valid_unicode,
 )
 from .output_streamer import ToolOutputStreamer, call_stream_ids, current_tool_timeout
 from .post_validation import annotate_if_mutation
@@ -752,18 +753,9 @@ class ToolExecutor:
         hosts = list((accessed_hosts.get() or {}).values())
         if request_scope_id.get():
             hosts.append({"scope": request_scope_id.get()})
-        if ((len(text) > budget or getattr(text, "recovery_required", False))
-                and (not tool_scope_allows("get_tool_output")
-                     or self.check_permission("get_tool_output", owner)
-                     or (self._builtin_policy is not None
-                         and self._builtin_policy.is_disabled("get_tool_output")))):
-            from .output_delivery import delivery_failure
-
-            return delivery_failure("Retrieval is not authorized; no continuation exists.", status,
-                                    text=text, budget=budget)
         return deliver(text, store=self._ensure_output_store(), owner=owner, channel=channel,
-                       tool=tool_name, hosts=hosts, status=status,
-                       budget=budget)
+                       tool=tool_name, hosts=hosts, status=status, budget=budget,
+                       can_retrieve=lambda: self._authorize_output("get_tool_output", (), owner))
 
     async def _exec_remote_target(self, target, command: str, timeout: int):
         """Process-manager transport using one exact leased target."""
@@ -1104,7 +1096,7 @@ class ToolExecutor:
         return ToolResult(
             output=output,
             ok=not is_error,
-            error=scrub_output_secrets(raw_result[:200]) if is_error else None,
+            error=valid_unicode(scrub_output_secrets(raw_result[:200])) if is_error else None,
             exit_code=exit_code,
             truncated="truncated" in outcome.violations or bool(
                 isinstance(output, DeliveredOutput) and output.truncated
