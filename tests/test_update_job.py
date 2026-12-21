@@ -88,8 +88,9 @@ class FakeSystem:
         # apt-get install outcome per package version: (returncode, new dpkg state)
         self.install_results = {"4.40.1": (0, ("ii", "4.40.1")),
                                 "4.40.0": (0, ("ii", "4.40.0"))}
-        self.props = lambda fake: {"ActiveState": "active", "MainPID": "4242",
-                                   "NRestarts": "0"}
+        self.props = lambda fake: (
+            {"ActiveState": "active", "MainPID": "4242", "NRestarts": "0"} if fake.active
+            else {"ActiveState": "inactive", "MainPID": "0", "NRestarts": "0"})
         self.on_install = None
 
     # -- System interface ------------------------------------------------------
@@ -113,6 +114,8 @@ class FakeSystem:
             return _Done(argv, 0, "".join(f"{k}={v}\n" for k, v in props.items()))
         if argv[:3] == ["systemctl", "start", "--no-block"]:
             self.active = True
+            return _Done(argv, 0)
+        if argv[:2] == ["systemctl", "reset-failed"]:
             return _Done(argv, 0)
         if argv[0] == "dpkg-deb":
             package, version, arch = self.deb_fields[os.path.basename(argv[2])]
@@ -425,6 +428,37 @@ def test_a_new_version_that_keeps_restarting_is_rolled_back(job_module, paths):
     assert fake.installed == ("ii", "4.40.0")
     # A crash loop is recognised within a few checks, not at the 4-minute limit.
     assert counter["restarts"] <= 3
+
+
+def test_a_rollback_that_leaves_odin_stopped_starts_him_again(job_module, paths):
+    """Found by the container e2e: the package's pre-removal hook saw the
+    crash-looping new version as inactive, so the rollback's reinstall did not
+    restart Odin, and the job then reported that he did not stay up."""
+    _request(paths)
+    fake = FakeSystem()
+    restarts = {"n": 0}
+
+    def props(fake_system):
+        if not fake_system.active:
+            return {"ActiveState": "inactive", "MainPID": "0", "NRestarts": "0"}
+        if fake_system.installed[1] == "4.40.1":
+            restarts["n"] += 1
+            return {"ActiveState": "activating", "MainPID": "0", "NRestarts": str(restarts["n"])}
+        return {"ActiveState": "active", "MainPID": "5151", "NRestarts": "0"}
+
+    def package_hooks(fake_system, version):
+        # 4.40.1's postinst restarts Odin; the reinstall of 4.40.0 leaves him stopped.
+        fake_system.active = version == "4.40.1"
+
+    fake.props = props
+    fake.on_install = package_hooks
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "rolled_back", status["message"]
+    assert "Odin 4.40.0 was reinstalled and is running." in status["message"]
+    assert ["systemctl", "reset-failed", "odin.service"] in fake.calls
+    assert ["systemctl", "start", "--no-block", "odin.service"] in fake.calls
+    assert fake.active
 
 
 def test_a_new_version_that_never_settles_is_rolled_back(job_module, paths):

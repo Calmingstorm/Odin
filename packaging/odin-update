@@ -514,6 +514,7 @@ class Job:
         if was_active:
             self.report("restarting", f"Odin {target} is installed; checking that it stays up.",
                         log_tail=notes + tail)
+            self._start_if_down(was_active)
             stable, why = self.wait_stable()
             if not stable:
                 return self.recover(f"Odin {target} did not stay up: {why}.", notes + tail,
@@ -525,8 +526,14 @@ class Job:
         return 0
 
     def _start_if_down(self, was_active: bool) -> None:
-        """Best effort: never leave Odin stopped when he was running before."""
+        """Never leave Odin stopped when he was running before the update.
+
+        The package restarts Odin only when its pre-removal hook saw him active.
+        A crash-looping new version reads as inactive there, so the rollback's
+        reinstall would otherwise leave him stopped.
+        """
         if was_active and not self.service_active():
+            self._command(["systemctl", "reset-failed", SERVICE])
             self._command(["systemctl", "start", "--no-block", SERVICE])
 
     def recover(self, reason: str, tail: list[str], old_deb: str | None, previous: str,
@@ -546,6 +553,7 @@ class Job:
             raise UpdateError(f"{reason} Reinstalling Odin {previous} also failed.",
                               tail + rollback_tail)
         if was_active:
+            self._start_if_down(was_active)
             stable, why = self.wait_stable()
             if not stable:
                 raise UpdateError(
