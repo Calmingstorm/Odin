@@ -266,3 +266,24 @@ def test_failed_delete_clears_stale_record_when_file_already_removed(tmp_path):
     path.unlink()
     assert "deleted" in manager.delete_failed_skill("broken")
     assert "broken.py" not in manager.definition_errors
+
+
+@pytest.mark.parametrize("result, failed", [
+    ("Skill 'backup' completed", False),   # a healthy skill's own words
+    ("Error: disk full", True),            # settles as a failure in a real call too
+])
+async def test_skill_test_route_uses_the_real_failure_settlement(tmp_path, result, failed):
+    bot = bot_for(tmp_path)
+    bot.skill_manager.create_skill("demo", code(result=result))
+    async with TestClient(TestServer(app_for(bot))) as client:
+        tested = await (await client.post("/api/skills/demo/test")).json()
+    assert tested == {"result": result, "is_error": failed}
+
+
+async def test_skill_test_route_reports_a_permission_denial_as_an_error(tmp_path, monkeypatch):
+    bot = bot_for(tmp_path)
+    bot.skill_manager.create_skill("demo", code())
+    monkeypatch.setattr("src.tools.output_authorization.tool_scope_allows", lambda name: False)
+    async with TestClient(TestServer(app_for(bot))) as client:
+        tested = await (await client.post("/api/skills/demo/test")).json()
+    assert tested["is_error"] is True and tested["result"].startswith("Permission denied")

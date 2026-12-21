@@ -98,7 +98,9 @@ async def test_skill_test_matches_chat_host_and_tier(
         assert response.status == 200
     assert expected in payload["result"]
     assert payload["result"] == chat_result
-    assert payload["is_error"] is False  # Historical result/error contract.
+    # #880: a denied nested call fails the skill run, as it settles in a real call;
+    # only the successful transport run is not an error.
+    assert payload["is_error"] is (expected != "transport output")
     if expected == "transport output":
         executor._exec_command.assert_awaited_once()
     else:
