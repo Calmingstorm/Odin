@@ -295,7 +295,7 @@ class StateTools(HandlerBase):
                 # Reads degrade to an empty view; mutations refuse — never
                 # overwrite a corrupt file, which would wipe the lists.
                 if action not in ("list_all", "show"):
-                    return (
+                    return ToolFailure(
                         "Lists store is unreadable or corrupt (a backup copy was preserved). "
                         f"Refusing to modify it to avoid data loss. Details: {exc}"
                     )
@@ -321,12 +321,12 @@ class StateTools(HandlerBase):
                 return "\n".join(lines)
 
             if not list_name:
-                return "list_name is required for this action."
+                return ToolFailure("list_name is required for this action.")
 
             # Resolve the list — check for personal or shared
             lst = lists.get(list_name)
             if lst and lst.get("owner") not in ("shared", user_id, None):
-                return f"You don't have access to the '{list_name}' list."
+                return ToolFailure(f"You don't have access to the '{list_name}' list.")
 
             if action == "show":
                 if not lst or not lst.get("items"):
@@ -350,7 +350,7 @@ class StateTools(HandlerBase):
 
             if action == "add":
                 if not raw_items:
-                    return "No items specified to add."
+                    return ToolFailure("No items specified to add.")
                 # Create list on the fly if it doesn't exist
                 if not lst:
                     owner = user_id if owner_pref == "personal" and user_id else "shared"
@@ -384,12 +384,12 @@ class StateTools(HandlerBase):
 
             if action in ("remove", "mark_done", "mark_undone"):
                 if not lst:
-                    return f"The '{list_name}' list doesn't exist."
+                    return ToolFailure(f"The '{list_name}' list doesn't exist.")
                 if not raw_items:
                     if action == "remove":
-                        return "No items specified to remove."
+                        return ToolFailure("No items specified to remove.")
                     state = "done" if action == "mark_done" else "undone"
-                    return f"No items specified to mark as {state}."
+                    return ToolFailure(f"No items specified to mark as {state}.")
 
                 items = lst["items"]
                 parts = []
@@ -468,7 +468,7 @@ class StateTools(HandlerBase):
                 result = "\n".join(parts)
                 return ToolFailure(result) if notes and not changed else result
 
-            return f"Unknown action: {action}"
+            return ToolFailure(f"Unknown action: {action}")
 
     @staticmethod
     def _format_list(list_name: str, lst: dict) -> str:

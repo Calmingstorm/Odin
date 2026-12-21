@@ -300,3 +300,51 @@ class TestManageListEdges:
             out = await st._handle_memory_manage(
                 {"action": "save", "key": "k", "value": "v", "scope": "global"})
         assert "Saved global note 'k'" in out
+
+
+class TestManageListRefusalsAreFailures:
+    """#874: every refusal settles as a failure, as delete and ambiguity already did."""
+
+    async def test_each_refusal_path_returns_a_tool_failure(self, tmp_path):
+        st, _ = _make(tmp_path)
+        call = st._handle_manage_list
+        await call({"action": "add", "list_name": "mine", "items": ["x"], "owner": "personal"},
+                   user_id="owner")
+        await call({"action": "add", "list_name": "todo", "items": ["a"]}, user_id="u1")
+        refusals = [
+            ({"action": "show", "list_name": ""}, "list_name is required"),
+            ({"action": "show", "list_name": "mine"}, "don't have access"),
+            ({"action": "add", "list_name": "todo", "items": []}, "No items specified to add"),
+            ({"action": "remove", "list_name": "nope", "items": ["x"]}, "doesn't exist"),
+            ({"action": "mark_done", "list_name": "nope", "items": ["x"]}, "doesn't exist"),
+            ({"action": "remove", "list_name": "todo", "items": []}, "to remove"),
+            ({"action": "mark_undone", "list_name": "todo", "items": []}, "as undone"),
+            ({"action": "bogus", "list_name": "todo"}, "Unknown action: bogus"),
+        ]
+        for request, phrase in refusals:
+            result = await call(request, user_id="u1")
+            assert isinstance(result, ToolFailure), request
+            assert phrase in result
+
+    async def test_corrupt_store_refusal_is_a_failure_and_reads_still_succeed(self, tmp_path):
+        st, _ = _make(tmp_path)
+        (tmp_path / "lists.json").write_text("{ broken json")
+        refused = await st._handle_manage_list(
+            {"action": "add", "list_name": "l", "items": ["x"]}, user_id="u1")
+        assert isinstance(refused, ToolFailure) and "unreadable or corrupt" in refused
+        shown = await st._handle_manage_list({"action": "list_all"}, user_id="u1")
+        assert not isinstance(shown, ToolFailure)
+
+    async def test_executor_settles_the_refusals_as_not_ok(self, tmp_path):
+        from src.tools.executor import ToolExecutor
+
+        ex = ToolExecutor(memory_path=str(tmp_path / "memory.json"))
+        for request in ({"action": "remove", "list_name": "nope", "items": ["x"]},
+                        {"action": "add", "list_name": "groceries"},
+                        {"action": "bogus", "list_name": "x"}):
+            result = await ex.execute("manage_list", request, user_id="u1")
+            assert result.ok is False, request
+        added = await ex.execute(
+            "manage_list", {"action": "add", "list_name": "groceries", "items": ["milk"]},
+            user_id="u1")
+        assert added.ok is True
