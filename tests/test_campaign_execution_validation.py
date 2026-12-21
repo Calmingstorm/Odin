@@ -160,7 +160,8 @@ async def test_invalid_probe_never_pins_host_generation(tmp_path):
 def test_unrun_probe_is_an_error_for_every_check_type(check_type, target):
     from src.tools.command_shell import CommandUnavailable
 
-    status, message = _evaluate(Check(check_type, target), 1, CommandUnavailable("SSH bulkhead full"))
+    unrun = CommandUnavailable("SSH bulkhead full")
+    status, message = _evaluate(Check(check_type, target), 1, unrun)
     assert (status, message) == ("error", "SSH bulkhead full")
 
 
