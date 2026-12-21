@@ -541,11 +541,13 @@ def _evaluate(check: Check, exit_code: int, output: str, host_os: str = "linux")
         return "fail", f"expected status in {sorted(expected_codes)}, got {status_code}"
 
     if check.type == "port":
-        if "OPEN" in out_stripped:
-            return "pass", ""
         # The probe ends in `&& echo OPEN || echo CLOSED`, so its exit code is
-        # the echo's: report the marker, and no marker as an unsettled probe.
-        if "CLOSED" in out_stripped:
+        # the echo's. Read the marker line itself (a diagnostic naming a host
+        # such as OPENVPN is not one), and no marker as an unsettled probe.
+        markers = {line.strip() for line in out_stripped.splitlines()}
+        if "OPEN" in markers:
+            return "pass", ""
+        if "CLOSED" in markers:
             return "fail", "port closed"
         return "error", f"port check produced no result: {out_stripped[:200]}"
 

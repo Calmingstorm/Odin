@@ -201,6 +201,7 @@ async def test_full_bulkhead_cannot_fail_port_service_or_http_checks(
     ("CLOSED", ("fail", "port closed")),
     ("bash: /dev/tcp/127.0.0.1/8080: Connection refused\nCLOSED", ("fail", "port closed")),
     ("", ("error", "port check produced no result: ")),
+    ("_: line 1: /dev/tcp/OPENVPN/443: Connection refused\nCLOSED", ("fail", "port closed")),
 ])
 def test_port_verdict_comes_from_the_probe_marker_not_the_echo_exit(output, expected):
     assert _evaluate(Check("port", "127.0.0.1:8080"), 0, output) == expected
