@@ -18,4 +18,5 @@ Include the version, the configuration that matters (provider, permission tier, 
 
 - Skills execute in the Odin process as trusted plugins; the AST validation and tool allowlists are guard rails, not a sandbox.
 - The Debian package grants the `odin` service account passwordless sudo by default because host administration is the primary use case. Restrict `/etc/sudoers.d/99-odin-passwordless` for production deployments.
+- One-click updates on Debian installs run a root job (`/usr/libexec/odin-update`, started by `odin-update.path`, independent of sudo). Odin can only ask it for a release version: it installs only a newer official release of the `odin` package from this repository's GitHub releases, after checking GitHub's published SHA-256 and the package's own fields, and rolls back if the new version does not stay up. Turn it off with `sudo systemctl disable --now odin-update.path`.
 - The tracked configuration template sets the default permission tier to `admin` and binds the WebUI to all interfaces with authentication disabled until an API token is configured. These are deployment choices to review, not defects.

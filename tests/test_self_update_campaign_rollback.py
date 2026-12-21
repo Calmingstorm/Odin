@@ -7,7 +7,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from src.web.api import self_update
 from src.web.api.self_update import register_self_update
+
+
+async def _report(client) -> dict:
+    await self_update.drain_update_jobs()
+    return (await (await client.get("/api/update/status")).json())["update"]
 
 
 @pytest.mark.asyncio
@@ -69,16 +75,17 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
-        assert response.status == 500
+        assert response.status == 202
+        report = await _report(client)
+        assert report["state"] == "failed"
         if rollback_raises:
-            assert "rollback" in (await response.json())["error"]
+            assert "rollback" in report["message"]
     assert config.read_bytes() == b"operator config\xff"
     assert env.read_bytes() == b"operator env\xfe"
     assert any("reset" in cmd for cmd in calls)
 
 
 async def test_rollback_reports_operator_restore_error_without_restart(tmp_path, monkeypatch):
-    from pathlib import Path
     config = tmp_path / "config.yml"
     config.write_bytes(b"operator configuration")
     calls = []
@@ -98,7 +105,7 @@ async def test_rollback_reports_operator_restore_error_without_restart(tmp_path,
         "src.web.api.self_update._ensure_local_workspace_for_update", lambda *_: None,
     )
     monkeypatch.setattr("src.web.api.self_update.subprocess.run", run)
-    monkeypatch.setattr(Path, "write_bytes", Mock(side_effect=OSError("restore denied")))
+    monkeypatch.setattr(self_update, "_restore_file", Mock(side_effect=OSError("restore denied")))
     restart = Mock(side_effect=AssertionError("no restart"))
     monkeypatch.setattr("src.web.api.self_update.restart.request_restart", restart)
     monkeypatch.setattr(
@@ -110,8 +117,10 @@ async def test_rollback_reports_operator_restore_error_without_restart(tmp_path,
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
-        assert response.status == 500
-        assert "restoring config.yml failed" in (await response.json())["error"]
+        assert response.status == 202
+        report = await _report(client)
+        assert report["state"] == "failed"
+        assert "restoring config.yml failed" in report["message"]
     assert any("reset" in cmd for cmd in calls)
     restart.assert_not_called()
 
@@ -200,8 +209,9 @@ async def test_successful_update_only_requests_fake_cleanup_and_fake_restart(tmp
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
-        assert response.status == 200
-        assert (await response.json())["status"] == "updating"
+        assert response.status == 202
+        assert (await response.json())["status"] == "started"
+        assert (await _report(client))["state"] == "restarting"
     cleanup.assert_called_once_with(str(tmp_path / "__pycache__"), ignore_errors=True)
     restart.assert_called_once_with()
     assert len(captured) == 1

@@ -139,6 +139,22 @@ def odin_config():
     return Config(discord={"token": "test-token-not-real"})
 
 @pytest.fixture(autouse=True)
+def _no_live_github_release_lookups(monkeypatch):
+    """Tests never reach GitHub: an unstubbed update check fails fast instead.
+
+    Port 9 on loopback refuses at once. Tests that exercise the lookup point it
+    at their own local server.
+    """
+    from src.updates import releases
+
+    monkeypatch.setattr(releases, "GITHUB_REPO_API",
+                        "http://127.0.0.1:9/repos/Calmingstorm/Odin")
+    releases.clear_cache()
+    yield
+    releases.clear_cache()
+
+
+@pytest.fixture(autouse=True)
 def _reset_restart_intent():
     """Restart intent (src/restart.py) is process-global state — never let
     one test's requested restart leak into another (or toward a real exec)."""

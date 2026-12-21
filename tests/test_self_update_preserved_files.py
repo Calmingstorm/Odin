@@ -30,8 +30,9 @@ def _german_unmatched(fname: str) -> bytes:
     ).encode()
 
 
-async def _apply(monkeypatch, base) -> tuple[int, dict, Mock, list]:
-    """POST /api/update/apply against `base`; restart and SIGTERM are captured."""
+async def _apply(monkeypatch, base, version="v1.0.1") -> tuple[int, dict, Mock, list]:
+    """POST /api/update/apply against `base`, wait for the background update and
+    return (HTTP status, the update's final report, restart mock, delayed signals)."""
     monkeypatch.setattr(self_update, "_repo_root", lambda: str(base))
     monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
     restart = Mock()
@@ -53,8 +54,10 @@ async def _apply(monkeypatch, base) -> tuple[int, dict, Mock, list]:
     app = web.Application()
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
-        response = await client.post("/api/update/apply", json={"version": "v1.0.1"})
-        return response.status, await response.json(), restart, scheduled
+        response = await client.post("/api/update/apply", json={"version": version})
+        await self_update.drain_update_jobs()
+        report = (await (await client.get("/api/update/status")).json())["update"]
+        return response.status, report, restart, scheduled
 
 
 def _fake_git(calls, probe, checkout=None):
@@ -100,10 +103,10 @@ async def test_translated_git_messages_do_not_block_an_update(tmp_path, monkeypa
     )
     monkeypatch.setattr(self_update.subprocess, "run", run)
 
-    status, body, restart, scheduled = await _apply(monkeypatch, tmp_path)
+    status, report, restart, scheduled = await _apply(monkeypatch, tmp_path)
 
-    assert status == 200, body
-    assert body["status"] == "updating" and body["version"] == "v1.0.1"
+    assert status == 202, report
+    assert report["state"] == "restarting" and report["target"] == "v1.0.1"
     assert _checkouts(calls) == ["config.yml"]  # never .env: untracked needs no reset
     assert any("fetch" in cmd for cmd in calls)
     restart.assert_called_once_with()
@@ -112,20 +115,26 @@ async def test_translated_git_messages_do_not_block_an_update(tmp_path, monkeypa
     assert (tmp_path / ".env").read_bytes() == OPERATOR_ENV
 
 
-async def test_skip_worktree_config_is_left_in_place(tmp_path, monkeypatch):
+async def test_skip_worktree_config_is_updated_under_the_flag_and_hidden_again(
+    tmp_path, monkeypatch,
+):
+    """#862: the fast-forward failed whenever a release changed the template under a
+    skip-worktree config. The flag is cleared for the update and set again after."""
     _operator_files(tmp_path)
     calls = []
-    run = _fake_git(
-        calls,
-        probe={".env": (1, b""), "config.yml": (0, b"S config.yml\n")},
-        checkout={"config.yml": (1, _german_unmatched("config.yml"))},
-    )
+    run = _fake_git(calls, probe={".env": (1, b""), "config.yml": (0, b"S config.yml\n")})
     monkeypatch.setattr(self_update.subprocess, "run", run)
 
-    status, body, _restart, _scheduled = await _apply(monkeypatch, tmp_path)
+    status, report, _restart, _scheduled = await _apply(monkeypatch, tmp_path)
 
-    assert status == 200, body
-    assert _checkouts(calls) == []
+    assert status == 202 and report["state"] == "restarting", report
+    flags = [cmd[-3:] for cmd in calls if "update-index" in cmd]
+    assert flags == [["--no-skip-worktree", "--", "config.yml"],
+                     ["--skip-worktree", "--", "config.yml"]]
+    assert _checkouts(calls) == ["config.yml"]
+    merge = next(i for i, cmd in enumerate(calls) if "merge" in cmd)
+    rehide = max(i for i, cmd in enumerate(calls) if "--skip-worktree" in cmd)
+    assert rehide > merge
     assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
 
 
@@ -136,10 +145,11 @@ async def test_a_failed_tracking_probe_rolls_back(tmp_path, monkeypatch, code):
     run = _fake_git(calls, probe={".env": (code, b""), "config.yml": (code, b"")})
     monkeypatch.setattr(self_update.subprocess, "run", run)
 
-    status, body, restart, scheduled = await _apply(monkeypatch, tmp_path)
+    status, report, restart, scheduled = await _apply(monkeypatch, tmp_path)
 
-    assert status == 500
-    assert body["error"] == "preserved config checkout failed"
+    assert status == 202
+    assert report["state"] == "failed"
+    assert report["message"] == "preserved config checkout failed"
     assert any("reset" in cmd for cmd in calls)
     assert not any("fetch" in cmd for cmd in calls)
     restart.assert_not_called()
@@ -168,10 +178,11 @@ async def test_a_failed_reset_of_a_tracked_file_rolls_back_whatever_its_text(
     )
     monkeypatch.setattr(self_update.subprocess, "run", run)
 
-    status, body, restart, _scheduled = await _apply(monkeypatch, tmp_path)
+    status, report, restart, _scheduled = await _apply(monkeypatch, tmp_path)
 
-    assert status == 500
-    assert body["error"] == "preserved config checkout failed"
+    assert status == 202
+    assert report["state"] == "failed"
+    assert report["message"] == "preserved config checkout failed"
     assert not any("fetch" in cmd for cmd in calls)
     restart.assert_not_called()
     assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
@@ -189,7 +200,7 @@ def _git(cwd, *args) -> str:
     return result.stdout.strip()
 
 
-def _release_fixture(tmp_path, monkeypatch):
+def _release_fixture(tmp_path, monkeypatch, template_change=False):
     """Return (install dir, commit of v1.0.1); the install is at v1.0.0."""
     # Git hooks can export a caller's index or worktree. Neither cwd nor
     # git -C overrides those, including for the handler's real git commands.
@@ -218,6 +229,8 @@ def _release_fixture(tmp_path, monkeypatch):
     _git(seed, "push", "-q", str(origin), "master", "--tags")
     _git(tmp_path, "clone", "-q", str(origin), str(install))
     (seed / "app.py").write_text("VERSION = '1.0.1'\n")
+    if template_change:
+        (seed / "config.yml").write_text("template: 1\nnew_setting: true\n")
     _git(seed, "commit", "-qam", "v1.0.1")
     _git(seed, "tag", "v1.0.1")
     _git(seed, "push", "-q", str(origin), "master", "--tags")
@@ -239,9 +252,9 @@ async def test_real_git_update_keeps_operator_files(
     if env_bytes is not None:
         (install / ".env").write_bytes(env_bytes)
 
-    status, body, restart, scheduled = await _apply(monkeypatch, install)
+    status, report, restart, scheduled = await _apply(monkeypatch, install)
 
-    assert status == 200, body
+    assert status == 202 and report["state"] == "restarting", report
     assert _git(install, "rev-parse", "HEAD") == release
     assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
     if env_bytes is None:
@@ -276,3 +289,92 @@ async def test_real_git_untracked_probe_exits_1_and_skip_worktree_is_tagged(
     _git(install, "update-index", "--skip-worktree", "config.yml")
     hidden = probe("config.yml")
     assert (hidden.returncode, hidden.stdout) == (0, b"S config.yml\n")
+
+
+async def test_real_git_skip_worktree_update_when_the_release_changes_the_template(
+    tmp_path, monkeypatch,
+):
+    """#862 part 2, with real git: this used to fail with 'Your local changes to
+    the following files would be overwritten by merge: config.yml'."""
+    install, release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    os.chmod(install / "config.yml", 0o600)
+
+    status, report, restart, scheduled = await _apply(monkeypatch, install)
+
+    assert status == 202 and report["state"] == "restarting", report
+    assert _git(install, "rev-parse", "HEAD") == release
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert oct(os.stat(install / "config.yml").st_mode & 0o777) == "0o600"
+    assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    assert _git(install, "show", "HEAD:config.yml") == "template: 1\nnew_setting: true"
+    restart.assert_called_once_with()
+    assert len(scheduled) == 1
+
+
+async def test_real_git_update_keeps_a_private_config_private(tmp_path, monkeypatch):
+    """#862 part 1: resetting config.yml to the template recreated it 0644, and the
+    operator's secrets were written back into that world-readable file."""
+    install, release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    os.chmod(install / "config.yml", 0o600)
+    (install / ".env").write_bytes(OPERATOR_ENV)
+    os.chmod(install / ".env", 0o600)
+
+    status, report, _restart, _scheduled = await _apply(monkeypatch, install)
+
+    assert status == 202 and report["state"] == "restarting", report
+    assert _git(install, "rev-parse", "HEAD") == release
+    for name, data in (("config.yml", OPERATOR_CONFIG), (".env", OPERATOR_ENV)):
+        assert (install / name).read_bytes() == data
+        assert oct(os.stat(install / name).st_mode & 0o777) == "0o600", name
+    leftovers = [p.name for p in install.iterdir() if ".odin-update-" in p.name]
+    assert leftovers == []
+
+
+async def test_real_git_failed_update_hides_the_config_again(tmp_path, monkeypatch):
+    """A failed fast-forward restores the operator bytes, mode and skip-worktree flag."""
+    install, _release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    before = _git(install, "rev-parse", "HEAD")
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    os.chmod(install / "config.yml", 0o640)
+    status, report, restart, scheduled = await _apply(monkeypatch, install, "v9.9.9")
+
+    assert status == 202 and report["state"] == "failed", report
+    assert report["message"].startswith("fast-forward to release tag failed")
+    assert _git(install, "rev-parse", "HEAD") == before
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert oct(os.stat(install / "config.yml").st_mode & 0o777) == "0o640"
+    assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    restart.assert_not_called()
+    assert scheduled == []
+
+
+
+async def test_real_git_dependency_failure_after_the_update_hides_the_config_again(
+    tmp_path, monkeypatch,
+):
+    """pip fails after the config was already restored and hidden again: the rollback
+    (reset --hard) must leave the bytes, the mode and the skip-worktree flag as found."""
+    install, _release = _release_fixture(tmp_path, monkeypatch, template_change=True)
+    before = _git(install, "rev-parse", "HEAD")
+    _git(install, "update-index", "--skip-worktree", "config.yml")
+    (install / "config.yml").write_bytes(OPERATOR_CONFIG)
+    os.chmod(install / "config.yml", 0o600)
+    pip = install / ".venv" / "bin" / "pip"
+    pip.parent.mkdir(parents=True)
+    pip.write_text("#!/bin/sh\necho 'fixture: dependency install failed' >&2\nexit 1\n")
+    pip.chmod(0o755)
+
+    status, report, restart, scheduled = await _apply(monkeypatch, install)
+
+    assert status == 202 and report["state"] == "failed", report
+    assert report["message"].startswith("dependency install failed")
+    assert _git(install, "rev-parse", "HEAD") == before
+    assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
+    assert oct(os.stat(install / "config.yml").st_mode & 0o777) == "0o600"
+    assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    restart.assert_not_called()
+    assert scheduled == []

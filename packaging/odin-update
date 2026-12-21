@@ -1,0 +1,621 @@
+#!/usr/bin/python3 -I
+"""Odin one-click update job, installed as /usr/libexec/odin-update.
+
+It runs as root in odin-update.service, which odin-update.path starts when
+Odin's WebUI writes an update request. Odin can ask for exactly one thing: an
+official release version. This job checks that request, downloads that
+release's package from GitHub, verifies it against GitHub's published SHA-256,
+installs it with apt and confirms that Odin stays up. If the install fails or
+Odin will not stay up, it reinstalls the version that was running. Progress
+goes to /var/lib/odin-update/status.json, which Odin's Update page reads.
+
+It uses only the standard library on the system interpreter, because Odin's
+own Python environment is replaced while the package installs. It never runs
+inside odin.service: the package's upgrade stops and restarts that service.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+from dataclasses import dataclass
+
+REQUEST_PATH = "/var/lib/odin/update/request"
+STATE_DIR = "/var/lib/odin-update"
+CACHE_DIR = "/var/cache/odin-update"
+PACKAGE = "odin"
+SERVICE = "odin.service"
+DEFAULT_SOURCE = "https://api.github.com/repos/Calmingstorm/Odin"
+# Root-only override, set through a systemd drop-in for this unit (tests with
+# unreleased builds, or a mirror). Odin cannot set it.
+SOURCE_ENV = "ODIN_UPDATE_SOURCE"
+
+VERSION = re.compile(r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})")
+REQUEST_ID = re.compile(r"[0-9a-f]{8,64}")
+DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
+ARCH = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+MAX_REQUEST_BYTES = 1024
+MAX_METADATA_BYTES = 8 * 1024 * 1024
+MAX_PACKAGE_BYTES = 512 * 1024 * 1024
+HTTP_TIMEOUT = 60
+APT_LOCK_TIMEOUT = 600
+APT_UPDATE_TIMEOUT = 600
+APT_INSTALL_TIMEOUT = 30 * 60
+STABLE_SECONDS = 30
+START_TIMEOUT = 240
+POLL_SECONDS = 2
+LOG_TAIL_LINES = 40
+LOG_LINE_CHARS = 300
+ACTIVE_STATES = ("checking", "downloading", "installing", "restarting", "rolling_back")
+FINAL_STATES = ("done", "failed", "rolled_back")
+APT_ENV = {
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "DEBIAN_FRONTEND": "noninteractive",
+    # needrestart could otherwise restart this job's own unit after apt
+    # upgrades a library it uses, ending the job before it reports.
+    "NEEDRESTART_SUSPEND": "1",
+    "APT_LISTCHANGES_FRONTEND": "none",
+    "UCF_FORCE_CONFFOLD": "1",
+}
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+class UpdateError(Exception):
+    """A failure reported to the operator; the message is shown as written."""
+
+    def __init__(self, message: str, log_tail: list[str] | None = None):
+        super().__init__(message)
+        self.log_tail = list(log_tail or [])
+
+
+class _Stopped(BaseException):
+    """SIGTERM reached the job (the unit was stopped or timed out)."""
+
+
+@dataclass(frozen=True)
+class Request:
+    id: str
+    version: str
+
+
+@dataclass(frozen=True)
+class Asset:
+    name: str
+    url: str
+    size: int
+    sha256: str
+
+
+def _now() -> str:
+    return _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def tail_lines(text: str, limit: int = LOG_TAIL_LINES) -> list[str]:
+    """The last non-empty lines of command output, printable and bounded."""
+    lines: deque[str] = deque(maxlen=limit)
+    for raw in re.split(r"[\r\n]+", text or ""):
+        line = _CONTROL.sub("", _ANSI.sub("", raw)).rstrip()
+        if line.strip():
+            lines.append(line[:LOG_LINE_CHARS])
+    return list(lines)
+
+
+class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to https URLs."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise urllib.error.HTTPError(newurl, code, "refusing a redirect away from https",
+                                         headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class System:
+    """Every outside effect the job has. Tests replace this object."""
+
+    def __init__(self, *, allow_http: bool = False):
+        handlers = [] if allow_http else [_HttpsRedirects()]
+        self._opener = urllib.request.build_opener(*handlers)
+        self._allow_http = allow_http
+
+    def run(self, argv: list[str], *, timeout: float, env: dict | None = None):
+        return subprocess.run(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", timeout=timeout, env=env, check=False,
+        )
+
+    def urlopen(self, url: str, *, accept: str, timeout: float):
+        scheme = urllib.parse.urlsplit(url).scheme
+        if scheme != "https" and not (self._allow_http and scheme == "http"):
+            raise UpdateError(f"Refusing to download from a non-https address: {url}")
+        request = urllib.request.Request(
+            url, headers={"Accept": accept, "User-Agent": "odin-update"},
+        )
+        return self._opener.open(request, timeout=timeout)
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+
+class Job:
+    def __init__(self, system: System, *, source: str = DEFAULT_SOURCE,
+                 request_path: str = REQUEST_PATH, state_dir: str = STATE_DIR,
+                 cache_dir: str = CACHE_DIR):
+        self.system = system
+        self.source = source.rstrip("/")
+        self.request_path = request_path
+        self.state_dir = state_dir
+        self.cache_dir = cache_dir
+        self.status_path = os.path.join(state_dir, "status.json")
+        self.status: dict = {}
+        self.work: str | None = None
+
+    # -- status ---------------------------------------------------------------
+
+    def report(self, state: str, message: str, **extra) -> None:
+        now = _now()
+        self.status.update(extra)
+        self.status.update(state=state, message=message, updated_at=now)
+        self.status.setdefault("started_at", now)
+        self.status["finished_at"] = now if state in FINAL_STATES else None
+        print(f"odin-update: {state}: {message}", flush=True)
+        payload = json.dumps(self.status, indent=2, sort_keys=True) + "\n"
+        fd, temporary = tempfile.mkstemp(prefix=".status-", suffix=".tmp", dir=self.state_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, 0o644)
+            os.replace(temporary, self.status_path)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+
+    # -- request ----------------------------------------------------------------
+
+    def _remove_request(self) -> None:
+        try:
+            os.unlink(self.request_path)
+        except FileNotFoundError:
+            return
+        except IsADirectoryError:
+            if getattr(shutil.rmtree, "avoids_symlink_attacks", False):
+                shutil.rmtree(self.request_path, ignore_errors=True)
+
+    def consume_request(self) -> tuple[Request | None, str | None]:
+        """Read and remove the request file: (request, None) or (None, why)."""
+        try:
+            fd = os.open(self.request_path,
+                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:
+            self._remove_request()
+            return None, f"The update request could not be opened ({exc.strerror})."
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return None, "The update request was not a regular file."
+            data = os.read(fd, MAX_REQUEST_BYTES + 1)
+        finally:
+            os.close(fd)
+            self._remove_request()
+        if len(data) > MAX_REQUEST_BYTES:
+            return None, "The update request was too large."
+        try:
+            payload = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None, "The update request was not valid JSON."
+        if not isinstance(payload, dict) or set(payload) != {"id", "version"}:
+            return None, "The update request had unexpected fields."
+        request_id, version = payload["id"], payload["version"]
+        if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
+            return None, "The update request had an invalid id."
+        if not isinstance(version, str) or not VERSION.fullmatch(version):
+            return None, "The update request did not name a release version."
+        return Request(request_id, version), None
+
+    # -- dpkg, apt and systemd ----------------------------------------------------
+
+    def _command(self, argv: list[str], *, timeout: float = 120, env: dict | None = None):
+        try:
+            return self.system.run(argv, timeout=timeout, env=env)
+        except FileNotFoundError as exc:
+            raise UpdateError(f"{argv[0]} is not available on this machine.") from exc
+        except subprocess.TimeoutExpired as exc:
+            output = exc.output if isinstance(exc.output, str) else ""
+            raise UpdateError(
+                f"{argv[0]} did not finish within {int(timeout // 60) or 1} minutes.",
+                tail_lines(output),
+            ) from exc
+
+    def installed(self) -> tuple[str, str] | None:
+        """(dpkg status, version) of the odin package, or None."""
+        result = self._command(
+            ["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Version}", PACKAGE], env=APT_ENV,
+        )
+        if result.returncode != 0 or "|" not in result.stdout:
+            return None
+        status, version = result.stdout.strip().split("|", 1)
+        return status.strip(), version.strip()
+
+    def installed_version(self) -> str | None:
+        found = self.installed()
+        return found[1] if found and found[0] == "ii" else None
+
+    def version_is(self, left: str, op: str, right: str) -> bool:
+        result = self._command(["dpkg", "--compare-versions", left, op, right], env=APT_ENV)
+        return result.returncode == 0
+
+    def architecture(self) -> str:
+        result = self._command(["dpkg", "--print-architecture"], env=APT_ENV)
+        arch = result.stdout.strip()
+        if result.returncode != 0 or not ARCH.fullmatch(arch):
+            raise UpdateError("Could not read this machine's package architecture.")
+        return arch
+
+    def service_active(self) -> bool:
+        return self._command(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0
+
+    def service_props(self) -> dict[str, str]:
+        result = self._command(
+            ["systemctl", "show", SERVICE,
+             "--property=ActiveState,SubState,MainPID,NRestarts"],
+        )
+        props: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                props[key.strip()] = value.strip()
+        return props
+
+    def wait_stable(self) -> tuple[bool, str]:
+        """Odin must run with one unchanged main process for STABLE_SECONDS."""
+        deadline = self.system.monotonic() + START_TIMEOUT
+        baseline: int | None = None
+        pid, since = 0, 0.0
+        while self.system.monotonic() < deadline:
+            props = self.service_props()
+            try:
+                restarts = int(props.get("NRestarts", "0") or 0)
+                main_pid = int(props.get("MainPID", "0") or 0)
+            except ValueError:
+                restarts, main_pid = 0, 0
+            if baseline is None:
+                baseline = restarts
+            if restarts - baseline >= 2:
+                return False, "it kept restarting after the install"
+            now = self.system.monotonic()
+            if props.get("ActiveState") == "active" and main_pid > 0:
+                if main_pid != pid:
+                    pid, since = main_pid, now
+                elif now - since >= STABLE_SECONDS:
+                    return True, ""
+            else:
+                pid = 0
+            self.system.sleep(POLL_SECONDS)
+        return False, f"it was not running steadily within {START_TIMEOUT // 60} minutes"
+
+    def apt_update(self) -> list[str]:
+        """Refresh package lists so new dependencies resolve; failures only warn."""
+        try:
+            result = self._command(
+                ["apt-get", "update", "-q", "-o", f"DPkg::Lock::Timeout={APT_LOCK_TIMEOUT}"],
+                timeout=APT_UPDATE_TIMEOUT, env=APT_ENV,
+            )
+        except UpdateError as exc:
+            return [f"apt-get update did not complete: {exc}"]
+        print(result.stdout, flush=True)
+        if result.returncode != 0:
+            return [f"apt-get update exited {result.returncode}; "
+                    "continuing with the existing lists"]
+        return []
+
+    def apt_install(self, deb: str, *, allow_downgrades: bool = False) -> tuple[bool, list[str]]:
+        argv = [
+            "apt-get", "install", "-y", "-q",
+            "-o", f"DPkg::Lock::Timeout={APT_LOCK_TIMEOUT}",
+            "-o", "Dpkg::Options::=--force-confdef",
+            "-o", "Dpkg::Options::=--force-confold",
+        ]
+        if allow_downgrades:
+            argv.append("--allow-downgrades")
+        argv.append(deb)
+        try:
+            result = self._command(argv, timeout=APT_INSTALL_TIMEOUT, env=APT_ENV)
+        except UpdateError as exc:
+            note = "If dpkg reports an interrupted install, run: sudo dpkg --configure -a"
+            return False, [*exc.log_tail, str(exc), note]
+        print(result.stdout, flush=True)
+        return result.returncode == 0, tail_lines(result.stdout)
+
+    # -- GitHub ---------------------------------------------------------------------
+
+    def _open(self, url: str, accept: str):
+        try:
+            return self.system.urlopen(url, accept=accept, timeout=HTTP_TIMEOUT)
+        except urllib.error.HTTPError as exc:
+            headers = exc.headers or {}
+            if exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0"):
+                raise UpdateError(
+                    "GitHub's hourly limit for this network was reached; try again later.",
+                ) from exc
+            if exc.code == 404:
+                raise UpdateError(f"GitHub has no such release file ({url}).") from exc
+            raise UpdateError(f"GitHub answered HTTP {exc.code} for {url}.") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise UpdateError(f"Could not reach GitHub: {reason}.") from exc
+
+    def release_asset(self, version: str, arch: str) -> Asset:
+        url = f"{self.source}/releases/tags/v{version}"
+        with self._open(url, "application/vnd.github+json") as response:
+            raw = response.read(MAX_METADATA_BYTES + 1)
+        if len(raw) > MAX_METADATA_BYTES:
+            raise UpdateError(f"GitHub's description of v{version} was unexpectedly large.")
+        try:
+            release = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise UpdateError(f"GitHub's description of v{version} was not valid JSON.") from exc
+        if not isinstance(release, dict) or release.get("tag_name") != f"v{version}":
+            raise UpdateError(f"GitHub did not describe release v{version}.")
+        if release.get("draft") or release.get("prerelease"):
+            raise UpdateError(f"v{version} is not a published release.")
+        name = f"odin_{version}_{arch}.deb"
+        for asset in release.get("assets") or []:
+            if not isinstance(asset, dict) or asset.get("name") != name:
+                continue
+            digest = DIGEST.fullmatch(str(asset.get("digest") or ""))
+            size = asset.get("size")
+            link = asset.get("browser_download_url")
+            if not digest:
+                raise UpdateError(f"GitHub lists no SHA-256 for {name}, so it cannot be checked.")
+            if not isinstance(size, int) or not 0 < size <= MAX_PACKAGE_BYTES:
+                raise UpdateError(f"GitHub lists an unusable size for {name}.")
+            if not isinstance(link, str) or not link:
+                raise UpdateError(f"GitHub lists no download address for {name}.")
+            return Asset(name, link, size, digest.group(1))
+        raise UpdateError(f"Release v{version} has no package for this machine ({arch}).")
+
+    def download(self, asset: Asset) -> str:
+        assert self.work is not None
+        path = os.path.join(self.work, asset.name)
+        partial = path + ".part"
+        digest = hashlib.sha256()
+        size = 0
+        with self._open(asset.url, "application/octet-stream") as response:
+            fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                         | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > asset.size:
+                        raise UpdateError(f"{asset.name} was larger than GitHub listed.")
+                    digest.update(chunk)
+                    out.write(chunk)
+        if size != asset.size:
+            raise UpdateError(
+                f"{asset.name} downloaded incompletely ({size} of {asset.size} bytes).")
+        if digest.hexdigest() != asset.sha256:
+            raise UpdateError(
+                f"{asset.name} did not match GitHub's SHA-256, so nothing was installed.",
+            )
+        os.replace(partial, path)
+        return path
+
+    def check_package(self, deb: str, version: str, arch: str) -> None:
+        result = self._command(
+            ["dpkg-deb", "--field", deb, "Package", "Version", "Architecture"], env=APT_ENV,
+        )
+        fields: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition(":")
+            if sep:
+                fields[key.strip()] = value.strip()
+        expected = {"Package": PACKAGE, "Version": version, "Architecture": arch}
+        if result.returncode != 0 or any(fields.get(k) != v for k, v in expected.items()):
+            raise UpdateError(
+                f"The downloaded file is not the odin {version} package for {arch}.",
+            )
+
+    # -- the update ---------------------------------------------------------------
+
+    def _make_work_dir(self) -> None:
+        os.makedirs(self.cache_dir, mode=0o700, exist_ok=True)
+        self.work = tempfile.mkdtemp(prefix="update-", dir=self.cache_dir)
+
+    def _clean_work_dir(self) -> None:
+        if self.work:
+            shutil.rmtree(self.work, ignore_errors=True)
+            self.work = None
+
+    def update(self, request: Request) -> int:
+        target = request.version
+        self.status = {"id": request.id, "target": target, "previous": None,
+                       "log_tail": [], "rollback_available": False}
+        self.report("checking", f"Checking Odin {target}.")
+        found = self.installed()
+        if found is None:
+            raise UpdateError("The odin package is not installed on this machine.")
+        dpkg_status, previous = found
+        self.status["previous"] = previous
+        if dpkg_status != "ii":
+            raise UpdateError(
+                f"The odin package is not fully installed (dpkg status '{dpkg_status}'). "
+                "Run: sudo dpkg --configure -a",
+            )
+        if self.version_is(target, "eq", previous):
+            self.report("done", f"Odin {target} is already installed.")
+            return 0
+        if not self.version_is(target, "gt", previous):
+            raise UpdateError(
+                f"The Update button only installs newer versions; {previous} is installed "
+                f"and {target} is older.",
+            )
+        arch = self.architecture()
+        was_active = self.service_active()
+        new_asset = self.release_asset(target, arch)
+        notes: list[str] = []
+        try:
+            old_asset: Asset | None = self.release_asset(previous, arch)
+        except UpdateError as exc:
+            old_asset = None
+            notes.append(f"No rollback package: {exc}")
+        self.report("downloading", f"Downloading Odin {target}.")
+        self._make_work_dir()
+        new_deb = self.download(new_asset)
+        self.check_package(new_deb, target, arch)
+        old_deb: str | None = None
+        if old_asset is not None:
+            try:
+                old_deb = self.download(old_asset)
+                self.check_package(old_deb, previous, arch)
+            except UpdateError as exc:
+                old_deb = None
+                notes.append(f"No rollback package: {exc}")
+        self.status["rollback_available"] = old_deb is not None
+        self.report("installing", f"Installing Odin {target} with apt.", log_tail=notes)
+        notes += self.apt_update()
+        ok, tail = self.apt_install(new_deb)
+        if not ok:
+            return self.recover(f"apt could not install Odin {target}.", notes + tail,
+                                old_deb, previous, was_active)
+        if self.installed_version() != target:
+            return self.recover(f"apt finished but Odin {target} is not installed.",
+                                notes + tail, old_deb, previous, was_active)
+        if was_active:
+            self.report("restarting", f"Odin {target} is installed; checking that it stays up.",
+                        log_tail=notes + tail)
+            stable, why = self.wait_stable()
+            if not stable:
+                return self.recover(f"Odin {target} did not stay up: {why}.", notes + tail,
+                                    old_deb, previous, was_active)
+            self.report("done", f"Updated to Odin {target}.", log_tail=notes)
+        else:
+            self.report("done", f"Installed Odin {target}. Odin was not running; start it "
+                                "with: sudo systemctl start odin", log_tail=notes)
+        return 0
+
+    def _start_if_down(self, was_active: bool) -> None:
+        """Best effort: never leave Odin stopped when he was running before."""
+        if was_active and not self.service_active():
+            self._command(["systemctl", "start", "--no-block", SERVICE])
+
+    def recover(self, reason: str, tail: list[str], old_deb: str | None, previous: str,
+                was_active: bool) -> int:
+        if self.installed() == ("ii", previous):
+            # apt stopped before it changed the package: nothing to roll back.
+            self._start_if_down(was_active)
+            raise UpdateError(f"{reason} Nothing was changed; Odin {previous} is still installed.",
+                              tail)
+        if old_deb is None:
+            self._start_if_down(was_active)
+            raise UpdateError(f"{reason} No rollback package was available.", tail)
+        self.report("rolling_back", f"{reason} Reinstalling Odin {previous}.", log_tail=tail)
+        ok, rollback_tail = self.apt_install(old_deb, allow_downgrades=True)
+        if not ok or self.installed_version() != previous:
+            self._start_if_down(was_active)
+            raise UpdateError(f"{reason} Reinstalling Odin {previous} also failed.",
+                              tail + rollback_tail)
+        if was_active:
+            stable, why = self.wait_stable()
+            if not stable:
+                raise UpdateError(
+                    f"{reason} Odin {previous} was reinstalled but did not stay up: {why}.", tail,
+                )
+        self.report("rolled_back", f"{reason} Odin {previous} was reinstalled and is running.",
+                    log_tail=tail)
+        return 1
+
+    # -- entry point ----------------------------------------------------------------
+
+    def _prepare_state_dir(self) -> None:
+        os.makedirs(self.state_dir, mode=0o755, exist_ok=True)
+        info = os.lstat(self.state_dir)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise SystemExit(f"odin-update: unsafe state directory {self.state_dir}")
+
+    def run(self) -> int:
+        self._prepare_state_dir()
+        lock_fd = os.open(os.path.join(self.state_dir, ".lock"),
+                          os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("odin-update: another update is running; leaving the request queued",
+                      flush=True)
+                return 0
+            request, problem = self.consume_request()
+            if request is None:
+                if problem:
+                    self.status = {"id": None, "target": None, "previous": None, "log_tail": [],
+                                   "rollback_available": False}
+                    self.report("failed", problem)
+                    return 1
+                return 0
+            try:
+                return self.update(request)
+            except UpdateError as exc:
+                self.report("failed", str(exc), log_tail=exc.log_tail)
+                return 1
+            except _Stopped:
+                self.report("failed", "The update job was stopped before it finished. If "
+                                      "dpkg reports an interrupted install, run: "
+                                      "sudo dpkg --configure -a")
+                return 1
+            except Exception as exc:  # noqa: BLE001 - every outcome must reach the status file
+                self.report("failed", f"The update job hit an internal error: "
+                                      f"{type(exc).__name__}: {exc}")
+                return 1
+            finally:
+                self._clean_work_dir()
+        finally:
+            os.close(lock_fd)
+
+
+def _on_sigterm(_signum, _frame):
+    raise _Stopped()
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        print("odin-update must run as root (it is started by odin-update.service)",
+              file=sys.stderr)
+        return 2
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    source = os.environ.get(SOURCE_ENV, "").strip() or DEFAULT_SOURCE
+    job = Job(System(allow_http=source != DEFAULT_SOURCE), source=source)
+    return job.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

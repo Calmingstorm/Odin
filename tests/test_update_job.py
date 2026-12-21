@@ -1,0 +1,584 @@
+"""The root update job (packaging/odin-update) with every outside effect faked.
+
+SAFETY: the job runs apt, dpkg and systemctl as root in production. Here its
+`System` is replaced by a fake that records commands and answers from a script;
+an unexpected command raises. Nothing is installed, restarted or downloaded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import stat
+import sys
+import urllib.error
+from email.message import Message
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+JOB_PATH = ROOT / "packaging" / "odin-update"
+SOURCE = "https://api.example.test/repos/Calmingstorm/Odin"
+NEW = b"new odin package bytes" * 50
+OLD = b"old odin package bytes" * 40
+
+
+@pytest.fixture(scope="module")
+def job_module():
+    name = "odin_update_job_under_test"
+    loader = SourceFileLoader(name, str(JOB_PATH))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    loader.exec_module(module)
+    yield module
+    sys.modules.pop(name, None)
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _release(version: str, data: bytes, *, digest: str | None = None, arch: str = "amd64",
+             **extra) -> bytes:
+    asset = {
+        "name": f"odin_{version}_{arch}.deb",
+        "size": len(data),
+        "digest": digest if digest is not None else f"sha256:{_sha(data)}",
+        "browser_download_url": f"https://github.example.test/download/{version}.deb",
+        "state": "uploaded",
+    }
+    return json.dumps({"tag_name": f"v{version}", "draft": False, "prerelease": False,
+                       "assets": [asset], **extra}).encode()
+
+
+class _Done:
+    def __init__(self, argv, returncode=0, stdout=""):
+        self.args, self.returncode, self.stdout = argv, returncode, stdout
+
+
+def _vt(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+class FakeSystem:
+    """Scripted stand-in for apt, dpkg, systemctl and GitHub."""
+
+    def __init__(self, *, installed=("ii", "4.40.0"), arch="amd64", active=True):
+        self.installed = installed
+        self.arch = arch
+        self.active = active
+        self.calls: list[list[str]] = []
+        self.urls: list[str] = []
+        self.now = 1000.0
+        self.responses: dict[str, bytes] = {
+            f"{SOURCE}/releases/tags/v4.40.1": _release("4.40.1", NEW),
+            f"{SOURCE}/releases/tags/v4.40.0": _release("4.40.0", OLD),
+            "https://github.example.test/download/4.40.1.deb": NEW,
+            "https://github.example.test/download/4.40.0.deb": OLD,
+        }
+        self.http_errors: dict[str, tuple[int, dict]] = {}
+        self.deb_fields = {"odin_4.40.1_amd64.deb": ("odin", "4.40.1", "amd64"),
+                           "odin_4.40.0_amd64.deb": ("odin", "4.40.0", "amd64")}
+        # apt-get install outcome per package version: (returncode, new dpkg state)
+        self.install_results = {"4.40.1": (0, ("ii", "4.40.1")),
+                                "4.40.0": (0, ("ii", "4.40.0"))}
+        self.props = lambda fake: {"ActiveState": "active", "MainPID": "4242",
+                                   "NRestarts": "0"}
+        self.on_install = None
+
+    # -- System interface ------------------------------------------------------
+    def run(self, argv, *, timeout, env=None):
+        argv = list(argv)
+        self.calls.append(argv)
+        if argv[:2] == ["dpkg-query", "-W"]:
+            if self.installed is None:
+                return _Done(argv, 1, "")
+            return _Done(argv, 0, f"{self.installed[0]} |{self.installed[1]}")
+        if argv[:2] == ["dpkg", "--compare-versions"]:
+            left, op, right = argv[2], argv[3], argv[4]
+            outcome = {"eq": _vt(left) == _vt(right), "gt": _vt(left) > _vt(right)}[op]
+            return _Done(argv, 0 if outcome else 1)
+        if argv == ["dpkg", "--print-architecture"]:
+            return _Done(argv, 0, self.arch + "\n")
+        if argv[:3] == ["systemctl", "is-active", "--quiet"]:
+            return _Done(argv, 0 if self.active else 3)
+        if argv[:2] == ["systemctl", "show"]:
+            props = self.props(self)
+            return _Done(argv, 0, "".join(f"{k}={v}\n" for k, v in props.items()))
+        if argv[:3] == ["systemctl", "start", "--no-block"]:
+            self.active = True
+            return _Done(argv, 0)
+        if argv[0] == "dpkg-deb":
+            package, version, arch = self.deb_fields[os.path.basename(argv[2])]
+            return _Done(argv, 0, f"Package: {package}\nVersion: {version}\nArchitecture: {arch}\n")
+        if argv[:2] == ["apt-get", "update"]:
+            return _Done(argv, 0, "Hit:1 http://deb.example.test stable InRelease\n")
+        if argv[:2] == ["apt-get", "install"]:
+            deb = argv[-1]
+            assert env and env["DEBIAN_FRONTEND"] == "noninteractive"
+            assert env["NEEDRESTART_SUSPEND"] == "1"
+            version = os.path.basename(deb).split("_")[1]
+            if self.on_install is not None:
+                self.on_install(self, version)
+            code, state = self.install_results[version]
+            if state is not None:
+                self.installed = state
+            output = f"Unpacking odin ({version}) ...\nSetting up odin ({version})\n"
+            return _Done(argv, code, output)
+        raise AssertionError(f"unexpected command: {argv}")
+
+    def urlopen(self, url, *, accept, timeout):
+        self.urls.append(url)
+        if url in self.http_errors:
+            code, headers = self.http_errors[url]
+            message = Message()
+            for key, value in headers.items():
+                message[key] = value
+            raise urllib.error.HTTPError(url, code, "error", message, None)
+        return io.BytesIO(self.responses[url])
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def monotonic(self):
+        return self.now
+
+    # -- helpers -----------------------------------------------------------------
+    def installs(self) -> list[list[str]]:
+        return [call for call in self.calls if call[:2] == ["apt-get", "install"]]
+
+
+@pytest.fixture
+def paths(tmp_path):
+    state, cache = tmp_path / "state", tmp_path / "cache"
+    state.mkdir()
+    return {"request_path": str(tmp_path / "request"), "state_dir": str(state),
+            "cache_dir": str(cache)}
+
+
+def _job(module, fake, paths):
+    return module.Job(fake, source=SOURCE, **paths)
+
+
+def _status(paths) -> dict:
+    return json.loads(Path(paths["state_dir"], "status.json").read_text())
+
+
+def _request(paths, version="4.40.1", request_id="a1b2c3d4e5f60718"):
+    Path(paths["request_path"]).write_text(json.dumps({"id": request_id, "version": version}))
+
+
+# -- requests ---------------------------------------------------------------------
+
+
+def test_no_request_is_a_quiet_no_op(job_module, paths):
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 0
+    assert fake.calls == [] and fake.urls == []
+    assert not Path(paths["state_dir"], "status.json").exists()
+
+
+@pytest.mark.parametrize("content, problem", [
+    (b"not json", "not valid JSON"),
+    (json.dumps({"id": "a1b2c3d4", "version": "4.40.1", "url": "x"}).encode(),
+     "unexpected fields"),
+    (json.dumps({"id": "NOT-HEX!", "version": "4.40.1"}).encode(), "invalid id"),
+    (json.dumps({"id": "a1b2c3d4", "version": "4.40.1; rm"}).encode(), "release version"),
+    (json.dumps({"id": "a1b2c3d4", "version": "v4.40.1"}).encode(), "release version"),
+    (json.dumps({"id": "a1b2c3d4", "version": "4.40"}).encode(), "release version"),
+    (b"{" + b" " * 2000 + b"}", "too large"),
+])
+def test_bad_requests_are_refused_removed_and_reported(job_module, paths, content, problem):
+    Path(paths["request_path"]).write_bytes(content)
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 1
+    assert not os.path.lexists(paths["request_path"])
+    status = _status(paths)
+    assert status["state"] == "failed" and problem in status["message"]
+    assert fake.calls == [] and fake.urls == []
+
+
+def test_symlinked_request_is_never_followed(job_module, paths, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.write_text(json.dumps({"id": "a1b2c3d4", "version": "4.40.1"}))
+    os.symlink(target, paths["request_path"])
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 1
+    assert not os.path.lexists(paths["request_path"])
+    assert target.exists(), "the link target must be untouched"
+    assert _status(paths)["state"] == "failed"
+    assert fake.calls == []
+
+
+def test_directory_request_is_refused_and_removed(job_module, paths):
+    os.mkdir(paths["request_path"])
+    Path(paths["request_path"], "inner").write_text("x")
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 1
+    assert not os.path.lexists(paths["request_path"])
+    assert "regular file" in _status(paths)["message"]
+
+
+def test_a_busy_lock_leaves_the_request_queued(job_module, paths):
+    import fcntl
+
+    _request(paths)
+    fd = os.open(os.path.join(paths["state_dir"], ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        fake = FakeSystem()
+        assert _job(job_module, fake, paths).run() == 0
+        assert os.path.exists(paths["request_path"])
+        assert fake.calls == []
+    finally:
+        os.close(fd)
+
+
+# -- the update -----------------------------------------------------------------------
+
+
+def test_update_installs_verified_package_and_confirms_odin_stays_up(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 0
+    status = _status(paths)
+    assert status["state"] == "done" and status["message"] == "Updated to Odin 4.40.1."
+    assert (status["id"], status["target"], status["previous"]) == (
+        "a1b2c3d4e5f60718", "4.40.1", "4.40.0")
+    assert status["rollback_available"] is True and status["finished_at"]
+    assert [call[-1].rsplit("/", 1)[-1] for call in fake.installs()] == ["odin_4.40.1_amd64.deb"]
+    install = fake.installs()[0]
+    assert "-y" in install and "--allow-downgrades" not in install
+    assert "DPkg::Lock::Timeout=600" in install
+    assert ["apt-get", "update", "-q", "-o", "DPkg::Lock::Timeout=600"] in fake.calls
+    # "Stays up" means one unchanged main process for the whole window.
+    checks = [call for call in fake.calls if call[:2] == ["systemctl", "show"]]
+    assert len(checks) > job_module.STABLE_SECONDS // job_module.POLL_SECONDS
+    # Downloads and the work folder are gone; the status file is world-readable.
+    assert os.listdir(paths["cache_dir"]) == []
+    mode = stat.S_IMODE(os.stat(Path(paths["state_dir"], "status.json")).st_mode)
+    assert mode == 0o644
+    assert [name for name in os.listdir(paths["state_dir"]) if name.endswith(".tmp")] == []
+
+
+def test_same_version_reports_done_without_touching_anything(job_module, paths):
+    _request(paths, version="4.40.0")
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 0
+    assert _status(paths)["state"] == "done"
+    assert "already installed" in _status(paths)["message"]
+    assert fake.urls == [] and fake.installs() == []
+
+
+def test_an_older_version_is_refused(job_module, paths):
+    _request(paths, version="4.39.0")
+    fake = FakeSystem()
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed" and "only installs newer versions" in status["message"]
+    assert fake.urls == [] and fake.installs() == []
+
+
+def test_a_half_configured_package_is_refused_with_the_repair_command(job_module, paths):
+    _request(paths)
+    fake = FakeSystem(installed=("iF", "4.40.0"))
+    assert _job(job_module, fake, paths).run() == 1
+    assert "sudo dpkg --configure -a" in _status(paths)["message"]
+    assert fake.urls == [] and fake.installs() == []
+
+
+def test_package_not_installed_is_refused(job_module, paths):
+    _request(paths)
+    fake = FakeSystem(installed=None)
+    assert _job(job_module, fake, paths).run() == 1
+    assert "not installed" in _status(paths)["message"]
+
+
+def test_checksum_mismatch_installs_nothing(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.responses[f"{SOURCE}/releases/tags/v4.40.1"] = _release(
+        "4.40.1", NEW, digest=f"sha256:{_sha(b'something else')}")
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert "did not match GitHub's SHA-256" in status["message"]
+    assert fake.installs() == []
+    assert os.listdir(paths["cache_dir"]) == []
+
+
+def test_a_download_longer_than_listed_is_refused(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.responses["https://github.example.test/download/4.40.1.deb"] = NEW + b"extra"
+    assert _job(job_module, fake, paths).run() == 1
+    assert "larger than GitHub listed" in _status(paths)["message"]
+    assert fake.installs() == []
+
+
+def test_a_short_download_is_refused(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.responses["https://github.example.test/download/4.40.1.deb"] = NEW[:-10]
+    assert _job(job_module, fake, paths).run() == 1
+    assert "incompletely" in _status(paths)["message"]
+    assert fake.installs() == []
+
+
+def test_a_file_that_is_not_the_named_odin_package_is_refused(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.deb_fields["odin_4.40.1_amd64.deb"] = ("not-odin", "4.40.1", "amd64")
+    assert _job(job_module, fake, paths).run() == 1
+    assert "not the odin 4.40.1 package" in _status(paths)["message"]
+    assert fake.installs() == []
+
+
+@pytest.mark.parametrize("change", [
+    {"digest": ""},
+    {"digest": "md5:abc"},
+])
+def test_a_release_without_a_sha256_is_refused(job_module, paths, change):
+    _request(paths)
+    fake = FakeSystem()
+    fake.responses[f"{SOURCE}/releases/tags/v4.40.1"] = _release("4.40.1", NEW, **change)
+    assert _job(job_module, fake, paths).run() == 1
+    assert "no SHA-256" in _status(paths)["message"]
+    assert fake.installs() == []
+
+
+def test_a_prerelease_is_refused(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.responses[f"{SOURCE}/releases/tags/v4.40.1"] = _release("4.40.1", NEW, prerelease=True)
+    assert _job(job_module, fake, paths).run() == 1
+    assert "not a published release" in _status(paths)["message"]
+
+
+def test_no_package_for_this_architecture(job_module, paths):
+    _request(paths)
+    fake = FakeSystem(arch="arm64")
+    assert _job(job_module, fake, paths).run() == 1
+    assert "no package for this machine (arm64)" in _status(paths)["message"]
+    assert fake.installs() == []
+
+
+def test_github_hourly_limit_is_reported_plainly(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.http_errors[f"{SOURCE}/releases/tags/v4.40.1"] = (403, {"X-RateLimit-Remaining": "0"})
+    assert _job(job_module, fake, paths).run() == 1
+    assert "hourly limit" in _status(paths)["message"]
+
+
+def test_apt_failing_before_any_change_reports_nothing_changed(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, None)  # dpkg state untouched
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert "Nothing was changed; Odin 4.40.0 is still installed." in status["message"]
+    assert len(fake.installs()) == 1, "no rollback install for an unchanged package"
+    assert any("Setting up odin (4.40.1)" in line for line in status["log_tail"])
+
+
+def test_a_failed_install_rolls_back_to_the_previous_release(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "rolled_back"
+    assert status["message"] == ("apt could not install Odin 4.40.1. Odin 4.40.0 was "
+                                 "reinstalled and is running.")
+    installs = fake.installs()
+    assert [call[-1].rsplit("/", 1)[-1] for call in installs] == [
+        "odin_4.40.1_amd64.deb", "odin_4.40.0_amd64.deb"]
+    assert "--allow-downgrades" in installs[1]
+    assert fake.installed == ("ii", "4.40.0")
+
+
+def test_a_new_version_that_keeps_restarting_is_rolled_back(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    counter = {"restarts": 0}
+
+    def props(fake_system):
+        if fake_system.installed[1] == "4.40.1":
+            counter["restarts"] += 1
+            return {"ActiveState": "activating", "MainPID": "0",
+                    "NRestarts": str(counter["restarts"])}
+        return {"ActiveState": "active", "MainPID": "5151", "NRestarts": "0"}
+
+    fake.props = props
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "rolled_back"
+    assert "did not stay up: it kept restarting" in status["message"]
+    assert fake.installed == ("ii", "4.40.0")
+    # A crash loop is recognised within a few checks, not at the 4-minute limit.
+    assert counter["restarts"] <= 3
+
+
+def test_a_new_version_that_never_settles_is_rolled_back(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    pids = iter(range(100, 10_000))
+
+    def props(fake_system):
+        if fake_system.installed[1] == "4.40.1":  # a new main process every poll
+            return {"ActiveState": "active", "MainPID": str(next(pids)), "NRestarts": "0"}
+        return {"ActiveState": "active", "MainPID": "5151", "NRestarts": "0"}
+
+    fake.props = props
+    assert _job(job_module, fake, paths).run() == 1
+    assert "not running steadily within 4 minutes" in _status(paths)["message"]
+    assert _status(paths)["state"] == "rolled_back"
+
+
+def test_rollback_failure_is_reported_and_odin_is_started(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    fake.install_results["4.40.0"] = (100, ("iF", "4.40.1"))
+
+    def stop_odin(fake_system, version):
+        fake_system.active = False
+
+    fake.on_install = stop_odin
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert "Reinstalling Odin 4.40.0 also failed." in status["message"]
+    assert ["systemctl", "start", "--no-block", "odin.service"] in fake.calls
+
+
+def test_without_a_rollback_package_a_failure_says_so(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+    fake.http_errors[f"{SOURCE}/releases/tags/v4.40.0"] = (404, {})
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert "No rollback package was available." in status["message"]
+    assert status["rollback_available"] is False
+    assert len(fake.installs()) == 1
+
+
+def test_odin_not_running_before_is_installed_without_a_start_check(job_module, paths):
+    _request(paths)
+    fake = FakeSystem(active=False)
+    assert _job(job_module, fake, paths).run() == 0
+    status = _status(paths)
+    assert status["state"] == "done" and "sudo systemctl start odin" in status["message"]
+    assert not any(call[:2] == ["systemctl", "show"] for call in fake.calls)
+
+
+def test_a_stop_signal_mid_update_is_reported(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+
+    def stopped(fake_system, version):
+        raise job_module._Stopped()
+
+    fake.on_install = stopped
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed" and "stopped before it finished" in status["message"]
+    assert os.listdir(paths["cache_dir"]) == []
+
+
+def test_an_internal_error_still_reaches_the_status_file(job_module, paths):
+    _request(paths)
+    fake = FakeSystem()
+
+    def broken(fake_system, version):
+        raise KeyError("surprise")
+
+    fake.on_install = broken
+    assert _job(job_module, fake, paths).run() == 1
+    assert "internal error: KeyError" in _status(paths)["message"]
+
+
+def test_command_timeouts_become_reported_failures(job_module, paths):
+    import subprocess
+
+    _request(paths)
+    fake = FakeSystem()
+
+    def slow(fake_system, version):
+        raise subprocess.TimeoutExpired(["apt-get"], 1800, output="Unpacking odin ...\n")
+
+    fake.on_install = slow
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed"
+    assert any("sudo dpkg --configure -a" in line for line in status["log_tail"])
+
+
+def test_status_reports_progress_states_in_order(job_module, paths, monkeypatch):
+    _request(paths)
+    fake = FakeSystem()
+    job = _job(job_module, fake, paths)
+    seen = []
+    real = job.report
+
+    def record(state, message, **extra):
+        seen.append(state)
+        real(state, message, **extra)
+
+    monkeypatch.setattr(job, "report", record)
+    assert job.run() == 0
+    assert seen == ["checking", "downloading", "installing", "restarting", "done"]
+
+
+# -- small parts ------------------------------------------------------------------------
+
+
+def test_tail_lines_strips_terminal_control_and_bounds_output(job_module):
+    text = "\x1b[31mred\x1b[0m\r\nprogress 10%\rprogress 100%\n\n" + "x" * 500 + "\n" + "\x07bell"
+    lines = job_module.tail_lines(text)
+    assert lines[:3] == ["red", "progress 10%", "progress 100%"]
+    assert lines[3] == "x" * job_module.LOG_LINE_CHARS
+    assert lines[4] == "bell"
+    many = "\n".join(f"line {n}" for n in range(100))
+    assert job_module.tail_lines(many) == [f"line {n}" for n in range(60, 100)]
+
+
+def test_real_system_refuses_http_before_any_network(job_module):
+    with pytest.raises(job_module.UpdateError, match="non-https"):
+        job_module.System().urlopen("http://example.invalid/x.deb", accept="*/*", timeout=1)
+
+
+def test_redirects_away_from_https_are_refused(job_module):
+    import urllib.request
+
+    handler = job_module._HttpsRedirects()
+    request = urllib.request.Request("https://github.example.test/a")
+    with pytest.raises(urllib.error.HTTPError, match="away from https"):
+        handler.redirect_request(request, None, 302, "Found", Message(),
+                                 "http://insecure.example.test/b")
+    allowed = handler.redirect_request(request, None, 302, "Found", Message(),
+                                       "https://objects.example.test/b")
+    assert allowed.full_url == "https://objects.example.test/b"
+
+
+def test_main_refuses_to_run_without_root(job_module, monkeypatch, capsys):
+    monkeypatch.setattr(job_module.os, "geteuid", lambda: 1000)
+    assert job_module.main() == 2
+    assert "must run as root" in capsys.readouterr().err
+
+
+def test_the_job_parses_on_python_3_11():
+    import ast
+
+    ast.parse(JOB_PATH.read_text(), feature_version=(3, 11))
+    assert os.access(JOB_PATH, os.X_OK), "the packaged job must stay executable"

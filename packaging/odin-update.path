@@ -1,0 +1,12 @@
+[Unit]
+Description=Start Odin's update job when the WebUI asks for an update
+Documentation=https://github.com/Calmingstorm/Odin/blob/master/docs/install.md#upgrading
+
+[Path]
+# Odin's WebUI writes this file (a release version and a request id). The job
+# always removes it, so the path stops matching once the request is handled.
+PathExists=/var/lib/odin/update/request
+Unit=odin-update.service
+
+[Install]
+WantedBy=paths.target

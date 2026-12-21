@@ -142,6 +142,18 @@ contents:
 
   - src: ./packaging/odin.service
     dst: /usr/lib/systemd/system/odin.service
+  # One-click updates: odin-update.path starts the root job (standard-library
+  # Python on the system interpreter) when the WebUI writes a request.
+  - src: ./packaging/odin-update
+    dst: /usr/libexec/odin-update
+    file_info:
+      owner: root
+      group: root
+      mode: 0755
+  - src: ./packaging/odin-update.service
+    dst: /usr/lib/systemd/system/odin-update.service
+  - src: ./packaging/odin-update.path
+    dst: /usr/lib/systemd/system/odin-update.path
 
   - src: ./build/computer/odin-computer-wayland-input
     dst: /usr/libexec/odin-computer-wayland-input
@@ -198,6 +210,14 @@ contents:
     type: dir
     file_info:
       mode: 0755
+  - dst: /var/lib/odin-update/
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /var/cache/odin-update/
+    type: dir
+    file_info:
+      mode: 0700
 
 scripts:
   postinstall: ./packaging/postinstall.sh

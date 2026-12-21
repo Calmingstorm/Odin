@@ -25,6 +25,9 @@ STATE_FILE="$DATA_DIR/.package-service-state"
 # relative path cannot resolve against the install or the live data.
 WORKSPACE_DIR="/var/lib/odin-workspace"
 LOG_DIR="/var/log/odin"
+# One-click update job state (root-owned; never inside DATA_DIR).
+UPDATE_STATE_DIR="/var/lib/odin-update"
+UPDATE_MARKER="$UPDATE_STATE_DIR/.path-unit-enabled"
 WEB_PORT="3000"  # matches config.yml default web.port
 
 echo "Odin postinstall: setting up..."
@@ -41,17 +44,19 @@ if ! id "$SERVICE_USER" > /dev/null 2>&1; then
 fi
 
 # Create FHS directories
-# Computer evidence must never follow a symlink, including on upgrades. Check
-# before mkdir/chown can touch an unexpected target. Existing receipts are kept.
-for directory in /var /var/lib "$DATA_DIR" "$DATA_DIR/computer" "$DATA_DIR/initialization"; do
+# Computer evidence and the update request folder must never follow a symlink,
+# including on upgrades. Check before mkdir/chown/chmod can touch an unexpected
+# target. Existing receipts are kept.
+for directory in /var /var/lib "$DATA_DIR" "$DATA_DIR/computer" "$DATA_DIR/initialization" \
+        "$DATA_DIR/update"; do
     if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
-        echo "Odin: unsafe computer state directory: $directory" >&2
+        echo "Odin: unsafe state directory: $directory" >&2
         exit 1
     fi
 done
 mkdir -p "$CONFIG_DIR"
-mkdir -p "$DATA_DIR"/{sessions,context,skills,search,knowledge,trajectories,computer,initialization}
-chmod 0700 "$DATA_DIR/computer" "$DATA_DIR/initialization"
+mkdir -p "$DATA_DIR"/{sessions,context,skills,search,knowledge,trajectories,computer,initialization,update}
+chmod 0700 "$DATA_DIR/computer" "$DATA_DIR/initialization" "$DATA_DIR/update"
 mkdir -p "$LOG_DIR"
 mkdir -p "$WORKSPACE_DIR"
 
@@ -213,6 +218,12 @@ if [ -n "${CONFIG_PROPOSAL:-}" ] && [ -f "$CONFIG_PROPOSAL" ] && \
     exit 1
 fi
 chown root:root /usr/lib/systemd/system/odin.service
+# One-click updates (WebUI -> Update): the root job keeps its status outside
+# DATA_DIR, which is owned by the service account.
+mkdir -p "$UPDATE_STATE_DIR"
+chown root:root "$UPDATE_STATE_DIR" /usr/lib/systemd/system/odin-update.service \
+    /usr/lib/systemd/system/odin-update.path
+chmod 0755 "$UPDATE_STATE_DIR"
 
 # Provision pending only for a genuinely fresh installation. Upgrades do not
 # invent state: a missing legacy record migrates to complete at runtime only
@@ -234,6 +245,20 @@ fi
 # credentials must not leave the WebUI stranded. Upgrade restart intent remains
 # governed solely by the pre-removal state marker.
 systemctl daemon-reload
+# The WebUI Update button writes a request into DATA_DIR/update and
+# odin-update.path starts the root job in its own unit, so the package's
+# stop/restart of odin.service cannot end an install. Enable it once: on a
+# fresh install, or on the first upgrade that ships it. After that an
+# administrator's `systemctl disable --now odin-update.path` is kept; the
+# WebUI then shows the manual upgrade commands instead.
+if [ ! -e "$UPDATE_MARKER" ]; then
+    if systemctl enable --now odin-update.path >/dev/null 2>&1; then
+        touch "$UPDATE_MARKER"
+    else
+        echo "Odin: could not enable one-click updates (odin-update.path); the WebUI" >&2
+        echo "  will show the manual upgrade commands instead." >&2
+    fi
+fi
 if [ "$FRESH_INSTALL" = true ]; then
     systemctl enable --now odin.service >/dev/null
 elif [ -f "$STATE_FILE" ]; then

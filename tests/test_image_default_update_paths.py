@@ -29,9 +29,24 @@ PREFIX = b"# operator comment stays\ndiscord: {token: fixture}\ntimezone: UTC\n"
 
 
 def handler(registrar, path, bot=None):
+    return handlers(registrar, bot)[path]
+
+
+def handlers(registrar, bot=None):
+    """Every route handler of ONE registration (they share its update state)."""
     routes = web.RouteTableDef()
     registrar(routes, bot or SimpleNamespace())
-    return next(route.handler for route in routes if route.path == path)
+    return {route.path: route.handler for route in routes}
+
+
+async def apply_and_report(version):
+    """POST /api/update/apply, wait for the background update, return both answers."""
+    routes = handlers(self_update.register_self_update)
+    response = await routes["/api/update/apply"](
+        SimpleNamespace(json=AsyncMock(return_value={"version": version})))
+    await self_update.drain_update_jobs()
+    status = await routes["/api/update/status"](SimpleNamespace())
+    return response, json.loads(status.text)["update"]
 
 
 @pytest.fixture(autouse=True)
@@ -47,9 +62,12 @@ def isolate_runtime(tmp_path, monkeypatch):
     delayed = Mock()
     for module in (self_update, config_admin):
         monkeypatch.setattr(module, "restart", SimpleNamespace(request_restart=restart))
+        # Only the delayed SIGTERM is intercepted; the updater's background job
+        # still runs on the real loop (create_task, Lock, gather, to_thread).
         monkeypatch.setattr(module, "asyncio", SimpleNamespace(
             get_running_loop=lambda: SimpleNamespace(call_later=delayed),
-            to_thread=asyncio.to_thread))
+            to_thread=asyncio.to_thread, create_task=asyncio.create_task,
+            Lock=asyncio.Lock, gather=asyncio.gather))
     # Even an accidentally executed delayed callback cannot signal anything.
     monkeypatch.setattr(
         self_update.os, "kill", Mock(side_effect=AssertionError("signal forbidden")))
@@ -131,10 +149,10 @@ async def test_real_self_update_preserves_then_loader_migrates(
     config.write_bytes(before)
     env = b"# synthetic operator fixture\nFIXTURE='keep these bytes'\n"
     (repo / ".env").write_bytes(env)
-    response = await handler(self_update.register_self_update, "/api/update/apply")(
-        SimpleNamespace(json=AsyncMock(return_value={"version": "v99.0.0"})))
-    assert response.status == 200, response.text
+    response, report = await apply_and_report("v99.0.0")
+    assert response.status == 202, response.text
     assert json.loads(response.text)["previous"] == tiny_repo.old[:12]
+    assert report["state"] == "restarting", report
     assert tiny_repo.git("rev-parse", "HEAD") == tiny_repo.new
     assert (repo / "code.txt").read_text() == "new code\n"
     assert ["checkout", "--", "config.yml"] in tiny_repo.commands
@@ -158,10 +176,9 @@ async def test_real_self_update_failed_tag_restores_operator_bytes(tiny_repo, is
     config.write_bytes(before)
     env = b"FIXTURE=operator-only\n"
     (tiny_repo.path / ".env").write_bytes(env)
-    response = await handler(self_update.register_self_update, "/api/update/apply")(
-        SimpleNamespace(json=AsyncMock(return_value={"version": "v98.0.0"})))
-    assert response.status == 500
-    assert "fast-forward" in json.loads(response.text)["error"]
+    response, report = await apply_and_report("v98.0.0")
+    assert response.status == 202
+    assert report["state"] == "failed" and "fast-forward" in report["message"]
     assert tiny_repo.git("rev-parse", "HEAD") == tiny_repo.old
     assert (tiny_repo.path / "code.txt").read_text() == "old code\n"
     assert config.read_bytes() == before
@@ -211,14 +228,21 @@ async def test_webui_setup_persists_following_defaults(tmp_path, isolate_runtime
 
 
 async def test_package_without_git_refuses_self_update(tmp_path, monkeypatch, isolate_runtime):
-    """A package-shaped directory cannot enter the Git update/config path."""
+    """A directory that is neither a checkout nor dpkg-owned cannot enter the Git
+    update/config path; it gets the manual steps instead."""
+    from src.updates import install_kind
+
     (tmp_path / "config.yml.default").write_bytes(PREFIX)
     config = tmp_path / "config.yml"
     config.write_bytes(PREFIX + b"image: {openai: {image_model: custom}}\n")
     before = config.read_bytes()
     real_run = subprocess.run
+    probes = []
 
     def probe_only(cmd, **kwargs):
+        probes.append(cmd[0])
+        if cmd[0] == "dpkg-query":  # the running file is not packaged
+            return subprocess.CompletedProcess(cmd, 1, "", "no path found")
         assert cmd == ["git", "-C", str(tmp_path), "rev-parse", "--is-inside-work-tree"]
         env = {k: v for k, v in self_update.os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
@@ -227,12 +251,16 @@ async def test_package_without_git_refuses_self_update(tmp_path, monkeypatch, is
 
     monkeypatch.setattr(self_update, "_repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(self_update.subprocess, "run", probe_only)
+    monkeypatch.setattr(install_kind, "DOCKERENV", tmp_path / "no-dockerenv")
     provision = Mock(side_effect=AssertionError("workspace forbidden"))
     monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", provision)
     response = await handler(self_update.register_self_update, "/api/update/apply")(
         SimpleNamespace(json=AsyncMock(return_value={"version": "v99.0.0"})))
     assert response.status == 409
-    assert "apt" in json.loads(response.text)["error"]
+    body = json.loads(response.text)
+    assert "cannot update it" in body["error"] and body["install_type"] == "other"
+    assert body["manual"]["commands"]
+    assert probes == ["git", "dpkg-query"]
     assert config.read_bytes() == before
     assert not (tmp_path / ".env").exists()
     provision.assert_not_called()
