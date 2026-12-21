@@ -558,3 +558,54 @@ def test_bytecode_cleanup_stays_out_of_the_environment_git_and_data(tmp_path):
     for kept in (".venv/lib/__pycache__", ".git/hooks/__pycache__", "data/x/__pycache__",
                  "node_modules/m/__pycache__", "logs/__pycache__"):
         assert (tmp_path / kept).exists(), kept
+
+
+class TestRestoreAndRecordEdges:
+    def test_an_operator_symlink_is_written_through_and_kept(self, tmp_path):
+        target = tmp_path / "real-config.yml"
+        target.write_bytes(b"template\n")
+        link = tmp_path / "config.yml"
+        link.symlink_to(target)
+        self_update._restore_file(link, b"operator: secret\n", 0o600)
+        assert link.is_symlink()
+        assert target.read_bytes() == b"operator: secret\n"
+        assert oct(target.stat().st_mode & 0o777) == "0o600"
+
+    def test_a_failed_replace_leaves_no_temporary_file(self, tmp_path):
+        blocker = tmp_path / "config.yml"
+        blocker.mkdir()  # os.replace onto a directory fails
+        with pytest.raises(OSError):
+            self_update._restore_file(blocker, b"operator\n", 0o600)
+        assert [p.name for p in tmp_path.iterdir()] == ["config.yml"]
+
+    def test_an_unwritable_status_record_is_only_a_warning(self, tmp_path, caplog):
+        (tmp_path / "data" / "update-status.json").mkdir(parents=True)
+        self_update._save_git_record(str(tmp_path), {"state": "installing"})
+        assert "Could not record the update status" in caplog.text
+        assert self_update._load_git_record(str(tmp_path)) is None
+
+    def test_the_workspace_preflight_uses_the_shipped_default_without_a_live_config(
+            self, monkeypatch):
+        from src.config.schema import ToolsConfig
+        from src.tools import workspace
+
+        seen = {}
+
+        def provision(configured, protected_roots):
+            seen["configured"] = configured
+            seen["roots"] = protected_roots
+
+        monkeypatch.setattr(workspace, "provision_workspace", provision)
+        assert self_update._ensure_local_workspace_for_update(None, "/srv/odin") is None
+        assert seen["configured"] == ToolsConfig().local_working_dir
+        assert seen["roots"]
+
+
+class TestApplyPackageEdges:
+    async def test_an_invalid_version_is_refused_before_anything_else(self, monkeypatch):
+        monkeypatch.setattr(kinds, "detect", lambda base: kinds.InstallKind.PACKAGE)
+        monkeypatch.setattr(package_update, "request_update",
+                            Mock(side_effect=AssertionError("no request")))
+        async with TestClient(TestServer(_app())) as c:
+            r = await c.post("/api/update/apply", json={"version": "4.40; reboot"})
+            assert r.status == 400 and "Invalid version format" in (await r.json())["error"]

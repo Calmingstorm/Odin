@@ -60,11 +60,17 @@ async def _apply(monkeypatch, base, version="v1.0.1") -> tuple[int, dict, Mock, 
         return response.status, report, restart, scheduled
 
 
-def _fake_git(calls, probe, checkout=None):
-    """Fake git: `probe`/`checkout` map a preserved file to (exit code, output)."""
+def _fake_git(calls, probe, checkout=None, update_index=None):
+    """Fake git: `probe`/`checkout` map a preserved file to (exit code, output);
+    `update_index` maps a skip-worktree flag to an exit code or an exception."""
 
     def run(cmd, **kwargs):
         calls.append(list(cmd))
+        if "update-index" in cmd and update_index and cmd[-3] in update_index:
+            outcome = update_index[cmd[-3]]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return SimpleNamespace(returncode=outcome, stdout=b"", stderr=b"fatal: locked")
         if "--is-inside-work-tree" in cmd:
             return SimpleNamespace(returncode=0, stdout="true\n", stderr="")
         if "rev-parse" in cmd:
@@ -376,5 +382,29 @@ async def test_real_git_dependency_failure_after_the_update_hides_the_config_aga
     assert (install / "config.yml").read_bytes() == OPERATOR_CONFIG
     assert oct(os.stat(install / "config.yml").st_mode & 0o777) == "0o600"
     assert _git(install, "ls-files", "-t", "--", "config.yml").startswith("S ")
+    restart.assert_not_called()
+    assert scheduled == []
+
+
+@pytest.mark.parametrize("update_index, message", [
+    ({"--no-skip-worktree": 1}, "preserved config checkout failed"),
+    ({"--skip-worktree": 1}, "git update-index --skip-worktree config.yml failed"),
+    ({"--skip-worktree": OSError("index locked")},
+     "git update-index --skip-worktree config.yml raised"),
+])
+async def test_skip_worktree_flag_failures_roll_back_with_the_reason(
+    tmp_path, monkeypatch, update_index, message,
+):
+    _operator_files(tmp_path)
+    calls = []
+    run = _fake_git(calls, probe={".env": (1, b""), "config.yml": (0, b"S config.yml\n")},
+                    update_index=update_index)
+    monkeypatch.setattr(self_update.subprocess, "run", run)
+
+    status, report, restart, scheduled = await _apply(monkeypatch, tmp_path)
+
+    assert status == 202 and report["state"] == "failed", report
+    assert message in report["message"]
+    assert (tmp_path / "config.yml").read_bytes() == OPERATOR_CONFIG
     restart.assert_not_called()
     assert scheduled == []
