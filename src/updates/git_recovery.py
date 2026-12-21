@@ -16,7 +16,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .git_update import MANIFEST, PRESERVE, backup_name
+from .git_update import MANIFEST, PRESERVE, backup_name, try_lease
 
 
 def _install_root() -> Path:
@@ -36,8 +36,17 @@ def recover_interrupted_update(root: Path | None = None) -> str | None:
     manifest = root / MANIFEST
     if not manifest.is_file():
         return None
+    lease = try_lease(root)
+    if lease is None:
+        return None  # the updater still owns these files
+    with lease:
+        return _restore(root, manifest) if manifest.is_file() else None
+
+
+def _restore(root: Path, manifest: Path) -> str:
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
+        flags_only = data.get("purpose") == "retry flags"
         entries = [entry for entry in data.get("files", [])
                    if isinstance(entry, dict) and entry.get("name") in PRESERVE]
     except (OSError, ValueError, AttributeError):
@@ -46,19 +55,23 @@ def recover_interrupted_update(root: Path | None = None) -> str | None:
     for entry in entries:
         name = entry["name"]
         saved = root / backup_name(name)
-        if os.path.lexists(saved):
+        if not flags_only and os.path.lexists(saved):
             try:
                 os.replace(saved, root / name)
                 restored.append(name)
             except OSError as exc:
                 problems.append(f"{name} ({exc.strerror})")
         if entry.get("skip_worktree"):
-            subprocess.run(["git", "-C", str(root), "update-index", "--skip-worktree", "--", name],
-                           capture_output=True, timeout=10, check=False)
+            result = subprocess.run(
+                ["git", "-C", str(root), "update-index", "--skip-worktree", "--", name],
+                capture_output=True, timeout=10, check=False)
+            if result.returncode:
+                problems.append(f"{name} (skip-worktree)")
     if problems:
-        return ("an interrupted update left files aside that could not be restored: "
-                + ", ".join(problems))
+        return "update files or flags could not be restored: " + ", ".join(problems)
     manifest.unlink(missing_ok=True)
+    if flags_only:
+        return "restored the update's skip-worktree flags"
     note = "Odin restarted in the middle of an update"
     if restored:
         note += f"; {' and '.join(restored)} were put back"

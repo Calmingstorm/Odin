@@ -141,6 +141,21 @@ def test_an_unclaimed_request_is_withdrawn(layout):
     assert list(request_dir.iterdir()) == []
 
 
+def test_failed_withdrawal_keeps_the_id_of_the_pending_request(layout, monkeypatch):
+    request_dir, _, _ = layout
+    target = request_dir / "request"
+
+    def deny(path):
+        assert path == target
+        raise PermissionError("cannot unlink")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", deny)
+        with pytest.raises(pkg.UncertainHandoffError) as error:
+            pkg.request_update("4.40.1", ack_timeout=0)
+    assert json.loads(target.read_text()) == {"id": error.value.request_id, "version": "4.40.1"}
+
+
 def test_a_claimed_request_without_a_report_yet_still_counts(layout):
     request_dir, _, _ = layout
     target = request_dir / "request"

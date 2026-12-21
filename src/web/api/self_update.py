@@ -24,8 +24,11 @@ import re
 import secrets
 import shutil
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
+from typing import TypeVar
 
 from aiohttp import web
 
@@ -40,9 +43,7 @@ from ...updates import install_kind as kinds
 log = get_logger("web.api")
 
 _TAG = re.compile(r"v?\d+\.\d+\.\d+")
-_PYPROJECT_VERSION = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
-# Operator files the git path keeps exactly as they are (moved aside and back).
-_PRESERVE = git_update.PRESERVE
+_T = TypeVar("_T")
 # Folders the bytecode cleanup never enters: the running interpreter's own
 # environment, git internals and live data (#863).
 _PRUNE = frozenset({".git", ".venv", ".cache", "node_modules", "data", "logs"})
@@ -83,13 +84,28 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-async def _run(cmd: list[str], **kwargs):
-    """subprocess.run off the event loop."""
+async def _settled(call: Callable[..., _T], *args, **kwargs) -> _T:
+    """Don't release a transaction or start undo while its worker can still write.
 
-    def call():
-        return subprocess.run(cmd, **kwargs)
+    As in config.persistence, remember cancellation until settlement. The
+    executor Future itself isn't an asyncio Task cancelled by shutdown.
+    """
+    worker = asyncio.get_running_loop().run_in_executor(None, partial(call, *args, **kwargs))
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            break  # retrieve the exception from the settled Future below
+    if cancelled:
+        raise asyncio.CancelledError from worker.exception()
+    return worker.result()
 
-    return await asyncio.to_thread(call)
+
+def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
 def _spawn(coro) -> asyncio.Task:
@@ -109,15 +125,6 @@ def _decode(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode(errors="replace")
     return str(value or "")
-
-
-def _checkout_version(base: str) -> str | None:
-    """The version the checkout's own pyproject.toml declares, if any."""
-    try:
-        match = _PYPROJECT_VERSION.search(Path(base, "pyproject.toml").read_text(encoding="utf-8"))
-    except OSError:
-        return None
-    return match.group(1) if match else None
 
 
 def _clear_bytecode(base: str) -> None:
@@ -185,7 +192,7 @@ class _GitUpdates:
         self.admission = asyncio.Lock()
 
     def running(self) -> bool:
-        return self.task is not None and not self.task.done()
+        return restart.restart_requested() or (self.task is not None and not self.task.done())
 
 
 async def _git_update(base: str, target: str, start: git_update.StartState,
@@ -197,28 +204,30 @@ async def _git_update(base: str, target: str, start: git_update.StartState,
     cancelled request cannot interrupt (Odin's PR #884 review).
     """
 
+    tx = git_update.Transaction(start)
+
     async def report(state: str, message: str) -> None:
         now = _now()
         record.update(state=state, message=message, updated_at=now, process=_PROCESS,
-                      finished_at=now if state in ("done", "failed") else None)
-        await asyncio.to_thread(_save_git_record, base, dict(record))
+                      finished_at=now if state in ("done", "failed", "interrupted") else None)
+        await _settled(_save_git_record, base, dict(record))
 
-    async def roll_back(reason: str) -> None:
-        try:
-            async with config_transaction():
-                errors = await asyncio.to_thread(git_update.roll_back, base, start)
-        except Exception as exc:  # the report below still names the original failure
-            errors = [f"rollback stopped: {exc or type(exc).__name__}"]
-        if errors:
-            reason += "; " + "; ".join(errors)
+    async def fail(reason: str, state: str = "failed") -> None:
+        if tx.applied:
+            try:
+                async with config_transaction():
+                    errors = await _settled(git_update.roll_back, base, tx)
+            except Exception as exc:  # the report below still names the original failure
+                errors = [f"rollback stopped: {exc or type(exc).__name__}"]
+            if errors:
+                reason += "; " + "; ".join(errors)
         log.warning("Self-update to %s failed: %s", target, reason)
-        await report("failed", reason)
+        await report(state, reason)
 
     try:
         await report("installing", "Fetching the release from GitHub.")
         try:  # nothing has been touched yet: a failure here needs no rollback
-            result = await _run(["git", "-C", base, "fetch", "--tags", "origin"],
-                                capture_output=True, text=True, timeout=120)
+            result = await _settled(_run, ["git", "-C", base, "fetch", "--tags", "origin"], 120)
             problem = _decode(result.stderr).strip() if result.returncode != 0 else None
         except Exception as exc:
             problem = str(exc) or type(exc).__name__
@@ -228,8 +237,7 @@ async def _git_update(base: str, target: str, start: git_update.StartState,
 
         await report("installing", f"Moving to {target}.")
         async with config_transaction():  # no WebUI config save lands mid-swap
-            problems = await asyncio.to_thread(git_update.swap_and_fast_forward, base, target,
-                                               start)
+            problems = await _settled(git_update.swap_and_fast_forward, base, target, tx)
         if problems:
             reason = "; ".join(problems)
             log.warning("Self-update to %s failed: %s", target, reason)
@@ -241,35 +249,32 @@ async def _git_update(base: str, target: str, start: git_update.StartState,
         # importlib.metadata reporting the previous version.
         egg_info = os.path.join(base, "odin_bot.egg-info")
         if os.path.isdir(egg_info):
-            await asyncio.to_thread(shutil.rmtree, egg_info, ignore_errors=True)
+            await _settled(shutil.rmtree, egg_info, ignore_errors=True)
 
         venv_pip = os.path.join(base, ".venv", "bin", "pip")
         if os.path.exists(venv_pip):
             await report("installing", "Installing Python dependencies.")
-            result = await _run([venv_pip, "install", "-q", base], capture_output=True,
-                                text=True, timeout=_PIP_TIMEOUT)
+            result = await _settled(_run, [venv_pip, "install", "-q", base], _PIP_TIMEOUT)
             if result.returncode != 0:
-                await roll_back(f"dependency install failed: {_decode(result.stderr).strip()}")
+                await fail(f"dependency install failed: {_decode(result.stderr).strip()}")
                 return
 
-        await asyncio.to_thread(_clear_bytecode, base)
+        await _settled(_clear_bytecode, base)
 
         # Record restart intent, then trigger the normal graceful shutdown;
         # main() re-execs in place once the loop drains, so coming back does
         # not depend on the unit's Restart= policy.
+        if tx.warnings:
+            record["log_tail"] = tx.warnings
+            log.warning("Retrying at restart: %s", "; ".join(tx.warnings))
         await report("restarting", f"Updated master to {target}; restarting.")
         restart.request_restart()
         asyncio.get_running_loop().call_later(2, lambda: os.kill(os.getpid(), 15))
     except asyncio.CancelledError:
-        # Shutdown cancelled the request. A swap in progress finishes in its own
-        # thread, and the recovery manifest covers a process killed meanwhile.
-        now = _now()
-        record.update(state="interrupted", updated_at=now, finished_at=now, process=_PROCESS,
-                      message="Odin stopped before this update finished.")
-        _save_git_record(base, dict(record))
+        await fail("Odin stopped before this update finished.", "interrupted")
         raise
     except Exception as exc:
-        await roll_back(str(exc) or type(exc).__name__)
+        await fail(str(exc) or type(exc).__name__)
 
 
 async def _capability(kind: kinds.InstallKind) -> tuple[bool, str | None]:
@@ -340,32 +345,17 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
             target, problem = await _resolve(requested, current)
             if problem is not None:
                 return problem
-            installed = _checkout_version(base)
-            if installed and not releases.is_newer(target, installed):
-                return web.json_response({
-                    "error": (f"This checkout is Odin {installed}; the Update button only "
-                              "installs newer releases."),
-                }, status=409)
-            if os.path.lexists(Path(base, git_update.MANIFEST)):
-                return web.json_response({
-                    "error": ("An earlier update did not finish; restart Odin to put its saved "
-                              "files back before updating."),
-                }, status=409)
             try:
-                # Refuse before touching anything: unexpected local changes...
-                r = await _run(["git", "-C", base, "diff", "--name-only", "HEAD"],
-                               capture_output=True, text=True, timeout=10)
-                dirty = [
-                    f for f in _decode(r.stdout).strip().splitlines()
-                    if f.strip() and f.strip() not in _PRESERVE
-                ]
-                if dirty:
-                    return web.json_response({
-                        "error": (
-                            f"Worktree has unexpected modifications ({', '.join(dirty[:5])}). "
-                            "Only config.yml and .env are preserved automatically."
-                        ),
-                    }, status=409)
+                start = await asyncio.to_thread(git_update.capture_start, base)
+                prev_ref = start.head
+                installed = git_update.checkout_version(base)
+                if not installed or not _TAG.fullmatch(installed):
+                    raise git_update.GitStepError("Cannot determine this checkout's Odin version.")
+                if not releases.is_newer(target, installed):
+                    raise git_update.GitStepError(
+                        f"This checkout is Odin {installed}; the Update button only installs "
+                        "newer releases.")
+                await asyncio.to_thread(git_update.check_clean, base)
 
                 # ...a local command workspace the updated code could not use. The
                 # incoming code refuses to run local commands without one, and this
@@ -381,14 +371,18 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
                         ),
                     }, status=409)
 
-                # ...or no ref to roll back to.
-                r = await _run(["git", "-C", base, "rev-parse", "HEAD"],
-                               capture_output=True, text=True, timeout=5)
-                prev_ref = _decode(r.stdout).strip()
-                if r.returncode != 0 or not prev_ref:
-                    return web.json_response(
-                        {"error": "Cannot capture current ref for rollback"}, status=500)
-                start = await asyncio.to_thread(git_update.capture_start, base, prev_ref)
+                # No await between taking the nonblocking lease and transferring
+                # it to the task. Even cancellation before its first turn closes it.
+                lease = git_update.try_lease(Path(base))
+                if lease is None:
+                    raise git_update.GitStepError("An update is already running.")
+                if os.path.lexists(Path(base, git_update.MANIFEST)):
+                    lease.close()
+                    raise git_update.GitStepError(
+                        "An earlier update did not finish; restart Odin to put its saved "
+                        "files back before updating.")
+            except git_update.GitStepError as exc:
+                return web.json_response({"error": str(exc)}, status=409)
             except Exception as exc:
                 return web.json_response({"error": str(exc) or type(exc).__name__}, status=500)
 
@@ -399,6 +393,7 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
                       "message": "Starting the update.", "log_tail": [], "process": _PROCESS}
             git.record = record
             git.task = _spawn(_git_update(base, target, start, record))
+            git.task.add_done_callback(lambda _: lease.close())
         return web.json_response({
             "status": "started",
             "install_type": "git",
@@ -426,8 +421,11 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
             status = await asyncio.to_thread(package_update.effective_status)
             if status and status.get("state") in package_update.ACTIVE_STATES:
                 return web.json_response({"error": "An update is already running."}, status=409)
+            message = f"Installing Odin {version}; Odin restarts during the install."
             try:
                 request_id = await asyncio.to_thread(package_update.request_update, version)
+            except package_update.UncertainHandoffError as exc:
+                request_id, message = exc.request_id, str(exc)
             except package_update.PackageUpdateError as exc:
                 return web.json_response({"error": str(exc), "manual": manual}, status=503)
         return web.json_response({
@@ -435,7 +433,7 @@ def register_self_update(routes: web.RouteTableDef, bot) -> None:
             "install_type": "package",
             "version": f"v{version}",
             "request_id": request_id,
-            "message": f"Installing Odin {version}; Odin restarts during the install.",
+            "message": message,
         }, status=202)
 
     @routes.post("/api/update/apply")

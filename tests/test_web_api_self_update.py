@@ -1,6 +1,6 @@
 """Coverage for src/web/api/self_update.py: the check, one-click apply and status.
 
-SAFETY: apply_update runs real `git reset --hard` / `checkout master`, schedules
+SAFETY: apply_update runs real `git switch` / `merge --ff-only`, schedules
 `os.kill(getpid(), SIGTERM)` and, on package installs, writes the request the
 root update job acts on. Every test stubs ALL exec primitives (`subprocess.run`),
 the release lookup, the restart intent and the delayed signal, and points the
@@ -45,6 +45,7 @@ def _app(bot=None):
 @pytest.fixture(autouse=True)
 def sandbox(tmp_path, monkeypatch):
     """Repo root in tmp_path; restart, signals and the release lookup are fakes."""
+    (tmp_path / "pyproject.toml").write_text("[project]\nversion = '1.0.0'\n")
     monkeypatch.setattr(self_update, "_repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(self_update.os, "kill", Mock(side_effect=AssertionError("no signal")))
     lookup = AsyncMock(return_value=RELEASE)
@@ -79,6 +80,8 @@ def _git(*, merge_code=0, diff="", rev="abc123def456", calls=None, pip_delay=0.0
             return CompletedProcess(cmd, 0, stdout="true\n", stderr="")
         if "ls-files" in cmd:
             return CompletedProcess(cmd, 1, stdout=b"", stderr=b"")  # untracked
+        if "symbolic-ref" in cmd:
+            return CompletedProcess(cmd, 0, stdout="refs/heads/master", stderr="")
         if "rev-parse" in cmd:
             return CompletedProcess(cmd, 0, stdout=rev + "\n", stderr="")
         if "diff" in cmd:
@@ -259,8 +262,9 @@ class TestApplyGit:
         update = status["update"]
         assert update["state"] == "restarting" and update["target"] == "v99.0.0"
         assert update["previous_ref"] == "abc123def456"
-        assert ["git", "-C", str(self_update._repo_root()), "merge", "--ff-only",
-                "v99.0.0"] in calls
+        assert any("refs/tags/v99.0.0^{commit}" in cmd for cmd in calls)
+        assert any("merge" in cmd and "--ff-only" in cmd and cmd[-1] == "abc123def456"
+                   for cmd in calls)
         assert len(restart_calls) == 1  # the delayed SIGTERM was recorded, never scheduled
         assert restart.restart_requested() is True
 
@@ -277,7 +281,7 @@ class TestApplyGit:
         update = status["update"]
         assert update["state"] == "failed"
         assert update["message"] == "fast-forward to release tag failed: not fast-forward"
-        assert any(c[-3:] == ["reset", "--hard", "prevsha123"] for c in calls)
+        assert not any("reset" in c or "update-ref" in c for c in calls)
         assert status["manual"]["commands"][0] == f"cd {self_update._repo_root()}"
         assert restart_calls == [] and restart.restart_requested() is False
 
@@ -381,6 +385,17 @@ class TestApplyPackage:
             r = await c.post("/api/update/apply", json={"version": "latest"})
             assert r.status == 409 and "already running" in (await r.json())["error"]
         assert package_install == []
+
+    async def test_uncertain_handoff_keeps_polling_the_same_request(self, monkeypatch):
+        def uncertain(version):
+            raise package_update.UncertainHandoffError("e" * 32)
+
+        monkeypatch.setattr(package_update, "request_update", uncertain)
+        async with TestClient(TestServer(_app())) as c:
+            r = await c.post("/api/update/apply", json={"version": "latest"})
+            body = await r.json()
+        assert r.status == 202 and body["request_id"] == "e" * 32
+        assert "Could not confirm or withdraw" in body["message"]
 
     async def test_a_withdrawn_request_is_503_with_commands(self, monkeypatch):
         def withdrawn(version):
@@ -596,6 +611,29 @@ class TestApplyPackageEdges:
 
 
 class TestGitAdmission:
+    @pytest.mark.parametrize("project", [None, "[project", "[project]\nversion='unknown'",
+                                         "[other]\nversion='0.0.1'"])
+    async def test_unknown_checkout_version_is_refused(self, sandbox, project):
+        path = sandbox.root / "pyproject.toml"
+        if project is None:
+            path.unlink()
+        else:
+            path.write_text(project)
+        calls = []
+        with patch("subprocess.run", side_effect=_git(calls=calls)):
+            async with TestClient(TestServer(_app())) as c:
+                r = await c.post("/api/update/apply", json={"version": "latest"})
+                assert r.status == 409 and "determine" in (await r.json())["error"]
+        assert not _mutations(calls)
+
+    async def test_refuses_another_process_lease(self, sandbox, monkeypatch):
+        monkeypatch.setattr(self_update, "_ensure_local_workspace_for_update", lambda *_: None)
+        with self_update.git_update.try_lease(sandbox.root), patch(
+                "subprocess.run", side_effect=_git()):
+            async with TestClient(TestServer(_app())) as c:
+                r = await c.post("/api/update/apply", json={"version": "latest"})
+                assert r.status == 409 and "already running" in (await r.json())["error"]
+
     async def test_two_simultaneous_requests_admit_exactly_one(self, monkeypatch, restart_calls):
         """Odin's review reproduced [202, 202]: both passed the running check
         before either created its task."""

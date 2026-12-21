@@ -11,6 +11,11 @@ from src.web.api import self_update
 from src.web.api.self_update import register_self_update
 
 
+@pytest.fixture(autouse=True)
+def project(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nversion = '1.0.0'\n")
+
+
 async def _report(client) -> dict:
     await self_update.drain_update_jobs()
     return (await (await client.get("/api/update/status")).json())["update"]
@@ -31,13 +36,18 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
     pip.parent.mkdir(parents=True)
     pip.touch()
     calls = []
+    head = "previous-ref"
 
     def run(cmd, **kwargs):
+        nonlocal head
         calls.append(cmd)
         if "--is-inside-work-tree" in cmd:
             return SimpleNamespace(returncode=0, stdout="true", stderr="")
+        if "symbolic-ref" in cmd:
+            return SimpleNamespace(returncode=0, stdout="refs/heads/master", stderr="")
         if "rev-parse" in cmd:
-            return SimpleNamespace(returncode=0, stdout="previous-ref", stderr="")
+            ref = "release" if cmd[-1].startswith("refs/tags/") else head
+            return SimpleNamespace(returncode=0, stdout=ref, stderr="")
         if "--" in cmd and "checkout" in cmd:
             config.write_bytes(b"tracked template")
             env.write_bytes(b"tracked env")
@@ -50,7 +60,9 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
             if failure_kind == "nonzero":
                 return SimpleNamespace(returncode=1, stdout="", stderr="mocked failure")
             raise subprocess.TimeoutExpired("mocked", 10)
-        if "reset" in cmd and rollback_raises:
+        if "merge" in cmd:
+            head = "release"
+        if "update-ref" in cmd and rollback_raises:
             if rollback_raises == "nonzero":
                 return SimpleNamespace(returncode=1, stdout="", stderr="rollback refused")
             raise OSError("mocked rollback failure")
@@ -78,14 +90,16 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
         assert response.status == 202
         report = await _report(client)
         assert report["state"] == "failed"
-        # The refs can only have moved once the merge step ran: then a rollback
-        # runs (and its own failure is named); before it there is nothing to undo.
-        if stage in ("merge", "pip"):
-            assert any("reset" in cmd for cmd in calls)
+        # A rejected merge on master made no move. Only a successful merge
+        # followed by pip failure now requires a conditional ref rollback.
+        assert not any("reset" in cmd for cmd in calls)
+        if stage == "pip":
+            assert any(cmd[-4:] == ["update-ref", "refs/heads/master", "previous-ref", "release"]
+                       for cmd in calls)
             if rollback_raises:
                 assert "rollback" in report["message"]
         else:
-            assert not any("reset" in cmd for cmd in calls)
+            assert not any("update-ref" in cmd for cmd in calls)
     assert config.read_bytes() == b"operator config\xff"
     assert env.read_bytes() == b"operator env\xfe"
     assert not (tmp_path / ".config.yml.odin-update-backup").exists()
@@ -102,6 +116,8 @@ async def test_a_file_that_cannot_be_moved_back_stays_saved_and_is_named(tmp_pat
 
     def run(cmd, **kwargs):
         calls.append(cmd)
+        if "symbolic-ref" in cmd:
+            return SimpleNamespace(returncode=0, stdout="refs/heads/master", stderr="")
         stdout = (
             "true" if "--is-inside-work-tree" in cmd
             else "old-ref" if "rev-parse" in cmd else ""
@@ -144,7 +160,7 @@ async def test_a_file_that_cannot_be_moved_back_stays_saved_and_is_named(tmp_pat
             in report["message"])
     assert (tmp_path / ".config.yml.odin-update-backup").read_bytes() == b"operator configuration"
     assert (tmp_path / "data" / "update-recovery.json").exists(), "the next start restores it"
-    assert any("reset" in cmd for cmd in calls)
+    assert not any("reset" in cmd or "update-ref" in cmd for cmd in calls)
     restart.assert_not_called()
 
 
@@ -197,6 +213,8 @@ async def test_successful_update_only_requests_fake_cleanup_and_fake_restart(tmp
     config.write_bytes(b"operator configuration")
 
     def run(cmd, **kwargs):
+        if "symbolic-ref" in cmd:
+            return SimpleNamespace(returncode=0, stdout="refs/heads/master", stderr="")
         stdout = (
             "true" if "--is-inside-work-tree" in cmd
             else "old-ref" if "rev-parse" in cmd else ""

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -38,6 +39,30 @@ def no_git(monkeypatch):
 def test_without_a_manifest_nothing_happens(tmp_path, no_git):
     assert git_recovery.recover_interrupted_update(tmp_path) is None
     assert no_git == []
+
+
+def test_help_does_not_run_startup_recovery(tmp_path, monkeypatch):
+    from src import __main__
+
+    _manifest(tmp_path, [{"name": "config.yml", "skip_worktree": False}])
+    backup = tmp_path / backup_name("config.yml")
+    backup.write_text("saved")
+    monkeypatch.setattr(git_recovery, "_install_root", lambda: tmp_path)
+    monkeypatch.setattr(sys, "argv", ["odin", "--help"])
+    with pytest.raises(SystemExit) as exit_info:
+        __main__.main()
+    assert exit_info.value.code == 0
+    assert backup.read_text() == "saved"
+
+
+def test_failed_update_index_retains_the_manifest_for_retry(tmp_path, monkeypatch):
+    _manifest(tmp_path, [{"name": "config.yml", "skip_worktree": True}])
+    (tmp_path / backup_name("config.yml")).write_text("saved")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1))
+    assert "skip-worktree" in git_recovery.recover_interrupted_update(tmp_path)
+    assert (tmp_path / "config.yml").read_text() == "saved"
+    assert (tmp_path / "data/update-recovery.json").exists()
+    assert not (tmp_path / "data/update-status.json").exists()
 
 
 def test_the_default_root_is_this_install(no_git):

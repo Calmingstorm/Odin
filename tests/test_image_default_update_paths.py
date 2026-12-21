@@ -61,11 +61,14 @@ def isolate_runtime(tmp_path, monkeypatch):
     restart = Mock()
     delayed = Mock()
     for module in (self_update, config_admin):
-        monkeypatch.setattr(module, "restart", SimpleNamespace(request_restart=restart))
+        monkeypatch.setattr(module, "restart", SimpleNamespace(
+            request_restart=restart, restart_requested=lambda: restart.called))
         # Only the delayed SIGTERM is intercepted; the updater's background job
         # still runs on the real loop (create_task, Lock, gather, to_thread).
         monkeypatch.setattr(module, "asyncio", SimpleNamespace(
-            get_running_loop=lambda: SimpleNamespace(call_later=delayed),
+            get_running_loop=lambda: SimpleNamespace(
+                call_later=delayed, run_in_executor=asyncio.get_running_loop().run_in_executor),
+            shield=asyncio.shield, CancelledError=asyncio.CancelledError,
             to_thread=asyncio.to_thread, create_task=asyncio.create_task,
             Lock=asyncio.Lock, gather=asyncio.gather))
     # Even an accidentally executed delayed callback cannot signal anything.
@@ -95,6 +98,7 @@ def tiny_repo(tmp_path, monkeypatch):
     (repo / "config.yml").write_bytes(PREFIX)
     (repo / ".env").write_bytes(b"FIXTURE=old\n")
     (repo / "code.txt").write_text("old code\n")
+    (repo / "pyproject.toml").write_text("[project]\nversion = '1.0.0'\n")
     git("add", ".")
     git("commit", "-m", "old release")
     old = git("rev-parse", "HEAD")
@@ -116,14 +120,15 @@ def tiny_repo(tmp_path, monkeypatch):
         assert args in (["rev-parse", "--is-inside-work-tree"],
                         ["symbolic-ref", "-q", "HEAD"],
                         ["rev-parse", "--verify", "-q", "refs/heads/master"],
-                        ["update-ref", "refs/heads/master", old],
-                        ["symbolic-ref", "HEAD", "refs/heads/master"],
+                        ["rev-parse", "--verify", "-q", "HEAD"],
+                        ["rev-parse", "--verify", "-q", "refs/tags/v99.0.0^{commit}"],
+                        ["rev-parse", "--verify", "-q", "refs/tags/v98.0.0^{commit}"],
                         ["ls-files", "--error-unmatch", "-t", "--", "config.yml"],
                         ["ls-files", "--error-unmatch", "-t", "--", ".env"],
-                        ["diff", "--name-only", "HEAD"], ["checkout", "--", "config.yml"],
-                        ["checkout", "--", ".env"], ["rev-parse", "HEAD"],
-                        ["checkout", "master"], ["merge", "--ff-only", "v99.0.0"],
-                        ["merge", "--ff-only", "v98.0.0"], ["reset", "--hard", old])
+                        ["diff", "--cached", "--quiet", "HEAD"],
+                        ["diff", "--name-only", "-z", "HEAD"], ["checkout", "--", "config.yml"],
+                        ["checkout", "--", ".env"],
+                        ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", new])
         return real_run(["git", "-c", "core.hooksPath=/dev/null", *cmd[1:]],
                         env=env, **kwargs)
 

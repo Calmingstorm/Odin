@@ -1829,7 +1829,7 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
     ),
     "src/web/api/self_update.py": "argv-form git/pip during self-update, inside the install",
     "src/updates/git_update.py": (
-        "argv-form git (ls-files, update-index, checkout, merge, update-ref, reset) on the "
+        "argv-form git (ls-files, update-index, checkout, merge, update-ref, switch) on the "
         "install checkout during self-update; no shell, inside the install"
     ),
     "src/updates/git_recovery.py": (

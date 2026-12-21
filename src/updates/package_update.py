@@ -40,6 +40,14 @@ class PackageUpdateError(Exception):
     """The request could not be handed to the update job; shown to the operator."""
 
 
+class UncertainHandoffError(Exception):
+    """No acknowledgement, but the job can still take this request."""
+
+    def __init__(self, request_id: str) -> None:
+        super().__init__("Could not confirm or withdraw the update request. Checking its status.")
+        self.request_id = request_id
+
+
 def _unit_state(unit: str) -> str:
     try:
         result = subprocess.run(["systemctl", "is-active", unit],
@@ -149,8 +157,8 @@ def request_update(version: str, *, ack_timeout: float = ACK_TIMEOUT) -> str:
         os.unlink(target)
     except FileNotFoundError:
         return request_id  # the job claimed it; its first report is on the way
-    except OSError:
-        pass
+    except OSError as exc:
+        raise UncertainHandoffError(request_id) from exc
     raise PackageUpdateError(
         f"The update job did not start within {int(ack_timeout)} seconds, so the request "
         "was withdrawn.")
