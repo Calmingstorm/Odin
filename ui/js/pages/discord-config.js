@@ -249,7 +249,7 @@ export default {
                   <td class="text-center">
                     <label class="toggle-switch">
                       <input type="checkbox"
-                        :checked="ch.effective.require_mention"
+                        :checked="channelMention(ch, guild)"
                         :disabled="mutationPending.has('channel:' + ch.id + ':require_mention')"
                         @change="setChannelConfig(ch.id, guild.id, 'require_mention', $event.target.checked, $event)" />
                       <span class="toggle-slider"></span>
@@ -258,7 +258,7 @@ export default {
                   <td class="text-center">
                     <label class="toggle-switch">
                       <input type="checkbox"
-                        :checked="ch.effective.respond_to_bots"
+                        :checked="channelBots(ch, guild)"
                         :disabled="mutationPending.has('channel:' + ch.id + ':respond_to_bots')"
                         @change="setChannelConfig(ch.id, guild.id, 'respond_to_bots', $event.target.checked, $event)" />
                       <span class="toggle-slider"></span>
@@ -367,6 +367,16 @@ export default {
 
     function guildBots(guild) {
       return guildBehaviorValue(guild, 'respond_to_bots', globalConfig.value);
+    }
+
+    // Like live updates: an inherited channel follows the latest global save,
+    // not the effective snapshot the guild list was loaded with.
+    function channelMention(channel, guild) {
+      return channel.config?.require_mention ?? guildMention(guild);
+    }
+
+    function channelBots(channel, guild) {
+      return channel.config?.respond_to_bots ?? guildBots(guild);
     }
 
     function guildLiveUpdates(guild) {
@@ -604,7 +614,7 @@ export default {
 
     return {
       guilds, loading, error, expanded, globalDraft, globalSaving, globalError, globalArrayInputs, globalMembers, globalListEditors, globalChanged,
-      guildEnabled, guildMention, guildBots, guildLiveUpdates, channelLiveUpdates, guildAutoSteer, channelAutoSteer, guildAutoSteerEveryone, channelAutoSteerEveryone, hasOverride, toggleGuild,
+      guildEnabled, guildMention, guildBots, channelMention, channelBots, guildLiveUpdates, channelLiveUpdates, guildAutoSteer, channelAutoSteer, guildAutoSteerEveryone, channelAutoSteerEveryone, hasOverride, toggleGuild,
       fetchAll, fetchGuilds, setGuildConfig, setChannelConfig, clearOverride, mutationPending, globalItemLabel, addGlobalItem, removeGlobalItem, saveGlobalDefaults,
       connection, connectionState, connectionToken, connectionTokenDirty, connectionBusy, connectionError, saveDiscordCredentials, connectDiscord, detachDiscord,
     };

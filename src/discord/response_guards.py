@@ -638,7 +638,8 @@ class StuckLoopTracker:
 # batches — a changing poll result must never bless a repeated
 # side-effecting call riding beside it — keep the strict detector.
 
-_WAIT_MP_STATUS = re.compile(r"\[PID (\d+)\] status=(\w+)(?: exit_code=(-?\d+))?")
+# Remote jobs carry negative public handles ("[PID -1]"), so the PID is signed.
+_WAIT_MP_STATUS = re.compile(r"\[PID (-?\d+)\] status=(\w+)(?: exit_code=(-?\d+))?")
 # output_bytes is read on its own, from the rest of the header line only. The
 # process manager puts optional fields (signal=, termination_reason=,
 # effective_shell=, outcome_unknown=) between the status and it, and a fixed

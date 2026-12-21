@@ -6,6 +6,7 @@ to ISO datetime strings. Used as a helper for the LLM when scheduling reminders.
 
 from __future__ import annotations
 
+import functools
 import re
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
@@ -159,6 +160,12 @@ _STRICT_AT_CLOCK = re.compile(
 )
 
 
+# Outside strict mode only a day part directly before the "at" is carried along.
+_DAY_PART_BEFORE_AT = re.compile(
+    r"\b((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening))[\s,]+$", re.IGNORECASE
+)
+
+
 def _clock_flags() -> int:
     """Strict mode reads a clock capture to the end, across line breaks."""
     return re.DOTALL if _STRICT_LEFTOVER.get() else 0
@@ -297,10 +304,25 @@ def _ends_with_recognized_zone(text: str) -> bool:
 
 
 def _names_a_zone(word: str) -> bool:
-    """Whether the word before a trailing "time" names a zone ("Pacific Time")."""
+    """Whether the word before a trailing "time" names a zone ("Pacific Time").
+
+    A lowercase IANA city ("tokyo time") names one just as its capitalized form
+    does, so it is refused the same way instead of being dropped as prose (#855).
+    """
     lowered = word.lower()
     return lowered not in _NOT_ZONE_TIME_WORDS and (
-        word[0].isupper() or lowered in _ZONE_NAME_WORDS
+        word[0].isupper() or lowered in _ZONE_NAME_WORDS or lowered in _iana_city_words()
+    )
+
+
+@functools.cache
+def _iana_city_words() -> frozenset[str]:
+    """Single-word place names from the IANA zone list (Tokyo, Paris, Chicago...)."""
+    from zoneinfo import available_timezones
+
+    return frozenset(
+        place.lower() for place in (name.rsplit("/", 1)[-1] for name in available_timezones())
+        if place.isalpha()
     )
 
 
@@ -491,6 +513,14 @@ def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
             found = re.search(r"at\s+(.+)", rest)
             if found:
                 clock_text = found.group(1)
+                # "Friday evening at 9:00": the day part keeps its meaning, read
+                # with the clock in the grammar's own form, as strict mode does.
+                part = _DAY_PART_BEFORE_AT.search(rest[: found.start()])
+                if part:
+                    word = part.group(1).lower()
+                    if not word.startswith(("this", "in")):
+                        word = f"in the {word}"
+                    clock_text = f"{word} at {clock_text}"
         if clock_text is not None:
             hit = _split_time_of_day(clock_text)
             if hit is None:

@@ -185,7 +185,8 @@ async def test_local_escape_heavy_reconstruction_secret_boundary_and_unicode(tmp
     masked = text.replace("password=fixture-secret-value", "*" * 29).encode()
     assert "".join(parts).encode() == masked
     assert "boundary" in await reg.poll(info.pid, offset=text.encode().index("世".encode()) + 1)
-    assert "No process" in await reg.poll(info.pid, cursor="0" * 32 + ":0")
+    # #854: the PID exists, so an unknown generation is a cursor error.
+    assert "invalid cursor" in await reg.poll(info.pid, cursor="0" * 32 + ":0")
     assert "budget" in await reg.poll(info.pid, offset=0, max_chars=30)
     reg._expire_output(info)
 

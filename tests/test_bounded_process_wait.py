@@ -277,3 +277,61 @@ async def test_real_header_frozen_output_still_walks_the_ladder():
     assert error and "no observable progress" in text
     assert bot.tool_executor.execute.await_count == 4
     assert wait_nudges(fake) == 1
+
+
+# Remote jobs get negative public handles ("[PID -1]") from the same renderer.
+# The guard used to match only unsigned PIDs, so a remote poll hashed its whole
+# text, uptime included: a frozen remote job looked like progress forever and
+# was never seen as alive (#852).
+
+
+def test_remote_handle_header_parses_like_a_local_one():
+    a = real_poll(pid=-1, uptime=7)
+    b = real_poll(pid=-1, uptime=300)
+    assert guards.wait_iteration_fingerprint("manage_process", {}, a) == "wait:mp:-1:running::7"
+    assert guards.wait_iteration_fingerprint("manage_process", {}, a) == (
+        guards.wait_iteration_fingerprint("manage_process", {}, b)
+    )
+    assert guards.wait_target_alive("manage_process", a) is True
+    finished = real_poll(pid=-2, status="completed", exit_code=0)
+    assert guards.wait_iteration_fingerprint("manage_process", {}, finished) == (
+        "wait:mp:-2:completed:0:7"
+    )
+    assert guards.wait_target_alive("manage_process", finished) is False
+
+
+def test_remote_slow_poll_gets_the_same_bounded_permission():
+    info = ProcessInfo(-3, "sleep 1", "server", 10000)  # the fixture clock's start
+    text = ProcessRegistry._output_page(info, b"", 0, 4000, 8000, preview=True)
+    fp = guards.wait_iteration_fingerprint(
+        "manage_process", {"action": "poll", "pid": -3, "wait_seconds": 60}, text,
+        elapsed_seconds=60,
+    )
+    assert guards.bounded_process_wait_active(fp)
+
+
+def remote_results(sizes):
+    return [ToolResult(output=real_poll(pid=-1, uptime=8 * (i + 1), data=ticks(n)),
+                       tool_name="manage_process") for i, n in enumerate(sizes)]
+
+
+def remote_quick_polls(n):
+    return [tool_call_response(("manage_process", {"action": "poll", "pid": -1}))
+            for _ in range(n)]
+
+
+async def test_remote_frozen_output_walks_the_ladder():
+    bot, fake = build(remote_quick_polls(5))
+    bot.tool_executor.execute = AsyncMock(side_effect=remote_results([3] * 5))
+    text, _, error, _, _ = await run_loop(bot, FakeMessage("watch the remote ticks"))
+    assert error and "no observable progress" in text
+    assert bot.tool_executor.execute.await_count == 4
+    assert wait_nudges(fake) == 1
+
+
+async def test_remote_growing_output_never_trips():
+    bot, fake = build(remote_quick_polls(6) + [text_response("remote ticks done")])
+    bot.tool_executor.execute = AsyncMock(side_effect=remote_results([8, 16, 24, 32, 40, 48]))
+    text, _, error, _, _ = await run_loop(bot, FakeMessage("watch the remote ticks"))
+    assert text == "remote ticks done" and not error
+    assert wait_nudges(fake) == 0

@@ -16,6 +16,7 @@ from aiohttp import web
 
 from ...json_store import StoreCorruptError
 from ...odin_log import get_logger
+from ...permissions.token_manager import TokenHostConflictError
 from ..api_common import admin_gate
 
 log = get_logger("web.api")
@@ -548,25 +549,23 @@ def register_api_tokens(routes: web.RouteTableDef, bot) -> None:
                 ham = getattr(bot, "host_access_manager", None)
                 if ham and dh not in ham.available_hosts:
                     return web.json_response({"error": f"unknown default_host: {dh}"}, status=400)
-                ah = kwargs.get("allowed_hosts")
-                if ah is None:
-                    existing = tm.get(uid)
-                    ah = existing.allowed_hosts if existing else None
-                if isinstance(ah, list) and dh not in ah:
-                    return web.json_response(
-                        {"error": "default_host must be in allowed_hosts"}, status=400
-                    )
         if not kwargs:
             return web.json_response({"error": "no fields to update"}, status=400)
         ws_mgr = request.app.get("ws_manager")
         policy_changed = bool(
             set(kwargs) & {"tier", "allowed_tools", "allowed_hosts", "default_host"}
         )
-        if ws_mgr and policy_changed:
-            async with ws_mgr.policy_change(uid):
+        # The token manager checks the merged allowed_hosts/default_host pair under
+        # its own lock (an explicit null is "unrestricted", not "omitted"). A refusal
+        # leaves policy_change before it publishes, so no session is revoked.
+        try:
+            if ws_mgr and policy_changed:
+                async with ws_mgr.policy_change(uid):
+                    identity = await tm.update_token(uid, **kwargs)
+            else:
                 identity = await tm.update_token(uid, **kwargs)
-        else:
-            identity = await tm.update_token(uid, **kwargs)
+        except TokenHostConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
         if identity is None:
             return web.json_response({"error": "token not found"}, status=404)
         if ws_mgr and policy_changed:

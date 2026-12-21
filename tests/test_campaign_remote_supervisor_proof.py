@@ -65,6 +65,8 @@ def test_embedded_supervisor_records_only_empty_process_group(monkeypatch):
     assert record["empty"] is True
     assert record["containment"] == "process_group_only"
     assert record["exit_code"] == 0
+    # #856: the supervisor measures the run on its own monotonic clock.
+    assert isinstance(record["duration"], float) and record["duration"] >= 0
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires real /proc identity evidence")

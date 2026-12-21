@@ -13,6 +13,8 @@ from ..llm.secret_scrubber import iter_secret_spans, scrub_output_secrets
 from .output_retention import BinarySnapshot, RetentionError
 
 TOOL_OUTPUT_MAX_CHARS = 12000
+_EVIDENCE_BYTES = 4194304
+_CHUNK_CHARS = 65536
 delivery_scope = contextvars.ContextVar("output_delivery_scope", default=("", ""))
 
 
@@ -56,13 +58,30 @@ def serialize(value: dict) -> str:
     return output
 
 
-def evidence_digest(text: str) -> str:
+def _fits_escaped_utf8(parts: tuple[str, ...], limit: int) -> bool:
+    """Charge only the stored body, including the separators between matches."""
+    remaining = limit - 2 * (len(parts) - 1)
+    for part in parts:
+        if len(part) > remaining:
+            return False
+        if part.isascii():
+            remaining -= len(part)
+            continue
+        for start in range(0, len(part), _CHUNK_CHARS):
+            chunk = part[start:start + _CHUNK_CHARS]
+            remaining -= len(chunk.encode("utf-8", "backslashreplace"))
+            if remaining < 0:
+                return False
+    return True
+
+
+def evidence_digest(text: str, *, unretainable=False) -> str:
     """Stable full captured evidence identity from code-owned objects only."""
     if isinstance(text, DeliveredOutput) and text.evidence_digest:
         return text.evidence_digest
     matches = text.matches if isinstance(text, RankedOutput) else ()
     parts = matches or (text,)
-    if sum(len(part) for part in parts) + max(0, len(parts) - 1) * 2 > 4194304:
+    if unretainable or not _fits_escaped_utf8(parts, _EVIDENCE_BYTES):
         # Unretainable evidence must not trigger an unbounded scrub/copy before
         # quota rejection. Hash the complete source in bounded chunks instead;
         # only the digest is kept, and domain separation avoids equating it with
@@ -71,22 +90,22 @@ def evidence_digest(text: str) -> str:
         for index, part in enumerate(parts):
             if index:
                 digest.update(b"\n\n")
-            for start in range(0, len(part), 65536):
-                digest.update(part[start:start + 65536].encode("utf-8"))
+            for start in range(0, len(part), _CHUNK_CHARS):
+                digest.update(part[start:start + _CHUNK_CHARS].encode("utf-8", "surrogatepass"))
         return digest.hexdigest()
     canonical = "\n\n".join(scrub_output_secrets(str(m)) for m in matches) if matches else (
         scrub_output_secrets(str(text)))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def delivery_failure(reason, status="unknown", *, text="", budget=12000):
+def delivery_failure(reason, status="unknown", *, text="", budget=12000, unretainable=False):
     """Keep bounded scrubbed evidence without a misleading continuation.
 
     A bounded head lookahead covers secret-pattern minimum lengths before
     clipping. Preserve a partial tail line when a bounded-state prefix scan can
     rule out credential context; otherwise drop only that uncertain line.
     """
-    digest = evidence_digest(text)
+    digest = evidence_digest(text, unretainable=unretainable)
 
     def captured(output):
         result = DeliveredOutput(str(output), evidence_digest=digest)
@@ -94,7 +113,7 @@ def delivery_failure(reason, status="unknown", *, text="", budget=12000):
         result.truncated = True
         return result
 
-    text = str(text)
+    # Slice first: str(ranked) would copy even a discarded, oversized summary.
     head, tail = text[:budget+256], text[-budget:]
     if len(text) > budget:
         if text[-budget-1] != "\n":
@@ -291,42 +310,101 @@ def render_binary_page(snapshot, *, offset=0, budget=12000, limit=4000):
     return finished(low)
 
 
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _escape_surrogates(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _display_text(text: str, budget: int) -> str | None:
+    """A display is charged in characters, independently of stored evidence."""
+    if len(text) > budget:
+        return None
+    text = str(text)
+    size = len(text)
+    for _ in _LONE_SURROGATE.finditer(text):
+        size += 5  # One code unit becomes six printable characters.
+        if size > budget:
+            return None
+    return text if size == len(text) else _escape_surrogates(text)
+
+
+def valid_unicode(text, *, limit=None, global_limit=None):
+    """Escape lone UTF-16 surrogates (#872) so a result can be stored and sent.
+
+    A JavaScript string cut mid-emoji reaches Python as an unpaired surrogate,
+    which has no UTF-8 form; it is escaped as text the way MCP results already
+    are (#807). The check is a regex scan that copies nothing, so valid text (and
+    non-text) comes back as the same object. If storage limits apply, check the
+    escaped evidence in chunks before making any full-size replacement.
+    """
+    if not isinstance(text, str):
+        return text
+    matches = text.matches if isinstance(text, RankedOutput) else ()
+    malformed = _LONE_SURROGATE.search(text)
+    if not malformed and not any(_LONE_SURROGATE.search(m) for m in matches):
+        return text
+    if global_limit is not None and (limit is None or global_limit < limit):
+        if not _fits_escaped_utf8(matches or (text,), global_limit):
+            raise RetentionError("Global retention quota exhausted.")
+    elif limit is not None and not _fits_escaped_utf8(matches or (text,), limit):
+        raise RetentionError("Per-result retention quota exceeded.")
+
+    cleaned = _escape_surrogates(text) if malformed else text
+    if isinstance(text, RankedOutput):
+        fixed = tuple(_escape_surrogates(m) if _LONE_SURROGATE.search(m) else m for m in matches)
+        return RankedOutput(cleaned, matches=fixed, recovery_required=text.recovery_required)
+    return cleaned
+
+
 def deliver(text, *, store=None, owner="", channel="", tool="", hosts=(),
-            status="succeeded", budget=12000):
+            status="succeeded", budget=12000, can_retrieve=None):
     matches = getattr(text, "matches", ())
     recovery_required = getattr(text, "recovery_required", bool(matches))
-    # Hash the FULL canonical captured evidence, never the delivered envelope
-    # or a preview. Ranked search captures full matches rather than summaries.
-    digest = evidence_digest(text)
-
-    def captured(output, retained_text_id=None):
-        result = DeliveredOutput(str(output), evidence_digest=digest)
-        result.truncated = bool(getattr(output, "truncated", False))
-        result.retained_text_id = retained_text_id
-        return result
-    if len(text) <= budget and (not recovery_required or all(match in text for match in matches)):
-        cleaned = scrub_output_secrets(str(text))
+    display = _display_text(text, budget)
+    if display is not None and (not recovery_required or all(m in text for m in matches)):
+        cleaned = scrub_output_secrets(display)
         if len(cleaned) <= budget:
             return text if cleaned == text else cleaned
-        text = cleaned
-    if store is None:
-        return captured(delivery_failure(
-            "Retention unavailable; output not retained; no continuation exists.", status,
-            text=text, budget=budget))
+    # Escaping or redaction can push an otherwise inline result over budget.
+    if store is None or (can_retrieve is not None and not can_retrieve()):
+        reason = ("Retention unavailable; output not retained" if store is None
+                  else "Retrieval is not authorized")
+        # There's no storage quota to preflight here. Hash malformed sources
+        # incrementally rather than normalizing them just for a refusal.
+        malformed = any(_LONE_SURROGATE.search(m) for m in matches or (text,))
+        return delivery_failure(f"{reason}; no continuation exists.", status,
+                                text=text, budget=budget, unretainable=malformed)
+    # Only the matches are stored. Never copy an oversized summary just to
+    # normalize them, and keep the original for a bounded failure preview.
+    evidence = RankedOutput("", matches=matches) if matches else text
+    try:
+        evidence = valid_unicode(
+            evidence, limit=getattr(store, "per_result_bytes", _EVIDENCE_BYTES),
+            global_limit=getattr(store, "global_bytes", None))
+    except RetentionError as exc:
+        return delivery_failure(f"{exc} no continuation exists.", status, text=text,
+                                budget=budget, unretainable=True)
+
     try:
         snapshot = store.retain(
-            text, owner=owner, channel=channel, tool=tool, hosts=hosts, status=status)
-        if matches and len(text) <= budget:
+            evidence, owner=owner, channel=channel, tool=tool, hosts=hosts, status=status)
+        if matches and display is not None:
             pointer = f"\nfull matches: get_tool_output cursor={snapshot.result_id}:0"
-            preview = scrub_output_secrets(str(text))
+            preview = scrub_output_secrets(display)
             available = budget-len(pointer)
             if len(preview) > available:
                 preview = preview[:available-6] + "\n[...]"
             output = DeliveredOutput(preview + pointer)
             output.truncated = True  # Full ranked matches were deferred, not the summary.
-            return captured(output, snapshot.result_id)
-        return captured(render_page(snapshot, budget=budget, initial=True), snapshot.result_id)
+        else:
+            output = render_page(snapshot, budget=budget, initial=True)
+        # Hash the complete captured evidence, never the preview or its cursor.
+        output.evidence_digest = evidence_digest(evidence)
+        output.retained_text_id = snapshot.result_id
+        return output
     except (RetentionError, OSError, sqlite3.Error, UnicodeError) as exc:
         reason = str(exc) if isinstance(exc, RetentionError) else "Retention storage unavailable."
-        return captured(delivery_failure(
-            reason + " no continuation exists.", status, text=text, budget=budget))
+        return delivery_failure(reason + " no continuation exists.", status,
+                                text=text, budget=budget)

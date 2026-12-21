@@ -132,9 +132,9 @@ export default {
                 role="button" tabindex="0" :aria-expanded="expandedIdx === i" style="cursor:pointer;"
                 :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
               <td class="text-xs text-gray-400 font-mono whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
-              <td class="font-mono text-xs">{{ e.tool || e.tool_name || '—' }}</td>
-              <td class="text-xs text-gray-400 mobile-hide"><discord-identity v-if="e.user_id" :user-id="e.user_id" :fallback-label="e.user" />{{ !e.user_id ? (e.user || '—') : '' }}</td>
-              <td class="text-xs text-gray-400 font-mono mobile-hide">{{ e.host || '—' }}</td>
+              <td class="font-mono text-xs">{{ entryLabel(e) }}</td>
+              <td class="text-xs text-gray-400 mobile-hide"><discord-identity v-if="e.user_id" :user-id="e.user_id" :fallback-label="entryUser(e)" />{{ !e.user_id ? (entryUser(e) || '—') : '' }}</td>
+              <td class="text-xs text-gray-400 font-mono mobile-hide">{{ entryHost(e) || '—' }}</td>
               <td class="text-xs text-gray-400 mobile-hide">
                 {{ e.duration ? (e.duration < 1 ? (e.duration * 1000).toFixed(0) + 'ms' : e.duration.toFixed(1) + 's')
                    : e.execution_time_ms != null ? (e.execution_time_ms < 1000 ? e.execution_time_ms + 'ms' : (e.execution_time_ms / 1000).toFixed(1) + 's')
@@ -151,7 +151,7 @@ export default {
               <td colspan="6" class="!p-0">
                 <div class="m-2 hm-card">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-sm font-medium font-mono">{{ entries[expandedIdx].tool || entries[expandedIdx].tool_name }}</span>
+            <span class="text-sm font-medium font-mono">{{ entryLabel(entries[expandedIdx]) }}</span>
             <button @click="expandedIdx = null" class="btn btn-ghost text-xs">Close</button>
           </div>
 
@@ -160,9 +160,9 @@ export default {
             <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-40 overflow-y-auto">{{ formatDetail(entries[expandedIdx].input || entries[expandedIdx].tool_input) }}</pre>
           </div>
 
-          <div v-if="entries[expandedIdx].output || entries[expandedIdx].result">
+          <div v-if="entryOutput(entries[expandedIdx])">
             <div class="text-gray-400 text-xs mb-1">Output</div>
-            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ truncateBlock(formatDetail(entries[expandedIdx].output || entries[expandedIdx].result), 5000) }}</pre>
+            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ truncateBlock(formatDetail(entryOutput(entries[expandedIdx])), 5000) }}</pre>
           </div>
 
           <div v-if="entries[expandedIdx].error" class="mt-2">
@@ -271,6 +271,28 @@ export default {
       return `break at line ${seg.first_bad} — not a valid audit entry; ${before}`;
     }
 
+    // Read the fields the audit logger writes (result_summary, detail, user_name,
+    // tool_input.host, method + path); keep the older names as fallbacks.
+    function entryLabel(e) {
+      if (e.tool_name || e.tool) return e.tool_name || e.tool;
+      if (e.type === 'web_action' && e.method && e.path) return `${e.method} ${e.path}`;
+      return '—';
+    }
+
+    function entryUser(e) {
+      return e.user_name || e.user || e.actor || '';
+    }
+
+    function entryHost(e) {
+      if (e.host) return e.host;
+      const input = e.tool_input;
+      return input && typeof input === 'object' && typeof input.host === 'string' ? input.host : '';
+    }
+
+    function entryOutput(e) {
+      return e.result_summary || e.detail || e.output || e.result || '';
+    }
+
     async function fetchAudit() {
       const epoch = ++fetchEpoch;
       loading.value = true;
@@ -299,6 +321,7 @@ export default {
     return {
       entries, loading, error, expandedIdx, filters,
       formatTs, formatDetail, truncateBlock, toggleExpand, clearFilters, fetchAudit,
+      entryLabel, entryUser, entryHost, entryOutput,
       verifying, verifyResult, verifyError, verifyIntegrity, segmentOk, segmentText,
     };
   },

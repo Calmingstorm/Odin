@@ -278,6 +278,7 @@
  "tests/test_pr635_round1.py": 16.7,
  "tests/test_process_api_provenance.py": 0.9,
  "tests/test_process_command_visibility.py": 0.1,
+ "tests/test_process_display_and_cursor.py": 0.0,
  "tests/test_process_host_lease_authority.py": 0.3,
  "tests/test_process_kill_status.py": 0.0,
  "tests/test_process_manager.py": 40.2,

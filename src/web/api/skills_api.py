@@ -15,7 +15,7 @@ from aiohttp import web
 from ...odin_log import get_logger
 from ...permissions.host_access import HostAccessManager
 from ...permissions.manager import PermissionManager
-from ...tools.execution_outcome import ToolFailure
+from ...tools.execution_outcome import ToolFailure, is_tool_failure
 from ...tools.output_authorization import request_tool_scope, web_output_scope
 from ..api_common import (
     _MAX_CODE_LEN,
@@ -121,7 +121,9 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
                     token = request_tool_scope.set(identity.allowed_tools or None)
                     scope.callback(request_tool_scope.reset, token)
                 result = await bot.skill_manager.execute(name, {}, requester_id=user_id)
-            is_error = result.startswith("Skill error:") or result.startswith("Skill '")
+            # The same settlement a real call gets: a failure marker (or an error
+            # prefix), never words a healthy skill may also print.
+            is_error = is_tool_failure(result)
             return web.json_response({
                 "result": result,
                 "is_error": is_error,

@@ -521,6 +521,8 @@ def register_processes(routes: web.RouteTableDef, bot) -> None:
         registry = getattr(bot.tool_executor, "_process_registry", None)
         if not registry:
             return web.json_response([])
+        from ...tools.process_manager import runtime_seconds
+
         processes = []
         now = time.time()
         for pid, info in sorted(registry._processes.items()):
@@ -542,7 +544,7 @@ def register_processes(routes: web.RouteTableDef, bot) -> None:
                 "exit_code": info.exit_code,
                 "effective_shell": getattr(info, "effective_shell", None),
                 "termination_reason": getattr(info, "termination_reason", None),
-                "uptime_seconds": round(now - info.start_time, 1),
+                "uptime_seconds": round(runtime_seconds(info, now), 1),
                 "start_time": info.start_time,
                 "output_preview": preview,
             })

@@ -21,6 +21,10 @@ from .persistence import write_private_atomic
 log = get_logger("token_manager")
 
 
+class TokenHostConflictError(ValueError):
+    """An update would leave a token's default host outside its allowed hosts."""
+
+
 _StoreSignature: TypeAlias = tuple[int, ...] | None
 _VALID_TIERS = frozenset(("admin", "user", "guest"))
 _VALID_STATUSES = frozenset(("missing", "valid", "malformed", "unreadable"))
@@ -597,6 +601,16 @@ class ApiTokenManager:
             ):
                 if field in kwargs:
                     fields[field] = kwargs[field]
+            if "allowed_hosts" in kwargs or "default_host" in kwargs:
+                # Checked on the merged record under the store lock: a queued update
+                # must not combine with an earlier one into a pair neither request
+                # was allowed to set. Unrelated edits leave older records alone.
+                default, allowed = fields.get("default_host") or "", fields.get("allowed_hosts")
+                if default and isinstance(allowed, list) and default not in allowed:
+                    raise TokenHostConflictError(
+                        "default_host must be in allowed_hosts" if "default_host" in kwargs
+                        else f"default_host '{default}' is not in the new allowed_hosts; "
+                             "send default_host too (empty clears it)")
             identity = ApiTokenIdentity.model_validate(fields)
             candidate = dict(self._tokens)
             candidate[user_id] = _StoredToken(st.token_hash, st.token_prefix, identity)

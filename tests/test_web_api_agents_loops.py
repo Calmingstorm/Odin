@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import time
 import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -557,6 +558,18 @@ class TestProcesses:
             assert body[0]["output_preview"] == ["line2", "line3", "line4"]
             assert body[0]["effective_shell"] is None
             assert body[0]["termination_reason"] is None
+
+    @pytest.mark.asyncio
+    async def test_finished_process_uptime_stops_at_its_exit(self):
+        bot = MagicMock()
+        bot.tool_executor._process_registry._processes = {
+            1: self._proc(status="completed", exit_code=0, start_time=100.0, finished_at=112.5),
+            2: self._proc(start_time=time.time() - 30),
+        }
+        async with TestClient(TestServer(_app(register_processes, bot=bot))) as c:
+            body = await (await c.get("/api/processes")).json()
+            assert body[0]["uptime_seconds"] == 12.5
+            assert 29 <= body[1]["uptime_seconds"] <= 60
 
     @pytest.mark.asyncio
     async def test_list_processes_no_registry(self):

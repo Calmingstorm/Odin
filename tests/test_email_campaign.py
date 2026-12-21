@@ -18,6 +18,7 @@ from src.tools.executor import ToolExecutor
 ])
 def test_all_imap_paths_receive_explicit_tls_context(verify, action, extra):
     conn = MagicMock()
+    conn.select.return_value = ("OK", [b"1"])  # imaplib's real SELECT reply shape
     conn.uid.return_value = ("OK", [b""])
     with patch.object(ec.imaplib, "IMAP4_SSL", return_value=conn) as ctor:
         try:
@@ -63,6 +64,7 @@ def test_config_tls_secure_default_and_explicit_opt_out():
 @pytest.mark.parametrize("status", ["OK", "NO", "BAD"])
 async def test_real_handlers_distinguish_failed_search_from_verified_empty(handler, query, status):
     conn = MagicMock()
+    conn.select.return_value = ("OK", [b"1"])  # imaplib's real SELECT reply shape
     conn.uid.return_value = (status, [b""])
     executor = ToolExecutor(email_config=EmailConfig(enabled=True))
     with patch.object(ec.imaplib, "IMAP4_SSL", return_value=conn):

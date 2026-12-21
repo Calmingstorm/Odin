@@ -4,6 +4,73 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.39.0] - 2026-12-21
+
+Fixes for 17 problems found by a codebase audit: results Odin or an operator would act on wrongly, small gaps in his
+own tools, and WebUI pages that read the wrong fields. Built by Claude with Odin reviewing; Odin wrote the final
+round of the Unicode delivery fix.
+
+### Fixed
+- **Reminder times with a day part.** `parse_time` read "Friday evening at 9:00" as 9 AM. A morning, afternoon or
+  evening word right before a weekday's "at" now keeps its meaning (21:00), "friday afternoon at 3" parses, and a
+  day part that contradicts its clock ("Friday morning at 9pm") is refused.
+- **A lone UTF-16 surrogate no longer crashes a tool call.** A JavaScript string cut mid-emoji in any tool's output
+  (MCP results were fixed in 4.32.0) crashed output delivery. It is now escaped as text. Valid output is checked
+  with a scan that copies nothing; malformed output gets a byte-accurate storage preflight, in bounded chunks, before
+  any full-size replacement; escaping that pushes a result past the inline budget needs retrieval authorization
+  before it is retained; and failure details are escaped too.
+- **validate_action no longer reports a check that never ran as failed.** A full bulkhead or an unreachable
+  transport gave port, service and HTTP checks the status `fail`; they now get `error`, as command checks already
+  did. A port verdict comes from the probe's own OPEN/CLOSED marker line, and "port closed" no longer carries the
+  wrapper's exit code.
+- **manage_list refusals settle as failures** (missing list name, no items, access denied, unknown action, remove
+  or mark on a list that doesn't exist, a corrupt store on mutation), so audits, background tasks and scheduled
+  workflows see them. Show and clear on a list that doesn't exist still succeed.
+- **A mistyped poll cursor** on a process that exists now says the cursor is invalid instead of "No process with PID
+  N."
+- **Finished jobs stop counting uptime** in the poll header, the process list and `/api/processes`. A settled
+  remote job's run time is measured by its own supervisor on one clock. The process list keeps one row per job (line
+  breaks collapsed, a cut marked with "…").
+- **The wait-loop check covers remote jobs.** Remote jobs (negative handles) were never recognized, so a tight
+  polling loop on a frozen remote job was never nudged or stopped. Such loops now get the same handling as for local
+  jobs (the check stops the polling loop, never the job), including the bounded permission for slow polls.
+- **IMAP readers report a folder the server refuses** by name, with the server's reason (redacted like other IMAP
+  errors), instead of a later "illegal in state AUTH" error. Folder names are quoted correctly and line breaks are
+  refused.
+- **API tokens:** `allowed_hosts: null` sent with a new default host is accepted as unrestricted (it was treated as
+  "omitted" and refused), and a token's default host is checked against its hosts whenever either host field
+  changes, under the store lock, so neither one request nor two queued ones can leave the default outside them.
+  Unrelated edits leave older records as they are. A refused update revokes no session.
+- **WebUI:**
+  - Audit Log shows each entry's stored result summary or detail, its host and user name, and the method and path
+    of web actions.
+  - Trace Viewer shows tool results as text, named after their tool call.
+  - API Tokens clears the default host when it leaves the token's hosts, so "No host access" saves.
+  - Discord Channels: inherited require-mention and respond-to-bots toggles follow a global save.
+  - Memory: the scope hint shows `user_<id>`, the form Odin reads.
+  - Processes: long commands wrap inside their card.
+  - The skill test reports failures the way a real call settles them: a denied run is an error, and a healthy
+    output that starts with "Skill '" is not.
+
+### Added
+- `list_schedules` shows the zone each cron schedule runs in and, when the schedule has a zone and a readable
+  timestamp with an offset, its next run on that clock beside the stored UTC time.
+- `fetch_url` says when no readable text was extracted from an HTML page (it may need JavaScript; try
+  `browser_read_page`) instead of returning an empty success.
+
+### Changed
+- validate_action: a check whose probe never ran, and port output without a marker, now has the status `error`,
+  not `fail`. The bundle's verdict still follows its existing rules.
+- parse_time refuses a lowercase single-word IANA city name before "time" ("tokyo time"), as it already refused
+  the capitalized form. Other lowercase places ("boston time", "los angeles time") still use the default zone.
+- A short ranked result (from search_history and similar tools) that was flagged for recovery although every match
+  appears in its text is now returned inline to a caller without `get_tool_output`, instead of refused; nothing is
+  retained and no cursor is issued.
+- manage_list refusals and denied skill tests now count as failures.
+- Remote jobs started by this release record their measured duration. For jobs started by an older supervisor,
+  the run time falls back to the timestamps available, which can be wrong after a restart restored the job (0 s for
+  an unfinished restored record).
+
 ## [4.38.0] - 2026-12-19
 
 Computer use, tested task by task on a real four-monitor X11 desktop (Krita, LibreOffice Calc, Firefox, Inkscape,

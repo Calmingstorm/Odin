@@ -146,3 +146,62 @@ async def test_invalid_probe_never_pins_host_generation(tmp_path):
     assert raw[1] == 1
     assert not exe.host_registry.has_active_leases("alpha")
     exe._exec_command.assert_not_awaited()
+
+
+# #853: every check type, not only command checks, treats a probe that never ran
+# as an error. A full bulkhead or an unreachable transport used to read as a
+# closed port, a wrong service state or an unexpected HTTP status.
+
+
+@pytest.mark.parametrize("check_type, target", [
+    ("port", "127.0.0.1:8080"), ("service", "nginx"), ("http", "http://127.0.0.1/"),
+    ("process", "nginx"), ("log_absent", "panic"), ("log_present", "ready"),
+])
+def test_unrun_probe_is_an_error_for_every_check_type(check_type, target):
+    from src.tools.command_shell import CommandUnavailable
+
+    unrun = CommandUnavailable("SSH bulkhead full")
+    status, message = _evaluate(Check(check_type, target), 1, unrun)
+    assert (status, message) == ("error", "SSH bulkhead full")
+
+
+@pytest.mark.parametrize("host, resource", [("alpha", "subprocess"), ("remote", "ssh")])
+async def test_full_bulkhead_cannot_fail_port_service_or_http_checks(
+    tmp_path, monkeypatch, host, resource,
+):
+    exe = _executor(tmp_path)
+    monkeypatch.setattr(exe, "_ensure_local_workspace", lambda: str(tmp_path))
+    dispatch = AsyncMock(side_effect=AssertionError("transport must not run"))
+    monkeypatch.setattr("src.tools.executor.run_local_command", dispatch)
+    monkeypatch.setattr("src.tools.executor.run_ssh_command", dispatch)
+    bulkhead = exe.bulkheads.register(resource, max_concurrent=1, max_queued=1)
+
+    async def wait_for_slot():
+        async with bulkhead.acquire():
+            pass
+
+    async with asyncio.TaskGroup() as tasks, bulkhead.acquire():
+        tasks.create_task(wait_for_slot())
+        await asyncio.sleep(0)
+        assert bulkhead.queued == 1
+        checks = [{"type": "port", "target": "127.0.0.1:8080"},
+                  {"type": "service", "target": "nginx"},
+                  {"type": "http", "target": "http://127.0.0.1/"}]
+        report = json.loads(await exe.validation_tools._handle_validate_action({
+            "format": "json", "default_host": host, "checks": checks,
+        }))
+    dispatch.assert_not_awaited()
+    assert report["verdict"] == "error"
+    assert [c["status"] for c in report["checks"]] == ["error", "error", "error"]
+    assert all("bulkhead full" in c["error"] for c in report["checks"])
+
+
+@pytest.mark.parametrize("output, expected", [
+    ("OPEN", ("pass", "")),
+    ("CLOSED", ("fail", "port closed")),
+    ("bash: /dev/tcp/127.0.0.1/8080: Connection refused\nCLOSED", ("fail", "port closed")),
+    ("", ("error", "port check produced no result: ")),
+    ("_: line 1: /dev/tcp/OPENVPN/443: Connection refused\nCLOSED", ("fail", "port closed")),
+])
+def test_port_verdict_comes_from_the_probe_marker_not_the_echo_exit(output, expected):
+    assert _evaluate(Check("port", "127.0.0.1:8080"), 0, output) == expected

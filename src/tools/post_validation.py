@@ -494,9 +494,11 @@ def _strip_log_status(output: str) -> str:
 
 def _evaluate(check: Check, exit_code: int, output: str, host_os: str = "linux") -> tuple[str, str]:
     """Returns (status, error_message). status in pass/fail/error."""
+    # A probe that never ran (full bulkhead, transport unavailable) proves
+    # nothing for any check type: it is an error, never a fail.
+    if isinstance(output, CommandUnavailable):
+        return "error", str(output)[:200] or f"no settled command result (exit {exit_code})"
     if check.type == "command":
-        if isinstance(output, CommandUnavailable):
-            return "error", str(output)[:200] or f"no settled command result (exit {exit_code})"
         reason = getattr(output, "termination_reason", None)
         if reason == "shell_unavailable":
             return "error", str(output)
@@ -539,9 +541,15 @@ def _evaluate(check: Check, exit_code: int, output: str, host_os: str = "linux")
         return "fail", f"expected status in {sorted(expected_codes)}, got {status_code}"
 
     if check.type == "port":
-        if "OPEN" in out_stripped:
+        # The probe ends in `&& echo OPEN || echo CLOSED`, so its exit code is
+        # the echo's. Read the marker line itself (a diagnostic naming a host
+        # such as OPENVPN is not one), and no marker as an unsettled probe.
+        markers = {line.strip() for line in out_stripped.splitlines()}
+        if "OPEN" in markers:
             return "pass", ""
-        return "fail", f"port closed (exit {exit_code})"
+        if "CLOSED" in markers:
+            return "fail", "port closed"
+        return "error", f"port check produced no result: {out_stripped[:200]}"
 
     if check.type == "service":
         if host_os == "macos" and out_stripped.startswith("SERVICE_CHECK_ERROR"):

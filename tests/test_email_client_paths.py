@@ -297,3 +297,62 @@ class TestSendEmail:
                               subject="s", body="b",
                               attachments=[str(tmp_path / "missing.txt")],
                               allowed_dirs=[str(tmp_path)])
+
+
+class _RefusingIMAP(_FakeIMAP):
+    """A server that refuses the folder: imaplib returns ("NO", [...]) from SELECT."""
+
+    def __init__(self, reply=(b"[NONEXISTENT] Unknown Mailbox: Sent (Failure)",)):
+        super().__init__()
+        self.reply = list(reply)
+        self.selected = []
+        self.uid_calls = 0
+
+    def select(self, folder, readonly=False):
+        self.selected.append((folder, readonly))
+        return ("NO", self.reply)
+
+    def uid(self, command, *args):
+        self.uid_calls += 1
+        return ("BAD", [b"Command received in Invalid state"])
+
+
+_CONN = dict(imap_host="imap.example.com", imap_port=993, username="u", password="p")
+
+
+class TestFolderSelection:
+    """#867: a refused SELECT names the folder; folder names are quoted for IMAP."""
+
+    @pytest.mark.parametrize("call", [
+        lambda: ec.search_email(query="ALL", folder="Sent", **_CONN),
+        lambda: ec.read_email(uid="1", folder="Sent", **_CONN),
+        lambda: ec.list_recent(folder="Sent", **_CONN),
+    ])
+    def test_refused_folder_is_reported_before_any_search_or_fetch(self, call):
+        fake = _RefusingIMAP()
+        with _imap_patch(fake), pytest.raises(RuntimeError) as raised:
+            call()
+        assert str(raised.value) == (
+            "IMAP could not open folder 'Sent': [NONEXISTENT] Unknown Mailbox: Sent (Failure)")
+        assert fake.uid_calls == 0 and fake.logged_out
+        assert fake.selected == [('"Sent"', True)]
+
+    def test_folder_quotes_and_backslashes_are_escaped(self):
+        fake = _FakeIMAP()
+        with _imap_patch(fake), patch.object(fake, "select", wraps=fake.select) as spy:
+            ec.list_recent(folder='Projects/"Q4" \\ archive', **_CONN)
+        spy.assert_called_once_with('"Projects/\\"Q4\\" \\\\ archive"', readonly=True)
+
+    @pytest.mark.parametrize("folder", ["INBOX\r\nA1 LOGOUT", "Sent\n", "Sent\x00"])
+    def test_line_breaks_in_a_folder_name_are_refused(self, folder):
+        fake = _RefusingIMAP()
+        with _imap_patch(fake), pytest.raises(RuntimeError, match="line breaks"):
+            ec.list_recent(folder=folder, **_CONN)
+        assert fake.selected == []
+
+    def test_a_server_reply_that_echoes_the_password_is_redacted(self):
+        fake = _RefusingIMAP(reply=(b"Mailbox unavailable for user u / p4ss-word-123",))
+        with _imap_patch(fake), pytest.raises(RuntimeError) as raised:
+            ec.list_recent(folder="Sent", **{**_CONN, "password": "p4ss-word-123"})
+        assert "p4ss-word-123" not in str(raised.value)
+        assert "[REDACTED]" in str(raised.value)

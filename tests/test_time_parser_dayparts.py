@@ -133,3 +133,45 @@ def test_explicit_zone_uses_local_day_before_midnight_rollover():
 ])
 def test_dst_rules_still_apply(expression, now, expected):
     assert parse_time(expression, now) == expected
+
+
+# #855: outside strict mode the weekday fallback used to keep only the text after
+# "at", so "Friday evening at 9:00" became 09:00. A day part right before the
+# "at" is now read with the clock, in the form strict mode already uses.
+@pytest.mark.parametrize("expression, expected", [
+    ("friday evening at 9:00", "2026-03-20T21:00:00-04:00"),
+    ("Friday evening at 9:00 ET", "2026-03-20T21:00:00-04:00"),
+    ("friday evening at 9", "2026-03-20T21:00:00-04:00"),
+    ("friday afternoon at 3", "2026-03-20T15:00:00-04:00"),
+    ("friday this evening at 8", "2026-03-20T20:00:00-04:00"),
+    ("friday morning at 7:30", "2026-03-20T07:30:00-04:00"),
+    ("friday at 9:00", "2026-03-20T09:00:00-04:00"),
+    ("friday at 9pm", "2026-03-20T21:00:00-04:00"),
+])
+def test_weekday_day_part_before_at_keeps_its_meaning(expression, expected):
+    now = NOW.astimezone(UTC) if expression.endswith(" ET") else NOW
+    assert parse_time(expression, now) == expected
+
+
+def test_weekday_day_part_contradicting_the_clock_is_refused():
+    with pytest.raises(ValueError, match="[Cc]ontradict"):
+        parse_time("friday morning at 9pm", NOW)
+
+
+# A lowercase city before "time" names a zone just as its capitalized form does:
+# both are refused instead of the lowercase one being dropped as prose (#855).
+@pytest.mark.parametrize("expression", [
+    "tomorrow at 9am tokyo time", "tomorrow at 9am Tokyo time", "friday at 9am paris time",
+])
+def test_lowercase_city_time_is_refused_like_the_capitalized_form(expression):
+    with pytest.raises(ValueError, match="Unrecognized timezone"):
+        parse_time(expression, NOW)
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("tomorrow at 9am lunch time", "2026-03-19T09:00:00-04:00"),
+    ("tomorrow at 9am local time", "2026-03-19T09:00:00-04:00"),
+    ("in 2 hours time", "2026-03-18T12:00:00-04:00"),
+])
+def test_non_zone_time_tails_are_unchanged(expression, expected):
+    assert parse_time(expression, NOW) == expected

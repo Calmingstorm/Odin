@@ -184,6 +184,13 @@ async def fetch_url(url: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
         result = body
     elif "html" in content_type:
         result = _html_to_text(body)
+        if not result.strip():
+            # Nothing readable was extracted (the extractor also drops header, nav,
+            # footer and noscript); an empty success would read as an empty page.
+            result = (
+                "(No readable text was extracted from this HTML page; it may require "
+                "JavaScript. Try browser_read_page.)"
+            )
     else:
         result = body
 
