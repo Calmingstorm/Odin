@@ -13,6 +13,7 @@ import base64
 import ctypes
 import inspect
 import json
+import math
 import os
 import re
 import secrets
@@ -192,6 +193,7 @@ def request_stop(_signum,_frame):
 signal.signal(signal.SIGTERM,request_stop)
 signal.signal(signal.SIGINT,request_stop)
 proc=subprocess.Popen(["/bin/sh","-c",command],stdin=stdin_fd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,bufsize=0,env=env,preexec_fn=os.setpgrp)
+started_mono=time.monotonic()
 pid=proc.pid
 pgid=os.getpgid(pid)
 sid=os.getsid(pid)
@@ -272,7 +274,7 @@ except (OSError,ValueError,KeyError): pass
 try: os.close(stdin_fd)
 except Exception: pass
 group_empty=not alive()
-record={"exit_code":rc,"empty":group_empty,"group_empty":group_empty,"containment":"process_group_only","timed_out":timed_out,"output_truncated":output_state["truncated"],"emitted":output_state["emitted"],"finished_at":time.time(),"output_masked":output_masked}
+record={"exit_code":rc,"empty":group_empty,"group_empty":group_empty,"containment":"process_group_only","timed_out":timed_out,"output_truncated":output_state["truncated"],"emitted":output_state["emitted"],"finished_at":time.time(),"duration":round(time.monotonic()-started_mono,3),"output_masked":output_masked}
 tmp=exit_path+".tmp"
 open(tmp,"w").write(json.dumps(record,separators=(",",":")))
 os.replace(tmp,exit_path)
@@ -1594,14 +1596,29 @@ class ProcessInfo:
     reserved_bytes: int = 0
     restored: bool = False
     expiry_scheduled: bool = False
+    # A settled remote job's run time measured by its supervisor on one monotonic
+    # clock: never derived from two hosts' wall clocks or a restore fallback.
+    runtime_s: float | None = None
 
 
 def runtime_seconds(info: ProcessInfo, now: float | None = None) -> float:
     """Seconds a job has run: up to now while it runs, frozen at its exit after."""
+    measured = getattr(info, "runtime_s", None)
+    if measured is not None:
+        return measured
     finished_at = getattr(info, "finished_at", None)
     end = finished_at if finished_at is not None else (time.time() if now is None else now)
     return max(0.0, end - info.start_time)
 
+
+
+def _measured_runtime(exit_record) -> float | None:
+    """A remote supervisor's measured duration, or None (older supervisors omit it)."""
+    value = exit_record.get("duration") if isinstance(exit_record, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and value >= 0 else None
 
 class ProcessRegistry:
     """Registry for background processes with full lifecycle management."""
@@ -1683,7 +1700,7 @@ class ProcessRegistry:
         record = {key: getattr(info, key) for key in (
             "pid", "generation", "host", "host_alias", "host_identity", "owner_id",
             "start_time", "status", "exit_code", "total_output_bytes", "retained_bytes",
-            "finished_at", "capture_error", "remote", "remote_dir", "remote_token",
+            "finished_at", "runtime_s", "capture_error", "remote", "remote_dir", "remote_token",
             "output_revoked",
             "output_masked",
             "origin_channel", "scope_id", "host_binding", "reserved_bytes",
@@ -2890,6 +2907,7 @@ class ProcessRegistry:
             if info.status != "killed":
                 info.status = "completed" if info.exit_code == 0 else "failed"
             info.finished_at = info.finished_at or float(exit_record.get("finished_at", time.time()))
+            info.runtime_s = _measured_runtime(exit_record)
             info.reserved_bytes = 0
             self._retire_execution_lease(info)
         self._persist_output(info)
@@ -2979,6 +2997,7 @@ class ProcessRegistry:
             info.status = "completed" if (reply.get("exit") or {}).get("exit_code") == 0 else "failed"
             info.exit_code = (reply.get("exit") or {}).get("exit_code")
             info.finished_at = info.finished_at or float((reply.get("exit") or {}).get("finished_at", time.time()))
+            info.runtime_s = _measured_runtime(reply.get("exit") or {})
             info.reserved_bytes = 0
             self._retire_execution_lease(info)
             self._persist_output(info)
@@ -2989,6 +3008,7 @@ class ProcessRegistry:
         exit_record = reply.get("exit") or {}
         info.exit_code = exit_record.get("exit_code")
         info.finished_at = info.finished_at or float(exit_record.get("finished_at", time.time()))
+        info.runtime_s = _measured_runtime(exit_record)
         self._retire_execution_lease(info)
         self._persist_output(info)
         return f"Process {info.pid} killed." + self._remote_cleanup_caveat(info)
