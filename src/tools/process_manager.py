@@ -1596,6 +1596,13 @@ class ProcessInfo:
     expiry_scheduled: bool = False
 
 
+def runtime_seconds(info: ProcessInfo, now: float | None = None) -> float:
+    """Seconds a job has run: up to now while it runs, frozen at its exit after."""
+    finished_at = getattr(info, "finished_at", None)
+    end = finished_at if finished_at is not None else (time.time() if now is None else now)
+    return max(0.0, end - info.start_time)
+
+
 class ProcessRegistry:
     """Registry for background processes with full lifecycle management."""
 
@@ -2394,7 +2401,14 @@ class ProcessRegistry:
         limit = default_if_empty(limit, OUTPUT_PAGE_DEFAULT)
         info = self.output_info(pid, cursor)
         if not info:
-            return f"No process with PID {pid}."
+            known = self._processes.get(pid) or next(
+                (i for i in self._retained_generations.values() if i.pid == pid), None)
+            if cursor is None or known is None:
+                return f"No process with PID {pid}."
+            if authorized is not None and not authorized(known):
+                return "Error: process access denied."
+            # The PID exists; only the cursor's generation is unknown or gone.
+            return "Error: invalid cursor or process generation no longer retained."
 
         if authorized is not None and not authorized(info):
             return "Error: process access denied."
@@ -2632,7 +2646,7 @@ class ProcessRegistry:
                     status += f" effective_shell={info.effective_shell}"
                 if info.transport_unknown:
                     status += " outcome_unknown=true"
-                status += f" uptime={time.time() - info.start_time:.0f}s output_bytes={info.total_output_bytes}"
+                status += f" uptime={runtime_seconds(info):.0f}s output_bytes={info.total_output_bytes}"
                 return status + "\n" + (text or "(no output yet)") + "\n[output retention] " + json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
             meta["text"] = text
             return json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
@@ -2726,14 +2740,17 @@ class ProcessRegistry:
         for pid, info in sorted(self._processes.items()):
             if authorized is not None and not authorized(info):
                 continue
-            elapsed = now - info.start_time
+            elapsed = runtime_seconds(info, now)
             if elapsed < 60:
                 uptime = f"{elapsed:.0f}s"
             elif elapsed < 3600:
                 uptime = f"{elapsed / 60:.1f}m"
             else:
                 uptime = f"{elapsed / 3600:.1f}h"
-            cmd_short = safe_text(info.command)[:40]
+            # One table row per job: collapse line breaks and runs of spaces, and
+            # mark a cut so commands sharing a prefix don't read as identical.
+            command = " ".join(safe_text(info.command).split())
+            cmd_short = command if len(command) <= 60 else command[:59] + "…"
             lines.append(
                 f"{pid:<8} {info.host[:15]:<16} {info.status:<12} {uptime:<10} {cmd_short}"
             )
