@@ -93,3 +93,25 @@ async def test_network_failure_does_not_retry(monkeypatch):
     monkeypatch.setattr(transport, "safe_fetch", fetch)
     assert "network failure" in await web.fetch_url("https://example.test")
     assert fetch.await_count == 1
+
+
+_APP_SHELL = (b'<!doctype html><html><head><title>My App</title><script src="/a.js"></script>'
+              b'</head><body><div id="app"></div><noscript>Enable JavaScript.</noscript>'
+              b'<script>window.boot()</script></body></html>')
+
+
+@pytest.mark.parametrize("body, expected_note", [
+    (_APP_SHELL, True),
+    (b"<html><body><div id='root'></div></body></html>", True),
+    (b"<html><body><p>Hello there</p></body></html>", False),
+])
+async def test_html_without_server_text_says_so(body, expected_note, monkeypatch):
+    """#859: a JavaScript-built page used to come back as an empty success."""
+    fetch = AsyncMock(return_value=transport.SafeFetchResponse(
+        200, {}, body, "text/html", "https://example.test", "OK"))
+    monkeypatch.setattr(transport, "safe_fetch", fetch)
+    result = await web.fetch_url("https://example.test")
+    if expected_note:
+        assert "no server-rendered text" in result and "browser_read_page" in result
+    else:
+        assert result.strip() == "Hello there"

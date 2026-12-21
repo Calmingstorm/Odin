@@ -184,6 +184,13 @@ async def fetch_url(url: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
         result = body
     elif "html" in content_type:
         result = _html_to_text(body)
+        if not result.strip():
+            # A JavaScript-built page (an app shell) has no server-rendered text;
+            # an empty success would read as an empty page.
+            result = (
+                "(The page returned HTML with no server-rendered text; it probably builds "
+                "its content with JavaScript. browser_read_page may work.)"
+            )
     else:
         result = body
 
