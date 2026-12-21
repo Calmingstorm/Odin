@@ -16,6 +16,22 @@ from ...tools.nested_payload import ValidatedNestedPayload, validate_nested_payl
 log = get_logger("discord")
 
 
+def _local_time(next_run, tz_name) -> str:
+    """The stored UTC next run on the schedule's own clock, or "" when there is none."""
+    if not tz_name or not isinstance(next_run, str):
+        return ""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    try:
+        when = datetime.fromisoformat(next_run)
+        if when.tzinfo is None:
+            return ""
+        return when.astimezone(ZoneInfo(tz_name)).strftime("%Y-%m-%d %H:%M %Z")
+    except (ValueError, KeyError):
+        return ""
+
+
 class SchedulingTools:
     def __init__(self, *, scheduler, tool_catalog=None) -> None:
         self.scheduler = scheduler
@@ -156,10 +172,14 @@ class SchedulingTools:
                 trigger_desc = ", ".join(f"{k}={v}" for k, v in s["trigger"].items())
                 stype = f"trigger: {trigger_desc}"
             elif s.get("cron"):
-                stype = f"cron `{s['cron']}`"
+                # A cron expression runs on its schedule's own wall clock; show it.
+                stype = f"cron `{s['cron']}` in {s.get('timezone') or 'UTC'}"
             else:
                 stype = "one-time"
             next_run = s.get("next_run", "on trigger" if s.get("trigger") else "N/A")
+            local = _local_time(next_run, s.get("timezone"))
+            if local:
+                next_run = f"{next_run} ({local})"
             last_run = s.get("last_run", "never")
             paused_tag = " **[PAUSED]**" if s.get("paused") else ""
             inert_reason = f" | inert: {s['inert_reason']}" if s.get("inert_reason") else ""
