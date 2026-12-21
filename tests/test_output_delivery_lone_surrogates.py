@@ -8,12 +8,15 @@ could settle the call.
 from __future__ import annotations
 
 import hashlib
+import json
+import tracemalloc
 
 import pytest
 
 from src.tools.execution_outcome import ToolFailure
 from src.tools.executor import ToolExecutor
 from src.tools.output_delivery import RankedOutput, deliver, evidence_digest, valid_unicode
+from src.tools.output_retention import OutputStore
 
 LONE = "abc\ud83d tail"
 
@@ -60,3 +63,60 @@ async def test_executor_settles_a_result_holding_a_lone_surrogate(tmp_path, hand
     result.output.encode("utf-8")
     assert "\\ud83d" in result.output
     assert result.ok is not isinstance(handler_result, ToolFailure)
+
+
+# The check must not copy large valid results: oversized output is refused
+# before any full-size allocation (the store's bounded pre-rejection), and the
+# scan for a lone surrogate keeps that property.
+MIB = 1024 * 1024
+
+
+def _peak(run):
+    tracemalloc.start()
+    try:
+        result = run()
+        return result, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_large_valid_text_is_scanned_without_a_copy(tmp_path):
+    store = OutputStore(tmp_path / "out.sqlite3")
+    text = "line of plain output\n" * (16 * MIB // 21)
+    out, peak = _peak(lambda: deliver(text, store=store, owner="u", channel="c", tool="t"))
+    assert '"retention":"failed"' in out
+    assert peak < 2 * MIB, peak
+    ranked = RankedOutput("summary", matches=("m" * (16 * MIB),))
+    assert valid_unicode(ranked) is ranked
+    _, peak = _peak(lambda: valid_unicode(ranked, limit=4 * MIB))
+    assert peak < 2 * MIB, peak
+
+
+def test_oversized_malformed_text_gets_the_bounded_refusal(tmp_path):
+    store = OutputStore(tmp_path / "out.sqlite3")
+    text = "x" * (16 * MIB) + "\ud83d tail"
+    out, peak = _peak(lambda: deliver(text, store=store, owner="u", channel="c", tool="t"))
+    out.encode("utf-8")
+    assert json.loads(out)["tail"]["text"].endswith("\ud83d tail")
+    assert peak < 4 * MIB, peak
+
+
+async def test_executor_does_not_copy_a_large_valid_result(tmp_path):
+    ex = ToolExecutor(memory_path=str(tmp_path / "memory.json"))
+    big = "a" * (16 * MIB)
+
+    async def fake_eval(inp):
+        return big
+
+    ex._handle_browser_evaluate = fake_eval
+    await ex.execute("browser_evaluate", {"url": "https://example.com", "expression": "1"},
+                     user_id="u1")  # warm caches outside the measurement
+    tracemalloc.start()
+    try:
+        result = await ex.execute(
+            "browser_evaluate", {"url": "https://example.com", "expression": "1"}, user_id="u1")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result.output
+    assert peak < 4 * MIB, peak

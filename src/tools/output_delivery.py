@@ -291,35 +291,40 @@ def render_binary_page(snapshot, *, offset=0, budget=12000, limit=4000):
     return finished(low)
 
 
-def valid_unicode(text):
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def valid_unicode(text, *, limit=None):
     """Escape lone UTF-16 surrogates (#872) so a result can be stored and sent.
 
     A JavaScript string cut mid-emoji reaches Python as an unpaired surrogate,
-    which has no UTF-8 form. It is escaped as text the way MCP results already
-    are (#807); valid text is returned as the same object.
+    which has no UTF-8 form; it is escaped as text the way MCP results already
+    are (#807). The check is a regex scan that copies nothing, so valid text (and
+    non-text) comes back as the same object. Malformed text longer than *limit*
+    is left alone: it cannot be retained, and the bounded refusal path digests it
+    with surrogatepass and serializes its evidence as ASCII JSON.
     """
+    if not isinstance(text, str):
+        return text
+    parts = (text, *text.matches) if isinstance(text, RankedOutput) else (text,)
+    if not any(_LONE_SURROGATE.search(part) for part in parts):
+        return text
+    if limit is not None and sum(len(part) for part in parts) > limit:
+        return text
+
     def fixed(value):
         return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
-    if not isinstance(text, str):
-        return text
-    try:
-        text.encode("utf-8")
-        if not isinstance(text, RankedOutput):
-            return text
-        for match in text.matches:
-            match.encode("utf-8")
-        return text
-    except UnicodeEncodeError:
-        if isinstance(text, RankedOutput):
-            return RankedOutput(fixed(str(text)), matches=tuple(fixed(m) for m in text.matches),
-                                recovery_required=text.recovery_required)
-        return fixed(str(text))
+    if isinstance(text, RankedOutput):
+        return RankedOutput(fixed(str(text)), matches=tuple(fixed(m) for m in text.matches),
+                            recovery_required=text.recovery_required)
+    return fixed(str(text))
 
 
 def deliver(text, *, store=None, owner="", channel="", tool="", hosts=(),
             status="succeeded", budget=12000):
-    text = valid_unicode(text)
+    limit = budget if store is None else getattr(store, "per_result_bytes", None)
+    text = valid_unicode(text, limit=limit)
     matches = getattr(text, "matches", ())
     recovery_required = getattr(text, "recovery_required", bool(matches))
     # Hash the FULL canonical captured evidence, never the delivered envelope
