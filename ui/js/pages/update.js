@@ -28,6 +28,10 @@ function asTag(version) {
   return text ? `v${text}` : '';
 }
 
+function hasId(id) {
+  return typeof id === 'string' && id.trim() !== '';
+}
+
 export default {
   setup() {
     const current = ref('');
@@ -44,18 +48,21 @@ export default {
     const error = ref(null);
     const checkDone = ref(false);
     const progress = ref(null);
-    const followed = ref(false);
     const unreachable = ref(false);
     const gaveUp = ref(false);
+    const statusUnknown = ref(false);
+    const lookingForId = ref(false);
     const sessionLost = ref(false);
     const refused = ref(false);
-    let followId = '';
+    let followId = null;
     let timer = null;
-    let unreachableSince = 0;
+    let unconfirmedSince = null;
+    let sawUnmatchedStatus = false;
     let stopped = false;
 
     const installLabel = computed(() => INSTALL_LABELS[installType.value] || '');
-    const updating = computed(() => !!progress.value && ACTIVE.includes(progress.value.state));
+    const updating = computed(() => !statusUnknown.value && (lookingForId.value
+      || ACTIVE.includes(progress.value?.state)));
     const finishedOk = computed(() => !!progress.value && progress.value.state === 'done');
     const steps = computed(() => STEPS[installType.value] || STEPS.package);
     const stepIndex = computed(() => {
@@ -66,6 +73,7 @@ export default {
     const progressTitle = computed(() => {
       const record = progress.value || {};
       const target = asTag(record.target);
+      if (statusUnknown.value) return target ? `Last reported status for ${target}` : 'Last reported update status';
       switch (record.state) {
         case 'done': return `Updated to ${target}`;
         case 'rolled_back': return `Update failed; Odin ${asTag(record.previous)} was put back`;
@@ -79,7 +87,7 @@ export default {
     const logText = computed(() => (progress.value?.log_tail || []).join('\n'));
     const progressProblem = computed(
       () => !!progress.value && FINAL_PROBLEMS.includes(progress.value.state));
-    const showManual = computed(() => !!manual.value && !finishedOk.value && (gaveUp.value || (
+    const showManual = computed(() => !!manual.value && !finishedOk.value && (gaveUp.value || statusUnknown.value || (
       !updating.value && (progressProblem.value || refused.value
                           || (updateAvailable.value && !canApply.value)))));
     const manualText = computed(() => (manual.value?.commands || []).join('\n'));
@@ -96,49 +104,67 @@ export default {
       return 'text-gray-500';
     }
 
-    function showRecord(record) {
-      if (!record || record.state === 'idle') return;
-      // While following an update, only its own reports count; an earlier one's
-      // result must not end the wait or trigger a reload.
-      if (followId && record.id && record.id !== followId) return;
-      if (ACTIVE.includes(record.state)) {
-        followed.value = true;
-        progress.value = record;
-        return;
-      }
-      if (followed.value) {
-        progress.value = record;
-        return;
-      }
-      // A finished update from before this visit: only recent problems show.
-      const finished = Date.parse(record.finished_at || '');
-      if (FINAL_PROBLEMS.includes(record.state) && finished && Date.now() - finished < RECENT_MS) {
-        progress.value = record;
-      }
-    }
-
     function schedule() {
       if (stopped) return;
       clearTimeout(timer);
       timer = setTimeout(pollOnce, POLL_MS);
     }
 
+    function waitForStatus(unmatched) {
+      // A reachable server isn't proof that the transaction is still visible.
+      // Outages and unmatched reports share the same deadline until a match.
+      const now = Date.now();
+      unconfirmedSince ??= now;
+      sawUnmatchedStatus ||= unmatched;
+      if (now - unconfirmedSince >= GIVE_UP_MS) {
+        statusUnknown.value = sawUnmatchedStatus;
+        gaveUp.value = !sawUnmatchedStatus;
+        return;
+      }
+      schedule();
+    }
+
     async function pollOnce() {
+      if (stopped || statusUnknown.value || gaveUp.value) return;
+      clearTimeout(timer);
       try {
         const data = await api.get('/api/update/status');
+        if (stopped || statusUnknown.value) return;
         unreachable.value = false;
-        unreachableSince = 0;
         if (data.install_type) installType.value = data.install_type;
         if (data.current) current.value = data.current;
-        if (data.manual) manual.value = data.manual;
-        showRecord(data.update);
-        const state = progress.value?.state;
-        if (state === 'done') {
-          setTimeout(() => location.reload(), 2500);
-          return;
+        const record = data.update;
+        const state = record?.state;
+        const active = ACTIVE.includes(state);
+        const problem = FINAL_PROBLEMS.includes(state);
+        if (!followId && active) {
+          if (hasId(record.id)) followId = record.id;
+          else lookingForId.value = true;
         }
-        if (ACTIVE.includes(state) || (followId && data.update?.id !== followId)) schedule();
+        if (followId) {
+          if (record?.id !== followId || !(active || problem || state === 'done')) {
+            waitForStatus(true);
+            return;
+          }
+          lookingForId.value = false;
+          unconfirmedSince = null;
+          sawUnmatchedStatus = false;
+          progress.value = record;
+          if (data.manual) manual.value = data.manual;
+          if (state === 'done') timer = setTimeout(() => location.reload(), 2500);
+          else if (active) schedule();
+        } else if (lookingForId.value) {
+          waitForStatus(true);
+        } else {
+          // A finished update from before this visit: only recent problems show.
+          const finished = Date.parse(record?.finished_at || '');
+          if (problem && finished && Date.now() - finished < RECENT_MS) {
+            progress.value = record;
+            if (data.manual) manual.value = data.manual;
+          }
+        }
       } catch (e) {
+        if (stopped || statusUnknown.value) return;
         if (e?.name === 'AuthError') {
           sessionLost.value = true;
           return;
@@ -149,12 +175,7 @@ export default {
         }
         // Odin is down while he restarts, or a proxy answers for him.
         unreachable.value = true;
-        if (!unreachableSince) unreachableSince = Date.now();
-        if (Date.now() - unreachableSince > GIVE_UP_MS) {
-          gaveUp.value = true;
-          return;
-        }
-        schedule();
+        waitForStatus(false);
       }
     }
 
@@ -196,14 +217,22 @@ export default {
     }
 
     async function startUpdate() {
+      if (applying.value || updating.value || statusUnknown.value) return;
       applying.value = true;
       error.value = null;
       gaveUp.value = false;
       refused.value = false;
       try {
         const data = await api.post('/api/update/apply', { version: 'latest' });
-        followId = data.request_id || '';
-        followed.value = true;
+        if (stopped) return;
+        if (!hasId(data.request_id)) {
+          clearTimeout(timer);
+          statusUnknown.value = true;
+          return;
+        }
+        followId = data.request_id;
+        unconfirmedSince = null;
+        sawUnmatchedStatus = false;
         progress.value = {
           state: installType.value === 'git' ? 'installing' : 'checking',
           target: data.version || latest.value,
@@ -236,7 +265,7 @@ export default {
     return { current, latest, updateAvailable, changelog, releaseUrl, installLabel, canApply,
              applyBlocker, manual, manualText, checking, applying, error, checkDone, progress,
              updating, finishedOk, steps, stepMark, stepClass, progressTitle, progressMessage,
-             progressProblem, logText, showManual, unreachable, gaveUp, sessionLost,
+             progressProblem, logText, showManual, unreachable, gaveUp, statusUnknown, lookingForId, sessionLost,
              checkUpdate, applyUpdate, startUpdate, pollOnce };
   },
   template: `
@@ -275,14 +304,21 @@ export default {
       </ol>
       <p v-if="progressMessage" class="text-sm text-gray-300 phone-wrap">{{ progressMessage }}</p>
       <p v-if="finishedOk" class="text-sm text-green-400 mt-2">This page reloads into the new version.</p>
-      <p v-if="unreachable && !gaveUp" class="text-sm text-gray-400 mt-2">Odin is restarting. This page keeps checking and continues when he is back.</p>
+      <p v-if="unreachable && !gaveUp && !statusUnknown" class="text-sm text-gray-400 mt-2">Odin is restarting. This page keeps checking and continues when he is back.</p>
       <p v-if="gaveUp" class="text-sm text-red-400 mt-2">Odin has not answered for 20 minutes. Check the machine, or update by hand with the commands below.</p>
       <p v-if="sessionLost" class="text-sm text-yellow-400 mt-2">Your session ended while Odin restarted. Log in again to see how the update finished.</p>
       <pre v-if="logText && !finishedOk" class="mt-3 p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ logText }}</pre>
     </div>
 
+    <div v-if="lookingForId && !statusUnknown" class="hm-card border-blue-500/30">
+      <p class="text-gray-300 text-sm">An update was reported without a request ID. Waiting for identifiable status.</p>
+    </div>
+    <div v-if="statusUnknown" class="hm-card border-yellow-500/30">
+      <p class="text-yellow-400 text-sm">Could not confirm how this update finished. Check Odin's version and update status before trying again.</p>
+    </div>
+
     <!-- Update available -->
-    <div v-if="checkDone && updateAvailable && !updating && !finishedOk" class="hm-card border-blue-500/30">
+    <div v-if="checkDone && updateAvailable && !updating && !finishedOk && !statusUnknown" class="hm-card border-blue-500/30">
       <div class="flex items-center gap-2 mb-3">
         <span class="w-2 h-2 bg-blue-400 rounded-full"></span>
         <span class="font-medium">Update available: {{ latest }}</span>
@@ -303,7 +339,7 @@ export default {
     </div>
 
     <!-- No update -->
-    <div v-if="checkDone && !updateAvailable && !error && !progressProblem" class="hm-card">
+    <div v-if="checkDone && !updateAvailable && !error && !progressProblem && !statusUnknown" class="hm-card">
       <div class="flex items-center gap-2">
         <span class="w-2 h-2 bg-green-400 rounded-full"></span>
         <span class="text-gray-300">You're running the latest version.</span>

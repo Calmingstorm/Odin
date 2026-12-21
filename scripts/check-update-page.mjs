@@ -181,6 +181,13 @@ async function fresh(statusReply, checkReply = CHECK) {
                            message: 'Installing Odin 4.40.0 with apt.' });
   const state = await fresh(running);
   assert.equal(state.updating.value, true, 'an update already running at page load was not followed');
+  for (const id of ['another-update', null, undefined]) {
+    script = [{ match: 'GET /api/update/status', body: status({ id, state: 'done', target: '4.41.0' }) }];
+    await state.pollOnce();
+    assert.equal(state.progress.value.id, 'r2', 'a foreign or unidentified result replaced the joined update');
+    assert.equal(state.finishedOk.value, false);
+    assert.equal(timers.at(-1).ms, 2000, 'a foreign or unidentified result stopped polling');
+  }
   script = [{ match: 'GET /api/update/status', body: status({
     id: 'r2', state: 'rolled_back', target: '4.40.0', previous: '4.39.0',
     message: 'apt could not install Odin 4.40.0. Odin 4.39.0 was reinstalled and is running.',
@@ -192,6 +199,59 @@ async function fresh(statusReply, checkReply = CHECK) {
   assert.match(html, /returned an error code \(1\)/, 'the install log was not shown');
   assert.match(html, /sudo apt install \.\/odin_4\.40\.0_amd64\.deb/, 'no manual commands after a rollback');
   assert.doesNotMatch(html, /You&#39;re running the latest version/);
+}
+
+// --- Missing and superseded status stops polling after a bounded wait ----
+{
+  const state = await fresh(status({ id: 'joined', state: 'installing', target: '4.40.0' }));
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    script = [{ match: 'GET /api/update/status', body: idle }];
+    await state.pollOnce();
+    now += 10 * 60 * 1000;
+    script = [{ match: 'GET /api/update/status', body: status({
+      id: 'replacement', state: 'failed', target: '4.41.0', message: 'Unrelated failure.',
+    }, { manual: { commands: ['unrelated commands'] } }) }];
+    await state.pollOnce();
+    assert.equal(state.progress.value.id, 'joined', 'foreign failure replaced the joined update');
+    assert.deepEqual(state.manual.value, PACKAGE_MANUAL, 'foreign status supplied manual steps');
+    assert.equal(timers.at(-1).ms, 2000);
+    now += 10 * 60 * 1000;
+    const before = timers.length;
+    script = [{ match: 'GET /api/update/status', body: status({ id: 'replacement', state: 'installing' }) }];
+    await state.pollOnce();
+    assert.equal(timers.length, before, 'polling continued after the status deadline');
+  } finally {
+    Date.now = realNow;
+  }
+  const html = await render(state);
+  assert.match(html, /Could not confirm how this update finished/);
+  assert.doesNotMatch(html, /has not answered|Update &amp; Restart|Unrelated failure/);
+  assert.equal(state.updating.value, false, 'the progress spinner stayed active after giving up');
+}
+
+// --- Active records without IDs never establish a transaction -----------
+{
+  const state = await fresh(status({ id: null, state: 'installing', target: '4.40.0' }));
+  script = [{ match: 'GET /api/update/status', body: status({ id: 'old', state: 'done', target: '4.39.0' }) }];
+  await state.pollOnce();
+  assert.equal(state.progress.value, null, 'an anonymous active record attached to an unrelated success');
+  assert.equal(timers.at(-1).ms, 2000);
+
+  script = [{ match: 'GET /api/update/status', body: status({ id: 'real', state: 'restarting' }) }];
+  await state.pollOnce();
+  assert.equal(state.progress.value.id, 'real', 'the page did not join once an identified update appeared');
+}
+
+// --- An accepted request without an ID cannot be followed ---------------
+{
+  const state = await fresh(idle);
+  script = [{ match: 'POST /api/update/apply', status: 202, body: { request_id: null } }];
+  await state.startUpdate();
+  assert.equal(timers.length, 0, 'an anonymous acknowledgement started uncorrelated polling');
+  assert.match(await render(state), /Could not confirm how this update finished/);
 }
 
 // --- Docker: the host commands, never a button ----------------------------
@@ -276,5 +336,5 @@ async function fresh(statusReply, checkReply = CHECK) {
   assert.match(html, /sudo apt install \.\/odin_4\.40\.0_amd64\.deb/, 'a refused start hid the commands');
 }
 
-console.log('update page: package, progress through restart, rollback, docker, history, '
+console.log('update page: package, progress through restart, rollback, correlation, docker, history, '
   + 'session, give-up and refusal checks passed');
