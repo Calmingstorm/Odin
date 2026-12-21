@@ -349,3 +349,10 @@ class TestFolderSelection:
         with _imap_patch(fake), pytest.raises(RuntimeError, match="line breaks"):
             ec.list_recent(folder=folder, **_CONN)
         assert fake.selected == []
+
+    def test_a_server_reply_that_echoes_the_password_is_redacted(self):
+        fake = _RefusingIMAP(reply=(b"Mailbox unavailable for user u / p4ss-word-123",))
+        with _imap_patch(fake), pytest.raises(RuntimeError) as raised:
+            ec.list_recent(folder="Sent", **{**_CONN, "password": "p4ss-word-123"})
+        assert "p4ss-word-123" not in str(raised.value)
+        assert "[REDACTED]" in str(raised.value)

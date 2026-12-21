@@ -306,7 +306,7 @@ def _format_refusals(refusals: list[dict]) -> str:
     )
 
 
-def _select_folder(conn, folder: str) -> None:
+def _select_folder(conn, folder: str, password: str | None) -> None:
     """SELECT a mailbox read-only, quoted for IMAP, and refuse what the server refuses.
 
     An unselected mailbox used to surface only as a later SEARCH or FETCH error
@@ -321,6 +321,8 @@ def _select_folder(conn, folder: str) -> None:
             item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
             for item in (data or []) if item is not None
         ).strip()
+        # Redact before clipping, as for every other IMAP error the tools report.
+        detail = _safe_error(RuntimeError(detail), password)
         raise RuntimeError(f"IMAP could not open folder '{folder}': {detail[:200] or status}")
 
 
@@ -344,7 +346,7 @@ def search_email(
 
     try:
         conn.login(username, password)
-        _select_folder(conn, folder)
+        _select_folder(conn, folder, password)
 
         if _GMAIL_HOST_MARKER in imap_host.lower():
             escaped = query.replace("\\", "\\\\").replace('"', '\\"')
@@ -403,7 +405,7 @@ def read_email(
 
     try:
         conn.login(username, password)
-        _select_folder(conn, folder)
+        _select_folder(conn, folder, password)
 
         status, msg_data = conn.uid("FETCH", uid, "(RFC822)")
         if status != "OK" or not msg_data or not msg_data[0]:
@@ -446,7 +448,7 @@ def list_recent(
 
     try:
         conn.login(username, password)
-        _select_folder(conn, folder)
+        _select_folder(conn, folder, password)
 
         status, data = conn.uid("SEARCH", None, "ALL")  # type: ignore[arg-type]  # stdlib None-charset idiom; IMAP4._command skips None
         if status != "OK":
