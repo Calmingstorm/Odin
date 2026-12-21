@@ -103,6 +103,8 @@ _APP_SHELL = (b'<!doctype html><html><head><title>My App</title><script src="/a.
 @pytest.mark.parametrize("body, expected_note", [
     (_APP_SHELL, True),
     (b"<html><body><div id='root'></div></body></html>", True),
+    # Static text the extractor drops: the note must not claim there was none.
+    (b"<html><body><header>Scheduled maintenance</header></body></html>", True),
     (b"<html><body><p>Hello there</p></body></html>", False),
 ])
 async def test_html_without_server_text_says_so(body, expected_note, monkeypatch):
@@ -112,6 +114,7 @@ async def test_html_without_server_text_says_so(body, expected_note, monkeypatch
     monkeypatch.setattr(transport, "safe_fetch", fetch)
     result = await web.fetch_url("https://example.test")
     if expected_note:
-        assert "no server-rendered text" in result and "browser_read_page" in result
+        assert result == ("(No readable text was extracted from this HTML page; it may require "
+                          "JavaScript. Try browser_read_page.)")
     else:
         assert result.strip() == "Hello there"
