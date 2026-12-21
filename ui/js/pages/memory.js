@@ -57,7 +57,7 @@ export default {
           <div>
             <label class="text-gray-400 text-xs block mb-1">Scope
             <input v-model="addForm.scope" type="text" class="hm-input"
-                   placeholder="e.g. global, user:12345" />
+                   placeholder="e.g. global, user_12345" />
             </label>
           </div>
           <div>

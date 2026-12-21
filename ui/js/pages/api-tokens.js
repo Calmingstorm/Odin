@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
 
@@ -305,6 +305,20 @@ export default {
       return availableHosts.value;
     });
 
+    // A default host must stay inside the token's hosts: "No host access" or
+    // unchecking that host clears it, or the save is refused (and the disabled
+    // select could not be cleared by hand).
+    function dropStrandedDefault(form) {
+      const f = form.value;
+      if (!f.default_host) return;
+      if (f.host_mode === 'none'
+          || (f.host_mode === 'select' && !f.allowed_hosts.includes(f.default_host))) {
+        f.default_host = '';
+      }
+    }
+    watch(() => createForm.value.host_mode, () => dropStrandedDefault(createForm));
+    watch(() => editForm.value.host_mode, () => dropStrandedDefault(editForm));
+
     function tierBadge(tier) {
       if (tier === 'admin') return 'text-xs px-1.5 py-0.5 rounded bg-red-900/50 text-red-400';
       if (tier === 'user') return 'text-xs px-1.5 py-0.5 rounded bg-blue-900/50 text-blue-400';
@@ -338,6 +352,7 @@ export default {
       if (!checked) {
         const i = h.indexOf(host);
         if (i >= 0) h.splice(i, 1);
+        dropStrandedDefault(createForm);
       }
     }
 
@@ -347,6 +362,7 @@ export default {
       if (!checked) {
         const i = h.indexOf(host);
         if (i >= 0) h.splice(i, 1);
+        dropStrandedDefault(editForm);
       }
     }
 
@@ -364,6 +380,7 @@ export default {
           allowed_tools: tools.length ? tools : [],
         };
         if (hostPayload !== null) body.allowed_hosts = hostPayload;
+        dropStrandedDefault(createForm);
         body.default_host = createForm.value.default_host || '';
         const data = await api.post('/api/tokens', body);
         newToken.value = data.token;
@@ -411,6 +428,7 @@ export default {
         if (mode === 'none') body.allowed_hosts = [];
         else if (mode === 'select') body.allowed_hosts = editForm.value.allowed_hosts;
         else body.allowed_hosts = null;
+        dropStrandedDefault(editForm);
         body.default_host = editForm.value.default_host || '';
         await api.put('/api/tokens/' + encodeURIComponent(editing.value.user_id), body);
         editing.value = null;

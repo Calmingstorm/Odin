@@ -246,10 +246,10 @@ export default {
                   <!-- Tool results -->
                   <div v-for="(tr, tri) in it.tool_results" :key="tri" class="mb-2">
                     <div class="text-gray-500 text-xs mb-1">
-                      Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ tr.name || 'result ' + tri }}</span>
+                      Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                     </div>
                     <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
-                         :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(tr.output || tr.result || tr.error || tr), 5000) }}</pre>
+                         :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
                   </div>
                 </div>
               </div>
@@ -428,10 +428,10 @@ export default {
 
                       <div v-for="(tr, tri) in it.tool_results" :key="tri" class="mb-2">
                         <div class="text-gray-500 text-xs mb-1">
-                          Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ tr.name || 'result ' + tri }}</span>
+                          Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                         </div>
                         <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
-                             :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(tr.output || tr.result || tr.error || tr), 5000) }}</pre>
+                             :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
                       </div>
                     </div>
                   </div>
@@ -499,6 +499,19 @@ export default {
       if (!n && n !== 0) return '\u2014';
       if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
       return String(n);
+    }
+
+    // Saved results are {tool_use_id, content[, truncated]}; the name lives on
+    // the matching call. Older shapes (output/result/error/name) still render.
+    function resultBody(tr) {
+      if (tr === null || typeof tr !== 'object') return tr;
+      return tr.content ?? tr.output ?? tr.result ?? tr.error ?? tr;
+    }
+
+    function resultName(tr, it, index) {
+      if (tr && tr.name) return tr.name;
+      const call = (it.tool_calls || []).find(tc => tr && tc.id && tc.id === tr.tool_use_id);
+      return call ? call.name : 'result ' + index;
     }
 
     function formatJSON(obj) {
@@ -633,7 +646,7 @@ export default {
     return {
       files, entries, loading, error, expandedIdx, singleTrace,
       messageIdQuery, selectedFile, totalSaved, filters, expandedIterations,
-      formatTs, formatDuration, formatTokens, formatJSON, truncateBlock,
+      formatTs, formatDuration, formatTokens, formatJSON, truncateBlock, resultBody, resultName,
       toggleExpand, toggleIteration, isIterationExpanded,
       clearFilters, fetchFiles, fetchTraces, lookupMessage,
     };

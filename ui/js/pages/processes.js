@@ -87,7 +87,7 @@ export default {
               </div>
             </div>
 
-            <div class="text-sm font-mono text-gray-300 mb-2" :title="p.command">
+            <div class="text-sm font-mono text-gray-300 mb-2 break-all" :title="p.command">
               {{ p.command }}
             </div>
 
