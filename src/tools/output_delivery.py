@@ -301,6 +301,8 @@ def valid_unicode(text):
     def fixed(value):
         return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
+    if not isinstance(text, str):
+        return text
     try:
         text.encode("utf-8")
         if not isinstance(text, RankedOutput):

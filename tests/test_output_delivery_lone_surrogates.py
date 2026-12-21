@@ -23,6 +23,8 @@ def test_valid_text_is_returned_as_the_same_object():
     assert valid_unicode(failure) is failure
     ranked = RankedOutput("summary", matches=("one", "two"))
     assert valid_unicode(ranked) is ranked
+    marker = {"__image_block__": True}
+    assert valid_unicode(marker) is marker  # non-text results pass through untouched
 
 
 def test_lone_surrogates_are_escaped_like_mcp_results():
