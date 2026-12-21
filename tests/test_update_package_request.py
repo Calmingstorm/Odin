@@ -148,7 +148,9 @@ def test_a_claimed_request_without_a_report_yet_still_counts(layout):
     def claim_silently():
         for _ in range(300):
             if target.exists():
-                target.unlink()  # the job took it but has not reported yet
+                # The job claims by renaming, as packaging/odin-update does, and
+                # has not reported yet.
+                os.rename(target, request_dir / ".claimed-1")
                 return
             time.sleep(0.005)
 
