@@ -18,6 +18,7 @@ from ...llm.secret_scrubber import scrub_output_secrets
 from ...odin_log import get_logger
 from ...tools.execution_outcome import ToolFailure
 from ...tools.input_defaults import default_if_empty, int_or_default
+from ..reply_context import message_snapshots
 from ..response_guards import scrub_response_secrets
 
 log = get_logger("discord")
@@ -61,6 +62,22 @@ def _stored_record_line(record) -> str:
     else:
         body = content or "(empty message)"
     return f"[{when}] {author}: {body}"
+
+
+def _readable_parts(source) -> list[str]:
+    """A message's (or a forwarded snapshot's) text, attachments and embeds."""
+    parts = [source.content] if source.content else []
+    for att in source.attachments:
+        parts.append(f"[attachment: {att.filename}]")
+    for embed in source.embeds:
+        embed_parts = []
+        if embed.title:
+            embed_parts.append(f"title: {embed.title}")
+        if embed.description:
+            embed_parts.append(embed.description[:200])
+        if embed_parts:
+            parts.append(f"[embed: {'; '.join(embed_parts)}]")
+    return parts
 
 
 class ChannelOpsTools:
@@ -122,7 +139,6 @@ class ChannelOpsTools:
         try:
             messages = []
             async for msg in channel.history(limit=limit):
-                parts = []
                 # Timestamp, in UTC whatever zone the value carries. A read
                 # can span days, so each line carries its date (#766).
                 ts = msg.created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
@@ -134,23 +150,11 @@ class ChannelOpsTools:
                 )
                 is_bot = getattr(msg.author, "bot", False)
                 bot_tag = " [BOT]" if is_bot else ""
-                # Content
-                content = msg.content or ""
-                if content:
-                    parts.append(content)
-                # Attachments
-                for att in msg.attachments:
-                    parts.append(f"[attachment: {att.filename}]")
-                # Embeds
-                for embed in msg.embeds:
-                    embed_parts = []
-                    if embed.title:
-                        embed_parts.append(f"title: {embed.title}")
-                    if embed.description:
-                        desc = embed.description[:200]
-                        embed_parts.append(desc)
-                    if embed_parts:
-                        parts.append(f"[embed: {'; '.join(embed_parts)}]")
+                parts = _readable_parts(msg)
+                # A forwarded message keeps all of it in its snapshots (#897).
+                for snapshot in message_snapshots(msg):
+                    carried = " ".join(_readable_parts(snapshot))
+                    parts.append(f"[forwarded] {carried or '(nothing readable)'}")
 
                 body = " ".join(parts) if parts else "(empty message)"
                 messages.append(f"[{ts}] {author}{bot_tag}: {body}")

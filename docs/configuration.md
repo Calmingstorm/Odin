@@ -22,9 +22,13 @@ With `reply_context` on (the default), a person's Discord reply to an earlier me
 message, quoted and labelled as history: its author, time, text and embed text, the files it carried (name, size
 and link), and its still images, under the same `attachments.image_max_bytes` limit as images in the reply
 itself (counted on the bytes as they arrive). Only a direct reply in the same channel is resolved; replies from
-bots and webhooks, forwards, and a bare `continue`/`resume` command are handled as before. Fetching the
+bots and webhooks and a bare `continue`/`resume` command are handled as before. Fetching the
 replied-to message and its images ends within 10 seconds; anything that didn't arrive is named as not loaded.
 Turn it off to handle replies like any other message.
+
+A message a person forwards to Odin is quoted the same way, whatever `reply_context` says: a forward has no text of
+its own, only what it carries. The mention rules don't change, so where `require_mention` applies a forward alone
+isn't answered, even when the forwarded text mentions Odin.
 
 The completion check judges a reply against its whole request, quoted message included. Trajectories record the
 quoted history as `reply_context` (and mark the turn `reply_turn`), under the same `observability` settings as the
