@@ -183,8 +183,10 @@ def test_weekday_night_before_at(expression, expected):
     "friday evening to call mom", "friday evening 8:00", "friday evening 8pm",
     "friday night at 12:30", "friday night at 2",
     "friday after 5pm", "next friday before 17:00", "friday after 5", "friday before noon",
-    "friday around 5pm", "friday between 5 and 6pm", "friday to call mom 5pm",
-    "friday morning 8:00", "friday morning 8",
+    "friday around 5pm", "friday between 5 and 6pm", "friday after 5 to call mom",
+    "friday morning 8:00", "friday morning 8", "friday early, before 7am", "friday - 5pm",
+    "friday no later than 5pm", "friday sometime after 3", "friday from 9 to 5",
+    "friday between 5-6pm", "friday after 5 - call mom", "friday by 10.",
 ])
 def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
     with pytest.raises(ValueError, match="Cannot parse time"):
@@ -195,6 +197,12 @@ def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
     "friday", "next friday", "fri", "friday morning", "friday in the morning",
     "friday to call mom", "friday please", "friday about the 3 servers", "friday after lunch",
     "friday to plan the night shift",
+    # Numbers and clocks in the reminder's own text are not its time.
+    "friday to collect logs from 3 hosts", "friday to review the noon report",
+    "friday to check the 5pm backup", "friday about 3 servers", "friday morning, 8 people come",
+    "friday until 2 builds are done", "friday - restart the 21:00 job",
+    "friday about 5% growth", "friday about #5", "friday after 3-4 people answer",
+    "friday about 4.40", "friday before 8080 is free",
 ])
 def test_a_weekday_without_another_time_is_nine_in_the_morning(expression):
     assert parse_time(expression, NOW) == "2026-03-20T09:00:00-04:00"

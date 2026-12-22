@@ -165,14 +165,20 @@ _DAY_PART_BEFORE_AT = re.compile(
     r"\b((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening|night))[\s,]+$", re.IGNORECASE
 )
 
-# After a weekday with no readable clock the time is 9:00. These words say that
-# 9:00 in the morning is not what was meant: a later part of the day right after
-# the weekday, or a clock that was given and could not be used.
+# After a weekday with no readable clock the time is 9:00. These words, right after
+# the weekday, say that 9:00 in the morning is not what was meant: a later part of
+# the day, or a clock that could not be used ("friday after 5pm"). Any other word
+# starts the reminder's own text, whose numbers and clocks are not the time:
+# "friday to check the 5pm backup", "friday about 3 servers", "friday about 5% growth".
 _NOT_NINE_AM = re.compile(
-    r"[\s,]*(?:(?:in\s+the|this|late|early)\s+)*(?:afternoon|evening|night|tonight)\b"
-    r"|.*?\b(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\d{1,2}:\d{2}|noon\b|midnight\b"
-    r"|(?:morning|before|after|around|about|until|till|from|between)\s+\d{1,2}\b)",
-    re.DOTALL,
+    r"\W*(?:(?:in\s+the|this|late|early)\s+)*(?:afternoon|evening|night|tonight)\b"
+    r"|[^\w#$€£]*(?:(?:morning|early|late|before|after|around|about|by|until|till|from|between"
+    r"|since|past|starting|some\s?time|any\s?time|maybe|roughly|approximately|just|shortly"
+    r"|(?:no|not)\s+(?:later|earlier)\s+than|not)[^\w#$€£]+)*"
+    r"(?:\d{1,2}\s?[-–]\s?)?"  # "5-6pm"
+    r"(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\d{1,2}:\d{2}|noon\b|midnight\b"
+    r"|\d{1,2}\b(?!\s?[%/]|[.:–-]\d"
+    r"|\s+(?!(?:and|or|to|until|till|in|on|for|please|o'?clock)\b)[a-z]))"
 )
 
 
