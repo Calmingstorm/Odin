@@ -292,6 +292,21 @@ async def test_skill_test_route_reports_a_permission_denial_as_an_error(tmp_path
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT"])
+async def test_web_skill_initializes_thread_bound_objects_where_it_runs(tmp_path, method):
+    bot = bot_for(tmp_path)
+    if method == "PUT":
+        bot.skill_manager.create_skill("demo", code())
+    source = code().replace("return 'ok'", "return str(db.execute('SELECT 1').fetchone()[0])")
+    source += "import sqlite3\ndb = sqlite3.connect(':memory:')"
+    path = "/api/skills" if method == "POST" else "/api/skills/demo"
+    async with TestClient(TestServer(app_for(bot))) as client:
+        response = await client.request(method, path, json={"name": "demo", "code": source})
+        assert response.status in (200, 201)
+        result = await (await client.post("/api/skills/demo/test")).json()
+        assert result == {"result": "1", "is_error": False}
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
 async def test_a_slow_skill_save_does_not_stop_everything_else(tmp_path, monkeypatch, method):
     """#863: saving a skill can run pip install, which held up the whole process."""
     bot = bot_for(tmp_path)
@@ -299,14 +314,14 @@ async def test_a_slow_skill_save_does_not_stop_everything_else(tmp_path, monkeyp
     manager.create_skill("demo", code())
     installing, installed = threading.Event(), threading.Event()
     finished_in_time = []
-    load = manager._load_skill
+    prepare = manager._prepare_dependencies
 
-    def slow_load(path, source=None):
+    def slow_install(path, source):
         installing.set()
         finished_in_time.append(installed.wait(5))
-        return load(path, source)
+        return prepare(path, source)
 
-    monkeypatch.setattr(manager, "_load_skill", slow_load)
+    monkeypatch.setattr(manager, "_prepare_dependencies", slow_install)
     name, path = ("new", "/api/skills") if method == "POST" else ("demo", "/api/skills/demo")
     async with TestClient(TestServer(app_for(bot))) as client:
         saving = asyncio.create_task(client.request(

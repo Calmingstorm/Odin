@@ -29,6 +29,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion
 
+from ..async_utils import to_thread_settled
 from ..odin_log import get_logger
 from .defs.agent_only import AGENT_ONLY_TOOL_NAMES
 from .execution_outcome import ToolFailure
@@ -52,9 +53,8 @@ class SkillBusy(ToolFailure):
 def _changes_skill(method: Callable[..., str]) -> Callable[..., str]:
     """Refuse a change of a skill while another change of it is running (#863).
 
-    New code is loaded in a thread and can install packages for minutes. A
-    delete in between would be undone when that ends. Chat, the WebUI and
-    installs all change skills through these methods.
+    Loading new code can install packages for minutes. A delete in between
+    would be undone when that ends. Async saves use the same reservation.
     """
 
     @functools.wraps(method)
@@ -769,8 +769,20 @@ class SkillManager:
         if self._skills:
             log.info("Loaded %d skill(s): %s", len(self._skills), ", ".join(self._skills))
 
+    @staticmethod
+    def _prepare_dependencies(path: Path, source: str) -> list[SkillDiagnostic]:
+        deps = _extract_dependencies_from_source(source)
+        if not deps:
+            return []
+        _, _, diagnostics = resolve_dependencies(deps)
+        for d in diagnostics:
+            lvl = log.warning if d.level == "warn" else log.error
+            lvl("Skill %s deps: %s", path.name, d.message)
+        return diagnostics
+
     def _load_skill(
         self, path: Path, source: str | None = None,
+        dep_diagnostics: list[SkillDiagnostic] | None = None,
     ) -> tuple[LoadedSkill, ModuleType] | None:
         """Load startup files or proposed source. Only _publish changes the live skill."""
         module_name = f"odin_skill_{path.stem}"
@@ -781,7 +793,6 @@ class SkillManager:
 
         # Pre-load: extract and resolve dependencies from source *before*
         # executing the module, so that imports succeed.
-        dep_diagnostics: list[SkillDiagnostic] = []
         if source is None:
             try:
                 source = path.read_text()
@@ -790,12 +801,8 @@ class SkillManager:
                 log.error("Cannot read skill file %s: %s", path, e)
                 return None
 
-        pre_deps = _extract_dependencies_from_source(source)
-        if pre_deps:
-            _, _, dep_diagnostics = resolve_dependencies(pre_deps)
-            for d in dep_diagnostics:
-                lvl = log.warning if d.level == "warn" else log.error
-                lvl("Skill %s deps: %s", path.name, d.message)
+        if dep_diagnostics is None:
+            dep_diagnostics = self._prepare_dependencies(path, source)
 
         try:
             spec = importlib.util.spec_from_file_location(import_name, path)
@@ -899,9 +906,11 @@ class SkillManager:
             return f"Name '{name}' conflicts with a built-in tool."
         return None
 
-    @_changes_skill
-    def create_skill(self, name: str, code: str) -> str:
-        """Write a new skill file and hot-load it."""
+    def _save_path(self, name: str, *, edit: bool) -> Path | ToolFailure:
+        if edit:
+            if name not in self._skills:
+                return ToolFailure(f"Skill '{name}' not found.")
+            return self._skills[name].file_path
         error = self._validate_name(name)
         if error:
             return ToolFailure(error)
@@ -914,24 +923,45 @@ class SkillManager:
             return ToolFailure(
                 f"'{path.name}' holds another loaded skill. Use edit_skill on that skill instead."
             )
-        return self._save_skill(name, path, code)
+        return path
+
+    @_changes_skill
+    def create_skill(self, name: str, code: str) -> str:
+        """Write a new skill file and hot-load it."""
+        path = self._save_path(name, edit=False)
+        return path if isinstance(path, ToolFailure) else self._save_skill(name, path, code)
 
     @_changes_skill
     def edit_skill(self, name: str, code: str) -> str:
         """Replace a skill's code and reload it."""
-        if name not in self._skills:
-            return ToolFailure(f"Skill '{name}' not found.")
+        path = self._save_path(name, edit=True)
+        return path if isinstance(path, ToolFailure) else self._save_skill(name, path, code)
 
-        return self._save_skill(name, self._skills[name].file_path, code)
+    async def save_web_skill(self, name: str, code: str, *, edit: bool) -> str:
+        """Offload package installation but initialize the module on its execution thread.
 
-    def _save_skill(self, name: str, path: Path, code: str) -> str:
+        Web-authored skills may initialize thread-bound objects (e.g. SQLite
+        connections) at import. Keep the reservation until pip actually stops.
+        """
+        with self._change(name) as busy:
+            if busy:
+                return busy
+            path = self._save_path(name, edit=edit)
+            if isinstance(path, ToolFailure):
+                return path
+            diagnostics = await to_thread_settled(self._prepare_dependencies, path, code)
+            return self._save_skill(name, path, code, diagnostics)
+
+    def _save_skill(
+        self, name: str, path: Path, code: str, diagnostics: list[SkillDiagnostic] | None = None,
+    ) -> str:
         previous = self._skills.get(name)
         # A failed startup file is not in _skills. Preserve its own diagnostic
         # if a proposed repair also fails, just as we preserve its source.
         repair = not previous and path.exists()
         previous_error = self.definition_errors.get(path.name)
         note = f" The previous {path.name} was kept unchanged." if repair else ""
-        loaded = self._load_skill(path, code)
+        loaded = self._load_skill(path, code, diagnostics)
         if not loaded:
             if previous:
                 return ToolFailure("New code failed to load. Reverted to previous version.")

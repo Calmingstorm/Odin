@@ -42,8 +42,8 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     # Skills
     # ------------------------------------------------------------------
 
-    # Saving a skill can run pip install for up to two minutes, so it happens
-    # in a thread. Changes made here wait for each other; the skill manager
+    # Saving a skill can run pip install for up to two minutes in a worker.
+    # Changes made here wait for each other; the skill manager
     # refuses one that would cross a change made in chat.
     one_change = asyncio.Lock()
 
@@ -84,7 +84,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
             if err:
                 return web.json_response({"error": err}, status=400)
         async with one_change:
-            result = await asyncio.to_thread(bot.skill_manager.create_skill, name, code)
+            result = await bot.skill_manager.save_web_skill(name, code, edit=False)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
@@ -106,7 +106,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         if err:
             return web.json_response({"error": err}, status=400)
         async with one_change:
-            result = await asyncio.to_thread(bot.skill_manager.edit_skill, name, code)
+            result = await bot.skill_manager.save_web_skill(name, code, edit=True)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
