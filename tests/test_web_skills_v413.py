@@ -1,4 +1,6 @@
 """Skills campaign: real modules, persisted flags, routes and native dispatch."""
+import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -287,3 +289,36 @@ async def test_skill_test_route_reports_a_permission_denial_as_an_error(tmp_path
     async with TestClient(TestServer(app_for(bot))) as client:
         tested = await (await client.post("/api/skills/demo/test")).json()
     assert tested["is_error"] is True and tested["result"].startswith("Permission denied")
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+async def test_a_slow_skill_save_does_not_stop_everything_else(tmp_path, monkeypatch, method):
+    """#863: saving a skill can run pip install, which held up the whole process."""
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    installing, installed = threading.Event(), threading.Event()
+    finished_in_time = []
+    load = manager._load_skill
+
+    def slow_load(path):
+        installing.set()
+        finished_in_time.append(installed.wait(5))
+        return load(path)
+
+    monkeypatch.setattr(manager, "_load_skill", slow_load)
+    name, path = ("new", "/api/skills") if method == "POST" else ("demo", "/api/skills/demo")
+    async with TestClient(TestServer(app_for(bot))) as client:
+        saving = asyncio.create_task(client.request(
+            method, path, json={"name": name, "code": code(name, "saved")}))
+        assert await asyncio.to_thread(installing.wait, 5)
+        assert (await client.get("/api/skills")).status == 200  # answered meanwhile
+        # A second change waits for the first, so neither can undo the other.
+        deleting = asyncio.create_task(client.delete(f"/api/skills/{name}"))
+        await asyncio.sleep(0.05)
+        assert not deleting.done()
+        installed.set()
+        assert (await saving).status in (200, 201)
+        assert (await deleting).status == 200
+    assert finished_in_time == [True]
+    assert name not in manager._skills

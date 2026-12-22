@@ -8,6 +8,7 @@ parity contract pins.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import ExitStack
 
 from aiohttp import web
@@ -31,6 +32,10 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     # ------------------------------------------------------------------
     # Skills
     # ------------------------------------------------------------------
+
+    # Saving a skill can run pip install for up to two minutes, so it happens
+    # in a thread. Changes made here still take effect one at a time.
+    one_change = asyncio.Lock()
 
     @routes.get("/api/skills")
     async def list_skills(_request: web.Request) -> web.Response:
@@ -68,7 +73,8 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         ):
             if err:
                 return web.json_response({"error": err}, status=400)
-        result = bot.skill_manager.create_skill(name, code)
+        async with one_change:
+            result = await asyncio.to_thread(bot.skill_manager.create_skill, name, code)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
@@ -89,7 +95,8 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         err = _validate_string(code, "code", _MAX_CODE_LEN)
         if err:
             return web.json_response({"error": err}, status=400)
-        result = bot.skill_manager.edit_skill(name, code)
+        async with one_change:
+            result = await asyncio.to_thread(bot.skill_manager.edit_skill, name, code)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
@@ -134,12 +141,13 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.delete("/api/skills/{name}")
     async def delete_skill(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        if name in bot.skill_manager._skills:
-            result = bot.skill_manager.delete_skill(name)
-        else:
-            # Failed modules have no model-callable definition. Only the WebUI
-            # deletion flow (with its existing confirmation) removes these.
-            result = bot.skill_manager.delete_failed_skill(name)
+        async with one_change:
+            if name in bot.skill_manager._skills:
+                result = bot.skill_manager.delete_skill(name)
+            else:
+                # Failed modules have no model-callable definition. Only the WebUI
+                # deletion flow (with its existing confirmation) removes these.
+                result = bot.skill_manager.delete_failed_skill(name)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
@@ -173,7 +181,8 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.post("/api/skills/{name}/enable")
     async def enable_skill(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        result = bot.skill_manager.enable_skill(name)
+        async with one_change:
+            result = bot.skill_manager.enable_skill(name)
         if isinstance(result, ToolFailure):
             return web.json_response({"result": result}, status=404)
         bot.tool_catalog.invalidate()
@@ -183,7 +192,8 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.post("/api/skills/{name}/disable")
     async def disable_skill_api(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        result = bot.skill_manager.disable_skill(name)
+        async with one_change:
+            result = bot.skill_manager.disable_skill(name)
         if isinstance(result, ToolFailure):
             return web.json_response({"result": result}, status=404)
         bot.tool_catalog.invalidate()
