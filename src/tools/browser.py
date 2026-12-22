@@ -138,6 +138,16 @@ def _transport_abort_code(exc: BaseException) -> str:
     return "blockedbyclient"
 
 
+def _loads_the_page(request) -> bool:
+    """Whether a request loads a page itself, not a frame in it or a part of it."""
+    if not request.is_navigation_request():
+        return False
+    try:
+        return request.frame.parent_frame is None
+    except Exception:  # noqa: BLE001 - a new window's first request has no frame yet
+        return True
+
+
 def _validate_url(url: str, allowed_urls: list[str] | None = None) -> None:
     """Reject dangerous URL schemes and SSRF targets."""
     from .url_safety import validate_url_safe
@@ -168,7 +178,7 @@ class BrowserManager:
         self._lock = asyncio.Lock()
         self._native = not bool(cdp_url)
         self.allowed_urls = allow_private_targets or []
-        # Per context, the address each page load ended at, by the one asked for.
+        # Per context, the address each load of a page ended at, by the one asked for.
         self._landed: WeakKeyDictionary[Any, dict[str, str]] = WeakKeyDictionary()
 
     def document_address(self, page) -> str:
@@ -176,9 +186,18 @@ class BrowserManager:
 
         The request guard follows redirects itself, so Chromium knows only the
         address it asked for, and would resolve relative links against that one.
+        A page that then changes its own query (history.replaceState) is still
+        the page the redirect led to.
         """
-        asked = page.url.partition("#")[0]
-        return self._landed.get(page.context, {}).get(asked) or page.url
+        landed = self._landed.get(page.context, {})
+        shown = page.url.partition("#")[0]
+        if shown in landed:
+            return landed[shown]
+        path, mark, query = shown.partition("?")
+        for asked, final in reversed(landed.items()):
+            if asked.partition("?")[0] == path:
+                return final.partition("#")[0].partition("?")[0] + mark + query
+        return page.url
 
     def wait_timeout_ms(self, value: object = None) -> int:
         """Resolve a bounded selector/action wait without Playwright's zero=infinite."""
@@ -390,8 +409,10 @@ class BrowserManager:
                         for key, value in response.headers.items()
                         if key.lower() not in _RESPONSE_HEADERS_TO_DROP
                     }
-                    if request.is_navigation_request():
-                        landed[url.partition("#")[0]] = response.url
+                    if _loads_the_page(request):
+                        asked = url.partition("#")[0]
+                        landed.pop(asked, None)  # the latest load is looked at first
+                        landed[asked] = response.url
                     await _await_bounded(
                         route.fulfill(
                             status=response.status,

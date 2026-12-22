@@ -1367,12 +1367,25 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
     async def folder(_request):
         return web.Response(content_type="text/html", text='<a href="guide">Guide</a>')
 
+    async def tabs(_request):
+        # The page changes its own query, and holds a frame that asks for the
+        # page's own address and is sent somewhere else.
+        return web.Response(content_type="text/html", text="""<a href="item">Item</a>
+            <a href="?tab=all">All</a> <a href="?">Reset</a>
+            <iframe src="/tabs?embed=1"></iframe>
+            <script>history.replaceState(null, "", "?tab=summary")</script>""")
+
+    async def to_tabs(request):
+        raise web.HTTPFound("/caf\u00e9/" if "embed" in request.query else "/list/tabs?from=old")
+
     def redirect(address):
         async def handler(_request):
             raise web.HTTPFound(address)
         return handler
 
     app = web.Application()
+    app.router.add_get("/list/tabs", tabs)
+    app.router.add_get("/tabs", to_tabs)
     app.router.add_get("/list/news", page_handler)
     app.router.add_get("/start", redirect("/list/news"))
     app.router.add_get("/café/", folder)
@@ -1404,6 +1417,7 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
                 one = await read(links=True, selector="main p a")
                 none = await read(links=True, selector="#plain")
                 folders = [await read(path, links=True) for path in ("/folder", "/caf%C3%A9/")]
+                own_query = await read("/tabs?id=7", links=True)
     finally:
         await manager.shutdown()
         await runner.cleanup()
@@ -1413,6 +1427,9 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
     in_main = (f"- Version 4.28.0: {base}/list/docs/4.28.0?a=1&b=2#notes\n"
                "- Notes: http://example.org/my%20file")
     assert [text.splitlines()[-1] for text in folders] == [f"- Guide: {base}/caf%C3%A9/guide"] * 2
+    assert own_query.splitlines()[-3:] == [
+        f"- Item: {base}/list/item", f"- All: {base}/list/tabs?tab=all",
+        f"- Reset: {base}/list/tabs?"]
     assert plain.startswith("**News** (") and "http://example.org" not in plain
     assert whole == (f"{plain}\n\n{heading}- Home: {base}/\n- Logo: {base}/icon\n"
                      f"- Drawing: {base}/drawing\n{in_main}")

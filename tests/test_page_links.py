@@ -38,6 +38,8 @@ def test_links_keep_page_order_and_appear_once_with_their_first_label():
 
 @pytest.mark.parametrize("html, expected", [
     ('<a href="?page=3">Next</a>', "- Next: https://example.com/news/index.html?page=3"),
+    ('<a href="?">All</a>', "- All: https://example.com/news/index.html?"),
+    ('<a href="?#top">All</a>', "- All: https://example.com/news/index.html?#top"),
     ('<a href="#top">Top</a>', "- Top: https://example.com/news/index.html?page=2#top"),
     ('<a href="//cdn.example.net/x">CDN</a>', "- CDN: https://cdn.example.net/x"),
     ('<a href=" /my\n file.html ">File</a>', "- File: https://example.com/my%20file.html"),

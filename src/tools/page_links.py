@@ -105,6 +105,8 @@ class _LinkCollector(HTMLParser):
 def _absolute(base: str, href: str) -> str:
     """*href* as an address of its own, read the way a browser reads it."""
     href = re.sub(r"[\t\r\n]", "", href).strip()
+    if href.partition("#")[0] == "?":  # urljoin would keep the page's own query
+        return base.partition("#")[0].partition("?")[0] + href
     try:
         return urljoin(base, href).replace(" ", "%20")
     except ValueError:
