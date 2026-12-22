@@ -15,6 +15,7 @@ from urllib.parse import quote_plus
 import aiohttp
 
 from ..odin_log import get_logger
+from .page_links import html_links, link_list
 from .result_capture import capture_active
 from .text_content import is_binary, is_text_type, media_type
 
@@ -188,11 +189,13 @@ async def fetch_url(
     max_chars: int = MAX_CONTENT_CHARS,
     *,
     can_use: Callable[[str], bool] = lambda _tool: True,
+    links: bool = False,
 ) -> str:
     """Fetch a URL and return its content as text.
 
     Handles HTML (converts to markdown-like text), JSON (returns raw),
-    and plain text. Truncates to max_chars. For a file that is not text it says
+    and plain text. Truncates to max_chars. ``links`` adds the list of an HTML
+    page's links after its text. For a file that is not text it says
     what the file is and which tool reads it; ``can_use`` tells whether a tool
     is available to this turn. Routes through the hardened
     ``safe_fetch`` transport: every redirect hop is validated (no SSRF via
@@ -256,6 +259,7 @@ async def fetch_url(
 
     content_type = resp.content_type
     body = resp.text(errors="replace")
+    after = ""
     if "json" in content_type:
         result = body
     elif "html" in content_type:
@@ -267,12 +271,14 @@ async def fetch_url(
                 "(No readable text was extracted from this HTML page; it may require "
                 "JavaScript. Try browser_read_page.)"
             )
+        if links:
+            after = "\n\n" + link_list(html_links(body, resp.url))
     else:
         result = body
 
     if not capture_active() and len(result) > max_chars:
         result = result[:max_chars] + "\n\n... (content truncated)"
-    return result
+    return result + after
 
 
 async def web_search(query: str, max_results: int = 5) -> str:

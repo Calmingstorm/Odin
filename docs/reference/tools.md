@@ -559,7 +559,7 @@ Source: [`src/tools/defs/browser_web.py`](https://github.com/Calmingstorm/Odin/b
 
 **Core:** No
 
-<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Reads a URL&#x27;s text content (renders JavaScript). Returns &#x27;Title (url)\n\ntext&#x27;. Works on SPAs/dynamic pages unlike fetch_url. Scope via CSS selector. For tables, use browser_read_table. For screenshots, use browser_screenshot. Large results have retained previews; use get_tool_output(cursor=...) without reloading the page.</pre>
+<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Reads a URL&#x27;s text content (renders JavaScript). Returns &#x27;Title (url)\n\ntext&#x27;. Works on SPAs/dynamic pages unlike fetch_url. Scope via CSS selector. links=true also gives the addresses behind the links. For tables, use browser_read_table. For screenshots, use browser_screenshot. Large results have retained previews; use get_tool_output(cursor=...) without reloading the page.</pre>
 
 <p v-pre><small>[affordances: cost=high risk=low latency=seconds] (requires: browser enabled; installed Chromium or reachable configured CDP endpoint)</small></p>
 
@@ -567,6 +567,7 @@ Source: [`src/tools/defs/browser_web.py`](https://github.com/Calmingstorm/Odin/b
 | --- | --- | --- | --- |
 | <code>url</code> | string | Yes | URL to read |
 | <code>selector</code> | string | No | CSS selector to scope extraction (e.g. &#x27;#main-content&#x27;, &#x27;.results&#x27;) |
+| <code>links</code> | anyOf(boolean, string) | No | true adds a list of the links after the text: link text and absolute address, at most 100; with a selector, only the links inside it (default false)<br>Constraints: <code>&#123;&quot;anyOf&quot;:&#91;&#123;&quot;type&quot;:&quot;boolean&quot;&#125;,&#123;&quot;type&quot;:&quot;string&quot;,&quot;pattern&quot;:&quot;^&#92;&#92;s&#42;$&quot;&#125;&#93;&#125;</code> |
 | <code>wait&#95;seconds</code> | integer | No | Extra wait for dynamic content (default 0, max 10) |
 | <code>max&#95;chars</code> | integer | No | Legacy direct-helper text limit (default 16000, max 32000); retained tool delivery uses the shared preview budget. |
 | <code>wait&#95;timeout&#95;seconds</code> | anyOf(number, string) | No | Selector wait timeout in seconds (default 10; 0 or blank uses default). Clamped to browser.max&#95;wait&#95;timeout&#95;seconds, hard max 60. Separate from the extra wait&#95;seconds delay.<br>Constraints: <code>&#123;&quot;anyOf&quot;:&#91;&#123;&quot;type&quot;:&quot;number&quot;,&quot;minimum&quot;:0&#125;,&#123;&quot;type&quot;:&quot;string&quot;,&quot;pattern&quot;:&quot;^&#92;&#92;s&#42;$&quot;&#125;&#93;&#125;</code> |
@@ -647,12 +648,13 @@ Source: [`src/tools/defs/browser_web.py`](https://github.com/Calmingstorm/Odin/b
 
 **Core:** No
 
-<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Fetches a URL and returns text (HTML→readable text, JSON passed through). Static only — for JS-rendered pages use browser_read_page. Large results have retained previews; use get_tool_output(cursor=...) without fetching again.</pre>
+<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Fetches a URL and returns text (HTML→readable text, JSON passed through). links=true also gives the addresses behind the page&#x27;s links. Static only — for JS-rendered pages use browser_read_page. Large results have retained previews; use get_tool_output(cursor=...) without fetching again.</pre>
 
 <p v-pre><small>[affordances: cost=medium risk=none latency=seconds]</small></p>
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
+| <code>links</code> | anyOf(boolean, string) | No | true adds a list of the page&#x27;s links after the text: link text and absolute address, at most 100, menus included (default false)<br>Constraints: <code>&#123;&quot;anyOf&quot;:&#91;&#123;&quot;type&quot;:&quot;boolean&quot;&#125;,&#123;&quot;type&quot;:&quot;string&quot;,&quot;pattern&quot;:&quot;^&#92;&#92;s&#42;$&quot;&#125;&#93;&#125;</code> |
 | <code>url</code> | string | Yes | URL to fetch |
 
 ### set_permission

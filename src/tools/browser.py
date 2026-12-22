@@ -12,10 +12,12 @@ import math
 import re
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+from weakref import WeakKeyDictionary
 
 from ..odin_log import get_logger
 from .execution_outcome import ToolFailure
+from .page_links import COLLECT_LINKS_JS, link_list, links_wanted
 from .result_capture import capture_active
 
 if TYPE_CHECKING:
@@ -166,6 +168,17 @@ class BrowserManager:
         self._lock = asyncio.Lock()
         self._native = not bool(cdp_url)
         self.allowed_urls = allow_private_targets or []
+        # Per context, the address each page load ended at, by the one asked for.
+        self._landed: WeakKeyDictionary[Any, dict[str, str]] = WeakKeyDictionary()
+
+    def document_address(self, page) -> str:
+        """The address the open page came from.
+
+        The request guard follows redirects itself, so Chromium knows only the
+        address it asked for, and would resolve relative links against that one.
+        """
+        asked = page.url.partition("#")[0]
+        return self._landed.get(page.context, {}).get(asked) or page.url
 
     def wait_timeout_ms(self, value: object = None) -> int:
         """Resolve a bounded selector/action wait without Playwright's zero=infinite."""
@@ -318,6 +331,7 @@ class BrowserManager:
         """
         from .safe_fetch import safe_fetch
 
+        landed = self._landed.setdefault(context, {})
         page_timeout = max(1.0, self._default_timeout_ms / 1000)
         route_timeout = max(0.5, page_timeout * 0.9)
         fetch_timeout = max(0.25, page_timeout * 0.8)
@@ -376,6 +390,8 @@ class BrowserManager:
                         for key, value in response.headers.items()
                         if key.lower() not in _RESPONSE_HEADERS_TO_DROP
                     }
+                    if request.is_navigation_request():
+                        landed[url.partition("#")[0]] = response.url
                     await _await_bounded(
                         route.fulfill(
                             status=response.status,
@@ -542,6 +558,8 @@ async def handle_browser_read_page(
     wait_timeout_ms = (
         manager.wait_timeout_ms(inp.get("wait_timeout_seconds")) if selector else None
     )
+    with_links = links_wanted(inp.get("links"))
+    links: list[list[str]] = []
 
     _validate_url(url, allowed_urls=manager.allowed_urls)
 
@@ -550,6 +568,7 @@ async def handle_browser_read_page(
         if wait_seconds:
             await page.wait_for_timeout(wait_seconds * 1000)
 
+        element = None
         if selector:
             element = await page.wait_for_selector(selector, timeout=wait_timeout_ms)
             if not element:
@@ -557,12 +576,17 @@ async def handle_browser_read_page(
             text = await element.inner_text()
         else:
             text = await page.inner_text("body")
+        if with_links:
+            root = element or page.locator("body").first
+            links = await root.evaluate(COLLECT_LINKS_JS, manager.document_address(page))
         title = await page.title()
         final_url = page.url
 
     text = text.strip()
     if not capture_active() and len(text) > max_chars:
         text = text[:max_chars] + "\n\n... (content truncated)"
+    if with_links:
+        text += "\n\n" + link_list((label, address) for label, address in links)
 
     return f"**{title}** ({final_url})\n\n{text}"
 

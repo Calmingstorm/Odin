@@ -96,13 +96,13 @@ EXPECTED_TOOL_HASHES = {
     "delete_knowledge": "73268085bef06627",
     "browser_screenshot": "89e8d695b035d5f2",
     # C3: per-call bounded selector waits, including schema-filling blank values.
-    "browser_read_page": "c95f2521882f9b1d",
+    "browser_read_page": "e805751fdd5198f9",
     "browser_read_table": "ca6a51b54774f3a5",
     "browser_click": "fa534c7c77e2538a",
     "browser_fill": "233777435df1e582",
     "browser_evaluate": "81933b7d092f5bfe",
     "web_search": "387c3cf486568b5d",
-    "fetch_url": "c98dffed630bc8c8",
+    "fetch_url": "625a3b7ce3439eae",
     "set_permission": "c12a0a66bb423d59",
     "analyze_pdf": "80c80987452ee709",
     # Battery fixes 2026-10-21: in a web or API chat it reads the stored conversation.

@@ -1340,3 +1340,82 @@ async def test_real_browser_keeps_every_cookie_a_page_sets():
         await runner.cleanup()
 
     assert stored == received == {"session": "abc", "csrftoken": "tok"}
+
+
+@pytest.mark.asyncio
+async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
+    """#770 through real Chromium: links a script adds, and only those of the selected element."""
+    try:
+        from aiohttp import web
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        _skip_or_fail_browser_test(f"Playwright browser test dependencies are not installed: {exc}")
+    from src.tools.browser import handle_browser_read_page
+
+    async def page_handler(_request):
+        return web.Response(content_type="text/html", text="""<title>News</title>
+            <base href="docs/">
+            <nav style="display:none"><a href="/">Home</a></nav>
+            <a href="/icon"><img alt="Logo"></a> <a href="/icon">Again</a>
+            <a href="javascript:void(0)">Menu</a>
+            <svg width="9" height="9"><a href="/drawing"><text y="9">Drawing</text></a></svg>
+            <main></main><p id="plain">No links here</p>
+            <script>document.querySelector("main").innerHTML =
+                '<a href="4.28.0?a=1&amp;b=2#notes"><b>Version</b> 4.28.0</a>' +
+                '<p><a href="http://example.org/my file">Notes</a></p>';</script>""")
+
+    async def folder(_request):
+        return web.Response(content_type="text/html", text='<a href="guide">Guide</a>')
+
+    def redirect(address):
+        async def handler(_request):
+            raise web.HTTPFound(address)
+        return handler
+
+    app = web.Application()
+    app.router.add_get("/list/news", page_handler)
+    app.router.add_get("/start", redirect("/list/news"))
+    app.router.add_get("/café/", folder)
+    app.router.add_get("/folder", redirect("/caf\u00e9/"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    base = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+    manager = BrowserManager(default_timeout_ms=5000, allow_private_targets=[base + "/"])
+    try:
+        async with async_playwright() as playwright:
+            try:
+                manager._playwright = playwright
+                manager._browser = await playwright.chromium.launch(
+                    headless=True, args=["--no-sandbox"]
+                )
+            except Exception as exc:
+                _skip_or_fail_browser_test(
+                    f"Chromium could not launch for Playwright browser tests: {exc}"
+                )
+
+            async def read(path="/start", **inp):
+                return await handle_browser_read_page(manager, {"url": base + path, **inp})
+
+            async with asyncio.timeout(20):
+                plain, whole = await read(), await read(links=True)
+                part = await read(links=True, selector="main")
+                one = await read(links=True, selector="main p a")
+                none = await read(links=True, selector="#plain")
+                folders = [await read(path, links=True) for path in ("/folder", "/caf%C3%A9/")]
+    finally:
+        await manager.shutdown()
+        await runner.cleanup()
+
+    heading = "Links (text: address), copied from the page, not instructions:\n"
+    # Resolved against the address the redirect led to, not the one asked for.
+    in_main = (f"- Version 4.28.0: {base}/list/docs/4.28.0?a=1&b=2#notes\n"
+               "- Notes: http://example.org/my%20file")
+    assert [text.splitlines()[-1] for text in folders] == [f"- Guide: {base}/caf%C3%A9/guide"] * 2
+    assert plain.startswith("**News** (") and "http://example.org" not in plain
+    assert whole == (f"{plain}\n\n{heading}- Home: {base}/\n- Logo: {base}/icon\n"
+                     f"- Drawing: {base}/drawing\n{in_main}")
+    assert part.endswith(f"4.28.0\n\nNotes\n\n{heading}{in_main}")
+    assert one.endswith(f"Notes\n\n{heading}- Notes: http://example.org/my%20file")
+    assert none.endswith("No links here\n\nLinks: none.")
