@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -22,6 +23,7 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from uuid import uuid4
 
 from jsonschema.validators import validator_for
 from packaging.requirements import InvalidRequirement, Requirement
@@ -657,6 +659,40 @@ class LoadedSkill:
     total_executions: int = 0
 
 
+def _write_skill_source(path: Path, code: str) -> None:
+    """Atomically replace the source, not a link to it in the skills directory."""
+    target = path.resolve()
+    try:
+        original = target.stat()
+    except FileNotFoundError:
+        original = None
+
+    # Let the OS apply the normal umask for new files. Stage edits privately
+    # until the old permissions can be restored, outside startup's *.py scan.
+    temporary = target.with_name(f".{uuid4().hex}.tmp")
+    mode = 0o666 if original is None else 0o600
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(code)
+            if original is not None:
+                stream.flush()
+                current = os.fstat(fd)
+                owner = original.st_uid, original.st_gid
+                if hasattr(os, "fchown") and (current.st_uid, current.st_gid) != owner:
+                    with suppress(PermissionError):
+                        os.fchown(fd, *owner)
+                # Changing ownership can clear mode bits.
+                permissions = stat.S_IMODE(original.st_mode)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, permissions)
+                else:
+                    temporary.chmod(permissions)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class SkillManager:
     """Manages user-created Python skill files in data/skills/."""
 
@@ -972,13 +1008,7 @@ class SkillManager:
 
         # Readers (including startup's *.py scan) see only complete, accepted source.
         try:
-            fd, temporary = tempfile.mkstemp(dir=path.parent)
-            try:
-                with os.fdopen(fd, "w") as stream:
-                    stream.write(code)
-                os.replace(temporary, path)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            _write_skill_source(path, code)
         except Exception as e:
             return ToolFailure(f"Failed to write skill file: {e}")
 
