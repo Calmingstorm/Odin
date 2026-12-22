@@ -64,8 +64,11 @@ def _stored_record_line(record) -> str:
     return f"[{when}] {author}: {body}"
 
 
-def _readable_parts(source) -> list[str]:
-    """A message's (or a forwarded snapshot's) text, attachments and embeds."""
+def _readable_parts(source, *, fields: bool = False) -> list[str]:
+    """A message's (or a forwarded snapshot's) text, attachments and embeds.
+
+    ``fields`` adds the embeds' fields, which can be all that a forwarded alert has.
+    """
     parts = [source.content] if source.content else []
     for att in source.attachments:
         parts.append(f"[attachment: {att.filename}]")
@@ -75,6 +78,8 @@ def _readable_parts(source) -> list[str]:
             embed_parts.append(f"title: {embed.title}")
         if embed.description:
             embed_parts.append(embed.description[:200])
+        if fields:
+            embed_parts += [f"{field.name}: {field.value}"[:200] for field in embed.fields]
         if embed_parts:
             parts.append(f"[embed: {'; '.join(embed_parts)}]")
     return parts
@@ -153,7 +158,7 @@ class ChannelOpsTools:
                 parts = _readable_parts(msg)
                 # A forwarded message keeps all of it in its snapshots (#897).
                 for snapshot in message_snapshots(msg):
-                    carried = " ".join(_readable_parts(snapshot))
+                    carried = " ".join(_readable_parts(snapshot, fields=True))
                     parts.append(f"[forwarded] {carried or '(nothing readable)'}")
 
                 body = " ".join(parts) if parts else "(empty message)"

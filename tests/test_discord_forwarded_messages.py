@@ -218,9 +218,13 @@ async def test_read_channel_shows_what_was_forwarded(odin):
     bot = odin()
     rich = _snapshot("see the log", embeds=[{"type": "rich", "title": "Alert"}],
                      files=[_file("syslog.txt", "text/plain")])
+    fields = [{"name": "Disk", "value": "/var is full", "inline": True},
+              {"name": "Log", "value": "x" * 1000, "inline": False}]
     newest_first = [
         _message(bot, bot.dm, _payload("what does it mean?", nth=2)),
         _message(bot, bot.dm, _payload(snapshots=[_snapshot("")], nth=1)),
+        _message(bot, bot.dm, _payload(snapshots=[
+            _snapshot("", embeds=[{"type": "rich", "fields": fields}])], nth=1)),
         _message(bot, bot.dm, _payload(snapshots=[rich])),
     ]
 
@@ -234,6 +238,8 @@ async def test_read_channel_shows_what_was_forwarded(odin):
     assert out.splitlines()[1:] == [
         "[2026-12-21 20:00:00] sam: [forwarded] see the log [attachment: syslog.txt] "
         "[embed: title: Alert]",
+        "[2026-12-21 20:00:00] sam: [forwarded] [embed: Disk: /var is full; "
+        f"Log: {'x' * 195}]",
         "[2026-12-21 20:00:00] sam: [forwarded] (nothing readable)",
         "[2026-12-21 20:00:00] sam: what does it mean?",
     ]
