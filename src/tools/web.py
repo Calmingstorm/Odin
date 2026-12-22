@@ -169,14 +169,24 @@ def _describe_file(
     if kind == "PDF" and can_use("analyze_pdf"):
         return f"{line} Read it with analyze_pdf."
     # These two take a direct link only, and analyze_image checks the declared type.
-    direct = "" if resp.url == url else f", at its final address {resp.url}"
     if (
         kind == "image" and declared.startswith("image/") and _signature(resp.body) == "image"
         and size <= _ANALYZE_IMAGE_LIMIT and can_use("analyze_image")
     ):
+        direct = "" if resp.url == url else f", at its final address {resp.url}"
         return f"{line} Look at it with analyze_image{direct}."
-    if kind == "audio" and resp.url.startswith("https://") and can_use("analyze_audio"):
-        return f"{line} Listen to it with analyze_audio{direct}."
+    if kind == "audio" and can_use("analyze_audio"):
+        from .handlers.audio_source import validate_audio_args
+
+        # Fragments do not reach the server; leave the actual path and query untouched.
+        audio_url = resp.url.partition("#")[0]
+        try:
+            validate_audio_args({"url": audio_url})
+        except ValueError:
+            pass
+        else:
+            direct = "" if audio_url == url else f", at its final address {audio_url}"
+            return f"{line} Listen to it with analyze_audio{direct}."
     return f"{line} fetch_url reads only text."
 
 

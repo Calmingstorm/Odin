@@ -384,20 +384,27 @@ class TestWebSearch:
 PDF = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(range(256)) * 512
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8
 MP3 = b"ID3\x04\x00" + bytes(range(256)) * 8
+WAV = (
+    b"RIFF\x64\x1f\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
+    b"\x40\x1f\x00\x00\x40\x1f\x00\x00\x01\x00\x08\x00data\x40\x1f\x00\x00"
+    + b"\x80" * 8000
+)
 ZIP = b"PK\x03\x04" + bytes(range(256)) * 4096
 
 
 class TestFetchUrlFiles:
     """#905: a file is named, with the tool that reads it, not returned as raw bytes."""
 
-    async def _fetch(self, content_type, body, *, final=None, **kwargs):
+    async def _fetch(
+        self, content_type, body, *, url="https://example.com/file", final=None, **kwargs,
+    ):
         from src.tools.safe_fetch import SafeFetchResponse
 
         async def fetch(url, **_kwargs):
             return SafeFetchResponse(200, {}, body, content_type, final or url, "OK")
 
         with patch("src.tools.safe_fetch.safe_fetch", fetch):
-            return await web.fetch_url("https://example.com/file", **kwargs)
+            return await web.fetch_url(url, **kwargs)
 
     @pytest.mark.parametrize("content_type, body, expected", [
         ("application/pdf", PDF, "This URL is a PDF (128.0 KB). Read it with analyze_pdf."),
@@ -447,6 +454,32 @@ class TestFetchUrlFiles:
             "fetch_url reads only text.")
         assert (await self._fetch("application/pdf", PDF, final=final)).endswith(
             "Read it with analyze_pdf.")
+
+    @pytest.mark.parametrize("final, direct", [
+        (None, "https://site.example/audio.wav"),
+        ("https://site.example/audio.wav", "https://site.example/audio.wav"),
+        ("https://cdn.example/audio%23.wav?key=a%23b#t=0.5",
+         "https://cdn.example/audio%23.wav?key=a%23b"),
+        ("https://cdn.example/audio.wav#", "https://cdn.example/audio.wav"),
+    ])
+    async def test_audio_hint_gives_a_fragment_free_final_address(self, final, direct):
+        result = await self._fetch(
+            "audio/wav", WAV, url="https://site.example/audio.wav#t=0.5", final=final,
+        )
+        assert result.endswith(f"Listen to it with analyze_audio, at its final address {direct}.")
+
+    @pytest.mark.parametrize("final", [
+        "https://site.example/audio file.wav#t=0.5",
+        "https://site.example/audio.wav\t",
+        "https://user:pass@site.example/audio.wav",
+        "https://site.example:0/audio.wav",
+        "https://site.example:not-a-port/audio.wav",
+        "https:///audio.wav",
+        "https://site.example/audio.wav?key=" + "x" * 8192,
+    ])
+    async def test_audio_hint_is_withheld_for_final_addresses_the_analyzer_rejects(self, final):
+        assert await self._fetch("audio/wav", WAV, final=final) == (
+            "This URL is an audio file (audio/wav, 7.9 KB). fetch_url reads only text.")
 
     @pytest.mark.parametrize("content_type, body", [
         ("application/pdf", PDF), ("image/png", PNG), ("audio/mpeg", MP3)])
