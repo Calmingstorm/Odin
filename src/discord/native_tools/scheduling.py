@@ -41,11 +41,11 @@ def _trigger_text(schedule: dict) -> str:
     return ", ".join(f"{k}={v}" for k, v in schedule["trigger"].items())
 
 
-def _when_it_runs(schedule: dict) -> str:
+def _when_it_runs(schedule: dict, *, running: bool = False) -> str:
     """How a create or update reply ends: what was set, on the schedule's own clock (#887)."""
     if schedule.get("paused"):
         return "It is paused and does not run until it is resumed."
-    if schedule.get("one_time") and schedule.get("run_started_at"):
+    if schedule.get("one_time") and (running or schedule.get("run_started_at")):
         # The scheduler keeps the due slot (including retry_at) until the run settles.
         return "Its one-time run is in progress."
 
@@ -55,6 +55,11 @@ def _when_it_runs(schedule: dict) -> str:
 
     next_run = schedule.get("next_run")
     retry_at = re.sub(r"\.\d+", "", str(schedule.get("retry_at") or ""))  # whole seconds
+    if running and retry_at:
+        # retry_at remains set until the callback settles. It is not a new appointment.
+        if schedule.get("trigger"):
+            return f"A run is in progress. Trigger: {_trigger_text(schedule)}"
+        return f"A run is in progress. Cron in {schedule.get('timezone') or 'UTC'}."
     # A failed run is tried again before the schedule's next regular run. A
     # one-time schedule has only that retry; its own time has passed.
     retry = f"Next run: {shown(retry_at)}, a retry of its failed run." if retry_at else ""
@@ -297,7 +302,11 @@ class SchedulingTools:
             return ToolFailure(f"Schedule {schedule_id} not found.")
         if result.get("inert_reason"):
             return f"Schedule {schedule_id} remains paused and inert: {result['inert_reason']}"
-        return f"Updated schedule {schedule_id}. {_when_it_runs(result)}".rstrip()
+        # Replacing timing sets a new slot even if an old callback is still running.
+        running = not kwargs.keys() & {"cron", "run_at", "trigger"} and (
+            self.scheduler.is_running(schedule_id) is True
+        )
+        return f"Updated schedule {schedule_id}. {_when_it_runs(result, running=running)}".rstrip()
 
     def _nested_catalog(self):
         """Canonical tool definitions for selected target validation."""

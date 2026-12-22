@@ -348,7 +348,8 @@ class TestRepliesSayWhenItRuns:
             f"Updated schedule {stored['id']}. It has no next run.")
 
     @pytest.mark.parametrize("retry", [False, True], ids=["initial-run", "retry"])
-    async def test_a_running_one_time_check_is_not_its_next_run(self, real, monkeypatch, retry):
+    @pytest.mark.parametrize("action", ["check", "reminder"])
+    async def test_running_once_is_not_next(self, real, monkeypatch, retry, action):
         scheduler = real.scheduler
         run_at = "2000-01-01T00:00:00+00:00"
         retry_at = "2000-01-01T00:01:00+00:00"
@@ -362,10 +363,10 @@ class TestRepliesSayWhenItRuns:
             await release.wait()
 
         scheduler._callback = callback
-        stored = await scheduler.add(
-            "one-time check", "check", "42", run_at=run_at, tool_name="run_command",
-            tool_input={"command": "true"}, max_retries=int(retry),
-        )
+        payload = ({"tool_name": "run_command", "tool_input": {"command": "true"}}
+                   if action == "check" else {"message": "m"})
+        stored = await scheduler.add("one-time task", action, "42", run_at=run_at,
+                                     max_retries=int(retry), **payload)
         if retry:
             monkeypatch.setattr(scheduler, "_compute_retry_at", lambda _: retry_at)
             await scheduler._tick()
@@ -374,7 +375,8 @@ class TestRepliesSayWhenItRuns:
         try:
             await asyncio.wait_for(entered.wait(), timeout=2)
             current, = scheduler.list_all()
-            assert current["run_started_at"]
+            if action == "check":
+                assert current["run_started_at"]
             assert current["next_run"] == run_at
             assert current.get("retry_at") == (retry_at if retry else None)
             reply = await real._handle_update_schedule(
@@ -387,6 +389,31 @@ class TestRepliesSayWhenItRuns:
 
         assert scheduler.list_all() == []
         assert reply == f"Updated schedule {stored['id']}. Its one-time run is in progress."
+
+    @pytest.mark.parametrize("timing, suffix", [
+        ({"cron": "*/5 * * * *", "cron_timezone": "America/New_York"}, "Cron in America/New_York."),
+        ({"trigger": {"source": "github", "event": "push"}}, "Trigger: source=github, event=push"),
+    ])
+    async def test_an_active_retry_is_not_announced_as_the_next_run(self, real, timing, suffix):
+        _reply, stored = await self._add(real, **timing)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def callback(_schedule):
+            entered.set()
+            await release.wait()
+
+        real.scheduler._callback = callback
+        real.scheduler._schedules[0]["retry_at"] = "2000-01-01T00:01:00+00:00"
+        tick = asyncio.create_task(real.scheduler._tick())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            reply = await real._handle_update_schedule(
+                {"schedule_id": stored["id"], "description": "renamed while retrying"})
+            assert reply.endswith(f"A run is in progress. {suffix}")
+            assert "Next run" not in reply
+        finally:
+            release.set()
+            await tick
 
     @pytest.mark.parametrize("timing, reply", [
         ({"cron": "0 9 * * *", "cron_timezone": "America/New_York"},
@@ -411,7 +438,7 @@ class TestRepliesSayWhenItRuns:
         said = await real._handle_update_schedule({**update, "paused": True})
         assert said.endswith("It is paused and does not run until it is resumed.")
 
-    @pytest.mark.parametrize("slot", ["14:05:00", "14:10:10", "14:10:10.000001"])
+    @pytest.mark.parametrize("slot", ["14:05:00", "14:10:10", "14:10:10.000001", "invalid"])
     async def test_regular_slot_at_or_before_retry_is_held(self, real, slot):
         _reply, stored = await self._add(
             real, cron="*/5 * * * *", cron_timezone="America/New_York")

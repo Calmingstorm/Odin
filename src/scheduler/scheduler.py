@@ -1083,6 +1083,10 @@ class Scheduler:
     def list_all(self) -> list[dict]:
         return list(self._schedules)
 
+    def is_running(self, schedule_id: str) -> bool:
+        """Include replay-safe actions and retries, which have no durable start marker."""
+        return schedule_id in self._in_flight
+
     async def reset_failures(self, schedule_id: str) -> dict | None:
         """Reset failure counters and cancel pending retries for a schedule."""
         async with self._lock:
