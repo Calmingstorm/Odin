@@ -94,6 +94,8 @@ async def test_save_success_is_not_decided_by_skill_name(tmp_path, name):
     ("PUT", "demo", code("other"), "doesn't match"),
     ("POST", "new", "bad syntax", "failed to load"),
     ("PUT", "demo", "bad syntax", "failed to load"),
+    ("POST", "new", code("new") + "# \ud83d", "failed to load"),
+    ("PUT", "demo", code() + "# \ud83d", "failed to load"),
 ])
 async def test_refused_skill_save_keeps_reason_and_existing_source(
     tmp_path, method, name, source, reason,

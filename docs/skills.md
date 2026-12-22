@@ -128,7 +128,7 @@ SKILL_DEFINITION = {
 
 Dependencies are auto-installed via pip on skill creation (120s timeout). Max 10 per skill.
 
-While a skill is being saved, any other change to it, from chat or the WebUI, is refused and changes nothing. Try it again when the save is done.
+While chat is saving a skill, the WebUI refuses changes to that skill, and vice versa. The refused change has no effect. Try again after the save finishes. Changes made through the WebUI, including settings changes, wait for one another.
 
 ## Skill Config
 

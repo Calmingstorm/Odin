@@ -320,7 +320,7 @@ def _extract_dependencies_from_source(source: str) -> list[str]:
     """
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
