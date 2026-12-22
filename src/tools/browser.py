@@ -192,17 +192,19 @@ class BrowserManager:
         landed = self._landed.get(page)
         if not landed:
             return page.url
-        navigation = await page.evaluate(
-            '() => performance.getEntriesByType("navigation")[0]?.name'
-        )
+        try:
+            navigation = await page.evaluate(
+                '() => window.performance?.getEntriesByType?.("navigation")?.[0]?.name'
+            )
+        except Exception:  # noqa: BLE001 - page scripts can replace or break the timing API
+            navigation = None
         visible = page.url
-        if not isinstance(navigation, str):
-            return visible
-        asked = navigation.partition("#")[0]
+        shown = visible.partition("#")[0]
+        asked = navigation.partition("#")[0] if isinstance(navigation, str) else ""
         reached = landed.get(asked)
         if reached is None:
-            return visible
-        shown = visible.partition("#")[0]
+            # Without usable timing, trust only a load of this exact address.
+            return landed.get(shown, visible)
         if shown == asked:
             return reached
         path, mark, query = shown.partition("?")

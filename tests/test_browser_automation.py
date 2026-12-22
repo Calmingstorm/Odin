@@ -598,6 +598,18 @@ class TestBrowserRequestGuard:
         page.url = "https://example.com/new-path?tab=summary#top"
         assert await manager.document_address(page) == page.url
 
+    @pytest.mark.parametrize("entry", [None, "", [], "invalid", RuntimeError("timing unavailable")])
+    async def test_no_navigation_timing_uses_only_the_shown_address(self, entry):
+        manager = BrowserManager()
+        shown = "https://example.com/docs?lang=en"
+        page = MagicMock(url=shown + "#top")
+        page.evaluate = AsyncMock(side_effect=[entry, entry])
+        reached = "https://example.com/en/index?from=redirect"
+        manager._landed[page] = {shown: reached, "https://example.com/later": "other"}
+        assert await manager.document_address(page) == reached
+        page.url = "https://example.com/docs?lang=fr#top"
+        assert await manager.document_address(page) == page.url
+
     @pytest.mark.asyncio
     async def test_unexpected_request_metadata_failure_still_aborts_route(self):
         """No ordinary callback exception may leave an intercepted route open.
@@ -1414,7 +1426,8 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
                 '<p><a href="http://example.org/my file">Notes</a></p>';</script>""")
 
     async def folder(_request):
-        return web.Response(content_type="text/html", text='<a href="guide">Guide</a>')
+        return web.Response(content_type="text/html", text="""<a href="guide">Guide</a>
+            <script>const performance = [1, 2, 3]</script>""")
 
     async def tabs(_request):
         # The page changes its own query, and holds a frame that asks for the
