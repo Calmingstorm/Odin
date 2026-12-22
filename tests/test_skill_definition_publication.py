@@ -1,5 +1,6 @@
 """Malformed runtime definitions cannot enter the production skill catalog."""
 
+import pickle
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -81,30 +82,45 @@ def test_failed_publication_preserves_file_module_and_diagnostics(tmp_path, monk
     assert sys.modules.get("odin_skill_publish") is module
 
 
-async def test_candidate_can_use_its_final_path_without_replacing_the_live_module(tmp_path):
+async def test_candidate_runs_with_its_final_path_and_module_name(tmp_path):
     manager = SkillManager(str(tmp_path), MagicMock())
     assert "created" in manager.create_skill("paths", source("paths") + "version = 'old'")
+    original = sys.modules["odin_skill_paths"]
+    assert original.__name__ == "odin_skill_paths"
     path = tmp_path / "paths.py"
     candidate = source("paths") + f"""
 import sys
 from dataclasses import dataclass
 assert __file__ == {str(path)!r}
-assert sys.modules['odin_skill_paths'].version == 'old'
+assert __name__ == __spec__.name == 'odin_skill_paths'
 version = 'new'
+assert sys.modules[__name__].version == version
 @dataclass
 class Row:
     value: str
 async def execute(inp, context):
     return Row(version).value
 """
+    assert "Reverted" in manager.edit_skill("paths", candidate + "raise RuntimeError()")
+    assert sys.modules["odin_skill_paths"] is original
     assert "updated" in manager.edit_skill("paths", candidate)
     assert sys.modules["odin_skill_paths"].version == "new"
     assert path.read_text() == candidate
     assert await manager.execute("paths", {}) == "new"
-    private_name = sys.modules["odin_skill_paths"].Row.__module__
-    assert sys.modules[private_name] is sys.modules["odin_skill_paths"]
     manager.delete_skill("paths")
-    assert private_name not in sys.modules and "odin_skill_paths" not in sys.modules
+    assert "odin_skill_paths" not in sys.modules
+
+
+def test_class_pickled_after_edit_loads_after_restart_by_file_stem(tmp_path):
+    (tmp_path / "custom.py").write_text(source("records"))
+    manager = SkillManager(str(tmp_path), MagicMock())
+    assert "updated" in manager.edit_skill("records", source("records") + "class Row: pass")
+    data = pickle.dumps(sys.modules["odin_skill_custom"].Row())
+    manager._unload_skill("records")
+
+    restarted = SkillManager(str(tmp_path), MagicMock())
+    assert isinstance(pickle.loads(data), sys.modules["odin_skill_custom"].Row)
+    restarted.delete_skill("records")
 
 
 async def test_url_install_uses_runtime_publication_boundary(tmp_path, monkeypatch):

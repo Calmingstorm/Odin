@@ -22,7 +22,6 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from uuid import uuid4
 
 from jsonschema.validators import validator_for
 from packaging.requirements import InvalidRequirement, Requirement
@@ -786,10 +785,6 @@ class SkillManager:
     ) -> tuple[LoadedSkill, ModuleType] | None:
         """Load startup files or proposed source. Only _publish changes the live skill."""
         module_name = f"odin_skill_{path.stem}"
-        # Decorators such as @dataclass need a registered module during exec.
-        # A save must not borrow the working module's name, even temporarily.
-        import_name = module_name if source is None else f"_odin_candidate_{uuid4().hex}"
-        previous_module = sys.modules.get(import_name)
 
         # Pre-load: extract and resolve dependencies from source *before*
         # executing the module, so that imports succeed.
@@ -805,17 +800,27 @@ class SkillManager:
             dep_diagnostics = self._prepare_dependencies(path, source)
 
         try:
-            spec = importlib.util.spec_from_file_location(import_name, path)
+            spec = importlib.util.spec_from_file_location(module_name, path)
             if not spec or not spec.loader:
                 self.definition_errors[path.name] = "LoadError: cannot create module spec"
                 log.warning("Cannot create module spec for %s", path)
                 return None
 
             module = importlib.util.module_from_spec(spec)
-            sys.modules[import_name] = module
             # Validate the source we just read, not an importlib timestamp/size
             # cache that can still contain a previous same-size edit.
-            exec(compile(source, str(path), "exec"), module.__dict__)
+            code = compile(source, str(path), "exec")
+            # Dataclasses need registration during exec; pickle needs the same
+            # name after restart. Restore the accepted module until publication.
+            previous_module = sys.modules.get(module_name)
+            sys.modules[module_name] = module
+            try:
+                exec(code, module.__dict__)
+            finally:
+                if previous_module is None:
+                    sys.modules.pop(module_name, None)
+                else:
+                    sys.modules[module_name] = previous_module
 
             # Shared startup/create/edit/install publication boundary. Loading
             # remains trusted execution; no mandatory static preflight is added.
@@ -858,29 +863,9 @@ class SkillManager:
             )
             log.error("Failed to load skill %s: %s", path.name, e)
             return None
-        finally:
-            if previous_module is not None:
-                sys.modules[import_name] = previous_module
-            else:
-                sys.modules.pop(import_name, None)
-
-    @staticmethod
-    def _set_module(name: str, module: ModuleType | None) -> None:
-        previous = sys.modules.get(name)
-        if module is None:
-            sys.modules.pop(name, None)
-        else:
-            # Keep the module's own import name resolvable for classes defined in it.
-            if module.__spec__ is not None:
-                sys.modules[module.__spec__.name] = module
-            sys.modules[name] = module
-        if previous and previous.__spec__ is not None:
-            alias = previous.__spec__.name
-            if alias.startswith("_odin_candidate_") and sys.modules.get(alias) is previous:
-                del sys.modules[alias]
 
     def _publish(self, skill: LoadedSkill, module: ModuleType) -> None:
-        self._set_module(skill.module_name, module)
+        sys.modules[skill.module_name] = module
         self._skills[skill.name] = skill
         self.definition_errors.pop(skill.file_path.name, None)
         log.info("Loaded skill: %s from %s", skill.name, skill.file_path.name)
@@ -892,7 +877,7 @@ class SkillManager:
             # rather than deriving from skill name, which could differ for
             # manually placed skill files.
             mod_name = skill.module_name or f"odin_skill_{name}"
-            self._set_module(mod_name, None)
+            sys.modules.pop(mod_name, None)
             del self._skills[name]
 
     def _validate_name(self, name: str) -> str | None:
