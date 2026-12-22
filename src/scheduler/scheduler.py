@@ -1570,6 +1570,10 @@ class Scheduler:
                     return False
             elif self._tracks_run_start(schedule):
                 await self._mark_run_started(schedule)
+            if not (scheduled and schedule.get("retry_at")):
+                # Not a retry of an earlier run, so it has all its retries:
+                # one run that used them up must not leave later ones without.
+                schedule["retry_count"] = 0
             identity = self._execution_identity(schedule)
             nonce = uuid.uuid4().hex
             self._active_execution_nonces.add(nonce)

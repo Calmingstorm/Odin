@@ -872,6 +872,60 @@ class TestSchedulerRetry:
         assert "retry_at" not in state  # no more retries
         assert state["consecutive_failures"] == 3
 
+    async def test_every_new_run_has_its_own_retries(self, tmp_path):
+        """#885: after one run used all its retries, later runs got none."""
+        s = _make_scheduler(tmp_path)
+        s._callback = AsyncMock(side_effect=RuntimeError("host unreachable"))
+        alerts = []
+
+        async def alert(_schedule, failures):
+            alerts.append(failures)
+
+        s._failure_callback = alert
+        sched = await s.add(
+            "nightly", "reminder", "chan1",
+            cron="0 3 * * *", max_retries=2, retry_backoff_seconds=60,
+        )
+
+        async def due(field):
+            async with s._lock:
+                s._schedules[0][field] = (
+                    datetime.now(UTC) - timedelta(seconds=1)
+                ).isoformat()
+            await s._tick()
+            state = s.list_all()[0]
+            return state["retry_count"], "retry_at" in state
+
+        for _night in range(3):
+            assert await due("next_run") == (1, True)
+            assert await due("retry_at") == (2, True)
+            assert await due("retry_at") == (2, False)
+        # The failures still add up over the nights, and so do the alerts.
+        assert s.list_all()[0]["consecutive_failures"] == 9 and alerts == [3, 6, 9]
+        attempts = [run["retry_attempt"] for run in await s.history.query(sched["id"])]
+        assert sorted(attempts) == [1, 1, 1, 2, 2, 2, 3, 3, 3]
+
+        # A run started by hand has them too.
+        assert (await s.run_now(sched["id"]))["status"] == "failure"
+        assert s.list_all()[0]["retry_count"] == 1 and s.list_all()[0]["retry_at"]
+
+    async def test_a_triggered_run_has_its_own_retries(self, tmp_path):
+        s = _make_scheduler(tmp_path)
+        s._callback = AsyncMock(side_effect=RuntimeError("host unreachable"))
+        await s.add(
+            "on push", "reminder", "chan1", trigger={"source": "github", "event": "push"},
+            max_retries=1, retry_backoff_seconds=60,
+        )
+        for _push in range(2):
+            assert await s.fire_triggers("github", {"event": "push"}) == 1
+            assert s.list_all()[0]["retry_count"] == 1 and s.list_all()[0]["retry_at"]
+            async with s._lock:
+                s._schedules[0]["retry_at"] = (
+                    datetime.now(UTC) - timedelta(seconds=1)
+                ).isoformat()
+            await s._tick()
+            assert "retry_at" not in s.list_all()[0]
+
     async def test_one_time_not_removed_while_retrying(self, tmp_path):
         """One-time schedule should not be removed if retry is pending."""
         s = _make_scheduler(tmp_path)
