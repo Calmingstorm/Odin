@@ -8,6 +8,8 @@ late-bound host resolution and the test patch seam.
 
 from __future__ import annotations
 
+import re
+
 from ...odin_log import get_logger
 from ...scheduler.scheduler import ScheduleConnectionUnavailableError
 from ...tools.execution_outcome import ToolFailure
@@ -43,18 +45,24 @@ def _when_it_runs(schedule: dict) -> str:
     """How a create or update reply ends: what was set, on the schedule's own clock (#887)."""
     if schedule.get("paused"):
         return "It is paused and does not run until it is resumed."
-    if schedule.get("trigger"):
-        return f"Trigger: {_trigger_text(schedule)}"
+
+    def shown(when) -> str:
+        local = _local_time(when, schedule.get("timezone")) if schedule.get("cron") else ""
+        return f"{when} ({local})" if local else str(when)
+
     next_run = schedule.get("next_run")
-    if not next_run:
-        return "It has no next run." if schedule.get("one_time") else ""
+    retry_at = re.sub(r"\.\d+", "", str(schedule.get("retry_at") or ""))  # whole seconds
+    # A failed run is tried again before the schedule's next regular run. A
+    # one-time schedule has only that retry; its own time has passed.
+    retry = f"Next run: {shown(retry_at)}, a retry of its failed run." if retry_at else ""
+    if schedule.get("trigger"):
+        return f"{retry} Trigger: {_trigger_text(schedule)}".strip()
+    if not next_run or (retry and schedule.get("one_time")):
+        return retry or ("It has no next run." if schedule.get("one_time") else "")
+    text = f"{retry} Then: " if retry else "Next run: "
     if not schedule.get("cron"):
-        return f"Next run: {next_run}"
-    local = _local_time(next_run, schedule.get("timezone"))
-    return (
-        f"Next run: {next_run}{f' ({local})' if local else ''}, "
-        f"cron in {schedule.get('timezone') or 'UTC'}"
-    )
+        return f"{text}{next_run}"
+    return f"{text}{shown(next_run)}, cron in {schedule.get('timezone') or 'UTC'}"
 
 
 class SchedulingTools:

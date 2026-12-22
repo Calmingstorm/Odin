@@ -346,6 +346,26 @@ class TestRepliesSayWhenItRuns:
             {"schedule_id": stored["id"], "description": "d"})) == (
             f"Updated schedule {stored['id']}. It has no next run.")
 
+    @pytest.mark.parametrize("timing, reply", [
+        ({"cron": "0 9 * * *", "cron_timezone": "America/New_York"},
+         r"Next run: 2099-01-01T12:00:00\+00:00 \(2099-01-01 07:00 EST\), a retry of its failed "
+         r"run\. Then: \S+ \(\d{4}-\d\d-\d\d 09:00 E[SD]T\), cron in America/New_York"),
+        ({"run_at": "2098-12-31T09:00:00-05:00"},
+         r"Next run: 2099-01-01T12:00:00\+00:00, a retry of its failed run\."),
+        ({"trigger": {"source": "github", "event": "push"}},
+         r"Next run: 2099-01-01T12:00:00\+00:00, a retry of its failed run\. "
+         r"Trigger: source=github, event=push"),
+    ], ids=["cron", "one-time", "trigger"])
+    async def test_a_waiting_retry_comes_first(self, real, timing, reply):
+        _reply, stored = await self._add(real, **timing)
+        async with real.scheduler._lock:
+            real.scheduler._schedules[0]["retry_at"] = "2099-01-01T12:00:00.123456+00:00"
+        update = {"schedule_id": stored["id"], "description": "d"}
+        said = await real._handle_update_schedule(update)
+        assert re.fullmatch(rf"Updated schedule {stored['id']}\. {reply}", said), said
+        said = await real._handle_update_schedule({**update, "paused": True})
+        assert said.endswith("It is paused and does not run until it is resumed.")
+
 
 class TestDeleteAndParse:
     async def test_delete(self):
