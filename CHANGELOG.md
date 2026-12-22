@@ -6,53 +6,63 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.40.0] - 2026-12-21
 
-One-click updates for every install type. The WebUI Update button now installs releases on `.deb` installs
-through a root job the package ships, and git-checkout updates are hardened (#862, and the update half of #863).
-Built by Claude; Odin reviewed two rounds and wrote the third.
+One-click updates for git checkouts and Debian package installs, with update guidance for Docker and other
+installs. Git-checkout updates are hardened (#862, and the update half of #863). Built by Claude; Odin reviewed two
+rounds and wrote the third.
+
+### Upgrade notes
+- **`.deb` installs:** upgrade to 4.40.0 once by hand (`sudo apt install ./odin_4.40.0_amd64.deb`); after that the
+  Update button installs new releases. Turn it off with `sudo systemctl disable --now odin-update.path`; later
+  upgrades keep that choice. If your install restricts the `odin` account's sudo, turn it off: the package's install
+  script runs Odin's own Python environment as root, as every manual upgrade does (`SECURITY.md`).
+- **Git checkouts:** updates before 4.40.0 could leave `config.yml` readable by every local user (#862), and the
+  update to 4.40.0 itself still runs the old updater. Afterwards check it with `stat -c %a config.yml`, run
+  `chmod 600 config.yml` if it is not 600, and rotate the tokens in it if other local accounts could have read it.
+  4.40.0 keeps the mode it finds; it does not tighten one an earlier update loosened.
+- The package job installs nothing when it cannot download and verify the running version's package first (its
+  rollback copy); try again later, or update by hand.
 
 ### Added
 - **One-click updates on `.deb` installs.** Odin writes a request naming one release version; the package's
   `odin-update.path` starts `odin-update.service`, a root job outside `odin.service` (`/usr/libexec/odin-update`,
   standard library only). It downloads the requested release's package and the running version's package from this
   repository's GitHub releases, checks each against GitHub's published SHA-256 and the package's own name, version and
-  architecture, installs the update with apt (waiting for its lock), and confirms Odin stays up for 30 seconds. If
-  the install fails or Odin does not stay up, it reinstalls the previous version under the dpkg frontend lock and
-  starts Odin again; it never undoes a version another installation put in place meanwhile. Its log is in
-  `journalctl -u odin-update`.
-- **Update progress.** `GET /api/update/status` (route 236) reports each step. The Update page follows its own
-  update through the restart (also when a proxy answers 502, 503 or 504 meanwhile), reloads into the new version, or
-  shows why it failed with the last log lines and the manual commands. Docker and other installs get the host
-  commands instead of a button.
-- **Startup recovery for git installs.** If Odin is stopped in the middle of an update, the next start moves
+  architecture, installs the update with apt (waiting for its lock), and, when Odin was running, checks for 30
+  seconds that his service stays up. If the install fails or the service does not stay up, it tries to reinstall the
+  previous version under the dpkg frontend lock (waiting up to ten minutes for it) and start Odin again. It refuses
+  that rollback when the installed package no longer matches the attempted update, and a rollback can itself fail;
+  it reinstalls Odin's package only, not dependencies apt changed. Its log is in `journalctl -u odin-update`.
+- **Update progress:** `GET /api/update/status`, bringing the REST API to 236 routes. The Update page follows its
+  own update through the restart (also while a proxy answers 502, 503 or 504), reloads into the new version, or shows
+  why it failed, with the install's last log lines when there are any and the manual commands. It stops waiting
+  after 20 minutes without news of that update, asks you to sign in again if your session ended, and keeps showing a
+  failed, interrupted or rolled-back update for 24 hours. Docker installs get the host commands instead of a button;
+  other installs get the release link and install guidance.
+- **Startup recovery for git checkouts:** if Odin is stopped in the middle of an update, the next start moves
   `config.yml` and `.env` back into place (recorded in `data/update-recovery.json`, under a lock the updater holds).
 
 ### Changed
 - The update check reads GitHub's public release API directly; it no longer needs a logged-in GitHub CLI. GitHub
-  allows 60 such requests an hour per network, so answers are kept for five minutes unless you press **Check for
-  updates**. Versions are compared numerically.
-- `POST /api/update/apply` answers 202 at once on git and package installs, with a `request_id` (it held the request
-  for the whole git update, and refused every package install). Progress comes from `/api/update/status`.
+  allows 60 such requests an hour per IP address, so answers are kept for five minutes; **Check for updates** and
+  applying the latest release ask again. Versions are compared numerically.
+- `POST /api/update/apply`: an accepted request returns 202 with a `request_id` without waiting for the installation
+  (it held the request for the whole git update, and refused every package install). Progress comes from
+  `/api/update/status`. When Odin cannot confirm that the package job took a request, it still answers 202 with the
+  id and the page follows its status.
 - Git updates install only a release newer than the checkout's own version (an unreadable version is refused), one
-  at a time, also while a restart is pending. Staged changes, a missing local `master` and changes made during the
-  fetch are refused. A failed update returns `HEAD`, the branch you were on and `master` to where they were, without
-  discarding local work, and `master` moves back only if nothing else moved it.
+  at a time, also while a restart is pending. Staged changes, unexpected tracked modifications and a missing local
+  `master` are refused, and the update stops if the starting refs change during the fetch. On failure it tries to
+  return `HEAD`, the branch you were on and `master` to where they were, and refuses rather than overwrite work done
+  in between; `master` moves back only if nothing else moved it.
 
 ### Fixed
 - **#862:** a git update rewrote `config.yml` with the template's mode (0644), exposing its secrets, and failed
   whenever a release changed the template under a skip-worktree `config.yml`. The operator's files are now moved
-  aside while git works and moved back afterwards, keeping their contents, permissions, symlinks and skip-worktree
-  flag, also in a rollback.
+  aside while git works and moved back afterwards, keeping their contents, permissions and symlinks, also in a
+  rollback. Their skip-worktree flag is restored too; if the git index is locked, that is retried at the next start
+  (until it succeeds, another update is refused).
 - **#863 (update half):** git and pip ran on the event loop, freezing Discord and the WebUI for up to two minutes
   during an update; they now run in worker threads. Bytecode cleanup no longer enters `.venv`, `.git` or `data`.
-
-### Upgrade notes
-- Existing `.deb` installs: upgrade to 4.40.0 once by hand (`sudo apt install ./odin_4.40.0_amd64.deb`); from then
-  on the Update button installs new releases. The package enables `odin-update.path` on the first upgrade that ships
-  it; `sudo systemctl disable --now odin-update.path` turns one-click updates off, and later upgrades keep that.
-- The root job installs nothing when it cannot download and verify the running version's package first; try again
-  later, or update by hand. A rollback reinstalls Odin's package only, not dependencies apt changed.
-- On installs that restrict the `odin` account's sudo, turn one-click updates off: the package's install script runs
-  Odin's own Python environment as root, as every manual upgrade does (`SECURITY.md`).
 
 ## [4.39.0] - 2026-12-21
 
