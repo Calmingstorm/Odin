@@ -20,7 +20,9 @@ from datetime import datetime
 from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+from uuid import uuid4
 
 from jsonschema.validators import validator_for
 from packaging.requirements import InvalidRequirement, Requirement
@@ -757,9 +759,9 @@ class SkillManager:
 
     def _load_all(self) -> None:
         for path in sorted(self.skills_dir.glob("*.py")):
-            skill = self._load_skill(path)
-            if skill:
-                self._skills[skill.name] = skill
+            loaded = self._load_skill(path)
+            if loaded:
+                self._publish(*loaded)
         # Apply persisted disabled state
         for name in self._disabled:
             if name in self._skills:
@@ -767,20 +769,26 @@ class SkillManager:
         if self._skills:
             log.info("Loaded %d skill(s): %s", len(self._skills), ", ".join(self._skills))
 
-    def _load_skill(self, path: Path) -> LoadedSkill | None:
+    def _load_skill(
+        self, path: Path, source: str | None = None,
+    ) -> tuple[LoadedSkill, ModuleType] | None:
+        """Load startup files or proposed source. Only _publish changes the live skill."""
         module_name = f"odin_skill_{path.stem}"
-        previous_module = sys.modules.get(module_name)
-        accepted = False
+        # Decorators such as @dataclass need a registered module during exec.
+        # A save must not borrow the working module's name, even temporarily.
+        import_name = module_name if source is None else f"_odin_candidate_{uuid4().hex}"
+        previous_module = sys.modules.get(import_name)
 
         # Pre-load: extract and resolve dependencies from source *before*
         # executing the module, so that imports succeed.
         dep_diagnostics: list[SkillDiagnostic] = []
-        try:
-            source = path.read_text()
-        except Exception as e:
-            self.definition_errors[path.name] = type(e).__name__ + ": cannot read skill module"
-            log.error("Cannot read skill file %s: %s", path, e)
-            return None
+        if source is None:
+            try:
+                source = path.read_text()
+            except Exception as e:
+                self.definition_errors[path.name] = type(e).__name__ + ": cannot read skill module"
+                log.error("Cannot read skill file %s: %s", path, e)
+                return None
 
         pre_deps = _extract_dependencies_from_source(source)
         if pre_deps:
@@ -790,14 +798,14 @@ class SkillManager:
                 lvl("Skill %s deps: %s", path.name, d.message)
 
         try:
-            spec = importlib.util.spec_from_file_location(module_name, path)
+            spec = importlib.util.spec_from_file_location(import_name, path)
             if not spec or not spec.loader:
                 self.definition_errors[path.name] = "LoadError: cannot create module spec"
                 log.warning("Cannot create module spec for %s", path)
                 return None
 
             module = importlib.util.module_from_spec(spec)
-            sys.modules[module_name] = module
+            sys.modules[import_name] = module
             # Validate the source we just read, not an importlib timestamp/size
             # cache that can still contain a previous same-size edit.
             exec(compile(source, str(path), "exec"), module.__dict__)
@@ -813,7 +821,6 @@ class SkillManager:
             if not callable(execute_fn):
                 self.definition_errors[path.name] = "LoadError: missing execute() function"
                 log.warning("Skill %s: missing execute() function", path.name)
-                del sys.modules[module_name]
                 return None
 
             # Parse rich metadata from definition
@@ -826,9 +833,6 @@ class SkillManager:
             all_diagnostics = dep_diagnostics + meta_diagnostics
 
             name = definition["name"]
-            accepted = True
-            self.definition_errors.pop(path.name, None)
-            log.info("Loaded skill: %s from %s", name, path.name)
             return LoadedSkill(
                 name=name,
                 definition=definition,
@@ -839,21 +843,40 @@ class SkillManager:
                 status=SkillStatus.LOADED,
                 metadata=metadata,
                 diagnostics=all_diagnostics,
-            )
+            ), module
 
         except Exception as e:
             self.definition_errors[path.name] = (
                 type(e).__name__ + ": invalid skill definition or module"
             )
             log.error("Failed to load skill %s: %s", path.name, e)
-            sys.modules.pop(module_name, None)
             return None
         finally:
-            if not accepted:
-                if previous_module is not None:
-                    sys.modules[module_name] = previous_module
-                else:
-                    sys.modules.pop(module_name, None)
+            if previous_module is not None:
+                sys.modules[import_name] = previous_module
+            else:
+                sys.modules.pop(import_name, None)
+
+    @staticmethod
+    def _set_module(name: str, module: ModuleType | None) -> None:
+        previous = sys.modules.get(name)
+        if module is None:
+            sys.modules.pop(name, None)
+        else:
+            # Keep the module's own import name resolvable for classes defined in it.
+            if module.__spec__ is not None:
+                sys.modules[module.__spec__.name] = module
+            sys.modules[name] = module
+        if previous and previous.__spec__ is not None:
+            alias = previous.__spec__.name
+            if alias.startswith("_odin_candidate_") and sys.modules.get(alias) is previous:
+                del sys.modules[alias]
+
+    def _publish(self, skill: LoadedSkill, module: ModuleType) -> None:
+        self._set_module(skill.module_name, module)
+        self._skills[skill.name] = skill
+        self.definition_errors.pop(skill.file_path.name, None)
+        log.info("Loaded skill: %s from %s", skill.name, skill.file_path.name)
 
     def _unload_skill(self, name: str) -> None:
         if name in self._skills:
@@ -862,7 +885,7 @@ class SkillManager:
             # rather than deriving from skill name, which could differ for
             # manually placed skill files.
             mod_name = skill.module_name or f"odin_skill_{name}"
-            sys.modules.pop(mod_name, None)
+            self._set_module(mod_name, None)
             del self._skills[name]
 
     def _validate_name(self, name: str) -> str | None:
@@ -891,59 +914,7 @@ class SkillManager:
             return ToolFailure(
                 f"'{path.name}' holds another loaded skill. Use edit_skill on that skill instead."
             )
-        # A same-name file that failed to load is not in _skills, and only the
-        # WebUI deletes failed skills. A candidate that does not load puts the
-        # original bytes (and their recorded error) back instead of removing them.
-        previous: bytes | None = None
-        previous_error = self.definition_errors.get(path.name)
-        if path.exists():
-            try:
-                previous = path.read_bytes()
-            except OSError as e:
-                return ToolFailure(f"Failed to read the existing skill file: {e}")
-        try:
-            path.write_text(code)
-        except Exception as e:
-            return ToolFailure(f"Failed to write skill file: {e}")
-
-        skill = self._load_skill(path)
-        if not skill:
-            restored = self._restore_rejected_candidate(path, previous, previous_error)
-            return ToolFailure(
-                "Skill file written but failed to load. Check syntax and required "
-                "exports (SKILL_DEFINITION dict + async execute function)." + restored
-            )
-
-        if skill.name != name:
-            # The candidate was never published. Its declared name may belong
-            # to an unrelated working skill; unload only the candidate module.
-            sys.modules.pop(skill.module_name, None)
-            restored = self._restore_rejected_candidate(path, previous, previous_error)
-            return ToolFailure(
-                f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
-                f"('{name}'). They must be identical." + restored
-            )
-
-        self._skills[name] = skill
-        return f"Skill '{name}' created and loaded successfully. It's now available as a tool."
-
-    def _restore_rejected_candidate(
-        self, path: Path, previous: bytes | None, previous_error: str | None
-    ) -> str:
-        """Undo a rejected create_skill write; return a note for the caller."""
-        if previous is None:
-            path.unlink(missing_ok=True)
-            return ""
-        try:
-            path.write_bytes(previous)
-        except OSError as e:
-            log.error("Could not restore skill file %s: %s", path.name, e)
-            return f" The previous {path.name} could not be restored: {e}"
-        if previous_error is None:
-            self.definition_errors.pop(path.name, None)
-        else:
-            self.definition_errors[path.name] = previous_error
-        return f" The previous {path.name} was kept unchanged."
+        return self._save_skill(name, path, code)
 
     @_changes_skill
     def edit_skill(self, name: str, code: str) -> str:
@@ -951,35 +922,56 @@ class SkillManager:
         if name not in self._skills:
             return ToolFailure(f"Skill '{name}' not found.")
 
-        path = self._skills[name].file_path
-        old_code = path.read_text() if path.exists() else ""
+        return self._save_skill(name, self._skills[name].file_path, code)
 
+    def _save_skill(self, name: str, path: Path, code: str) -> str:
+        previous = self._skills.get(name)
+        # A failed startup file is not in _skills. Preserve its own diagnostic
+        # if a proposed repair also fails, just as we preserve its source.
+        repair = not previous and path.exists()
+        previous_error = self.definition_errors.get(path.name)
+        note = f" The previous {path.name} was kept unchanged." if repair else ""
+        loaded = self._load_skill(path, code)
+        if not loaded:
+            if previous:
+                return ToolFailure("New code failed to load. Reverted to previous version.")
+            if repair:
+                if previous_error is None:
+                    self.definition_errors.pop(path.name, None)
+                else:
+                    self.definition_errors[path.name] = previous_error
+            return ToolFailure(
+                "Skill file written but failed to load. Check syntax and required "
+                "exports (SKILL_DEFINITION dict + async execute function)." + note
+            )
+        skill, module = loaded
+        if skill.name != name:
+            if not repair:
+                self.definition_errors.pop(path.name, None)
+            if previous:
+                note = " Reverted to previous version."
+            return ToolFailure(
+                f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
+                f"('{name}'). They must be identical." + note
+            )
+
+        # Readers (including startup's *.py scan) see only complete, accepted source.
         try:
-            path.write_text(code)
+            fd, temporary = tempfile.mkstemp(dir=path.parent)
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    stream.write(code)
+                os.replace(temporary, path)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
         except Exception as e:
             return ToolFailure(f"Failed to write skill file: {e}")
 
-        previous_skill = self._skills[name]
-        previous_module = sys.modules.get(previous_skill.module_name)
-        skill = self._load_skill(path)
-        if not skill:
-            # Restore old code
-            path.write_text(old_code)
-            return ToolFailure("New code failed to load. Reverted to previous version.")
-
-        if skill.name != name:
-            # Name mismatch — revert to old code
-            path.write_text(old_code)
-            if previous_module is not None:
-                sys.modules[previous_skill.module_name] = previous_module
-            return ToolFailure(
-                f"SKILL_DEFINITION.name ('{skill.name}') doesn't match filename "
-                f"('{name}'). They must be identical. Reverted to previous version."
-            )
-
-        if name in self._disabled or previous_skill.status == SkillStatus.DISABLED:
+        if previous and (name in self._disabled or previous.status == SkillStatus.DISABLED):
             skill.status = SkillStatus.DISABLED
-        self._skills[name] = skill
+        self._publish(skill, module)
+        if not previous:
+            return f"Skill '{name}' created and loaded successfully. It's now available as a tool."
         return f"Skill '{name}' updated and reloaded successfully."
 
     @_changes_skill
@@ -1115,8 +1107,7 @@ class SkillManager:
         ]
         loaded_files = {s.file_path.name for s in self._skills.values()}
         for filename, error in sorted(self.definition_errors.items()):
-            # A rejected create is deleted; a rejected edit restores the active
-            # skill. Neither should appear as a second, failed listing entry.
+            # A rejected save is not a second, failed on-disk skill.
             if filename in loaded_files or not (self.skills_dir / filename).exists():
                 continue
             skills.append({

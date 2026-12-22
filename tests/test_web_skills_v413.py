@@ -301,10 +301,10 @@ async def test_a_slow_skill_save_does_not_stop_everything_else(tmp_path, monkeyp
     finished_in_time = []
     load = manager._load_skill
 
-    def slow_load(path):
+    def slow_load(path, source=None):
         installing.set()
         finished_in_time.append(installed.wait(5))
-        return load(path)
+        return load(path, source)
 
     monkeypatch.setattr(manager, "_load_skill", slow_load)
     name, path = ("new", "/api/skills") if method == "POST" else ("demo", "/api/skills/demo")
@@ -435,3 +435,43 @@ async def test_config_write_uses_the_published_schema(tmp_path, monkeypatch, sav
         assert (await client.put(url, json={"config": {"limit": 5}})).status == 200
         assert await manager.execute("demo", {}) == "6"
         assert (await client.put("/api/skills/missing/config", json={})).status == 404
+
+
+async def test_export_and_web_readers_never_see_a_rejected_save(tmp_path, monkeypatch):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    state = SimpleNamespace(pending_files={})
+    chat = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                      prompt_builder=bot.prompt_builder, channel_state=state)
+    started, release = threading.Event(), threading.Event()
+
+    def install(_packages):
+        started.set()
+        assert release.wait(5)
+        return [], [], []
+
+    monkeypatch.setattr("src.tools.skill_manager.resolve_dependencies", install)
+    candidate = code(result="bad").replace('"description":', '"dependencies":["x"], "description":')
+    candidate += "raise ImportError('not installed')"
+    async with TestClient(TestServer(app_for(bot))) as client:
+        async def read_all():
+            await chat.dispatch("export_skill", {"name": "demo"}, user_id="u",
+                                message=SimpleNamespace(channel=SimpleNamespace(id=42)),
+                                skill_file_delivery="stage", effects=SimpleNamespace())
+            assert state.pending_files["42"].pop() == (code().encode(), "demo.py")
+            assert (await (await client.get("/api/skills")).json())[0]["code"] == code()
+            assert (await (await client.get("/api/skills/demo")).json())["code"] == code()
+            assert await manager.execute("demo", {}) == "ok"
+
+        saving = asyncio.create_task(client.put("/api/skills/demo", json={"code": candidate}))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            await read_all()
+            restarted = SkillManager(str(manager.skills_dir), MagicMock())
+            assert await restarted.execute("demo", {}) == "ok"
+        finally:
+            release.set()
+            response = await saving
+        assert response.status == 400
+        await read_all()
