@@ -10,9 +10,10 @@ dispatch-table file. Behavior is pinned by
   and reports ``effects.rebuild_system_prompt=True``
 - ``invoke_skill`` fails loudly on missing name / unknown skill /
   non-dict input / missing required fields
-- ``export_skill`` ALWAYS stages, in both pipelines
-- file delivery: ``"send"`` posts to the channel now (chat), ``"stage"``
-  appends to the per-channel pending-files queue (autonomous loop)
+- a skill's own messages and files are posted to the channel when the skill
+  posts them, whatever runs it (chat, loop, schedule, agent, background task)
+- ``export_skill``: ``"stage"`` appends to the per-channel pending-files queue,
+  which only a Discord chat reply reads; ``"send"`` posts to the channel now
 """
 
 from __future__ import annotations
@@ -36,6 +37,27 @@ log = get_logger("discord")
 SKILL_CRUD_TOOLS = frozenset(
     {"create_skill", "edit_skill", "delete_skill", "enable_skill", "disable_skill", "install_skill"}
 )
+
+
+def skill_message_callback(channel):
+    """A skill's ``post_message``: its text goes to *channel*, secrets scrubbed."""
+
+    async def _skill_msg(text: str) -> None:
+        await channel.send(scrub_response_secrets(text))
+
+    return _skill_msg
+
+
+def skill_file_callback(channel):
+    """A skill's ``post_file``: the file goes to *channel* when the skill posts it."""
+
+    async def _skill_file_send(data: bytes, filename: str, caption: str = "") -> None:
+        await channel.send(
+            content=caption or None,
+            file=discord.File(io.BytesIO(data), filename=filename),
+        )
+
+    return _skill_file_send
 
 
 class SkillTools:
@@ -118,10 +140,13 @@ class SkillTools:
             if isinstance(export_result, str):
                 return export_result, effects
             file_bytes, filename = export_result
-            channel_id_key = str(getattr(message.channel, "id", ""))
-            self.channel_state.pending_files.setdefault(channel_id_key, []).append(
-                (file_bytes, filename)
-            )
+            if skill_file_delivery == "stage":
+                channel_id_key = str(getattr(message.channel, "id", ""))
+                self.channel_state.pending_files.setdefault(channel_id_key, []).append(
+                    (file_bytes, filename)
+                )
+            else:
+                await skill_file_callback(message.channel)(file_bytes, filename)
             return f"Skill '{tool_input['name']}' exported as {filename}.", effects
 
         if tool_name == "skill_status":
@@ -172,8 +197,8 @@ class SkillTools:
             result = await self.skill_manager.execute(
                 target_name,
                 skill_input,
-                message_callback=self._skill_message_cb(message),
-                file_callback=self._skill_file_cb(message, skill_file_delivery),
+                message_callback=skill_message_callback(message.channel),
+                file_callback=skill_file_callback(message.channel),
                 requester_id=user_id,
             )
             return result, effects
@@ -183,38 +208,10 @@ class SkillTools:
             result = await self.skill_manager.execute(
                 tool_name,
                 tool_input,
-                message_callback=self._skill_message_cb(message),
-                file_callback=self._skill_file_cb(message, skill_file_delivery),
+                message_callback=skill_message_callback(message.channel),
+                file_callback=skill_file_callback(message.channel),
                 requester_id=user_id,
             )
             return result, effects
 
         raise KeyError(f"not a native tool: {tool_name}")  # callers gate on handles()
-
-    # -- skill callbacks ----------------------------------------------------------
-    # These mirror the old inline closures exactly. scrub_response_secrets is
-    # imported from response_guards, whose definition is byte-identical to
-    # client.py's copy (verified at extraction).
-
-    def _skill_message_cb(self, message):
-        async def _skill_msg(text: str) -> None:
-            await message.channel.send(scrub_response_secrets(text))
-
-        return _skill_msg
-
-    def _skill_file_cb(self, message, mode: Literal["send", "stage"]):
-        if mode == "send":
-
-            async def _skill_file_send(data: bytes, filename: str, caption: str = "") -> None:
-                await message.channel.send(
-                    content=caption or None,
-                    file=discord.File(io.BytesIO(data), filename=filename),
-                )
-
-            return _skill_file_send
-
-        async def _skill_file_stage(data: bytes, filename: str, caption: str = "") -> None:
-            ch_id_key = str(getattr(message.channel, "id", ""))
-            self.channel_state.pending_files.setdefault(ch_id_key, []).append((data, filename))
-
-        return _skill_file_stage

@@ -299,6 +299,7 @@ async def run_background_task(
                 step_desc=step_desc,
                 mcp_manager=mcp_manager,
                 requester_id=task.requester_id,
+                channel=task.channel,
             )
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             structured_ok: bool | None = None
@@ -520,6 +521,7 @@ async def _execute_tool(
     step_desc: str = "",
     mcp_manager: MCPManager | None = None,
     requester_id: str = "",
+    channel: discord.abc.Messageable | None = None,
 ) -> str | ToolResult:
     from ..tools.runtime_delivery import deliver_runtime_result, execution_delivery_scope
 
@@ -535,6 +537,7 @@ async def _execute_tool(
             step_desc,
             mcp_manager,
             requester_id,
+            channel,
         )
         return deliver_runtime_result(
             executor,
@@ -556,6 +559,7 @@ async def _execute_tool_captured(
     step_desc: str = "",
     mcp_manager: MCPManager | None = None,
     requester_id: str = "",
+    channel: discord.abc.Messageable | None = None,
 ) -> str | ToolResult:
     """Execute a single tool, routing to the right handler.
 
@@ -677,7 +681,15 @@ async def _execute_tool_captured(
         text = "\n".join(lines)
         return ToolFailure(text) if batch.failed else text
 
-    # Skills
+    # Skills. What a skill posts goes to the task's channel, as it does in chat.
+    callbacks: dict = {}
+    if channel is not None:
+        from .native_tools.skills_tools import skill_file_callback, skill_message_callback
+
+        callbacks = {
+            "message_callback": skill_message_callback(channel),
+            "file_callback": skill_file_callback(channel),
+        }
     if tool_name == "invoke_skill":
         target_name = tool_input.get("name")
         if not target_name:
@@ -707,10 +719,12 @@ async def _execute_tool_captured(
         except ValueError as exc:
             return f"Error: invoke_skill invalid selected skill input: {exc}"
         return await skill_manager.execute(
-            target_name, skill_input, requester_id=requester_id or None
+            target_name, skill_input, requester_id=requester_id or None, **callbacks
         )
     if skill_manager.has_skill(tool_name):
-        return await skill_manager.execute(tool_name, tool_input, requester_id=requester_id or None)
+        return await skill_manager.execute(
+            tool_name, tool_input, requester_id=requester_id or None, **callbacks
+        )
 
     # MCP tools (namespaced as mcp_<server>_<tool>)
     if mcp_manager is not None and mcp_manager.has_tool(tool_name):

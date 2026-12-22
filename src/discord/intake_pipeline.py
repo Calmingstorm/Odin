@@ -51,6 +51,7 @@ from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..sessions.manager import CHAT_RESPONSE_MAX_CHARS
 from . import auto_steer
+from .delivery import DISCORD_MAX_FILES
 from .response_guards import combine_bot_messages, scrub_response_secrets
 from .typing_keeper import turn_typing
 
@@ -1247,9 +1248,11 @@ class MessagePipeline:
         else:
             # Streamed response already on Discord — post pending files separately
             pending = self._channel_state.pending_files.pop(channel_id, [])
-            if pending:
+            # A full message at a time: Discord refuses more files at once.
+            for start in range(0, len(pending), DISCORD_MAX_FILES):
                 discord_files = [
-                    discord.File(io.BytesIO(data), filename=fname) for data, fname in pending
+                    discord.File(io.BytesIO(data), filename=fname)
+                    for data, fname in pending[start : start + DISCORD_MAX_FILES]
                 ]
                 try:
                     await message.channel.send(files=discord_files)

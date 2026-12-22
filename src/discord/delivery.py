@@ -27,6 +27,8 @@ from ..odin_log import get_logger
 log = get_logger("discord")
 
 DISCORD_MAX_LEN = 2000
+# Discord refuses a message with more attachments, text and all.
+DISCORD_MAX_FILES = 10
 SEND_MAX_RETRIES = 3
 # Discord's documented "Unknown Message" API error. A reply to a deleted
 # source message reaches this as an invalid message-reference response.
@@ -459,7 +461,8 @@ class ResponseDelivery:
     async def send_chunked(self, message, text: str) -> None:
         """Send a response, splitting into chunks if it exceeds Discord's limit.
         If the response is very long, send as a file attachment instead.
-        Attaches any pending skill files to the first message."""
+        Attaches any pending skill files to the first message; files past
+        Discord's limit per message follow in further messages."""
         # Collect pending file attachments from skills (per-channel)
         pending = self.channel_state.pending_files.pop(str(message.channel.id), [])
 
@@ -471,7 +474,8 @@ class ResponseDelivery:
         # with no commentary is a complete reply.
         if not text.strip():
             if discord_files:
-                await self.send_with_retry(message, "", files=discord_files)
+                await self.send_with_retry(message, "", files=discord_files[:DISCORD_MAX_FILES])
+                await self._send_further_files(message, discord_files[DISCORD_MAX_FILES:])
             else:
                 log.debug("Empty response with no files — nothing to send")
             return
@@ -482,17 +486,23 @@ class ResponseDelivery:
                 io.BytesIO(text.encode("utf-8")),
                 filename="response.md",
             )
-            discord_files.append(text_file)
+            # The answer's own file always goes with its note.
+            first = [*discord_files[: DISCORD_MAX_FILES - 1], text_file]
             await self.send_with_retry(
-                message, "Response too long for chat, attached as file:", files=discord_files
+                message, "Response too long for chat, attached as file:", files=first
             )
+            await self._send_further_files(message, discord_files[DISCORD_MAX_FILES - 1 :])
             return
 
+        first_files = discord_files[:DISCORD_MAX_FILES]
+        further_files = discord_files[DISCORD_MAX_FILES:]
+
         if len(text) <= DISCORD_MAX_LEN:
-            if discord_files:
-                await self.send_with_retry(message, text, files=discord_files)
+            if first_files:
+                await self.send_with_retry(message, text, files=first_files)
             else:
                 await self.send_with_retry(message, text)
+            await self._send_further_files(message, further_files)
             return
 
         chunks: list[str] = []
@@ -567,9 +577,17 @@ class ResponseDelivery:
             chunks.append(current)
 
         for i, chunk in enumerate(chunks):
-            if i == 0 and discord_files:
-                await self.send_with_retry(message, chunk, files=discord_files)
+            if i == 0 and first_files:
+                await self.send_with_retry(message, chunk, files=first_files)
             elif i == 0:
                 await self.send_with_retry(message, chunk)
             else:
                 await self.send_with_retry(message, chunk, as_reply=False)
+        await self._send_further_files(message, further_files)
+
+    async def _send_further_files(self, message, files: list[discord.File]) -> None:
+        """Post the files a reply had no room for, a full message at a time."""
+        for start in range(0, len(files), DISCORD_MAX_FILES):
+            await self.send_with_retry(
+                message, "", as_reply=False, files=files[start : start + DISCORD_MAX_FILES]
+            )

@@ -370,20 +370,24 @@ class TestLoopDispatchParity:
         assert bot.tool_catalog.cached is None
         assert bot.prompt_builder.cached_skills_text != "stale"
 
-    async def test_export_skill_stages_pending_file_in_loop(self):
-        """Loop-path skill files are STAGED to _pending_files, not sent
-        directly to the channel (chat sends immediately) — §4.3-adjacent
-        parity subtlety worth its own tripwire."""
+    async def test_export_skill_posts_its_file_in_loop(self):
+        """A loop has no reply that reads the pending-files queue, so an
+        exported skill goes straight to the channel (#894); only a Discord
+        chat turn stages it for its reply."""
         bot, _ = build([text_response("unused")])
         bot.skill_manager.export_skill = lambda name: (b"zipbytes", "s1_skill.zip")
         from src.discord.tool_loop import _LoopMessageProxy
 
-        proxy = _LoopMessageProxy(FakeChannel(id=777), "4242", "loop")
+        channel = FakeChannel(id=777)
+        proxy = _LoopMessageProxy(channel, "4242", "loop")
         result = await bot.tool_loop.dispatch_loop_tool(
             "export_skill", {"name": "s1"}, proxy, "4242"
         )
         assert "exported as s1_skill.zip" in result
-        assert bot.channel_state.pending_files["777"] == [(b"zipbytes", "s1_skill.zip")]
+        (entry,) = channel.sent
+        assert [file.filename for file in entry["files"]] == ["s1_skill.zip"]
+        assert entry["files"][0].fp.read() == b"zipbytes"
+        assert bot.channel_state.pending_files == {}
 
     async def test_invoke_skill_missing_required_fields_errors(self):
         bot, _ = build([text_response("unused")])
