@@ -759,17 +759,62 @@ def test_rollback_holds_the_frontend_lock_from_ownership_check_through_install(
     assert not lock_is_held()
 
 
+@pytest.mark.parametrize("other_upgrade", [False, True])
+def test_rollback_waits_for_the_frontend_lock_before_checking_ownership(
+        job_module, paths, monkeypatch, other_upgrade):
+    _request(paths)
+    fake = FakeSystem(active=False)
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    release_at = fake.monotonic() + 3 * job_module.POLL_SECONDS
+    real_lockf = fcntl.lockf
+    advance = fake.sleep
+    waits = []
+
+    def contended(fd, flags):
+        assert flags == fcntl.LOCK_EX | fcntl.LOCK_NB
+        if fake.monotonic() < release_at:
+            raise OSError(errno.EAGAIN, "busy")
+        real_lockf(fd, flags)
+
+    def sleep(seconds):
+        waits.append(_status(paths))
+        advance(seconds)
+        if other_upgrade and fake.monotonic() >= release_at:
+            fake.installed = ("ii", "4.40.2")
+
+    monkeypatch.setattr(fcntl, "lockf", contended)
+    monkeypatch.setattr(fake, "sleep", sleep)
+    assert _job(job_module, fake, paths).run() == 1
+    assert len(waits) == 3
+    for progress in waits:
+        assert progress["state"] == "rolling_back" and progress["finished_at"] is None
+        assert "waiting for another package installation to finish" in progress["message"].lower()
+    status = _status(paths)
+    if other_upgrade:
+        assert status["state"] == "failed"
+        assert "changed the odin package to 4.40.2" in status["message"]
+        assert len(fake.installs()) == 1 and fake.installed == ("ii", "4.40.2")
+    else:
+        assert status["state"] == "rolled_back"
+        assert len(fake.installs()) == 2 and fake.installed == ("ii", "4.40.0")
+
+
 @pytest.mark.parametrize("lock_error", [errno.EAGAIN, errno.EACCES])
-def test_a_busy_frontend_lock_refuses_rollback(job_module, paths, monkeypatch, lock_error):
+def test_a_busy_frontend_lock_refuses_rollback_at_deadline(
+        job_module, paths, monkeypatch, lock_error):
     _request(paths)
     fake = FakeSystem()
     fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    deadline = fake.monotonic() + job_module.APT_LOCK_TIMEOUT
+    monkeypatch.setattr(job_module, "POLL_SECONDS", 7)  # last sleep must be shorter
 
     def busy(fd, _flags):
+        assert fake.monotonic() <= deadline
         raise OSError(lock_error, os.strerror(lock_error))
 
     monkeypatch.setattr(fcntl, "lockf", busy)
     assert _job(job_module, fake, paths).run() == 1
+    assert fake.monotonic() == deadline
     status = _status(paths)
     assert status["state"] == "failed"
     assert "Could not lock dpkg" in status["message"]
@@ -782,11 +827,33 @@ def test_a_missing_frontend_lock_refuses_rollback(job_module, paths, frontend_lo
     _request(paths)
     fake = FakeSystem()
     fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    start = fake.monotonic()
     assert _job(job_module, fake, paths).run() == 1
+    assert fake.monotonic() == start
     status = _status(paths)
     assert status["state"] == "failed" and "Could not lock dpkg" in status["message"]
     assert len(fake.installs()) == 1 and fake.installed == ("iF", "4.40.1")
     assert not frontend_lock.exists()
+
+
+def test_rollback_refuses_a_frontend_lock_replaced_while_waiting(
+        job_module, paths, frontend_lock, monkeypatch):
+    _request(paths)
+    fake = FakeSystem()
+    fake.install_results["4.40.1"] = (100, ("iF", "4.40.1"))
+    real_lockf = fcntl.lockf
+
+    def replace_lock(fd, flags):
+        monkeypatch.setattr(fcntl, "lockf", real_lockf)
+        frontend_lock.unlink()
+        frontend_lock.touch()
+        raise OSError(errno.EAGAIN, "busy")
+
+    monkeypatch.setattr(fcntl, "lockf", replace_lock)
+    assert _job(job_module, fake, paths).run() == 1
+    status = _status(paths)
+    assert status["state"] == "failed" and "Could not lock dpkg" in status["message"]
+    assert len(fake.installs()) == 1 and fake.installed == ("iF", "4.40.1")
 
 
 def test_a_removed_target_is_not_automatically_reinstalled(job_module, paths):

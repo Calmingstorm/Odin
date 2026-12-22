@@ -18,6 +18,7 @@ inside odin.service: the package's upgrade stops and restarts that service.
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import fcntl
 import hashlib
 import http.client
@@ -374,14 +375,32 @@ class Job:
         ]
         return self._install(argv, APT_ENV)
 
-    @staticmethod
-    def _lock_dpkg_frontend() -> int:
-        """Take the same POSIX record lock that apt and dpkg use, not a flock."""
+    def _lock_dpkg_frontend(self, reason: str, tail: list[str]) -> int:
+        """Wait up to apt's timeout for its POSIX record lock, not a flock."""
         fd = os.open(DPKG_FRONTEND_LOCK, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
                 raise OSError(f"{DPKG_FRONTEND_LOCK} is not a regular file")
-            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = None
+            while True:
+                try:
+                    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                        raise
+                    if deadline is None:
+                        deadline = self.system.monotonic() + APT_LOCK_TIMEOUT
+                        self.report("rolling_back", f"{reason} Waiting for another package "
+                                    "installation to finish.", log_tail=tail)
+                    remaining = deadline - self.system.monotonic()
+                    if remaining <= 0:
+                        raise
+                    self.system.sleep(min(POLL_SECONDS, remaining))
+            # A lock on a file removed or replaced during the wait no longer protects dpkg.
+            if not os.path.samestat(info, os.stat(DPKG_FRONTEND_LOCK, follow_symlinks=False)):
+                raise OSError(f"{DPKG_FRONTEND_LOCK} was replaced")
         except BaseException:
             os.close(fd)
             raise
@@ -579,7 +598,7 @@ class Job:
     def recover(self, reason: str, tail: list[str], old_deb: str, previous: str,
                 target: str, was_active: bool) -> int:
         try:
-            fd = self._lock_dpkg_frontend()
+            fd = self._lock_dpkg_frontend(reason, tail)
         except OSError as exc:
             raise UpdateError(
                 f"{reason} Could not lock dpkg to check the odin package, "
