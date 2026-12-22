@@ -36,6 +36,43 @@ def test_links_keep_page_order_and_appear_once_with_their_first_label():
     ]
 
 
+def test_links_with_empty_path_segments_have_their_own_labels():
+    html = """<a href="./2026//report.csv">Unassigned</a>
+        <a href="./2026/report.csv">Assigned</a>
+        <a href="2026//report.csv">Unassigned again</a>"""
+    assert listed(html, "https://site.example/docs/index.html") == [
+        HEADING,
+        "- Unassigned: https://site.example/docs/2026//report.csv",
+        "- Assigned: https://site.example/docs/2026/report.csv",
+    ]
+
+
+@pytest.mark.parametrize("base, href, expected", [
+    ("/docs//index.html?old=1#old", "report.csv?q=a//b#c//d", "/docs//report.csv?q=a//b#c//d"),
+    ("/docs//index.html?old=1#old", "?#top", "/docs//index.html?#top"),
+    ("/docs//index.html?old=1#old", "#top", "/docs//index.html?old=1#top"),
+    ("/docs/index.html?old=1#old", "./2026//report.csv?#", "/docs/2026//report.csv?#"),
+    ("/docs//", "report.csv", "/docs//report.csv"),
+    ("//docs/index.html", "report.csv", "//docs/report.csv"),
+    ("/docs//index.html", "../report.csv", "/docs/report.csv"),
+    ("/docs/index.html", "./2026//../report.csv", "/docs/2026/report.csv"),
+    ("/docs/index.html", "./2026//..", "/docs/2026/"),
+    ("/docs/index.html", "../../2026//report.csv", "/2026//report.csv"),
+])
+def test_link_resolution_preserves_empty_path_segments(base, href, expected):
+    site = "https://site.example"
+    assert listed(f'<a href="{href}">Report</a>', site + base) == [
+        HEADING, f"- Report: {site}{expected}",
+    ]
+
+
+def test_relative_html_base_keeps_empty_path_segments():
+    html = '<base href="./archive//"><a href="report.csv">Report</a>'
+    assert listed(html, "https://site.example/docs/index.html") == [
+        HEADING, "- Report: https://site.example/docs/archive//report.csv",
+    ]
+
+
 @pytest.mark.parametrize("html, expected", [
     ('<a href="?page=3">Next</a>', "- Next: https://example.com/news/index.html?page=3"),
     ('<a href="?">All</a>', "- All: https://example.com/news/index.html?"),

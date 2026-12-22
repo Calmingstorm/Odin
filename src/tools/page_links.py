@@ -9,7 +9,7 @@ import re
 from collections.abc import Iterable
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 MAX_LINKS = 100
 MAX_LINK_LIST_CHARS = 12_000
@@ -102,13 +102,48 @@ class _LinkCollector(HTMLParser):
             self._text.append(data)
 
 
+def _join(base: str, href: str) -> str:
+    """Like urljoin, but keep empty segments when resolving web paths."""
+    if not base or not href:
+        return href or base
+
+    page, link = urlsplit(base), urlsplit(href)
+    if (
+        page.scheme in ("http", "https")
+        and page.netloc
+        and link.scheme in ("", page.scheme)
+        and not link.netloc
+        and link.path
+    ):
+        path = link.path
+        if not path.startswith("/"):
+            path = page.path.rpartition("/")[0] + "/" + path
+        if "//" in path:
+            # urljoin drops empty segments when merging a relative path. Keep
+            # them on the stack so '..' can remove an empty segment, too.
+            segments = []
+            for segment in path[1:].split("/"):
+                if segment == "..":
+                    if segments:
+                        segments.pop()
+                elif segment != ".":
+                    segments.append(segment)
+            if path.endswith(("/.", "/..")):
+                segments.append("")
+            address = urlunsplit((page.scheme, page.netloc, "/" + "/".join(segments), "", ""))
+            # Keep the query and fragment verbatim, including empty delimiters.
+            suffix = re.search(r"[?#]", href)
+            return address + (href[suffix.start():] if suffix else "")
+    return urljoin(base, href)
+
+
 def _absolute(base: str, href: str) -> str:
     """*href* as an address of its own, read the way a browser reads it."""
     href = re.sub(r"[\t\r\n]", "", href).strip()
     if href.partition("#")[0] == "?":  # urljoin would keep the page's own query
         return base.partition("#")[0].partition("?")[0] + href
     try:
-        return urljoin(base, href).replace(" ", "%20")
+        return _join(base, href).replace(" ", "%20")
     except ValueError:
         return ""
 
