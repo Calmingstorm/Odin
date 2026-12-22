@@ -165,20 +165,35 @@ _DAY_PART_BEFORE_AT = re.compile(
     r"\b((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening|night))[\s,]+$", re.IGNORECASE
 )
 
-# After a weekday with no readable clock the time is 9:00. These words, right after
-# the weekday, say that 9:00 in the morning is not what was meant: a later part of
-# the day, or a clock that could not be used ("friday after 5pm"). Any other word
-# starts the reminder's own text, whose numbers and clocks are not the time:
-# "friday to check the 5pm backup", "friday about 3 servers", "friday about 5% growth".
-_NOT_NINE_AM = re.compile(
+# Only inspect the start of the weekday fallback. A clock in the reminder's
+# own text ("friday to check the 5pm backup") is not its scheduled time.
+_WEEKDAY_LATER_PART = re.compile(
     r"\W*(?:(?:in\s+the|this|late|early)\s+)*(?:afternoon|evening|night|tonight)\b"
-    r"|[^\w#$€£]*(?:(?:morning|early|late|before|after|around|about|by|until|till|from|between"
+)
+_WEEKDAY_TIME_SEPARATOR = r"""(?:[\s,;:.!?()\[\]{}'"“”‘’—]|[-–](?=[-–—\s]))"""
+_WEEKDAY_TIME_PREFIX = re.compile(
+    rf"{_WEEKDAY_TIME_SEPARATOR}*"
+    r"(?P<words>(?:(?:morning|early|late|before|after|around|about|by|until|till|from|between"
     r"|since|past|starting|some\s?time|any\s?time|maybe|roughly|approximately|just|shortly"
-    r"|(?:no|not)\s+(?:later|earlier)\s+than|not)[^\w#$€£]+)*"
-    r"(?:\d{1,2}\s?[-–]\s?)?"  # "5-6pm"
-    r"(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|\d{1,2}:\d{2}|noon\b|midnight\b"
-    r"|\d{1,2}\b(?!\s?[%/]|[.:–-]\d"
-    r"|\s+(?!(?:and|or|to|until|till|in|on|for|please|o'?clock)\b)[a-z]))"
+    rf"|(?:no|not)\s+(?:later|earlier)\s+than|not){_WEEKDAY_TIME_SEPARATOR}+)*)"
+    r"(?=\d|noon\b|midnight\b)"
+)
+_WEEKDAY_EXPLICIT_CLOCK = re.compile(
+    r"(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight)\b"
+)
+_WEEKDAY_HOUR = r"(?:[01]?\d|2[0-3])"
+_WEEKDAY_DASH_JOIN = r"\s*[-–—]\s*"
+_WEEKDAY_RANGE_JOIN = rf"(?:{_WEEKDAY_DASH_JOIN}|\s+(?:and|or|to|until|till)\s+)"
+_WEEKDAY_DASH_RANGE = re.compile(rf"{_WEEKDAY_HOUR}{_WEEKDAY_DASH_JOIN}")
+_WEEKDAY_HOUR_RANGE = re.compile(rf"{_WEEKDAY_HOUR}{_WEEKDAY_RANGE_JOIN}")
+# A bare hour needs a time word before it and a known ending: end of phrase,
+# an optional clock qualifier, or a recognizable task introduction. Check the
+# whole range, so "5 to 10 servers" and "5, then 6 people" stay prose.
+_WEEKDAY_BARE_CLOCK = re.compile(
+    rf"{_WEEKDAY_HOUR}(?:{_WEEKDAY_RANGE_JOIN}{_WEEKDAY_HOUR})?"
+    rf"(?:\s+(?:please|o['’]?clock|{_DAY_PART.pattern}))?"
+    r"(?:\s*[.!?,;]*\Z|(?:\s*,\s*then\s+|\s+(?:to|[-–—])\s+)"
+    r"(?:call|check|email|leave|meet|remind|restart|review|send|start|stop|text)\b)"
 )
 
 
@@ -528,6 +543,24 @@ def _with_day_part(part: str, clock: str) -> str:
     raise ValueError(f"Cannot parse time: night at {clock}. Say am or pm, such as '11pm'")
 
 
+def _weekday_has_unused_time(rest: str) -> bool:
+    if _WEEKDAY_LATER_PART.match(rest):
+        return True
+    prefix = _WEEKDAY_TIME_PREFIX.match(rest)
+    if prefix is None:
+        return False
+    clock = prefix.end()
+    if _WEEKDAY_EXPLICIT_CLOCK.match(rest, clock):
+        return True
+    has_time_word = bool(prefix["words"])
+    # A range can put its explicit clock at the end ("5-6pm", "between 5 and 6pm").
+    range_pattern = _WEEKDAY_HOUR_RANGE if has_time_word else _WEEKDAY_DASH_RANGE
+    start = range_pattern.match(rest, clock)
+    if start and _WEEKDAY_EXPLICIT_CLOCK.match(rest, start.end()):
+        return True
+    return has_time_word and _WEEKDAY_BARE_CLOCK.match(rest, clock) is not None
+
+
 def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
     lead = re.match(r"\s+(?:at\s+)?", rest)
     hit = _split_time_of_day(rest[lead.end() :]) if lead else None
@@ -554,7 +587,7 @@ def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
                 raise ValueError(f"Cannot parse time: {clock_text}")
     if hit is None:
         _reject_unused(rest, expression)
-        if _NOT_NINE_AM.match(rest):
+        if _weekday_has_unused_time(rest):
             raise ValueError(
                 f"Cannot parse time expression: '{expression}' — could not use "
                 f"'{rest.strip(' ,')}'. Give the day and a clock time, such as 'friday at 7pm'"

@@ -187,6 +187,10 @@ def test_weekday_night_before_at(expression, expected):
     "friday morning 8:00", "friday morning 8", "friday early, before 7am", "friday - 5pm",
     "friday no later than 5pm", "friday sometime after 3", "friday from 9 to 5",
     "friday between 5-6pm", "friday after 5 - call mom", "friday by 10.",
+    "next friday, 5 p.m.", "friday - 21:00", "friday - midnight",
+    "friday before 5, then leave", "friday after 5 or 6", "friday by 9 o'clock",
+    "friday around 5 in the evening", "friday by 5 please",
+    "friday after 5 this evening to call mom",
 ])
 def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
     with pytest.raises(ValueError, match="Cannot parse time"):
@@ -203,6 +207,16 @@ def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
     "friday until 2 builds are done", "friday - restart the 21:00 job",
     "friday about 5% growth", "friday about #5", "friday after 3-4 people answer",
     "friday about 4.40", "friday before 8080 is free",
+    # Punctuation alone does not turn a bare hour into a time. Even with a
+    # time word, require the whole numeric token and a clearly temporal tail.
+    "friday - 90-day review", "friday - 1 on 1 with Sam", "friday - 5",
+    "friday about 15-minute backups", "friday about 2-factor authentication",
+    "friday about 2,000 failed logins", "friday about 5 to 10 servers",
+    "friday about 24/7 support", "friday after 5 or more people reply",
+    "friday about 5 for 10 tickets", "friday about 5 on 5 practice",
+    "friday about 5 – 10 servers", "friday about 5, 6 and 7 people",
+    "friday about 5, then 6 people",
+    "friday about 5.5 hours", "friday about 5:30ish backups",
 ])
 def test_a_weekday_without_another_time_is_nine_in_the_morning(expression):
     assert parse_time(expression, NOW) == "2026-03-20T09:00:00-04:00"
