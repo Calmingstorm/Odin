@@ -8,6 +8,7 @@ Browser tool handler functions are tested via mocked BrowserManager.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1287,3 +1288,55 @@ async def test_real_browser_reports_the_real_cause_of_a_failed_page_load():
         await manager.shutdown()
 
     assert fetched == list(failures)
+
+
+@pytest.mark.asyncio
+async def test_real_browser_keeps_every_cookie_a_page_sets():
+    """#901 through real Chromium: a form page that sets a session cookie and a
+    CSRF cookie needs both on the next request."""
+    try:
+        from aiohttp import web
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        _skip_or_fail_browser_test(f"Playwright browser test dependencies are not installed: {exc}")
+
+    async def form(_request):
+        response = web.Response(text="<title>Form</title>", content_type="text/html")
+        response.set_cookie("session", "abc")
+        response.set_cookie("csrftoken", "tok")
+        return response
+
+    async def sent(request):
+        return web.json_response(dict(request.cookies))
+
+    app = web.Application()
+    app.router.add_get("/form", form)
+    app.router.add_get("/sent", sent)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    base = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+    manager = BrowserManager(default_timeout_ms=5000, allow_private_targets=[base + "/"])
+    try:
+        async with async_playwright() as playwright:
+            try:
+                manager._playwright = playwright
+                manager._browser = await playwright.chromium.launch(
+                    headless=True, args=["--no-sandbox"]
+                )
+            except Exception as exc:
+                _skip_or_fail_browser_test(
+                    f"Chromium could not launch for Playwright browser tests: {exc}"
+                )
+            async with asyncio.timeout(15):
+                async with manager.new_page() as page:
+                    await page.goto(base + "/form", wait_until="domcontentloaded")
+                    stored = {c["name"]: c["value"] for c in await page.context.cookies()}
+                    await page.goto(base + "/sent", wait_until="domcontentloaded")
+                    received = json.loads(await page.inner_text("body"))
+    finally:
+        await manager.shutdown()
+        await runner.cleanup()
+
+    assert stored == received == {"session": "abc", "csrftoken": "tok"}

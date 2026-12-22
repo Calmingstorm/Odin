@@ -77,7 +77,20 @@ async def server():
         resp.set_cookie("secret", "leaked")
         raise resp
 
+    async def two_cookies(_req):
+        resp = web.Response(text="ok", headers={"X-Kept": "1"})
+        resp.set_cookie("session", "abc")
+        resp.set_cookie("csrftoken", "tok")
+        return resp
+
+    async def one_cookie(_req):
+        resp = web.Response(text="ok")
+        resp.set_cookie("session", "abc")
+        return resp
+
     app = web.Application()
+    app.router.add_route("*", "/two-cookies", two_cookies)
+    app.router.add_route("*", "/one-cookie", one_cookie)
     app.router.add_route("*", "/ok", ok)
     app.router.add_route("*", "/redir-safe", redir_safe)
     app.router.add_route("*", "/redir-meta", redir_meta)
@@ -248,3 +261,45 @@ def test_text_decodes_with_charset():
         url="http://x",
     )
     assert resp.text() == "café"
+
+
+async def test_every_cookie_of_a_response_is_kept(server):
+    """#901: a dict kept only the first Set-Cookie, so forms that need a
+    session cookie and a CSRF cookie failed in the browser tools."""
+    base, _port, _state = server
+    two = await safe_fetch(base + "/two-cookies", allowed_urls=[base])
+    assert two.headers["Set-Cookie"] == "session=abc; Path=/\ncsrftoken=tok; Path=/"
+    assert two.headers["X-Kept"] == "1"
+    one = await safe_fetch(base + "/one-cookie", allowed_urls=[base])
+    assert one.headers["Set-Cookie"] == "session=abc; Path=/"
+    assert "Set-Cookie" not in (await safe_fetch(base + "/ok", allowed_urls=[base])).headers
+
+
+JAPANESE = "天気予報は晴れです"
+
+
+@pytest.mark.parametrize("content_type, body, expected", [
+    # The page declares its own encoding, and the header does not (#904).
+    ("text/html", f'<meta charset="shift_jis">{JAPANESE}'.encode("shift_jis"),
+     f'<meta charset="shift_jis">{JAPANESE}'),
+    ("text/html", '<meta charset="windows-1251">Привет'.encode("cp1251"),
+     '<meta charset="windows-1251">Привет'),
+    # A byte-order mark decides before the page.
+    ("text/html", '<meta charset="shift_jis">Привет'.encode("utf-16"),
+     '<meta charset="shift_jis">Привет'),
+    ("text/plain", "Name: läuft".encode("utf-16"), "Name: läuft"),
+    ("application/json", "\ufeff{}".encode(), "{}"),
+    # The header still decides when it names a charset.
+    ("text/html; charset=windows-1251", '<meta charset="shift_jis">Привет'.encode("cp1251"),
+     '<meta charset="shift_jis">Привет'),
+    ('text/html; charset="windows-1251"', "Привет".encode("cp1251"), "Привет"),
+    # UTF-8 pages are as before, whatever they declare; so is text that is not HTML.
+    ("text/html", '<meta charset="iso-8859-1">Café'.encode(), '<meta charset="iso-8859-1">Café'),
+    ("text/html", "Café".encode(), "Café"),
+    ("text/html", "Café".encode("latin-1"), "Caf\ufffd"),
+    ("text/html; charset=no-such", "Café".encode(), "Café"),
+    ("text/plain", '<meta charset="latin-1">é'.encode("latin-1"),
+     '<meta charset="latin-1">\ufffd'),
+])
+def test_text_uses_the_encoding_the_page_declares(content_type, body, expected):
+    assert SafeFetchResponse(200, {}, body, content_type, "http://x").text() == expected

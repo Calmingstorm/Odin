@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import socket
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -35,12 +36,16 @@ from aiohttp.abc import AbstractResolver
 from aiohttp.resolver import DefaultResolver
 
 from ..odin_log import get_logger
+from .text_content import bom_encoding, declared_charset, html_encoding
 from .url_safety import (
     _METADATA_HOSTS,
     _is_ip_blocked,
     _is_metadata_ip,
     is_url_blocked,
 )
+
+if TYPE_CHECKING:
+    from multidict import CIMultiDictProxy
 
 log = get_logger("safe_fetch")
 
@@ -169,15 +174,35 @@ class SafeFetchResponse:
     reason: str = ""
 
     def text(self, errors: str = "replace") -> str:
-        """Decode the body using the response charset, defaulting to UTF-8."""
-        charset = "utf-8"
-        ct = self.content_type.lower()
-        if "charset=" in ct:
-            charset = ct.split("charset=", 1)[1].split(";", 1)[0].strip() or "utf-8"
-        try:
-            return self.body.decode(charset, errors=errors)
-        except (LookupError, TypeError):
-            return self.body.decode("utf-8", errors=errors)
+        """Decode the body using the response charset, defaulting to UTF-8.
+
+        When the header names none, a byte-order mark decides, then the
+        charset an HTML page declares itself, as in a browser.
+        """
+        charset = declared_charset(self.content_type)
+        if charset:
+            try:
+                return self.body.decode(charset, errors=errors)
+            except (LookupError, TypeError):
+                pass
+        charset = bom_encoding(self.body)
+        if not charset and "html" in self.content_type.lower():
+            charset = html_encoding(self.body)
+        return self.body.decode(charset or "utf-8", errors=errors)
+
+
+def _flat_headers(headers: CIMultiDictProxy[str]) -> dict[str, str]:
+    """One value per name, which is what callers read; but every Set-Cookie.
+
+    Several cookies are joined with newlines, the form Playwright splits again
+    when the browser tools hand it the response.
+    """
+    flat = dict(headers)
+    cookies = headers.getall("Set-Cookie", [])
+    if len(cookies) > 1:
+        flat = {name: value for name, value in flat.items() if name.lower() != "set-cookie"}
+        flat["Set-Cookie"] = "\n".join(cookies)
+    return flat
 
 
 async def _read_capped(resp: aiohttp.ClientResponse, max_bytes: int) -> bytes:
@@ -262,7 +287,7 @@ async def safe_fetch(
                     if not location:
                         body = await _read_capped(resp, max_bytes)
                         return SafeFetchResponse(
-                            resp.status, dict(resp.headers), body,
+                            resp.status, _flat_headers(resp.headers), body,
                             resp.headers.get("Content-Type", ""), current_url,
                         )
                     next_url = urljoin(current_url, location)
@@ -277,7 +302,7 @@ async def safe_fetch(
                     continue
                 body = await _read_capped(resp, max_bytes)
                 return SafeFetchResponse(
-                    resp.status, dict(resp.headers), body,
+                    resp.status, _flat_headers(resp.headers), body,
                     resp.headers.get("Content-Type", ""), current_url,
                     resp.reason or "",
                 )
