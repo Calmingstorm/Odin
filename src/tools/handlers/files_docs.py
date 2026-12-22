@@ -292,10 +292,13 @@ END {
             text = _drop_known_awk_warnings(text)
 
         if raw_mode and (code == 0 or code is None):
-            raw_transport = text.strip("\n")
-            if raw_transport.startswith("ERROR\t"):
+            # The envelope is the end of the output. Without connection reuse
+            # every command logs in by itself, and what ssh prints then (a
+            # login banner, a warning) comes before it.
+            before, _, last_line = text.rstrip("\n").rpartition("\n")
+            if last_line.startswith("ERROR\t"):
                 try:
-                    oversize_line = int(raw_transport.split("\t", 1)[1])
+                    oversize_line = int(last_line.split("\t", 1)[1])
                 except ValueError:
                     return "Error: read_file raw transport returned an invalid envelope.", 1
                 return (
@@ -304,15 +307,8 @@ END {
                     1,
                 )
             try:
-                metadata_prefix = "ODIN_READ_FILE_RAW_META_V1\t"
-                marker = "\n" + metadata_prefix
-                if marker in text:
-                    encoded, metadata_line = text.rstrip("\n").rsplit("\n", 1)
-                elif text.startswith(metadata_prefix):
-                    encoded, metadata_line = "", text.rstrip("\n")
-                else:
-                    raise ValueError("missing raw metadata")
-                fields = metadata_line.split("\t")
+                encoded = before.rpartition("\n")[2]
+                fields = last_line.split("\t")
                 if len(fields) != 7 or fields[0] != "ODIN_READ_FILE_RAW_META_V1":
                     raise ValueError("missing raw metadata")
                 requested_start = int(fields[1])
@@ -465,7 +461,9 @@ END {
         if code != 0:
             return text, code
         try:
-            result = json.loads(text)
+            # The runner's JSON is the end of the output, after what ssh
+            # printed when it had to log in for this command (see read_file).
+            result = json.loads(text[max(text.rfind('{"ok":'), 0) :])
         except (json.JSONDecodeError, TypeError):
             return "Error: apply_patch host returned an invalid result envelope.", 1
         if not isinstance(result, dict) or result.get("ok") is not True:

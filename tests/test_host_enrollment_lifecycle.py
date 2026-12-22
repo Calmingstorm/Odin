@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,22 +57,85 @@ def _clock(monkeypatch, monotonic):
     (255, b"Connection refused", "", False),
     (0, b"", "", False),
     (0, b"notice odin-host-test linux\n", "", False),
-    (0, b"notice\nodin-host-test linux\n", "", False),
     (0, b" odin-host-test linux\n", "", False),
     (0, b"odin-host-test linux\n", "linux", True),
+    # ssh prints a login banner, or its own warning, before the probe's line (#916).
+    (0, b"Authorized use only.\n\nodin-host-test linux\n", "linux", True),
+    (0, b"** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n"
+        b"\nodin-host-test linux\n", "linux", True),
+    (0, b"\nodin-host-test linux\nbash: warning: setlocale: LC_ALL: cannot change locale\n",
+     "linux", True),
+    (0, b"Authorized use only.\n\nodin-host-test macos\n", "macos", False),
+    (0, b"Authorized use only.\n", "", False),
+    (255, b"Authorized use only.\ndeploy@example.invalid: Permission denied (publickey).",
+     "", False),
     (0, b"odin-host-test macos\n", "macos", False),
     (0, b"odin-host-test unknown\n", "unknown", False),
     (1, b"odin-host-test linux\n", "linux", False),
 ])
-async def test_platform_requires_probe_prefix(monkeypatch, tmp_path, code, output, platform, ok):
+async def test_platform_is_the_probes_own_line(monkeypatch, tmp_path, code, output, platform, ok):
     manager = HostEnrollmentManager(HostRegistry({}, trust_dir=tmp_path))
     candidate = await _prepare(manager, monkeypatch)
     _probe(monkeypatch, code, output)
     result = (await manager.test(candidate.token)).test_result
     assert result["platform"] == platform
     assert result["ok"] is ok
-    if output.startswith(b"odin-host-test ") and code == 0 and not ok:
+    if platform and code == 0 and not ok:
         assert result["detail"].startswith("platform mismatch:")
+    if code:
+        assert output.decode().split()[-1] in result["detail"]  # why it failed
+
+
+# What OpenSSH 9.6 prints; its first line is a row of @ signs.
+_CHANGED_KEY = """\
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!
+Someone could be eavesdropping on you right now (man-in-the-middle attack)!
+It is also possible that a host key has just been changed.
+The fingerprint for the ED25519 key sent by the remote host is
+SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU.
+Please contact your system administrator.
+Add correct host key in /var/lib/example/known_hosts to get rid of this message.
+Offending ED25519 key in /var/lib/example/known_hosts:1
+Host key for example.invalid has changed and you have requested strict checking.
+Host key verification failed.\r
+"""
+
+
+async def test_a_changed_host_key_is_recognized_and_explained(monkeypatch, tmp_path):
+    existing = _host()
+    registry = HostRegistry({"build": existing}, trust_dir=tmp_path)
+    manager = HostEnrollmentManager(registry)
+    candidate = await _prepare(manager, monkeypatch, existing=existing)
+    _probe(monkeypatch, 255, _CHANGED_KEY.encode())
+    result = (await manager.test(candidate.token)).test_result
+    assert not result["ok"]
+    assert result["detail"].endswith(
+        "Host key for example.invalid has changed and you have requested strict checking. "
+        "Host key verification failed.")
+    assert len(result["detail"]) <= 200 and "@@" not in result["detail"]
+    assert registry.get("build").trust_state == "mismatch"
+    assert registry.acquire("build") is None
+
+
+@pytest.mark.parametrize("banner", ["Authorized use only.\\n", "Authorized use only."])
+async def test_the_real_probe_is_found_after_a_banner(monkeypatch, tmp_path, banner):
+    """The remote command itself, run by a shell that prints a banner first like ssh."""
+    manager = HostEnrollmentManager(HostRegistry({}, trust_dir=tmp_path))
+    candidate = await _prepare(manager, monkeypatch)
+    run = control._run_argv
+
+    async def ssh(argv, timeout):
+        assert argv[0] == "ssh"
+        return await run(["sh", "-c", f"printf '{banner}' >&2; {argv[-1]}"], timeout)
+
+    monkeypatch.setattr(control, "_run_argv", ssh)
+    result = (await manager.test(candidate.token)).test_result
+    expected = {"Linux": "linux", "Darwin": "macos"}[os.uname().sysname]
+    assert result["platform"] == expected
+    assert result["ok"] is (expected == "linux")
 
 
 async def test_timeout_has_no_platform(monkeypatch, tmp_path):

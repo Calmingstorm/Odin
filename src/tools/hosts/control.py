@@ -36,6 +36,7 @@ _FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{20,64}$")
 _CANDIDATE_TTL = 15 * 60
 _SCAN_TIMEOUT = 12.0
 _TEST_TIMEOUT = 15.0
+_PROBE_LINE = re.compile(rb"^odin-host-test (\w+)\r?$", re.MULTILINE)
 
 
 def _clean_line(value: Any, field: str, limit: int, *, required: bool = False) -> str:
@@ -111,6 +112,16 @@ async def _run_argv(
 def sanitized_diagnostic(value: bytes | str, limit: int = 500) -> str:
     text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
     return sanitize_error_text(scrub_output_secrets(text))[:limit]
+
+
+def _ssh_reason(output: bytes, limit: int = 200) -> str:
+    """Why ssh failed, on one line: the end of what it printed.
+
+    A login banner, a warning or the frame around a changed host key's
+    message comes first.
+    """
+    text = " ".join(scrub_output_secrets(output.decode("utf-8", "replace")).split())
+    return sanitize_error_text(text if len(text) <= limit else "…" + text[1 - limit :])
 
 
 class HostEnrollmentManager:
@@ -355,10 +366,12 @@ class HostEnrollmentManager:
                     self._candidate_trust.pop(known_hosts, None)
                 else:
                     self._candidate_trust[known_hosts] = self._trust_identity(candidate)
+            # One write on a line of its own: the output also carries what ssh
+            # itself prints, a login banner or a warning about the connection.
             remote = (
-                "printf 'odin-host-test '; "
-                "case \"$(uname -s)\" in Linux) echo linux;; "
-                "Darwin) echo macos;; *) echo unknown;; esac"
+                "case \"$(uname -s)\" in Linux) platform=linux;; "
+                "Darwin) platform=macos;; *) platform=unknown;; esac; "
+                "printf '\\nodin-host-test %s\\n' \"$platform\""
             )
             argv = [
                 "ssh",
@@ -401,18 +414,17 @@ class HostEnrollmentManager:
                 "detail": "connection test timed out",
             }
         else:
-            text = sanitized_diagnostic(output)
-            probe_ran = output.startswith(b"odin-host-test ")
-            observed = text.rsplit(" ", 1)[-1].strip() if probe_ran else ""
-            ok = code == 0 and probe_ran and observed == candidate.os
+            probe = _PROBE_LINE.search(output)
+            observed = probe[1].decode() if probe else ""
+            ok = code == 0 and observed == candidate.os
             if ok:
                 detail = "authentication and platform verified"
-            elif code == 0 and probe_ran:
+            elif code == 0 and probe:
                 detail = sanitized_diagnostic(
                     f"platform mismatch: observed {observed}; selected {candidate.os}"
                 )
             else:
-                detail = text or f"ssh exit {code}"
+                detail = _ssh_reason(output) or f"ssh exit {code}"
             result = {
                 "ok": ok,
                 "checked_at": time.time(),
