@@ -377,3 +377,61 @@ async def test_a_change_never_crosses_one_that_is_still_loading(tmp_path, monkey
 
         assert await in_chat("delete_skill", name="demo") == "Skill 'demo' deleted."
     assert not (manager.skills_dir / "demo.py").exists() and not manager.has_skill("demo")
+
+
+@pytest.mark.parametrize("save", ["web", "chat", "chat-create"])
+async def test_config_write_uses_the_published_schema(tmp_path, monkeypatch, save):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    definition = {
+        "name": "demo", "description": "demo", "input_schema": {"type": "object"},
+        "config_schema": {"properties": {"limit": {"type": "string"}}},
+    }
+    if save != "chat-create":
+        manager.create_skill("demo", f"SKILL_DEFINITION = {definition!r}\n"
+                             "async def execute(inp, context): return 'old'")
+    definition["config_schema"]["properties"]["limit"]["type"] = "integer"
+    definition["dependencies"] = ["anything"]
+    candidate = (f"SKILL_DEFINITION = {definition!r}\n"
+                 "async def execute(inp, context): return str(1 + context.get_config('limit', 0))")
+    started, release = threading.Event(), threading.Event()
+
+    def install(_packages):
+        started.set()
+        assert release.wait(5)
+        return [], [], []
+
+    monkeypatch.setattr("src.tools.skill_manager.resolve_dependencies", install)
+    async with TestClient(TestServer(app_for(bot))) as client:
+        if save == "web":
+            saving = asyncio.create_task(client.put("/api/skills/demo", json={"code": candidate}))
+        else:
+            chat = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                              prompt_builder=bot.prompt_builder, channel_state=None)
+            saving = asyncio.create_task(chat.dispatch(
+                "edit_skill" if save == "chat" else "create_skill",
+                {"name": "demo", "code": candidate}, message=None, user_id="u",
+                skill_file_delivery="send", effects=SimpleNamespace()))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            url = "/api/skills/demo/config"
+            changing = asyncio.create_task(client.put(url, json={"config": {"limit": "ten"}}))
+            if save == "web":
+                await asyncio.wait({changing}, timeout=0.05)
+                assert not changing.done()
+            else:
+                response = await asyncio.wait_for(changing, 2)
+                assert response.status == 409
+                assert "still being saved" in (await response.json())["errors"][0]
+        finally:
+            release.set()
+            await saving
+        if save == "web":
+            response = await changing
+            assert response.status == 400
+            assert "expected integer" in (await response.json())["errors"][0]
+        assert not manager._config_path("demo").exists()
+        assert await manager.execute("demo", {}) == "1"
+        assert (await client.put(url, json={"config": {"limit": 5}})).status == 200
+        assert await manager.execute("demo", {}) == "6"
+        assert (await client.put("/api/skills/missing/config", json={})).status == 404

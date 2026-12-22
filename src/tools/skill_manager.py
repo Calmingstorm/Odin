@@ -13,7 +13,8 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -56,18 +57,8 @@ def _changes_skill(method: Callable[..., str]) -> Callable[..., str]:
 
     @functools.wraps(method)
     def guarded(self: SkillManager, name: str, *args: Any, **kwargs: Any) -> str:
-        with self._changing_lock:
-            if name in self._changing:
-                return SkillBusy(
-                    f"Skill '{name}' is still being saved, which can take minutes when it "
-                    "installs packages. Nothing was changed; try again when that is done."
-                )
-            self._changing.add(name)
-        try:
-            return method(self, name, *args, **kwargs)
-        finally:
-            with self._changing_lock:
-                self._changing.discard(name)
+        with self._change(name) as busy:
+            return busy if busy else method(self, name, *args, **kwargs)
 
     return guarded
 
@@ -705,6 +696,25 @@ class SkillManager:
         self._scheduler = None
         self._load_all()
 
+    @contextmanager
+    def _change(self, name: str) -> Iterator[SkillBusy | None]:
+        """Reserve the name, not the whole manager, through validation and publication."""
+        with self._changing_lock:
+            busy = name in self._changing
+            if not busy:
+                self._changing.add(name)
+        if busy:
+            yield SkillBusy(
+                f"Skill '{name}' is still being saved, which can take minutes when it "
+                "installs packages. Nothing was changed; try again when that is done."
+            )
+            return
+        try:
+            yield None
+        finally:
+            with self._changing_lock:
+                self._changing.remove(name)
+
     def _load_disabled_set(self) -> set[str]:
         """Load the set of disabled skill names from disk."""
         if not self._disabled_path.exists():
@@ -1057,16 +1067,19 @@ class SkillManager:
 
     def set_skill_config(self, name: str, values: dict) -> list[str]:
         """Set runtime config for a skill. Returns list of validation errors (empty = success)."""
-        skill = self._skills.get(name)
-        if not skill:
-            return [f"Skill '{name}' not found."]
-        schema = skill.metadata.config_schema
-        if schema:
-            errors = validate_config(schema, values)
-            if errors:
-                return errors
-        self._save_config_file(name, values)
-        return []
+        with self._change(name) as busy:
+            if busy:
+                return [busy]
+            skill = self._skills.get(name)
+            if not skill:
+                return [f"Skill '{name}' not found."]
+            schema = skill.metadata.config_schema
+            if schema:
+                errors = validate_config(schema, values)
+                if errors:
+                    return errors
+            self._save_config_file(name, values)
+            return []
 
     def _load_config_file(self, name: str) -> dict:
         path = self._config_path(name)
