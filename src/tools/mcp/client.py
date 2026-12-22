@@ -28,9 +28,10 @@ import base64
 import binascii
 import itertools
 import json
+import math
 import re
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -578,13 +579,11 @@ class MCPServerConnection:
             raise MCPConnectError(f"{self.name}: probe returned an error that is not era evidence")
         if outcome.kind == RESULT_HTTP_ERROR:
             err = proto.rpc_error(response) if response is not None else None
-            if (
-                outcome.status in (404, 405)
-                and err is not None
-                and err.get("code") == proto.ERROR_METHOD_NOT_FOUND
-            ):
-                return False
-            if outcome.status != 400:
+            # An older server refuses any request before initialize, each
+            # library with a 4xx of its own (mcp-go 404, rmcp 415 or 422), so
+            # the specification has the client try initialize on every 4xx. A
+            # login or rate-limit answer says nothing about the server's age.
+            if not 400 <= outcome.status < 500 or outcome.status in (401, 403, 407, 429):
                 raise MCPConnectError(
                     f"{self.name}: probe failed with HTTP {outcome.status} — "
                     "not era evidence (check authentication/endpoint)"
@@ -597,7 +596,7 @@ class MCPServerConnection:
                 self.era = proto.ERA_MODERN
                 self.negotiated_version = selection.version
                 return True
-            return False  # 400 with empty/unrecognized body is legacy evidence
+            return False  # a 4xx with an empty or unrecognized body is legacy evidence
         # A 202, or a reply (JSON body or stream) carrying no matching
         # response, is out-of-contract for a request-probe.
         raise MCPConnectError(f"{self.name}: probe produced no usable reply")
@@ -617,7 +616,7 @@ class MCPServerConnection:
             era=proto.ERA_LEGACY,
             version=best,
         )
-        _outcome, response = await self._post_handshake(
+        outcome, response = await self._post_handshake(
             request,
             req_id,
             protocol_version=None,  # header only AFTER negotiation
@@ -627,7 +626,10 @@ class MCPServerConnection:
         )
         err = proto.rpc_error(response) if response else None
         if response is None or err is not None:
-            detail = _clean_text(str((err or {}).get("message", "no response")), 200)
+            missing = "no response"
+            if outcome.kind == RESULT_HTTP_ERROR:
+                missing = f"HTTP {outcome.status} (check authentication/endpoint)"
+            detail = _clean_text(str((err or {}).get("message", missing)), 200)
             raise MCPConnectError(f"{self.name}: initialize failed: {detail}")
         result = response.get("result")
         if not isinstance(result, dict):
@@ -1438,6 +1440,89 @@ def _resource_link_line(item: dict) -> str:
     return f"[resource_link: {' '.join(parts)}]" if parts else "[resource_link]"
 
 
+_NOT_JSON = object()
+
+
+def _read_json(text: str) -> Any:
+    candidate = text.strip()
+    if not candidate:
+        return _NOT_JSON
+    # Some servers wrap their compatibility JSON copy in a fence.
+    if candidate.startswith(("```json\n", "```\n")) and candidate.endswith("```"):
+        candidate = candidate.split("\n", 1)[1][:-3].strip()
+    try:
+        return json.loads(candidate)
+    except (TypeError, ValueError, RecursionError):
+        return _NOT_JSON
+
+
+def _same_json(left: Any, right: Any) -> bool:
+    """Compare decoded JSON, stopping at the first difference without recursion."""
+    # Keep a lazy iterator per open container, not a work list of all its children.
+    stack: list[Iterator[tuple[Any, Any]]] = [iter(((left, right),))]
+    while stack:
+        pair = next(stack[-1], None)
+        if pair is None:
+            stack.pop()
+            continue
+        left, right = pair
+        if type(left) is not type(right):
+            return False  # In Python, True == 1 == 1.0.
+        if isinstance(left, dict):
+            if len(left) != len(right):
+                return False
+            stack.append(zip(left.values(), map(right.get, left, itertools.repeat(_NOT_JSON))))
+        elif isinstance(left, list):
+            if len(left) != len(right):
+                return False
+            stack.append(zip(left, right))
+        elif isinstance(left, float):
+            # Preserve the old JSON comparison for signed zero and accepted NaNs.
+            if math.isnan(left) and math.isnan(right):
+                continue
+            if left != right:
+                return False
+            if left == 0.0 and math.copysign(1, left) != math.copysign(1, right):
+                return False
+        elif left != right:
+            return False
+    return True
+
+
+def _structured_text_matches(
+    structured: Any, texts: list[str], item_positions: set[int],
+) -> tuple[bool, bool]:
+    """Return (whole value shown in text, wrapped list entries shown in text).
+
+    MCP recommends a text JSON copy for old clients. The Python SDK also wraps
+    plain return values as ``{"result": value}``, with one text item per list
+    entry. A whole copy takes precedence over entry matches, even if it comes
+    later. Reuse each parse for all of that line's candidates.
+    """
+    wrapped = isinstance(structured, dict) and len(structured) == 1 and "result" in structured
+    value = structured["result"] if wrapped else _NOT_JSON
+    entries = value if isinstance(value, list) and 0 < len(value) == len(item_positions) else None
+    entry_index = 0
+    for index, text in enumerate(texts):
+        is_item = index in item_positions
+        if is_item and isinstance(value, str) and text == value and text.strip():
+            return True, False
+        parsed = _read_json(text)
+        if parsed is not _NOT_JSON and (
+            _same_json(parsed, structured) or (is_item and wrapped and _same_json(parsed, value))
+        ):
+            return True, False
+        if is_item and entries is not None:
+            entry = entries[entry_index]
+            if not (
+                text == entry if isinstance(entry, str)
+                else parsed is not _NOT_JSON and _same_json(parsed, entry)
+            ):
+                entries = None  # still look for a whole copy in the remaining lines
+            entry_index += 1
+    return False, entries is not None
+
+
 def _render_tool_result(
     result: dict, *, images: list[dict] | None = None,
     attachments: list[BinaryAttachment] | None = None,
@@ -1451,6 +1536,7 @@ def _render_tool_result(
     """
     is_error = bool(result.get("isError", False))
     texts: list[str] = []
+    item_positions: set[int] = set()  # exclude other rendered lines, even if their text is equal
     binary_count = 0
 
     def binary(item: dict, key: str, kind: str, index: int) -> None:
@@ -1498,6 +1584,7 @@ def _render_tool_result(
             if isinstance(item, dict):
                 kind = item.get("type")
                 if kind == "text":
+                    item_positions.add(len(texts))
                     texts.append(str(item.get("text", "")))
                 elif kind == "image":
                     texts.append(f"[image: {item.get('mimeType', 'unknown')}]")
@@ -1527,25 +1614,17 @@ def _render_tool_result(
                 texts.append(item)
     structured = result.get("structuredContent")
     if structured is not None:
-        # MCP recommends a text JSON copy for old clients. Preserve substantive
-        # structured records beside summaries, but do not repeat that copy.
-        repeated = False
-        for text in texts:
-            candidate = text.strip()
-            # Some servers wrap their compatibility JSON copy in a fence.
-            if candidate.startswith(("```json\n", "```\n")) and candidate.endswith("```"):
-                candidate = candidate.split("\n", 1)[1][:-3].strip()
+        whole_match, entries_match = _structured_text_matches(structured, texts, item_positions)
+        if not whole_match:
             try:
-                if json.loads(candidate) == structured:
-                    repeated = True
-                    break
-            except (TypeError, ValueError):
-                pass
-        if not repeated:
-            try:
-                texts.append(json.dumps(structured, indent=2))
-            except (TypeError, ValueError):
+                rendered = json.dumps(structured, indent=2, ensure_ascii=not entries_match)
+            except (TypeError, ValueError, RecursionError):
                 texts.append("[unrenderable structured content]")
+            else:
+                if entries_match:
+                    # Keep the list boundaries in JSON and preserve all non-text lines.
+                    texts = [line for i, line in enumerate(texts) if i not in item_positions]
+                texts.append(rendered)
     text = "\n".join(t for t in texts if t) or "(no output)"
     # Text that is not valid Unicode (a lone UTF-16 surrogate the JSON decoder
     # accepted, e.g. a JavaScript server cutting a string mid-emoji) is

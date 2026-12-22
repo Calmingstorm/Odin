@@ -468,6 +468,18 @@ def _binary_image(data: bytes = b"", error: str = ""):
 
 
 class TestAnalyzeImage:
+    @pytest.mark.parametrize("kind", ["Image/PNG", "IMAGE/png; name=chart.png"])
+    async def test_analyze_accepts_the_mixed_case_image_fetch_url_recommends(self, kind):
+        from src.tools.safe_fetch import SafeFetchResponse
+        from src.tools.web import fetch_url
+
+        url = "https://example.com/chart.png"
+        response = SafeFetchResponse(200, {}, PNG, kind, url, "OK")
+        with patch("src.tools.safe_fetch.safe_fetch", AsyncMock(return_value=response)):
+            assert "analyze_image" in await fetch_url(url)
+            result = await _tools()._handle_analyze_image(_message(), {"url": url})
+        assert isinstance(result, dict) and "__image_block__" in result
+
     async def test_url_scheme_and_ssrf(self):
         assert "http://" in await _tools()._handle_analyze_image(_message(), {"url": "ftp://x"})
         with patch("src.tools.url_safety.is_url_blocked", return_value=True):

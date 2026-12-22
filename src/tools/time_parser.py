@@ -155,14 +155,45 @@ _HARMLESS_LEFTOVER = re.compile(
 # evening at 9pm"), never other words, and every capture runs across line breaks. The
 # day part keeps its meaning: it is read with the clock, never dropped.
 _STRICT_AT_CLOCK = re.compile(
-    r"[\s,]*(?:((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening))[\s,]+)?at\s+(.+)",
+    r"[\s,]*(?:((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening|night))[\s,]+)?at\s+(.+)",
     re.DOTALL,
 )
 
 
 # Outside strict mode only a day part directly before the "at" is carried along.
 _DAY_PART_BEFORE_AT = re.compile(
-    r"\b((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening))[\s,]+$", re.IGNORECASE
+    r"\b((?:this\s+|in\s+the\s+)?(?:morning|afternoon|evening|night))[\s,]+$", re.IGNORECASE
+)
+
+# Only inspect the start of the weekday fallback. A clock in the reminder's
+# own text ("friday to check the 5pm backup") is not its scheduled time.
+_WEEKDAY_LATER_PART = re.compile(
+    r"\W*(?:(?:in\s+the|this|late|early)\s+)*(?:afternoon|evening|night|tonight)\b"
+)
+_WEEKDAY_TIME_SEPARATOR = r"""(?:[\s,;:.!?()\[\]{}'"“”‘’—]|[-–](?=[-–—\s]))"""
+_WEEKDAY_TIME_PREFIX = re.compile(
+    rf"{_WEEKDAY_TIME_SEPARATOR}*"
+    r"(?P<words>(?:(?:morning|early|late|before|after|around|about|by|until|till|from|between"
+    r"|since|past|starting|some\s?time|any\s?time|maybe|roughly|approximately|just|shortly"
+    rf"|(?:no|not)\s+(?:later|earlier)\s+than|not){_WEEKDAY_TIME_SEPARATOR}+)*)"
+    r"(?=\d|noon\b|midnight\b)"
+)
+_WEEKDAY_EXPLICIT_CLOCK = re.compile(
+    r"(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight)\b"
+)
+_WEEKDAY_HOUR = r"(?:[01]?\d|2[0-3])(?:-?ish)?"
+_WEEKDAY_DASH_JOIN = r"\s*[-–—]\s*"
+_WEEKDAY_RANGE_JOIN = rf"(?:{_WEEKDAY_DASH_JOIN}|\s+(?:and|or|to|until|till)\s+)"
+_WEEKDAY_DASH_RANGE = re.compile(rf"{_WEEKDAY_HOUR}{_WEEKDAY_DASH_JOIN}")
+_WEEKDAY_HOUR_RANGE = re.compile(rf"{_WEEKDAY_HOUR}{_WEEKDAY_RANGE_JOIN}")
+# A bare hour needs a time word before it. After any clock qualifiers,
+# require the end of the phrase or a recognizable task introduction. Check
+# the whole range, so "5 to 10 servers" and "5, then 6 people" stay prose.
+_WEEKDAY_BARE_CLOCK = re.compile(
+    rf"{_WEEKDAY_HOUR}(?:{_WEEKDAY_RANGE_JOIN}{_WEEKDAY_HOUR})?"
+    rf"(?:\s+(?:please|o['’]?clock|{_DAY_PART.pattern}))*"
+    r"(?:\s*[.!?,;]*\Z|(?:\s*,\s*then\s+|\s+(?:to|[-–—])\s+)"
+    r"(?:call|check|email|leave|meet|remind|restart|review|send|start|stop|text)\b)"
 )
 
 
@@ -497,6 +528,39 @@ def _clock_then_day(now: datetime, hit, expression: str) -> datetime:
     return _at_clock(now + timedelta(days=1), hour, minute)
 
 
+def _with_day_part(part: str, clock: str) -> str:
+    """A clock and the day part named before its "at", as the clock grammar reads them."""
+    if not part.endswith("night"):
+        return f"{part if part.startswith(('this', 'in')) else f'in the {part}'} at {clock}"
+    hour = re.match(r"(\d{1,2})(?!\d)", clock)
+    if (
+        hour is None or not 1 <= int(hour.group(1)) <= 12
+        or _TIME_12H.match(clock) or _DAY_PART.search(clock)
+    ):
+        return clock  # 9pm, 21:00 and "5:30 in the evening" already say which half
+    if 6 <= int(hour.group(1)) <= 11:
+        return f"in the evening at {clock}"
+    raise ValueError(f"Cannot parse time: night at {clock}. Say am or pm, such as '11pm'")
+
+
+def _weekday_has_unused_time(rest: str) -> bool:
+    if _WEEKDAY_LATER_PART.match(rest):
+        return True
+    prefix = _WEEKDAY_TIME_PREFIX.match(rest)
+    if prefix is None:
+        return False
+    clock = prefix.end()
+    if _WEEKDAY_EXPLICIT_CLOCK.match(rest, clock):
+        return True
+    has_time_word = bool(prefix["words"])
+    # A range can put its explicit clock at the end ("5-6pm", "between 5 and 6pm").
+    range_pattern = _WEEKDAY_HOUR_RANGE if has_time_word else _WEEKDAY_DASH_RANGE
+    start = range_pattern.match(rest, clock)
+    if start and _WEEKDAY_EXPLICIT_CLOCK.match(rest, start.end()):
+        return True
+    return has_time_word and _WEEKDAY_BARE_CLOCK.match(rest, clock) is not None
+
+
 def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
     lead = re.match(r"\s+(?:at\s+)?", rest)
     hit = _split_time_of_day(rest[lead.end() :]) if lead else None
@@ -505,28 +569,29 @@ def _time_after_day(rest: str, expression: str) -> tuple[int, int]:
         if _STRICT_LEFTOVER.get():
             strict = _STRICT_AT_CLOCK.match(rest)
             if strict:
-                part = strict.group(1)
-                if part and not part.startswith(("this", "in")):
-                    part = f"in the {part}"  # the clock grammar's own day-part form
-                clock_text = f"{part} at {strict.group(2)}" if part else strict.group(2)
+                part, clock_text = strict.groups()
+                if part:
+                    clock_text = _with_day_part(part, clock_text)
         else:
             found = re.search(r"at\s+(.+)", rest)
             if found:
                 clock_text = found.group(1)
                 # "Friday evening at 9:00": the day part keeps its meaning, read
                 # with the clock in the grammar's own form, as strict mode does.
-                part = _DAY_PART_BEFORE_AT.search(rest[: found.start()])
-                if part:
-                    word = part.group(1).lower()
-                    if not word.startswith(("this", "in")):
-                        word = f"in the {word}"
-                    clock_text = f"{word} at {clock_text}"
+                before = _DAY_PART_BEFORE_AT.search(rest[: found.start()])
+                if before:
+                    clock_text = _with_day_part(before.group(1).lower(), clock_text)
         if clock_text is not None:
             hit = _split_time_of_day(clock_text)
             if hit is None:
                 raise ValueError(f"Cannot parse time: {clock_text}")
     if hit is None:
         _reject_unused(rest, expression)
+        if _weekday_has_unused_time(rest):
+            raise ValueError(
+                f"Cannot parse time expression: '{expression}' — could not use "
+                f"'{rest.strip(' ,')}'. Give the day and a clock time, such as 'friday at 7pm'"
+            )
         return 9, 0
     _reject_unused(hit[1], expression)
     return hit[0]

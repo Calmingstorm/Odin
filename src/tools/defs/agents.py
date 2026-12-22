@@ -225,7 +225,13 @@ TOOLS_SECTION: list[dict] = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "agent_id": {"type": "string", "description": "Agent ID (from spawn_agent)"},
+                "agent_id": {
+                    "type": "string",
+                    "description": (
+                        "Agent ID returned by spawn_agent or shown by list_agents. "
+                        "Labels are not accepted."
+                    ),
+                },
                 "message": {"type": "string", "description": "Message text to inject"},
             },
             "required": ["agent_id", "message"],

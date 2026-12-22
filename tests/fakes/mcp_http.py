@@ -23,7 +23,6 @@ Modes (``make_app(mode)``):
   modern-missing-discover-result-type
                     DiscoverResult omits mandatory modern resultType.
   probe-200-internal probe returns HTTP 200 JSON-RPC -32603 (no era evidence).
-  probe-404-empty    probe returns an empty HTTP 404 (no era evidence).
   probe-400-wrong-id probe returns HTTP 400 with a wrong-id modern marker.
   auth-401          every request → 401 (era must stay undetermined).
 
@@ -135,6 +134,8 @@ def make_app(mode: str) -> tuple[web.Application, dict[str, Any]]:
         # Replace a direct reply id with JSON boolean true to prove it cannot
         # alias the client's integer request id 1.
         "boolean_id_methods": set(),
+        # {method: (HTTP status, plain-text body)}: refused before any handler.
+        "refuse": {},
     }
 
     def count(method: str) -> None:
@@ -175,8 +176,9 @@ def make_app(mode: str) -> tuple[web.Application, dict[str, Any]]:
 
         if method == "server/discover" and mode == "probe-200-internal":
             return web.json_response(_rpc_error(msg_id, -32603, "Internal error"))
-        if method == "server/discover" and mode == "probe-404-empty":
-            return web.Response(status=404)
+        if method in state["refuse"]:
+            status, text = state["refuse"][method]
+            return web.Response(status=status, text=text)
         if method == "server/discover" and mode == "probe-400-wrong-id":
             return web.json_response(
                 _rpc_error(msg_id + 1000, -32022, "Unsupported protocol version"), status=400

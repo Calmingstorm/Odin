@@ -262,16 +262,19 @@ class TestImageHandler:
     async def test_size_limit(self, tmp_path):
         p = AttachmentProcessor(temp_dir=str(tmp_path), image_max_bytes=10)
         parts: list = []
+        result = AttachmentResult()
         await p._handle_image(_mock_attachment("big.png", 999, "image/png"),
-                              ".png", parts, AttachmentResult())
-        assert "exceeds limit" in parts[0]
+                              ".png", "c", "m", parts, result)
+        assert "[Image: big.png" in parts[0] and "limit for showing it directly" in parts[0]
+        assert Path(result.saved_files[0].path).read_bytes() == b"test content"
+        assert not result.image_blocks
 
     @pytest.mark.asyncio
     async def test_jpg_alias(self, tmp_path):
         p = AttachmentProcessor(temp_dir=str(tmp_path))
         r = AttachmentResult()
         await p._handle_image(_mock_attachment("x.jpg", 5, "image/jpg", b"rawjpg"),
-                              ".jpg", [], r)
+                              ".jpg", "c", "m", [], r)
         assert r.image_blocks[0]["source"]["media_type"] == "image/jpeg"
 
     @pytest.mark.asyncio
@@ -280,7 +283,7 @@ class TestImageHandler:
         att = _mock_attachment("x.png", 5, "image/png")
         att.read = AsyncMock(side_effect=RuntimeError("net"))
         parts: list = []
-        await p._handle_image(att, ".png", parts, AttachmentResult())
+        await p._handle_image(att, ".png", "c", "m", parts, AttachmentResult())
         assert "failed" in parts[0]
 
 
@@ -289,8 +292,10 @@ class TestPdfHandler:
     async def test_size_limit(self, tmp_path):
         p = AttachmentProcessor(temp_dir=str(tmp_path), pdf_max_bytes=10)
         parts: list = []
-        await p._handle_pdf(_mock_attachment("big.pdf", 999), "c", "m", parts, AttachmentResult())
-        assert "exceeds limit" in parts[0]
+        result = AttachmentResult()
+        await p._handle_pdf(_mock_attachment("big.pdf", 999), "c", "m", parts, result)
+        assert "[PDF: big.pdf" in parts[0] and "limit for reading it directly" in parts[0]
+        assert Path(result.saved_files[0].path).read_bytes() == b"test content"
 
     @pytest.mark.asyncio
     async def test_success_with_fake_fitz(self, tmp_path):
@@ -302,7 +307,7 @@ class TestPdfHandler:
                 pass
         p = AttachmentProcessor(temp_dir=str(tmp_path))
         parts: list = []
-        with patch.dict(sys.modules, {"fitz": SimpleNamespace(open=lambda **k: _Doc())}):
+        with patch.dict(sys.modules, {"pymupdf": SimpleNamespace(open=lambda **k: _Doc())}):
             await p._handle_pdf(_mock_attachment("doc.pdf", 4, data=b"%PDF"),
                                 "c", "m", parts, AttachmentResult())
         assert "pdf body" in parts[0] and "1 pages" in parts[0]
@@ -312,7 +317,7 @@ class TestPdfHandler:
         p = AttachmentProcessor(temp_dir=str(tmp_path))
         boom = SimpleNamespace(open=lambda **k: (_ for _ in ()).throw(RuntimeError("bad")))
         parts: list = []
-        with patch.dict(sys.modules, {"fitz": boom}):
+        with patch.dict(sys.modules, {"pymupdf": boom}):
             await p._handle_pdf(_mock_attachment("doc.pdf", 4), "c", "m", parts, AttachmentResult())
         assert "failed" in parts[0]
 
@@ -354,9 +359,11 @@ class TestArchiveExtended:
     async def test_archive_size_limit(self, tmp_path):
         p = AttachmentProcessor(temp_dir=str(tmp_path), archive_max_bytes=5)
         parts: list = []
-        await p._handle_archive(_mock_attachment("a.zip", 999), "c", "m",
-                                parts, AttachmentResult())
-        assert "exceeds limit" in parts[0]
+        result = AttachmentResult()
+        await p._handle_archive(_mock_attachment("a.zip", 999), "c", "m", parts, result)
+        assert "[Archive: a.zip" in parts[0] and "limit for unpacking it directly" in parts[0]
+        assert Path(result.saved_files[0].path).read_bytes() == b"test content"
+        assert not list(tmp_path.rglob("*.extracted"))
 
     @pytest.mark.asyncio
     async def test_tar_extract(self, tmp_path):
@@ -453,7 +460,7 @@ class TestProcessPdfDispatch:
                 pass
         p = AttachmentProcessor(temp_dir=str(tmp_path))
         att = _mock_attachment("doc.pdf", 4, "application/pdf", b"%PDF")
-        with patch.dict(sys.modules, {"fitz": SimpleNamespace(open=lambda **k: _Doc())}):
+        with patch.dict(sys.modules, {"pymupdf": SimpleNamespace(open=lambda **k: _Doc())}):
             result = await p.process([att], "c", "m")
         assert "routed pdf" in result.inline_text
 

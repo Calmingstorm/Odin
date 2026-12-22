@@ -26,6 +26,9 @@ from ..result_validator import trim_output
 from ..tool_text import _ERROR_RESULT_PREFIXES, _truncate_lines
 from .deps import HandlerBase, HandlerDeps
 
+# The names Node runs as a script. It loads script.json as data instead.
+_NODE_SCRIPTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
+
 
 class SystemTools(HandlerBase):
     async def _handle_run_command(self, inp: dict) -> str | tuple[str, int]:
@@ -133,14 +136,21 @@ class SystemTools(HandlerBase):
         # Base64-encode script to avoid all quoting/heredoc issues
         encoded = base64.b64encode(script.encode()).decode()
 
-        safe_filename = shlex.quote(os.path.basename(filename))
+        # The file keeps a real extension: Node runs `import` and top-level
+        # await only by it. mktemp on macOS fills in the random part only at
+        # the end of a name, so the extension is added once the file is ours.
+        stem, extension = os.path.splitext(os.path.basename(filename))
+        if interpreter == "node" and extension not in _NODE_SCRIPTS:
+            extension += ext
+        named = f'"$TMPF"{shlex.quote(extension or ext)}'
         # Write to temp file, execute, capture output, clean up. The traps go
         # in right after the file exists, so a stopped script (TERM, HUP or
         # INT to its group) still removes it; only a KILL can leave it.
         cmd = (
-            f"TMPF=$(mktemp /tmp/{safe_filename}.XXXXXXXX) && "
+            f"TMPF=$(mktemp /tmp/{shlex.quote(stem)}.XXXXXXXX) && "
             """trap 'rm -f "$TMPF"' EXIT && """
             "trap 'exit 129' HUP && trap 'exit 130' INT && trap 'exit 143' TERM && "
+            f'mv -f "$TMPF" {named} && TMPF={named} && '
             f"echo '{encoded}' | base64 -d > \"$TMPF\" && "
             f'chmod +x "$TMPF" && '
             f'{interpreter} "$TMPF" 2>&1; EXIT=$?; '

@@ -494,10 +494,13 @@ class TestHttpCallsAndStreams:
 
 
 class TestHttpStrictEraEvidence:
-    @pytest.mark.parametrize("mode", ["probe-200-internal", "probe-404-empty"])
-    async def test_non_evidence_never_initializes(self, mode):
+    async def _refused(self, refusals, mode="legacy-session"):
         server, url, state = await _http_server(mode)
-        conn = MCPServerConnection(f"strict-{mode}", "http", url=url)
+        state["refuse"] = refusals
+        return server, state, MCPServerConnection("refused", "http", url=url)
+
+    async def test_internal_error_never_initializes(self):
+        server, state, conn = await self._refused({}, "probe-200-internal")
         try:
             with pytest.raises(MCPConnectError, match="not era evidence"):
                 await conn.connect()
@@ -505,6 +508,56 @@ class TestHttpStrictEraEvidence:
         finally:
             await conn.disconnect()
             await server.close()
+
+    @pytest.mark.parametrize("status, text", [
+        (404, "Invalid session ID"),  # Go mcp-go 0.44 to 0.58
+        (415, "fail to deserialize request body"),  # Rust rmcp 0.x
+        (422, "Unexpected message, expect initialize request"),  # Rust rmcp 1.x and 2.x
+        (400, "Bad Request: Missing session ID"),
+        (404, ""), (405, ""), (406, ""),
+    ])
+    async def test_a_server_that_refuses_the_probe_is_initialized(self, status, text):
+        """#912: only 400 counted, so servers built with these libraries could not be added."""
+        server, state, conn = await self._refused({"server/discover": (status, text)})
+        try:
+            await conn.connect()
+            assert conn.era == proto.ERA_LEGACY and state["calls"]["initialize"] == 1
+            assert "echo" in {tool.name for tool in (await conn.discover_tools()).tools}
+        finally:
+            await conn.disconnect()
+            await server.close()
+
+    @pytest.mark.parametrize("status", [401, 403, 407, 429, 500, 503])
+    async def test_login_limit_and_server_errors_never_initialize(self, status):
+        server, state, conn = await self._refused({"server/discover": (status, "")})
+        try:
+            with pytest.raises(MCPConnectError, match=f"HTTP {status} — not era evidence"):
+                await conn.connect()
+            assert state["calls"] == {"server/discover": 1}
+        finally:
+            await conn.disconnect()
+            await server.close()
+
+    async def test_a_wrong_address_still_fails_and_names_the_status(self):
+        server, state, conn = await self._refused(
+            {"server/discover": (404, ""), "initialize": (404, "")})
+        try:
+            with pytest.raises(MCPConnectError, match=r"initialize failed: HTTP 404 \(check"):
+                await conn.connect()
+            assert state["calls"] == {"server/discover": 1, "initialize": 1}
+        finally:
+            await conn.disconnect()
+            await server.close()
+
+    def test_a_modern_error_is_recognized_on_any_4xx(self):
+        conn = MCPServerConnection("modern-404", "http", url="http://example.invalid/mcp")
+        error = {"jsonrpc": "2.0", "id": 1, "error": {
+            "code": -32022, "message": "Unsupported protocol version",
+            "data": {"supported": list(proto.MODERN_VERSIONS)}}}
+        outcome = client_mod.PostOutcome(
+            client_mod.RESULT_HTTP_ERROR, status=404, messages=[error])
+        assert conn._classify_http_probe(outcome, error) is True  # noqa: SLF001
+        assert conn.era == proto.ERA_MODERN
 
     async def test_http_modern_discover_missing_result_type_rejected(self):
         server, url, state = await _http_server("modern-missing-discover-result-type")

@@ -338,6 +338,7 @@ class ToolExecutor:
             exec_command=lambda *a, **k: self._exec_command(*a, **k),
             run_on_host=lambda *a, **k: self._run_on_host(*a, **k),
             annotate_with_freshness=lambda *a, **k: self._annotate_with_freshness(*a, **k),
+            tool_usable=lambda name: self._tool_usable(name),
             load_all_memory=lambda *a, **k: self._load_all_memory(*a, **k),
             save_all_memory=lambda *a, **k: self._save_all_memory(*a, **k),
         )
@@ -1342,6 +1343,19 @@ class ToolExecutor:
 
         provider = getattr(self, "audio_provider", None)
         return enabled(provider() if provider is not None else None)
+
+    def _tool_usable(self, name: str) -> bool:
+        """Whether this turn has a built-in, for a result that would point at it."""
+        from .pdf_library import pdf_library_installed
+
+        policy = getattr(self, "_builtin_policy", None)
+        if (policy is not None and policy.is_disabled(name)) or not tool_scope_allows(name):
+            return False
+        if self.check_permission(name, self._current_user_id):
+            return False
+        if name == "analyze_audio":
+            return self._audio_available()
+        return name != "analyze_pdf" or pdf_library_installed()
 
     async def _handle_analyze_audio(self, inp: dict) -> ToolResult:
         from .handlers.audio_source import prepare_audio, validate_audio_args

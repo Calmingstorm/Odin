@@ -78,7 +78,8 @@ but before an effect starts. Quarantine chooses safety over automatic replay.
   characters), along with `last_error` and `consecutive_failures`. Neither
   the response status nor body is stored; success status is logged.
 - Retries default to **off** (`max_retries: 0`). REST can set the retry count;
-  the WebUI cannot. Delays are `retry_backoff_seconds` (default 60) times
+  the WebUI cannot. Every new run has all of them, whatever the run before it
+  used. Delays are `retry_backoff_seconds` (default 60) times
   `2^(attempt−1)`, capped at 3600 seconds. A retry sends the **entire** request
   again. Delivery is at least once; Odin provides no idempotency key. A cron
   slot missed during a pending retry runs once immediately afterward, then

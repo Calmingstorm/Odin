@@ -383,6 +383,8 @@ async def run_local_command(
         # (`sh -c 'x & ...'`) instead of just the shell leader.
         proc = await create_supervised_shell(
             command,
+            # Nobody can answer a prompt here, and an Odin started from a
+            # terminal would otherwise hand the command that terminal.
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

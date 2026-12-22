@@ -8,6 +8,9 @@ late-bound host resolution and the test patch seam.
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
+
 from ...odin_log import get_logger
 from ...scheduler.scheduler import ScheduleConnectionUnavailableError
 from ...tools.execution_outcome import ToolFailure
@@ -20,7 +23,6 @@ def _local_time(next_run, tz_name) -> str:
     """The stored UTC next run on the schedule's own clock, or "" when there is none."""
     if not tz_name or not isinstance(next_run, str):
         return ""
-    from datetime import datetime
     from zoneinfo import ZoneInfo
 
     try:
@@ -33,6 +35,50 @@ def _local_time(next_run, tz_name) -> str:
     # Seconds only when the schedule uses them (a six-field cron), so distinct
     # runs stay distinct without cluttering the usual whole-minute times.
     return local.strftime("%Y-%m-%d %H:%M:%S %Z" if local.second else "%Y-%m-%d %H:%M %Z")
+
+
+def _trigger_text(schedule: dict) -> str:
+    return ", ".join(f"{k}={v}" for k, v in schedule["trigger"].items())
+
+
+def _when_it_runs(schedule: dict, *, running: bool = False) -> str:
+    """How a create or update reply ends: what was set, on the schedule's own clock (#887)."""
+    if schedule.get("paused"):
+        return "It is paused and does not run until it is resumed."
+    if schedule.get("one_time") and (running or schedule.get("run_started_at")):
+        # The scheduler keeps the due slot (including retry_at) until the run settles.
+        return "Its one-time run is in progress."
+
+    def shown(when) -> str:
+        local = _local_time(when, schedule.get("timezone")) if schedule.get("cron") else ""
+        return f"{when} ({local})" if local else str(when)
+
+    next_run = schedule.get("next_run")
+    retry_at = re.sub(r"\.\d+", "", str(schedule.get("retry_at") or ""))  # whole seconds
+    if running and retry_at:
+        # retry_at remains set until the callback settles. It is not a new appointment.
+        if schedule.get("trigger"):
+            return f"A run is in progress. Trigger: {_trigger_text(schedule)}"
+        return f"A run is in progress. Cron in {schedule.get('timezone') or 'UTC'}."
+    # A failed run is tried again before the schedule's next regular run. A
+    # one-time schedule has only that retry; its own time has passed.
+    retry = f"Next run: {shown(retry_at)}, a retry of its failed run." if retry_at else ""
+    if schedule.get("trigger"):
+        return f"{retry} Trigger: {_trigger_text(schedule)}".strip()
+    if not next_run or (retry and schedule.get("one_time")):
+        return retry or ("It has no next run." if schedule.get("one_time") else "")
+    zone = f", cron in {schedule.get('timezone') or 'UTC'}" if schedule.get("cron") else ""
+    if not retry:
+        return f"Next run: {shown(next_run)}{zone}"
+    # A slot can already be overdue by the time the retry runs. Compare the
+    # stored instants, not the rounded times we show in the confirmation.
+    try:
+        later = datetime.fromisoformat(next_run) > datetime.fromisoformat(schedule["retry_at"])
+    except (TypeError, ValueError):
+        later = False
+    if later:
+        return f"{retry} Regular slot: {shown(next_run)}{zone}"
+    return f"{retry} Regular runs wait for the retry{zone}."
 
 
 class SchedulingTools:
@@ -146,16 +192,12 @@ class SchedulingTools:
                 **({"nested_payload_validated": True} if nested_validated else {}),
             )
             if schedule.get("trigger"):
-                trigger_desc = ", ".join(f"{k}={v}" for k, v in schedule["trigger"].items())
-                return (
-                    f"Scheduled webhook-triggered task (ID: {schedule['id']}): "
-                    f"{schedule['description']}. Trigger: {trigger_desc}"
-                )
-            next_run = schedule.get("next_run", "unknown")
-            stype = "recurring" if schedule.get("cron") else "one-time"
+                stype = "webhook-triggered"
+            else:
+                stype = "recurring" if schedule.get("cron") else "one-time"
             return (
                 f"Scheduled {stype} task (ID: {schedule['id']}): "
-                f"{schedule['description']}. Next run: {next_run}"
+                f"{schedule['description']}. {_when_it_runs(schedule) or 'Next run: unknown'}"
             )
         except ScheduleConnectionUnavailableError as e:
             return ToolFailure(f"Scheduling unavailable: {e}")
@@ -172,8 +214,7 @@ class SchedulingTools:
         lines = []
         for s in schedules:
             if s.get("trigger"):
-                trigger_desc = ", ".join(f"{k}={v}" for k, v in s["trigger"].items())
-                stype = f"trigger: {trigger_desc}"
+                stype = f"trigger: {_trigger_text(s)}"
             elif s.get("cron"):
                 # A cron expression runs on its schedule's own wall clock; show it.
                 stype = f"cron `{s['cron']}` in {s.get('timezone') or 'UTC'}"
@@ -261,7 +302,11 @@ class SchedulingTools:
             return ToolFailure(f"Schedule {schedule_id} not found.")
         if result.get("inert_reason"):
             return f"Schedule {schedule_id} remains paused and inert: {result['inert_reason']}"
-        return f"Updated schedule {schedule_id}."
+        # Replacing timing sets a new slot even if an old callback is still running.
+        running = not kwargs.keys() & {"cron", "run_at", "trigger"} and (
+            self.scheduler.is_running(schedule_id) is True
+        )
+        return f"Updated schedule {schedule_id}. {_when_it_runs(result, running=running)}".rstrip()
 
     def _nested_catalog(self):
         """Canonical tool definitions for selected target validation."""

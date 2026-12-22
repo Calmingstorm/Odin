@@ -77,7 +77,7 @@ async def test_truncated_attachment_full_content_retrieval_and_owner_channel_fen
             assert stream == original and filetype == "pdf"
             return Document()
 
-        monkeypatch.setitem(sys.modules, "fitz", SimpleNamespace(open=open_pdf))
+        monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace(open=open_pdf))
         full = "\n".join(f"Page {i+1}: {text}" for i, text in enumerate(pages))
         expected = [original, full.encode()]
     ex = executor(tmp_path)

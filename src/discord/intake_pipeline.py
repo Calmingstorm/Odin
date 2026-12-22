@@ -51,6 +51,7 @@ from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
 from ..sessions.manager import CHAT_RESPONSE_MAX_CHARS
 from . import auto_steer
+from .delivery import DISCORD_MAX_FILES
 from .response_guards import combine_bot_messages, scrub_response_secrets
 from .typing_keeper import turn_typing
 
@@ -503,14 +504,17 @@ class MessageIntake:
             content = content.replace(f"<@{self._get_user().id}>", "").strip()
             content = content.replace(f"<@!{self._get_user().id}>", "").strip()
 
-        from .reply_context import reply_reference
+        from .reply_context import forwarded_snapshots, reply_reference
 
         # A person's reply to an earlier message gets that message as quoted
-        # history (#745); every other message takes the unchanged path.
+        # history (#745); so does a message they forward, whose text and files
+        # Discord keeps outside its content (#897). Every other message takes
+        # the unchanged path.
         reference = reply_reference(
             message, self._get_user(),
             enabled=getattr(self._get_config().discord, "reply_context", True),
         )
+        forwarded = forwarded_snapshots(message)
 
         # The saved attachments stay until the turn that reads them ends.
         with pin_workspaces(str(message.channel.id), [str(message.id)]):
@@ -527,8 +531,8 @@ class MessageIntake:
                 content = f"{content}\n\n{attachment_text}" if content else attachment_text
 
             # A reply with no text of its own (just the mention) still asks
-            # about the message it points at.
-            if not content and not media_blocks and reference is None:
+            # about the message it points at, and a forward about what it carries.
+            if not content and not media_blocks and reference is None and not forwarded:
                 return
 
             if not content and media_blocks:
@@ -568,9 +572,9 @@ class MessageIntake:
             # a credential quoted from an old message is masked, never a reason
             # to delete the new reply.
             reply_context = None
-            if reference is not None:
+            if reference is not None or forwarded:
                 content, media_blocks, reply_context = await self._with_reply_context(
-                    message, reference, content, media_blocks
+                    message, reference, forwarded, content, media_blocks
                 )
 
             await self._pipeline.run(
@@ -582,25 +586,43 @@ class MessageIntake:
             )
 
     async def _with_reply_context(
-        self, message: discord.Message, reference: Any, content: str, media_blocks: list[dict]
+        self, message: discord.Message, reference: Any, forwarded: list[Any],
+        content: str, media_blocks: list[dict],
     ) -> tuple[str, list[dict], str]:
-        """The reply's text and images, with the message it replies to added;
-        and the quoted history itself."""
+        """The message's text and images, with the message it replies to (or
+        what it forwards) added; and the quoted history itself."""
         from .attachments import DEFAULT_IMAGE_MAX_BYTES
-        from .reply_context import build_reply_context, compose_reply_turn
+        from .reply_context import (
+            NO_FORWARD_TEXT,
+            NO_OWN_TEXT,
+            build_forward_context,
+            build_reply_context,
+            compose_reply_turn,
+        )
 
         attachments = getattr(self._get_config(), "attachments", None)
         image_max_bytes = getattr(attachments, "image_max_bytes", None) or DEFAULT_IMAGE_MAX_BYTES
+        images: list[dict] = []
         try:
-            context, images = await build_reply_context(
-                message, reference, bot_user=self._get_user(), image_max_bytes=image_max_bytes,
-            )
+            if reference is not None:
+                context, images = await build_reply_context(
+                    message, reference, bot_user=self._get_user(), image_max_bytes=image_max_bytes,
+                )
+            else:
+                context, images = await build_forward_context(
+                    message, forwarded, image_max_bytes=image_max_bytes,
+                )
         except Exception:
-            # The reply's own text and files are never lost to its reference.
+            # The message's own text and files are never lost to its reference.
             log.exception("Reply context failed for message %s", message.id)
-            context = f"[Replying to message {reference.message_id}, which could not be loaded.]"
-            images = []
-        return compose_reply_turn(context, content), [*media_blocks, *images], context
+            context = (
+                f"[Replying to message {reference.message_id}, which could not be loaded.]"
+                if reference is not None else "[A forwarded message, which could not be read.]"
+            )
+        no_text = NO_OWN_TEXT if reference is not None else NO_FORWARD_TEXT
+        return (
+            compose_reply_turn(context, content, no_text), [*media_blocks, *images], context,
+        )
 
 
 def preserved_turn_marker(tools_used: list[str], turn_resume) -> str:
@@ -1247,9 +1269,11 @@ class MessagePipeline:
         else:
             # Streamed response already on Discord — post pending files separately
             pending = self._channel_state.pending_files.pop(channel_id, [])
-            if pending:
+            # A full message at a time: Discord refuses more files at once.
+            for start in range(0, len(pending), DISCORD_MAX_FILES):
                 discord_files = [
-                    discord.File(io.BytesIO(data), filename=fname) for data, fname in pending
+                    discord.File(io.BytesIO(data), filename=fname)
+                    for data, fname in pending[start : start + DISCORD_MAX_FILES]
                 ]
                 try:
                     await message.channel.send(files=discord_files)

@@ -880,9 +880,22 @@ class AgentManager:
         """Inject a message into a running agent's inbox."""
         agent = self._agents.get(agent_id)
         if not agent:
-            return f"Error: Agent '{agent_id}' not found."
+            return (
+                f"Error: Agent '{agent_id}' not found. Use the agent ID returned by "
+                "spawn_agent or shown by list_agents; labels are not accepted. Ended agents "
+                "normally leave the live registry after about five minutes. If you have a "
+                "previously valid ID, try get_agent_results for its retained result."
+            )
         if agent._sm.is_terminal:
-            return f"Error: Agent '{agent_id}' is not running (status: {agent.status})."
+            ago = ""
+            if agent.ended_at is not None:
+                ago = f" {max(0, round(time.time() - agent.ended_at))}s ago"
+            return (
+                f"Error: Agent '{agent_id}' ({agent.label}) ended{ago} "
+                f"(status: {agent.status}). Your message was not delivered. Use "
+                "get_agent_results to read its result or error. For additional work, use "
+                "spawn_agent with the relevant findings and follow-up instructions."
+            )
         if not message:
             return "Error: Message cannot be empty."
 

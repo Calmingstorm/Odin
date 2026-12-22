@@ -50,6 +50,7 @@ class HandlerDeps:
     exec_command: Callable[..., Any]  # async
     run_on_host: Callable[..., Any]  # async
     annotate_with_freshness: Callable[..., Any]  # async
+    tool_usable: Callable[[str], bool]
     # memory persistence primitives — STAY on the executor core (prompts.py
     # and the web API call them there); the state domain uses passthroughs
     load_all_memory: Callable[..., Any]

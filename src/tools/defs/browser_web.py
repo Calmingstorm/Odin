@@ -39,7 +39,8 @@ TOOLS_SECTION: list[dict] = [
         "name": "browser_read_page",
         "description": (
             "Reads a URL's text content (renders JavaScript). Returns 'Title (url)\\n\\ntext'. "
-            "Works on SPAs/dynamic pages unlike fetch_url. Scope via CSS selector. For tables, use "
+            "Works on SPAs/dynamic pages unlike fetch_url. Scope via CSS selector. links=true "
+            "also gives the addresses behind the links. For tables, use "
             "browser_read_table. For screenshots, use browser_screenshot. Large results have "
             "retained previews; use get_tool_output(cursor=...) without reloading the page."
         ),
@@ -54,6 +55,14 @@ TOOLS_SECTION: list[dict] = [
                     "type": "string",
                     "description": (
                         "CSS selector to scope extraction (e.g. '#main-content', '.results')"
+                    ),
+                },
+                "links": {
+                    "anyOf": [{"type": "boolean"}, {"type": "string", "pattern": r"^\s*$"}],
+                    "description": (
+                        "true adds a list of the links after the text: link text and absolute "
+                        "address, at most 100; with a selector, only the links inside it "
+                        "(default false)"
                     ),
                 },
                 "wait_seconds": {
@@ -247,13 +256,21 @@ TOOLS_SECTION: list[dict] = [
     {
         "name": "fetch_url",
         "description": (
-            "Fetches a URL and returns text (HTML→readable text, JSON passed through). Static only "
+            "Fetches a URL and returns text (HTML→readable text, JSON passed through). links=true "
+            "also gives the addresses behind the page's links. Static only "
             "— for JS-rendered pages use browser_read_page. Large results have retained previews; "
             "use get_tool_output(cursor=...) without fetching again."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
+                "links": {
+                    "anyOf": [{"type": "boolean"}, {"type": "string", "pattern": r"^\s*$"}],
+                    "description": (
+                        "true adds a list of the page's links after the text: link text and "
+                        "absolute address, at most 100, menus included (default false)"
+                    ),
+                },
                 "url": {
                     "type": "string",
                     "description": "URL to fetch",
@@ -301,7 +318,7 @@ TOOLS_SECTION: list[dict] = [
                 "path": {"type": "string", "description": "File path on host"},
                 "pages": {
                     "type": "string",
-                    "description": "Page range, e.g. '1-5' or '3' (default: all)",
+                    "description": "Pages, e.g. '3', '1-5', '4-' or '1,3,5' (default: all)",
                 },
             },
         },

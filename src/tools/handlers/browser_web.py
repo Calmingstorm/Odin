@@ -80,9 +80,14 @@ class BrowserWebTools(HandlerBase):
         return await web_search(inp["query"], max_results=max_results)
 
     async def _handle_fetch_url(self, inp: dict) -> str:
+        from ..page_links import links_wanted
         from ..web import fetch_url
 
-        return await fetch_url(inp["url"])
+        return await fetch_url(
+            inp["url"],
+            can_use=lambda tool: self._deps.tool_usable(tool),
+            links=links_wanted(inp.get("links")),
+        )
 
     async def _handle_http_probe(self, inp: dict) -> str | tuple[str, int]:
         from ..http_probe_ops import build_http_probe_command, normalize_probe_headers

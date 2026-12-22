@@ -75,6 +75,12 @@ class ChatText(str):
         value.account_key = account_key
         return value
 
+    def __getnewargs_ex__(self):
+        # copy and pickle rebuild a str subclass through __new__; the other
+        # fields have defaults and travel in the instance state.
+        return (str(self),), {"model": self.model, "input_tokens": self.input_tokens,
+                              "output_tokens": self.output_tokens}
+
     @classmethod
     def from_response(cls, response: LLMResponse, *, model: str) -> ChatText:
         """Copy accounting without changing legacy estimate semantics.

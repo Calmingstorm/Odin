@@ -412,10 +412,12 @@ class BulkImporter:
         if not url.startswith(("http://", "https://")):
             return ImportResult(source=url, status="error", error="only http/https URLs supported")
 
+        from ..tools.pdf_library import load_pdf_library
+
         try:
-            import fitz
+            pdf = load_pdf_library()
         except ImportError:
-            return ImportResult(source=url, status="error", error="PyMuPDF (fitz) not installed")
+            return ImportResult(source=url, status="error", error="PyMuPDF not installed")
 
         # Preserve host/path/query identity rather than replacing unrelated
         # documents sharing a basename. Legacy imports did not record their URL:
@@ -441,7 +443,7 @@ class BulkImporter:
         pdf_bytes = resp.body
 
         try:
-            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            doc = pdf.open(stream=pdf_bytes, filetype="pdf")
         except Exception as e:
             return ImportResult(source=src, status="error", error=f"failed to parse PDF: {e}")
 

@@ -206,3 +206,20 @@ def test_replay_concurrent_readers_do_not_advance_each_other(tmp_path):
     with ThreadPoolExecutor(max_workers=4) as pool:
         pages = list(pool.map(page, range(12)))
     assert len(set(pages)) == 1
+
+
+def test_a_link_list_after_a_long_page_is_reachable_and_whole(tmp_path):
+    """#770: the list follows the text, so for a long page it is in the retained part."""
+    from src.tools.page_links import link_list
+
+    links = [(f"Item {n}", f"https://example.com/items/{n}?from=list#top") for n in range(120)]
+    body = "a paragraph of the page\n" * 2_000 + "\n" + link_list(links)
+    store = store_at(tmp_path)
+    page = json.loads(deliver(body, store=store, owner="alice", channel="room", tool="fetch_url"))
+    assert page["tail"]["text"].endswith(f"{links[99][1]}\n(20 more not shown)")
+    text = page["head"]
+    while page["cursor"]:
+        snapshot, offset = read(store, page["cursor"])
+        page = json.loads(render_page(snapshot, offset=offset))
+        text += page["text"]
+    assert text == body and all(address in text for _, address in links[:100])

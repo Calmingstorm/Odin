@@ -9,9 +9,9 @@ NativeToolDispatcher before P3 extracts them to skills_tools.py:
   cleared, effects.rebuild_system_prompt=True
 - invoke_skill loud failures (missing name / unknown skill / non-dict
   input / missing required fields)
-- export_skill ALWAYS stages into channel_state.pending_files
-- file-delivery modes: "send" posts to the channel, "stage" appends to
-  pending_files
+- a skill's own posts go straight to the channel, in every pipeline
+- export_skill: "stage" appends to channel_state.pending_files (a Discord
+  chat reply reads it), "send" posts to the channel
 
 These are dispatch pins, not skill_manager pins — the manager is stubbed.
 """
@@ -186,35 +186,48 @@ class TestInvokeSkillLoudFailures:
 
 
 class TestFileDelivery:
-    async def test_export_skill_always_stages(self):
+    @staticmethod
+    async def _export(mode):
         sm = MagicMock()
         sm.export_skill = MagicMock(return_value=(b"payload", "skill.py"))
         d = _dispatcher(skill_manager=sm)
         msg = _message(channel_id=777)
         result, _ = await d.dispatch(
             "export_skill", {"name": "s"}, message=msg, user_id="u",
-            skill_file_delivery="send",  # even in send mode, export stages
+            skill_file_delivery=mode,
         )
         assert "exported as skill.py" in result
+        return d, msg
+
+    async def test_export_skill_stages_for_a_discord_reply(self):
+        d, msg = await self._export("stage")
         assert d.channel_state.pending_files["777"] == [(b"payload", "skill.py")]
         assert not msg.channel.send.called
 
-    async def test_file_cb_stage_mode_appends_pending(self):
-        # Re-pointed at the skill domain owner (RFC-004 P3) — the callback
-        # factories moved verbatim from the dispatcher to SkillTools.
-        d = _dispatcher()
-        msg = _message(channel_id=42)
-        cb = d.skills._skill_file_cb(msg, "stage")
-        await cb(b"data", "out.txt")
-        assert d.channel_state.pending_files["42"] == [(b"data", "out.txt")]
-        assert not msg.channel.send.called
+    async def test_export_skill_is_sent_where_no_reply_reads_the_queue(self):
+        d, msg = await self._export("send")
+        sent = msg.channel.send.await_args.kwargs["file"]
+        assert (sent.filename, sent.fp.read()) == ("skill.py", b"payload")
+        assert d.channel_state.pending_files == {}
 
-    async def test_file_cb_send_mode_posts_to_channel(self):
+    @pytest.mark.parametrize("mode", ["send", "stage"])
+    async def test_a_skills_own_posts_go_to_the_channel_in_every_mode(self, mode):
+        async def execute(name, payload, *, message_callback, file_callback, requester_id):
+            await message_callback("working")
+            await file_callback(b"data", "out.txt", "caption")
+            return "done"
+
         d = _dispatcher()
+        d.skill_manager.has_skill = lambda name: name == "chart"
+        d.skill_manager.execute = execute
         msg = _message(channel_id=42)
-        cb = d.skills._skill_file_cb(msg, "send")
-        await cb(b"data", "out.txt", "caption")
-        assert msg.channel.send.called
+        result, _ = await d.dispatch(
+            "chart", {}, message=msg, user_id="u", skill_file_delivery=mode)
+        assert result == "done"
+        text, file = msg.channel.send.await_args_list
+        assert text.args == ("working",)
+        assert file.kwargs["content"] == "caption"
+        assert file.kwargs["file"].filename == "out.txt"
         assert d.channel_state.pending_files == {}
 
     async def test_list_skills_empty_message(self):

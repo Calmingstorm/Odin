@@ -58,6 +58,8 @@ The `context` parameter passed to `execute()` provides:
 - `http_get(url, headers={})` → `dict | str | bytes`
 - `http_post(url, json={}, headers={})` → `dict | str | bytes`
 
+JSON comes back parsed and text as `str`. A file (image, audio, PDF, archive, Office document) comes back as `bytes`, ready for `post_file`.
+
 ### Memory & Knowledge
 - `remember(key, value)` — Store persistent fact
 - `recall(key)` → `str | None` — Retrieve fact
@@ -125,6 +127,8 @@ SKILL_DEFINITION = {
 ```
 
 Dependencies are auto-installed via pip on skill creation (120s timeout). Max 10 per skill.
+
+While chat is saving a skill, the WebUI refuses changes to that skill, and vice versa. The refused change has no effect. Try again after the save finishes. Changes made through the WebUI, including settings changes, wait for one another.
 
 ## Skill Config
 

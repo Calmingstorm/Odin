@@ -20,6 +20,11 @@ from pathlib import Path
 from ...llm.secret_scrubber import scrub_output_secrets
 from .deps import HandlerBase
 
+# One entry of analyze_pdf's pages: 3, 2-5 or 4- (some models write an en dash).
+_PAGE_RANGE = re.compile(
+    r"(?P<first>[0-9]{1,9})\s*(?:(?P<dash>[-\u2013])\s*(?P<last>[0-9]{1,9})?)?"
+)
+
 # Hard cap on a URL-fetched PDF so a huge or hostile body can't exhaust memory.
 _ANALYZE_PDF_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB
 
@@ -287,10 +292,13 @@ END {
             text = _drop_known_awk_warnings(text)
 
         if raw_mode and (code == 0 or code is None):
-            raw_transport = text.strip("\n")
-            if raw_transport.startswith("ERROR\t"):
+            # The envelope is the end of the output. Without connection reuse
+            # every command logs in by itself, and what ssh prints then (a
+            # login banner, a warning) comes before it.
+            before, _, last_line = text.rstrip("\n").rpartition("\n")
+            if last_line.startswith("ERROR\t"):
                 try:
-                    oversize_line = int(raw_transport.split("\t", 1)[1])
+                    oversize_line = int(last_line.split("\t", 1)[1])
                 except ValueError:
                     return "Error: read_file raw transport returned an invalid envelope.", 1
                 return (
@@ -299,15 +307,8 @@ END {
                     1,
                 )
             try:
-                metadata_prefix = "ODIN_READ_FILE_RAW_META_V1\t"
-                marker = "\n" + metadata_prefix
-                if marker in text:
-                    encoded, metadata_line = text.rstrip("\n").rsplit("\n", 1)
-                elif text.startswith(metadata_prefix):
-                    encoded, metadata_line = "", text.rstrip("\n")
-                else:
-                    raise ValueError("missing raw metadata")
-                fields = metadata_line.split("\t")
+                encoded = before.rpartition("\n")[2]
+                fields = last_line.split("\t")
                 if len(fields) != 7 or fields[0] != "ODIN_READ_FILE_RAW_META_V1":
                     raise ValueError("missing raw metadata")
                 requested_start = int(fields[1])
@@ -460,7 +461,9 @@ END {
         if code != 0:
             return text, code
         try:
-            result = json.loads(text)
+            # The runner's JSON is the end of the output, after what ssh
+            # printed when it had to log in for this command (see read_file).
+            result = json.loads(text[max(text.rfind('{"ok":'), 0) :])
         except (json.JSONDecodeError, TypeError):
             return "Error: apply_patch host returned an invalid result envelope.", 1
         if not isinstance(result, dict) or result.get("ok") is not True:
@@ -491,24 +494,41 @@ END {
 
     @staticmethod
     def _parse_page_range(pages: str, total: int) -> list[int]:
-        """Parse a page range string like '1-5' or '3' into 0-indexed page indices."""
+        """Turn '3', '1-5', '1,3,5' or '4-' into 0-indexed page indices.
+
+        A range that starts inside the document and runs past its end stops at
+        the last page. Raises ValueError, with the answer to give, for pages
+        the document does not have and for text that is not a page range.
+        """
         pages = pages.strip()
-        if "-" in pages:
-            parts = pages.split("-", 1)
-            try:
-                start = max(int(parts[0]) - 1, 0)
-                end = min(int(parts[1]), total)
-                return list(range(start, end))
-            except ValueError:
-                return list(range(total))
-        else:
-            try:
-                idx = int(pages) - 1
-                if 0 <= idx < total:
-                    return [idx]
-                return list(range(total))
-            except ValueError:
-                return list(range(total))
+        if pages.lower() in ("", "all"):
+            return list(range(total))
+        indices: dict[int, None] = {}  # each page once, in the order asked for
+        missing: list[str] = []
+        for item in pages.split(","):
+            match = _PAGE_RANGE.fullmatch(item.strip())
+            first = int(match["first"]) if match else 0
+            last = first
+            if match and match["dash"]:
+                first = max(first, 1)
+                last = int(match["last"]) if match["last"] else max(first, total)
+            if not match or last < first:
+                raise ValueError(
+                    f"Cannot read the page range {pages!r}. Use one page (3), a range (2-5), "
+                    "an open range (4-) or a list (1,3,5-7), or leave pages out for all pages."
+                )
+            if not 1 <= first <= total:
+                missing.append(f"{first}-{last}" if last > first else str(first))
+                continue
+            indices.update(dict.fromkeys(range(first - 1, min(last, total))))
+        if missing:
+            one = len(missing) == 1 and "-" not in missing[0]
+            raise ValueError(
+                f"{'Page' if one else 'Pages'} {', '.join(missing)} "
+                f"{'does' if one else 'do'} not exist; "
+                f"this PDF has {total} page{'' if total == 1 else 's'}."
+            )
+        return list(indices)
 
     async def _handle_analyze_pdf(self, inp: dict) -> str | tuple[str, int]:
         url = inp.get("url")
@@ -529,11 +549,13 @@ END {
                 return "Error: blocked URL (localhost / private IP / cloud-metadata address).", 1
 
         # Structural gating hides this tool when PyMuPDF is missing, but the
-        # handler must still degrade cleanly: find_spec proves the module is
-        # importable, not that its native library loads, and a direct call can
-        # reach here on an install whose catalog was built elsewhere.
+        # handler must still degrade cleanly: a module that can be found may
+        # still not load its native library, and a direct call can reach here
+        # on an install whose catalog was built elsewhere.
+        from ..pdf_library import load_pdf_library
+
         try:
-            import fitz
+            pdf = load_pdf_library()
         except Exception as exc:
             return (
                 "PDF support unavailable: PyMuPDF could not be loaded "
@@ -595,14 +617,17 @@ END {
             return "Provide either 'url' or both 'host' and 'path'.", 1
 
         try:
-            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            doc = pdf.open(stream=pdf_bytes, filetype="pdf")
         except Exception as e:
             return f"Failed to open PDF: {e}", 1
 
         try:
             total = doc.page_count
             if pages_str:
-                indices = self._parse_page_range(pages_str, total)
+                try:
+                    indices = self._parse_page_range(str(pages_str), total)
+                except ValueError as exc:
+                    return str(exc), 1
             else:
                 indices = list(range(total))
 

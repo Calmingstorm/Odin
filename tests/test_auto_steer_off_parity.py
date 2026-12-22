@@ -221,7 +221,7 @@ async def _run_case(name: str, setting: str, patch) -> dict:
     track = bot.channel_state.track_recent_action
 
     def track_pinned(channel_id: str, entry: str) -> None:
-        entry = re.sub(r"^- \[\d\d:\d\d\]", "- [00:00]", entry)
+        entry = re.sub(r"^- \[\d\d:\d\d UTC\]", "- [00:00 UTC]", entry)
         track(channel_id, re.sub(r"\(\d+ms\)$", "(0ms)", entry))
 
     patch.setattr(bot.channel_state, "track_recent_action", track_pinned)

@@ -68,13 +68,13 @@ EXPECTED_TOOL_HASHES = {
     "schedule_task": "249d684c8b7b838b",
     "list_schedules": "6f72cb95cee9eb6c",
     # Updated with schedule_task: shared trigger shape, report_format clearing (B2).
-    "update_schedule": "3d3abea18fc3089f",
+    "update_schedule": "267ad1cb794a3eae",
     "delete_schedule": "01e54d37b70471a8",
     # Explicit-zone support changes the user-facing description, not input shape.
     "parse_time": "e6c8eb695950fdbd",
     "search_history": "72aaa6b1024b0fc0",
     "memory_manage": "f7aa460db948c1d5",
-    "search_audit": "1a8b5d45d62862d3",  # #819: separate event and call limits
+    "search_audit": "8d5b6526775ad71f",  # #819: separate event and call limits
     # C1 (#630): full executable skill module contract replaces unshipped template pointer.
     "create_skill": "8f40a7822fdbadd4",
     "edit_skill": "f4553310fb4d0d81",
@@ -96,15 +96,15 @@ EXPECTED_TOOL_HASHES = {
     "delete_knowledge": "73268085bef06627",
     "browser_screenshot": "89e8d695b035d5f2",
     # C3: per-call bounded selector waits, including schema-filling blank values.
-    "browser_read_page": "c95f2521882f9b1d",
+    "browser_read_page": "e805751fdd5198f9",
     "browser_read_table": "ca6a51b54774f3a5",
     "browser_click": "fa534c7c77e2538a",
     "browser_fill": "233777435df1e582",
     "browser_evaluate": "81933b7d092f5bfe",
     "web_search": "387c3cf486568b5d",
-    "fetch_url": "c98dffed630bc8c8",
+    "fetch_url": "625a3b7ce3439eae",
     "set_permission": "c12a0a66bb423d59",
-    "analyze_pdf": "cbc3dc6146123fcb",
+    "analyze_pdf": "80c80987452ee709",
     # Battery fixes 2026-10-21: in a web or API chat it reads the stored conversation.
     "read_channel": "1ce1156d7d685e83",
     "add_reaction": "f466eef6573b0166",
@@ -125,7 +125,7 @@ EXPECTED_TOOL_HASHES = {
     # "an available Astra" (2026-12-11).
     "spawn_agent": "5aad9498b555bc2c",
     # Parent-control contract: queued acknowledgement and interruptible child waits.
-    "send_to_agent": "9432455f7efb9750",  # routes interim reports to report_to_parent
+    "send_to_agent": "2a52cd55271a3b46",  # routes interim reports to report_to_parent
     "list_agents": "89bed3253e8298d8",
     "kill_agent": "a09fb31f1e55ef0c",
     "get_agent_results": "4742878b8c825633",
@@ -203,7 +203,8 @@ class TestBackendGatedVisibility:
         """
         import importlib.util
 
-        return set() if importlib.util.find_spec("fitz") else {"analyze_pdf"}
+        installed = any(importlib.util.find_spec(name) for name in ("pymupdf", "fitz"))
+        return set() if installed else {"analyze_pdf"}
 
     def _catalog_names(self, *, audio_provider=None, **config_kwargs) -> set[str]:
         from src.config.schema import Config
@@ -237,10 +238,8 @@ class TestBackendGatedVisibility:
         installed the `pdf` extra, so every call failed with
         "No module named 'fitz'" (found in the v3.65.0 smoke test).
         """
-        import importlib.util
-
         visible = "analyze_pdf" in self._catalog_names()
-        assert visible is (importlib.util.find_spec("fitz") is not None)
+        assert visible is not bool(self._dependency_gated())
 
     @pytest.mark.usefixtures("audio_worker_available")
     def test_analyze_audio_follows_the_live_codex_route(self):

@@ -33,6 +33,11 @@ class RankedOutput(str):
         obj.recovery_required = recovery_required
         return obj
 
+    def __getnewargs_ex__(self):
+        # copy and pickle rebuild a str subclass through __new__, which cannot
+        # run without its keyword. The context rescue deep-copies tool results.
+        return (str(self),), {"matches": self.matches, "recovery_required": self.recovery_required}
+
 
 class DeliveredOutput(str):
     """Internal marker for canonical, scrubbed, serialization-bounded output.

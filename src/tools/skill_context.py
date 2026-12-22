@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..odin_log import get_logger
+from .text_content import is_binary
 
 if TYPE_CHECKING:
     from ..knowledge.store import KnowledgeStore
@@ -288,7 +289,8 @@ class SkillContext:
         """Perform an HTTP GET request. Auto-parses JSON, returns bytes for binary content.
 
         Custom headers can be passed via *headers*. By default ``Accept: application/json``
-        is included unless overridden. Binary content types (image/*, video/*) return raw bytes.
+        is included unless overridden. Images, videos and any other content that is not text
+        (PDFs, archives, audio, Office files) return raw bytes.
         """
         if is_url_blocked(url):
             self._log.warning("Skill attempted blocked URL: %s", url)
@@ -315,8 +317,10 @@ class SkillContext:
         ct = resp.content_type or ""
         if "json" in ct:
             return _json.loads(resp.text())
-        # Return raw bytes for binary content (images, gifs, etc.)
-        if ct.startswith(("image/", "application/octet-stream", "video/")):
+        # A file comes back as its bytes: decoding it as text would destroy it.
+        if ct.startswith(("image/", "application/octet-stream", "video/")) or is_binary(
+            ct, resp.body
+        ):
             self._tracker.bytes_downloaded += len(resp.body)
             return resp.body
         text = resp.text()
@@ -333,8 +337,9 @@ class SkillContext:
         data: str | None = None,
         timeout: int = 15,
         headers: dict[str, str] | None = None,
-    ) -> dict | list | str:
-        """Perform an HTTP POST request. Auto-parses JSON responses, otherwise returns string.
+    ) -> dict | list | str | bytes:
+        """Perform an HTTP POST request. Auto-parses JSON responses, returns bytes for
+        content that is not text (images, audio, PDFs, archives), otherwise returns string.
 
         Custom headers can be passed via *headers*.
         """
@@ -366,6 +371,9 @@ class SkillContext:
         ct = resp.content_type or ""
         if "json" in ct:
             return _json.loads(resp.text())
+        if is_binary(ct, resp.body):
+            self._tracker.bytes_downloaded += len(resp.body)
+            return resp.body
         text = resp.text()
         self._tracker.bytes_downloaded += len(text.encode())
         try:

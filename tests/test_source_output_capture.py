@@ -177,7 +177,7 @@ async def test_pdf_preserves_all_extracted_pages_and_closes_document(monkeypatch
         def close(self):
             close.calls += 1
 
-    monkeypatch.setitem(sys.modules, "fitz", SimpleNamespace(open=lambda **kw: Document()))
+    monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace(open=lambda **kw: Document()))
     fetch = AsyncMock(return_value=SafeFetchResponse(
         200, {}, b"fixture pdf", "application/pdf", "https://example.com/doc.pdf", "OK"
     ))

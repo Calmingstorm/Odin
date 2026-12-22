@@ -749,11 +749,11 @@ class ChannelStateRegistry:
         if not channel_id:
             return  # No channel context — nothing to inject later
 
-        from datetime import datetime
+        from datetime import UTC, datetime
 
         from .tool_loop_helpers import _scrub_tool_input_for_storage
 
-        ts = datetime.now().strftime("%H:%M")
+        ts = datetime.now(UTC).strftime("%H:%M UTC")
         safe_input = _scrub_tool_input_for_storage(tool_name, tool_input)
         inp_summary = ", ".join(f"{k}={v}" for k, v in safe_input.items() if isinstance(v, str))
         if len(inp_summary) > 100:

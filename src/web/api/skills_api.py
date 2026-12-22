@@ -8,6 +8,7 @@ parity contract pins.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import ExitStack
 
 from aiohttp import web
@@ -17,6 +18,7 @@ from ...permissions.host_access import HostAccessManager
 from ...permissions.manager import PermissionManager
 from ...tools.execution_outcome import ToolFailure, is_tool_failure
 from ...tools.output_authorization import request_tool_scope, web_output_scope
+from ...tools.skill_manager import SkillBusy
 from ..api_common import (
     _MAX_CODE_LEN,
     _MAX_NAME_LEN,
@@ -26,11 +28,24 @@ from ..api_common import (
 
 log = get_logger("web.api")
 
+
+def _change_status(result: str, refused: int, done: int = 200) -> int:
+    """The HTTP status of a skill change: 409 while chat is changing the same skill."""
+    if isinstance(result, SkillBusy):
+        return 409
+    return refused if isinstance(result, ToolFailure) else done
+
+
 def register_skills(routes: web.RouteTableDef, bot) -> None:
     """Skills (verbatim from the monolith)."""
     # ------------------------------------------------------------------
     # Skills
     # ------------------------------------------------------------------
+
+    # Saving a skill can run pip install for up to two minutes in a worker.
+    # Changes made here wait for each other; the skill manager
+    # refuses one that would cross a change made in chat.
+    one_change = asyncio.Lock()
 
     @routes.get("/api/skills")
     async def list_skills(_request: web.Request) -> web.Response:
@@ -68,12 +83,13 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         ):
             if err:
                 return web.json_response({"error": err}, status=400)
-        result = bot.skill_manager.create_skill(name, code)
+        async with one_change:
+            result = await bot.skill_manager.save_web_skill(name, code, edit=False)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
             {"result": result},
-            status=400 if isinstance(result, ToolFailure) else 201,
+            status=_change_status(result, 400, 201),
         )
 
     @routes.put("/api/skills/{name}")
@@ -89,12 +105,13 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         err = _validate_string(code, "code", _MAX_CODE_LEN)
         if err:
             return web.json_response({"error": err}, status=400)
-        result = bot.skill_manager.edit_skill(name, code)
+        async with one_change:
+            result = await bot.skill_manager.save_web_skill(name, code, edit=True)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
             {"result": result},
-            status=400 if isinstance(result, ToolFailure) else 200,
+            status=_change_status(result, 400),
         )
 
     @routes.post("/api/skills/{name}/test")
@@ -134,17 +151,18 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.delete("/api/skills/{name}")
     async def delete_skill(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        if name in bot.skill_manager._skills:
-            result = bot.skill_manager.delete_skill(name)
-        else:
-            # Failed modules have no model-callable definition. Only the WebUI
-            # deletion flow (with its existing confirmation) removes these.
-            result = bot.skill_manager.delete_failed_skill(name)
+        async with one_change:
+            if name in bot.skill_manager._skills:
+                result = bot.skill_manager.delete_skill(name)
+            else:
+                # Failed modules have no model-callable definition. Only the WebUI
+                # deletion flow (with its existing confirmation) removes these.
+                result = bot.skill_manager.delete_failed_skill(name)
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
             {"result": result},
-            status=404 if isinstance(result, ToolFailure) else 200,
+            status=_change_status(result, 404),
         )
 
     @routes.get("/api/skills/{name}")
@@ -173,9 +191,10 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.post("/api/skills/{name}/enable")
     async def enable_skill(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        result = bot.skill_manager.enable_skill(name)
+        async with one_change:
+            result = bot.skill_manager.enable_skill(name)
         if isinstance(result, ToolFailure):
-            return web.json_response({"result": result}, status=404)
+            return web.json_response({"result": result}, status=_change_status(result, 404))
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response({"result": result})
@@ -183,9 +202,10 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.post("/api/skills/{name}/disable")
     async def disable_skill_api(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        result = bot.skill_manager.disable_skill(name)
+        async with one_change:
+            result = bot.skill_manager.disable_skill(name)
         if isinstance(result, ToolFailure):
-            return web.json_response({"result": result}, status=404)
+            return web.json_response({"result": result}, status=_change_status(result, 404))
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response({"result": result})
@@ -204,14 +224,17 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     @routes.put("/api/skills/{name}/config")
     async def set_skill_config(request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        if not bot.skill_manager.has_skill(name):
-            return web.json_response({"error": "skill not found"}, status=404)
         data = await request.json()
         values = data.get("config", {})
         if not isinstance(values, dict):
             return web.json_response({"error": "config must be a dict"}, status=400)
-        errors = bot.skill_manager.set_skill_config(name, values)
+        async with one_change:
+            errors = bot.skill_manager.set_skill_config(name, values)
         if errors:
+            if isinstance(errors[0], SkillBusy):
+                return web.json_response({"errors": errors}, status=409)
+            if not bot.skill_manager.has_skill(name):
+                return web.json_response({"error": "skill not found"}, status=404)
             return web.json_response({"errors": errors}, status=400)
         return web.json_response({"config": bot.skill_manager.get_skill_config(name)})
 

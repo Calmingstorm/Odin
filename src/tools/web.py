@@ -6,14 +6,21 @@ Replaces the fragile fetch_url and search_news skills with proper built-in tools
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from html import unescape
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
 
 import aiohttp
 
 from ..odin_log import get_logger
+from .page_links import html_links, link_list
 from .result_capture import capture_active
+from .text_content import has_pdf_header, is_binary, media_type
+
+if TYPE_CHECKING:
+    from .safe_fetch import SafeFetchResponse
 
 log = get_logger("tools.web")
 
@@ -118,11 +125,85 @@ def _html_to_text(html: str) -> str:
     return parser.get_text()
 
 
-async def fetch_url(url: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
+# The formats analyze_image reads, and the sound files it is worth naming.
+_SIGNATURES = (
+    (b"\x89PNG\r\n\x1a\n", "image"), (b"\xff\xd8\xff", "image"), (b"GIF8", "image"),
+    (b"ID3", "audio"), (b"fLaC", "audio"), (b"OggS", "audio"),
+)
+_RIFF_KINDS = {b"WEBP": "image", b"WAVE": "audio", b"AVI ": "video"}
+_ANALYZE_IMAGE_LIMIT = 5 * 1024 * 1024
+
+
+def _signature(body: bytes) -> str:
+    """The kind of file its first bytes name, or ""."""
+    if body.startswith(b"RIFF"):
+        return _RIFF_KINDS.get(body[8:12], "")
+    return next((kind for mark, kind in _SIGNATURES if body.startswith(mark)), "")
+
+
+def _file_kind(resp: SafeFetchResponse) -> str:
+    """What a response holds when it is not text ("PDF", "image", "audio",
+    "video" or "file"), or "" for text."""
+    declared = media_type(resp.content_type)
+    if not is_binary(resp.content_type, resp.body):
+        return ""
+    if "pdf" in declared or has_pdf_header(resp.body):
+        return "PDF"
+    family = declared.partition("/")[0]
+    if family in ("image", "audio", "video"):
+        return family
+    return _signature(resp.body) or "file"
+
+
+def _describe_file(
+    kind: str, url: str, resp: SafeFetchResponse, can_use: Callable[[str], bool],
+) -> str:
+    """One line naming the file, and the tool that can read this URL."""
+    declared = media_type(resp.content_type) or "no declared type"
+    size = len(resp.body)
+    shown = f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{size / 1024:.1f} KB"
+    article = "an" if kind in ("image", "audio") else "a"
+    name = f"{article} {kind}" + (" file" if kind == "audio" else "")
+    detail = shown if kind == "PDF" else f"{declared}, {shown}"
+    line = f"This URL is {name} ({detail})."
+    if kind == "PDF" and can_use("analyze_pdf"):
+        return f"{line} Read it with analyze_pdf."
+    # These two take a direct link only, and analyze_image checks the declared type.
+    if (
+        kind == "image" and declared.startswith("image/") and _signature(resp.body) == "image"
+        and size <= _ANALYZE_IMAGE_LIMIT and can_use("analyze_image")
+    ):
+        direct = "" if resp.url == url else f", at its final address {resp.url}"
+        return f"{line} Look at it with analyze_image{direct}."
+    if kind == "audio" and can_use("analyze_audio"):
+        from .handlers.audio_source import validate_audio_args
+
+        # Fragments do not reach the server; leave the actual path and query untouched.
+        audio_url = resp.url.partition("#")[0]
+        try:
+            validate_audio_args({"url": audio_url})
+        except ValueError:
+            pass
+        else:
+            direct = "" if audio_url == url else f", at its final address {audio_url}"
+            return f"{line} Listen to it with analyze_audio{direct}."
+    return f"{line} fetch_url reads only text."
+
+
+async def fetch_url(
+    url: str,
+    max_chars: int = MAX_CONTENT_CHARS,
+    *,
+    can_use: Callable[[str], bool] = lambda _tool: True,
+    links: bool = False,
+) -> str:
     """Fetch a URL and return its content as text.
 
     Handles HTML (converts to markdown-like text), JSON (returns raw),
-    and plain text. Truncates to max_chars. Routes through the hardened
+    and plain text. Truncates to max_chars. ``links`` adds the list of an HTML
+    page's links after its text. For a file that is not text it says
+    what the file is and which tool reads it; ``can_use`` tells whether a tool
+    is available to this turn. Routes through the hardened
     ``safe_fetch`` transport: every redirect hop is validated (no SSRF via
     redirect), the connection IP is pinned to the validated address, and TLS
     certificates are verified.
@@ -178,8 +259,13 @@ async def fetch_url(url: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
         # operators get a bare status line with no recovery guidance.
         return f"Error: HTTP {resp.status}: {resp.reason}"
 
-    content_type = resp.content_type
+    kind = _file_kind(resp)
+    if kind:
+        return _describe_file(kind, url, resp, can_use)
+
+    content_type = media_type(resp.content_type)
     body = resp.text(errors="replace")
+    after = ""
     if "json" in content_type:
         result = body
     elif "html" in content_type:
@@ -191,12 +277,14 @@ async def fetch_url(url: str, max_chars: int = MAX_CONTENT_CHARS) -> str:
                 "(No readable text was extracted from this HTML page; it may require "
                 "JavaScript. Try browser_read_page.)"
             )
+        if links:
+            after = "\n\n" + link_list(html_links(body, resp.url))
     else:
         result = body
 
     if not capture_active() and len(result) > max_chars:
         result = result[:max_chars] + "\n\n... (content truncated)"
-    return result
+    return result + after
 
 
 async def web_search(query: str, max_results: int = 5) -> str:

@@ -15,7 +15,7 @@ def test_missing_pdf_dependency_is_hidden_with_actionable_log():
     )
 
     with (
-        patch("src.discord.tool_catalog.importlib.util.find_spec", return_value=None),
+        patch("src.tools.pdf_library.importlib.util.find_spec", return_value=None),
         patch("src.discord.tool_catalog.log.info") as info,
     ):
         names = {tool["name"] for tool in catalog.merged_definitions()}

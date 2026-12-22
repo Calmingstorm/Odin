@@ -331,7 +331,9 @@ class LoopPolicy:
     characterization pin saying so.
     """
 
-    skill_file_delivery: Literal["send", "stage"]  # chat sends, autonomous stages
+    # Where an exported skill file goes: chat stages it for its reply; an
+    # autonomous turn has no reply that reads the queue, so it is sent at once.
+    skill_file_delivery: Literal["send", "stage"]
     trajectory_source: str  # "discord" | "loop"
     audit_event_style: str  # "chat" (tool_start/tool_end) | "loop" (loop_tool)
     iteration_cap_key: str  # config.tools.max_tool_iterations_{chat,loop}
@@ -353,7 +355,7 @@ _LOOP_ENVELOPE_LEN = 1
 
 
 CHAT_POLICY = LoopPolicy(
-    skill_file_delivery="send",
+    skill_file_delivery="stage",
     trajectory_source="discord",
     audit_event_style="chat",
     iteration_cap_key="chat",
@@ -367,7 +369,7 @@ CHAT_POLICY = LoopPolicy(
 )
 
 AUTONOMOUS_POLICY = LoopPolicy(
-    skill_file_delivery="stage",
+    skill_file_delivery="send",
     trajectory_source="loop",
     audit_event_style="loop",
     iteration_cap_key="loop",
@@ -3262,7 +3264,12 @@ class ToolLoopRunner:
                     tool_input,
                     message=st.message,
                     user_id=st.user_id,
-                    skill_file_delivery=st.policy.skill_file_delivery,
+                    # A web or API reply returns the files its channel was
+                    # sent; only a Discord reply reads the staged ones.
+                    skill_file_delivery=(
+                        "send" if getattr(st.message, "_odin_source", None) == "web"
+                        else st.policy.skill_file_delivery
+                    ),
                 )
                 if _effects.rebuild_system_prompt:
                     st.system_prompt = self._prompt_builder.build_full_prompt(
@@ -5024,7 +5031,7 @@ class ToolLoopRunner:
                 tool_input,
                 message=msg_proxy,
                 user_id=user_id,
-                skill_file_delivery="stage",
+                skill_file_delivery="send",
             )
             return result
         # MCP seam (P3): same live-publication predicate as the chat path;

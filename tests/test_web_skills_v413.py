@@ -1,4 +1,6 @@
 """Skills campaign: real modules, persisted flags, routes and native dispatch."""
+import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -92,6 +94,8 @@ async def test_save_success_is_not_decided_by_skill_name(tmp_path, name):
     ("PUT", "demo", code("other"), "doesn't match"),
     ("POST", "new", "bad syntax", "failed to load"),
     ("PUT", "demo", "bad syntax", "failed to load"),
+    ("POST", "new", code("new") + "# \ud83d", "failed to load"),
+    ("PUT", "demo", code() + "# \ud83d", "failed to load"),
 ])
 async def test_refused_skill_save_keeps_reason_and_existing_source(
     tmp_path, method, name, source, reason,
@@ -287,3 +291,204 @@ async def test_skill_test_route_reports_a_permission_denial_as_an_error(tmp_path
     async with TestClient(TestServer(app_for(bot))) as client:
         tested = await (await client.post("/api/skills/demo/test")).json()
     assert tested["is_error"] is True and tested["result"].startswith("Permission denied")
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+async def test_web_skill_initializes_thread_bound_objects_where_it_runs(tmp_path, method):
+    bot = bot_for(tmp_path)
+    if method == "PUT":
+        bot.skill_manager.create_skill("demo", code())
+    source = code().replace("return 'ok'", "return str(db.execute('SELECT 1').fetchone()[0])")
+    source += "import sqlite3\ndb = sqlite3.connect(':memory:')"
+    path = "/api/skills" if method == "POST" else "/api/skills/demo"
+    async with TestClient(TestServer(app_for(bot))) as client:
+        response = await client.request(method, path, json={"name": "demo", "code": source})
+        assert response.status in (200, 201)
+        result = await (await client.post("/api/skills/demo/test")).json()
+        assert result == {"result": "1", "is_error": False}
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+async def test_a_slow_skill_save_does_not_stop_everything_else(tmp_path, monkeypatch, method):
+    """#863: saving a skill can run pip install, which held up the whole process."""
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    installing, installed = threading.Event(), threading.Event()
+    finished_in_time = []
+    prepare = manager._prepare_dependencies
+
+    def slow_install(path, source):
+        installing.set()
+        finished_in_time.append(installed.wait(5))
+        return prepare(path, source)
+
+    monkeypatch.setattr(manager, "_prepare_dependencies", slow_install)
+    name, path = ("new", "/api/skills") if method == "POST" else ("demo", "/api/skills/demo")
+    async with TestClient(TestServer(app_for(bot))) as client:
+        saving = asyncio.create_task(client.request(
+            method, path, json={"name": name, "code": code(name, "saved")}))
+        assert await asyncio.to_thread(installing.wait, 5)
+        assert (await client.get("/api/skills")).status == 200  # answered meanwhile
+        # A second change waits for the first, so neither can undo the other.
+        deleting = asyncio.create_task(client.delete(f"/api/skills/{name}"))
+        await asyncio.sleep(0.05)
+        assert not deleting.done()
+        installed.set()
+        assert (await saving).status in (200, 201)
+        assert (await deleting).status == 200
+    assert finished_in_time == [True]
+    assert name not in manager._skills
+
+
+async def test_a_change_never_crosses_one_that_is_still_loading(tmp_path, monkeypatch):
+    """Chat deleted a skill while the WebUI was saving it: the file was gone, but the
+    skill was back when its packages had been installed."""
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    manager.create_skill("other", code("other"))
+    chat = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                      prompt_builder=bot.prompt_builder, channel_state=None)
+    installing, installed = threading.Event(), threading.Event()
+
+    def slow_install(_packages):
+        installing.set()
+        assert installed.wait(5)
+        return [], [], []
+
+    async def in_chat(tool, **args):
+        result, _ = await chat.dispatch(tool, args, message=None, user_id="u",
+                                        skill_file_delivery="send", effects=SimpleNamespace())
+        return result
+
+    monkeypatch.setattr("src.tools.skill_manager.resolve_dependencies", slow_install)
+    needs_package = code(result="new").replace('"demo", "desc', '"demo", "dependencies": '
+                                               '["anything"], "desc')
+    async with TestClient(TestServer(app_for(bot))) as client:
+        # Saved in the WebUI, changed in chat.
+        saving = asyncio.create_task(client.put("/api/skills/demo", json={"code": needs_package}))
+        assert await asyncio.to_thread(installing.wait, 5)
+        for tool, args in (("delete_skill", {}), ("disable_skill", {}),
+                           ("edit_skill", {"code": code(result="chat")})):
+            refused = await in_chat(tool, name="demo", **args)
+            assert is_tool_failure(refused) and "still being saved" in refused
+        assert await in_chat("delete_skill", name="other") == "Skill 'other' deleted."
+        installed.set()
+        assert (await saving).status == 200
+        assert (manager.skills_dir / "demo.py").read_text() == needs_package.strip()
+        assert manager.is_enabled("demo")
+
+        # Saved in chat, changed in the WebUI.
+        installing.clear()
+        installed.clear()
+        saving = asyncio.create_task(in_chat("edit_skill", name="demo", code=needs_package))
+        assert await asyncio.to_thread(installing.wait, 5)
+        for method, path, body in (("DELETE", "", None), ("POST", "/disable", None),
+                                   ("PUT", "", {"code": code()})):
+            response = await client.request(method, f"/api/skills/demo{path}", json=body)
+            assert response.status == 409
+            assert "still being saved" in (await response.json())["result"]
+        installed.set()
+        assert "updated" in await saving
+
+        assert await in_chat("delete_skill", name="demo") == "Skill 'demo' deleted."
+    assert not (manager.skills_dir / "demo.py").exists() and not manager.has_skill("demo")
+
+
+@pytest.mark.parametrize("save", ["web", "chat", "chat-create"])
+async def test_config_write_uses_the_published_schema(tmp_path, monkeypatch, save):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    definition = {
+        "name": "demo", "description": "demo", "input_schema": {"type": "object"},
+        "config_schema": {"properties": {"limit": {"type": "string"}}},
+    }
+    if save != "chat-create":
+        manager.create_skill("demo", f"SKILL_DEFINITION = {definition!r}\n"
+                             "async def execute(inp, context): return 'old'")
+    definition["config_schema"]["properties"]["limit"]["type"] = "integer"
+    definition["dependencies"] = ["anything"]
+    candidate = (f"SKILL_DEFINITION = {definition!r}\n"
+                 "async def execute(inp, context): return str(1 + context.get_config('limit', 0))")
+    started, release = threading.Event(), threading.Event()
+
+    def install(_packages):
+        started.set()
+        assert release.wait(5)
+        return [], [], []
+
+    monkeypatch.setattr("src.tools.skill_manager.resolve_dependencies", install)
+    async with TestClient(TestServer(app_for(bot))) as client:
+        if save == "web":
+            saving = asyncio.create_task(client.put("/api/skills/demo", json={"code": candidate}))
+        else:
+            chat = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                              prompt_builder=bot.prompt_builder, channel_state=None)
+            saving = asyncio.create_task(chat.dispatch(
+                "edit_skill" if save == "chat" else "create_skill",
+                {"name": "demo", "code": candidate}, message=None, user_id="u",
+                skill_file_delivery="send", effects=SimpleNamespace()))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            url = "/api/skills/demo/config"
+            changing = asyncio.create_task(client.put(url, json={"config": {"limit": "ten"}}))
+            if save == "web":
+                await asyncio.wait({changing}, timeout=0.05)
+                assert not changing.done()
+            else:
+                response = await asyncio.wait_for(changing, 2)
+                assert response.status == 409
+                assert "still being saved" in (await response.json())["errors"][0]
+        finally:
+            release.set()
+            await saving
+        if save == "web":
+            response = await changing
+            assert response.status == 400
+            assert "expected integer" in (await response.json())["errors"][0]
+        assert not manager._config_path("demo").exists()
+        assert await manager.execute("demo", {}) == "1"
+        assert (await client.put(url, json={"config": {"limit": 5}})).status == 200
+        assert await manager.execute("demo", {}) == "6"
+        assert (await client.put("/api/skills/missing/config", json={})).status == 404
+
+
+async def test_export_and_web_readers_never_see_a_rejected_save(tmp_path, monkeypatch):
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    state = SimpleNamespace(pending_files={})
+    chat = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                      prompt_builder=bot.prompt_builder, channel_state=state)
+    started, release = threading.Event(), threading.Event()
+
+    def install(_packages):
+        started.set()
+        assert release.wait(5)
+        return [], [], []
+
+    monkeypatch.setattr("src.tools.skill_manager.resolve_dependencies", install)
+    candidate = code(result="bad").replace('"description":', '"dependencies":["x"], "description":')
+    candidate += "raise ImportError('not installed')"
+    async with TestClient(TestServer(app_for(bot))) as client:
+        async def read_all():
+            await chat.dispatch("export_skill", {"name": "demo"}, user_id="u",
+                                message=SimpleNamespace(channel=SimpleNamespace(id=42)),
+                                skill_file_delivery="stage", effects=SimpleNamespace())
+            assert state.pending_files["42"].pop() == (code().encode(), "demo.py")
+            assert (await (await client.get("/api/skills")).json())[0]["code"] == code()
+            assert (await (await client.get("/api/skills/demo")).json())["code"] == code()
+            assert await manager.execute("demo", {}) == "ok"
+
+        saving = asyncio.create_task(client.put("/api/skills/demo", json={"code": candidate}))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            await read_all()
+            restarted = SkillManager(str(manager.skills_dir), MagicMock())
+            assert await restarted.execute("demo", {}) == "ok"
+        finally:
+            release.set()
+            response = await saving
+        assert response.status == 400
+        await read_all()
