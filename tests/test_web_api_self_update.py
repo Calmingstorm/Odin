@@ -480,6 +480,7 @@ class TestUpdateStatus:
             async with TestClient(TestServer(_app())) as c:
                 body = await _status(c)
         assert body["update"]["state"] == state
+        assert body["update"]["finished_at"], "a fresh page visit must still see the result"
         assert ("manual" in body) == (state == "failed")
 
     async def test_the_restarting_process_itself_does_not_settle_its_record(self, sandbox):

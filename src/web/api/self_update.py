@@ -178,7 +178,8 @@ def _settle(record: dict | None, current: str) -> dict | None:
         return {**record, "state": "done", "message": f"Updated to {target}.",
                 "finished_at": record.get("finished_at") or _now()}
     return {**record, "state": "failed",
-            "message": f"Odin restarted but is still on {current}, not {target}."}
+            "message": f"Odin restarted but is still on {current}, not {target}.",
+            "finished_at": record.get("finished_at") or record.get("updated_at") or _now()}
 
 
 class _GitUpdates:

@@ -16,7 +16,7 @@ rounds and wrote the third.
   upgrades keep that choice. If your install restricts the `odin` account's sudo, turn it off: the package's install
   script runs Odin's own Python environment as root, as every manual upgrade does (`SECURITY.md`).
 - **Git checkouts:** updates before 4.40.0 could leave `config.yml` readable by every local user (#862), and the
-  update to 4.40.0 itself still runs the old updater. Afterwards check it with `stat -c %a config.yml`, run
+  update to 4.40.0 itself still runs the old updater. Afterwards check it with `stat -Lc %a config.yml`, run
   `chmod 600 config.yml` if it is not 600, and rotate the tokens in it if other local accounts could have read it.
   4.40.0 keeps the mode it finds; it does not tighten one an earlier update loosened.
 - The package job installs nothing when it cannot download and verify the running version's package first (its
@@ -29,9 +29,10 @@ rounds and wrote the third.
   repository's GitHub releases, checks each against GitHub's published SHA-256 and the package's own name, version and
   architecture, installs the update with apt (waiting for its lock), and, when Odin was running, checks for 30
   seconds that his service stays up. If the install fails or the service does not stay up, it tries to reinstall the
-  previous version under the dpkg frontend lock (waiting up to ten minutes for it) and start Odin again. It refuses
-  that rollback when the installed package no longer matches the attempted update, and a rollback can itself fail;
-  it reinstalls Odin's package only, not dependencies apt changed. Its log is in `journalctl -u odin-update`.
+  previous version under the dpkg frontend lock (waiting up to ten minutes for it) and start Odin again if he was
+  running before. It refuses that rollback when the installed package no longer matches the attempted update, and a
+  rollback can itself fail; it reinstalls Odin's package only, not dependencies apt changed. Its log is in
+  `journalctl -u odin-update`.
 - **Update progress:** `GET /api/update/status`, bringing the REST API to 236 routes. The Update page follows its
   own update through the restart (also while a proxy answers 502, 503 or 504), reloads into the new version, or shows
   why it failed, with the install's last log lines when there are any and the manual commands. It stops waiting
@@ -47,8 +48,8 @@ rounds and wrote the third.
   applying the latest release ask again. Versions are compared numerically.
 - `POST /api/update/apply`: an accepted request returns 202 with a `request_id` without waiting for the installation
   (it held the request for the whole git update, and refused every package install). Progress comes from
-  `/api/update/status`. When Odin cannot confirm that the package job took a request, it still answers 202 with the
-  id and the page follows its status.
+  `/api/update/status`. When Odin can neither confirm that the package job took a request nor withdraw it, it still
+  answers 202 with the id and the page follows its status.
 - Git updates install only a release newer than the checkout's own version (an unreadable version is refused), one
   at a time, also while a restart is pending. Staged changes, unexpected tracked modifications and a missing local
   `master` are refused, and the update stops if the starting refs change during the fetch. On failure it tries to
