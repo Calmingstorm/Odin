@@ -70,6 +70,18 @@ else
     test ! -e /tmp/package-active
 fi
 test "$(stat -c '%a:%U:%G' /usr/libexec/odin-computer-wayland-input)" = 755:root:root
+# One-click updates: the root job, its units and its folders ship with safe
+# owners, the path unit is enabled exactly once, and the job runs on the
+# system interpreter (doing nothing without a request).
+test "$(stat -c '%a:%U:%G' /usr/libexec/odin-update)" = 755:root:root
+test -f /usr/lib/systemd/system/odin-update.service
+test -f /usr/lib/systemd/system/odin-update.path
+test "$(stat -c '%a:%U' /var/lib/odin/update)" = 700:odin
+test "$(stat -c '%a:%U:%G' /var/lib/odin-update)" = 755:root:root
+test "$(stat -c '%a:%U:%G' /var/cache/odin-update)" = 700:root:root
+test "$(grep -c '^enable --now odin-update.path$' /tmp/package-systemctl.trace)" = 1
+/usr/libexec/odin-update
+test ! -e /var/lib/odin-update/status.json
 test -f /usr/share/gnome-shell/extensions/odin-scope@calmingstorm.net/extension.js
 test -f /usr/share/doc/odin/computer-use/PACKAGING.md
 /opt/odin/.venv/bin/python -I -c \
@@ -154,6 +166,7 @@ test "$(cat /var/lib/odin/computer/receipt)" = 'package smoke evidence'
 test "$before" = "$(sha256sum /etc/odin/config.yml | cut -d' ' -f1)"
 test ! -e /var/lib/odin/.package-service-state
 grep '^restart odin.service$' /tmp/package-systemctl.trace
+test "$(grep -c '^enable --now odin-update.path$' /tmp/package-systemctl.trace)" = 1
 if [ "$mode" = desktop ]; then
     timeout 90 /opt/odin/.venv/bin/python -I \
         "$(dirname "$0")/smoke-computer-runtime.py"

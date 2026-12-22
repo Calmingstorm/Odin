@@ -22,6 +22,10 @@ case "${1:-remove}" in
         echo "Odin: stopping and disabling service before removal..."
         systemctl stop odin.service
         systemctl disable odin.service
+        # One-click updates end with the package. A later reinstall enables
+        # them again. Never touched on upgrade: that job may be this upgrade.
+        systemctl disable --now odin-update.path >/dev/null 2>&1 || true
+        rm -f /var/lib/odin-update/.path-unit-enabled
         systemctl daemon-reload
         # Removal ends this upgrade transaction; never replay its restart intent
         # during a later install. Configuration and application history stay put.

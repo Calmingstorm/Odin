@@ -40,7 +40,9 @@ def sandbox(tmp_path):
 echo "systemctl $*" >> "$TRACE"
 case "$1" in
   is-active) test -f "$ACTIVE" ;;
-  enable) [[ " $* " == *" --now "* ]] && touch "$ACTIVE" ;;
+  enable)
+    if [[ " $* " == *" odin-update.path "* && "${FAIL_UPDATE_UNIT:-0}" == 1 ]]; then exit 1; fi
+    if [[ " $* " == *" --now "* && " $* " == *" odin.service "* ]]; then touch "$ACTIVE"; fi ;;
   stop) rm -f "$ACTIVE" ;;
   restart) test "${FAIL_RESTART:-0}" != 1; touch "$ACTIVE" ;;
 esac
@@ -120,7 +122,9 @@ def test_upgrade_preserves_prior_active_state_and_enablement(sandbox, active):
     assert state.exists() == active
     calls = trace.read_text()
     assert "systemctl disable" not in calls
-    assert "systemctl enable" not in calls
+    assert "systemctl enable --now odin.service" not in calls
+    # The first upgrade that ships one-click updates enables them, once.
+    assert calls.count("systemctl enable --now odin-update.path") == 1
     assert ("systemctl restart" in calls) == active
     assert "import src.__main__" in calls
     assert not (root / "var/lib/odin/.package-service-state").exists()
@@ -325,7 +329,7 @@ def test_upgrade_cleans_stale_regular_config_proposals_but_keeps_current_and_sym
     assert unrelated.is_symlink()
 
 
-@pytest.mark.parametrize("component", ["computer", "data"])
+@pytest.mark.parametrize("component", ["computer", "data", "update"])
 def test_computer_state_symlink_is_refused_before_ownership_changes(sandbox, component):
     root, trace, _, invoke = sandbox
     target = root / "unrelated"
@@ -333,14 +337,14 @@ def test_computer_state_symlink_is_refused_before_ownership_changes(sandbox, com
     (target / "keep").write_text("untouched")
     path = root / "var/lib/odin"
     path.parent.mkdir(parents=True)
-    if component == "computer":
+    if component in ("computer", "update"):
         path.mkdir()
-        path /= "computer"
+        path /= component
     path.symlink_to(target, target_is_directory=True)
     before = target.stat()
     result = invoke("postinstall", "configure")
     assert result.returncode != 0
-    assert "unsafe computer state directory" in result.stderr
+    assert "unsafe state directory" in result.stderr
     assert "chown" not in trace.read_text()
     assert "systemctl" not in trace.read_text()
     assert "pip" not in trace.read_text()
@@ -356,3 +360,55 @@ def test_computer_state_file_is_not_replaced(sandbox):
     result = invoke("postinstall", "configure")
     assert result.returncode != 0
     assert path.read_text() == "do not replace"
+
+
+UPDATE_MARKER = "var/lib/odin-update/.path-unit-enabled"
+
+
+def test_fresh_install_enables_one_click_updates_once(sandbox):
+    root, trace, _, invoke = sandbox
+    assert invoke("postinstall", "configure").returncode == 0
+    calls = trace.read_text()
+    assert calls.count("systemctl enable --now odin-update.path") == 1
+    assert (root / UPDATE_MARKER).exists()
+    request_dir = root / "var/lib/odin/update"
+    assert stat.S_IMODE(request_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((root / "var/lib/odin-update").stat().st_mode) == 0o755
+    assert "chown root:root " + str(root / "var/lib/odin-update") in calls
+    # Later upgrades keep whatever an administrator chose since.
+    trace.write_text("")
+    assert invoke("postinstall", "configure", "previous").returncode == 0
+    assert "enable --now odin-update.path" not in trace.read_text()
+
+
+def test_failing_to_enable_one_click_updates_never_fails_the_install(sandbox):
+    root, trace, state, invoke = sandbox
+    result = invoke("postinstall", "configure", FAIL_UPDATE_UNIT="1")
+    assert result.returncode == 0
+    assert "manual upgrade commands" in result.stderr
+    assert state.exists(), "Odin itself still starts"
+    assert not (root / UPDATE_MARKER).exists(), "the next upgrade tries again"
+    trace.write_text("")
+    assert invoke("postinstall", "configure", "previous").returncode == 0
+    assert trace.read_text().count("systemctl enable --now odin-update.path") == 1
+    assert (root / UPDATE_MARKER).exists()
+
+
+def test_removal_turns_one_click_updates_off_and_a_reinstall_on_again(sandbox):
+    root, trace, _, invoke = sandbox
+    assert invoke("postinstall", "configure").returncode == 0
+    assert invoke("preremove", "remove").returncode == 0
+    assert "systemctl disable --now odin-update.path" in trace.read_text()
+    assert not (root / UPDATE_MARKER).exists()
+    trace.write_text("")
+    assert invoke("postinstall", "configure").returncode == 0
+    assert trace.read_text().count("systemctl enable --now odin-update.path") == 1
+
+
+def test_an_upgrade_never_stops_the_update_job(sandbox):
+    """The job may be the upgrade: the pre-removal hook must leave it running."""
+    root, trace, state, invoke = sandbox
+    configured(root)
+    state.touch()
+    assert invoke("preremove", "upgrade", "next").returncode == 0
+    assert "odin-update" not in trace.read_text()

@@ -14,8 +14,8 @@ Generate the admin token during setup, or configure a strong private `web.api_to
 ## Debian or Ubuntu package
 
 ```bash
-curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.39.0_amd64.deb
-sudo apt install ./odin_4.39.0_amd64.deb
+curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.40.0_amd64.deb
+sudo apt install ./odin_4.40.0_amd64.deb
 ```
 
 The package installs a dedicated `odin` system user, a Python virtual environment with dependencies, configuration files, and a systemd service. A fresh install starts a restricted loopback bootstrap service so setup happens in the WebUI. Upgrades preserve configuration and restart Odin only when it was already running.
@@ -85,9 +85,27 @@ grant a container privileged access just to enable audio.
 
 ## Upgrading
 
-Package installs upgrade through `apt` with the next release's package; configuration and data are preserved and the service restarts only if it was running.
+The WebUI's **System → Update** page checks GitHub for the newest release and, on package and git installs, installs it with one click. The check needs no GitHub login: Odin reads GitHub's public release information, which GitHub allows 60 times an hour per network, so answers are kept for five minutes unless you press **Check for updates**. After you start an update, the page shows each step, keeps waiting while Odin restarts, and reloads into the new version, or shows why it failed with the manual commands.
 
-The WebUI update check requires the GitHub CLI (`gh`) on the `PATH` of the account running Odin. Authenticate `gh` for that account so it can run `gh api`. Git checkouts can apply updates from **System → Update**, which fetches tags, fast-forwards `master`, reinstalls dependencies when needed, and restarts in place.
+**Package (.deb) installs** hand the update to a small root job that the package installs: `odin-update.path` starts `odin-update.service`, which runs `/usr/libexec/odin-update`. It runs outside Odin's own service, so the package's restart of Odin cannot cut it short. The job:
+
+1. takes only a release version from Odin, and only a newer one than the installed package;
+2. downloads `odin_<version>_amd64.deb` from this repository's GitHub releases for both the requested and currently installed versions, and checks each against GitHub's published SHA-256 and the package's own name, version and architecture. If the rollback package cannot be downloaded and verified, nothing is installed; try again later or update by hand;
+3. installs the requested version with `apt-get`, waiting up to 10 minutes if another apt run (for example, automatic updates) holds the lock;
+4. confirms that Odin stays up for 30 seconds. If the install fails or the new version does not stay up, it checks the installed package and reinstalls the previous Odin package under the same dpkg frontend lock, then starts Odin again if it was running before. If it cannot acquire the lock or the package no longer matches the update, it does not attempt the rollback. Rollback reinstalls only Odin, not any dependencies that apt changed.
+
+Configuration and data are preserved, as with any upgrade. The job's log is in `journalctl -u odin-update`. Packages older than Odin 4.40.0 do not have the job, so install that version once by hand. To turn one-click updates off, run `sudo systemctl disable --now odin-update.path`; the Update page then shows the manual commands, and later upgrades keep that choice.
+
+To upgrade a package install by hand, download the release's package and install it with APT:
+
+```bash
+curl -LO https://github.com/Calmingstorm/Odin/releases/download/vX.Y.Z/odin_X.Y.Z_amd64.deb
+sudo apt install ./odin_X.Y.Z_amd64.deb
+```
+
+**Git checkouts** update in place: the button fetches the release tag, fast-forwards `master`, reinstalls dependencies and restarts Odin. Only a release newer than the checkout's own version is installed, one update at a time. `config.yml` and `.env` are moved aside while git rewrites the templates and moved back afterwards, so they keep their contents, permissions, symlinks and skip-worktree flag; a manifest in `data/` records the move, and if Odin is stopped in the middle, the next start moves them back. A failed update returns `HEAD`, the branch you were on and `master` to where they were. The update is refused when the worktree has other local changes.
+
+**Docker** builds its image from your checkout, so update on the host: run `git pull --ff-only`, then `docker compose up -d --build`, in the folder that holds `docker-compose.yml`. The Update page shows these commands instead of a button.
 
 **Listener behavior changes in this branch:** an existing installation with no
 usable Web/API credential is restricted to loopback, even if its saved

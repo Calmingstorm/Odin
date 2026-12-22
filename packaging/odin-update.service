@@ -1,0 +1,16 @@
+[Unit]
+Description=Odin one-click update (installs an official Odin release)
+Documentation=https://github.com/Calmingstorm/Odin/blob/master/docs/install.md#upgrading
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Started only by odin-update.path. This unit is deliberately separate from
+# odin.service: the package's upgrade stops and restarts odin.service, which
+# must not end the install that triggered it. Never add PartOf=odin.service.
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/libexec/odin-update
+# The job bounds each step itself (package lists 10 minutes, each install 30
+# including apt's lock wait, each start check 4); this outer limit only covers
+# an install plus a rollback and is a backstop.
+TimeoutStartSec=90min

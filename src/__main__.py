@@ -496,6 +496,16 @@ def main() -> None:
     )
 
     args = parse_startup_arguments()
+    # A git self-update killed between moving config.yml/.env aside and back
+    # left them saved beside the originals: put them back before they are read.
+    try:
+        from src.updates.git_recovery import recover_interrupted_update
+        note = recover_interrupted_update()
+        if note:
+            print(f"Odin: {note}", file=sys.stderr)
+    except Exception as exc:  # never block startup
+        print(f"Odin: could not check for an interrupted update: {exc}", file=sys.stderr)
+
     context = resolve_startup_context(
         args.config, env_file=args.env_file, initialization_state=args.initialization_state,
         debian_state_default=args.debian_state_default,

@@ -66,8 +66,8 @@ during setup, which can take a few minutes. Optional computer-use support has
 distribution-specific requirements; see [the packaging handoff](docs/computer-use/PACKAGING.md).
 
 ```bash
-curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.39.0_amd64.deb
-sudo apt install ./odin_4.39.0_amd64.deb
+curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.40.0_amd64.deb
+sudo apt install ./odin_4.40.0_amd64.deb
 # then open http://127.0.0.1:3000/ui/ and follow the guided setup
 ```
 
@@ -245,11 +245,12 @@ The package installs:
 | Systemd unit | `/usr/lib/systemd/system/odin.service` |
 | Private computer evidence (service-owned, 0700) | `/var/lib/odin/computer` |
 | Precompiled root-owned Wayland guardian | `/usr/libexec/odin-computer-wayland-input` |
+| One-click update job (root; see [Upgrading](docs/install.md#upgrading)) | `/usr/libexec/odin-update`, `odin-update.path`, `odin-update.service` |
 | Inert GNOME scope extension (not enabled) | `/usr/share/gnome-shell/extensions/odin-scope@calmingstorm.net/` |
 | Computer-use installation handoff | `/usr/share/doc/odin/computer-use/PACKAGING.md` |
 | Computer-use setup and recovery | `/usr/share/doc/odin/computer-use/OPERATOR.md`, `RECOVERY.md` |
 
-The package installs the application files and systemd unit. Its post-install script creates the `odin` service account, virtual environment, SSH key, data directories, configuration links, and local command workspace. Since v4.0.0, a fresh installation is enabled and started in loopback-only bootstrap mode; v3.98.0 and earlier packages were enabled but required manual configuration and start. See the [Quick start](#quick-start) for local access and SSH forwarding. Upgrades preserve configuration and data and restart the service only if it was already running.
+The package installs the application files and systemd unit. Its post-install script creates the `odin` service account, virtual environment, SSH key, data directories, configuration links, and local command workspace. Since v4.0.0, a fresh installation is enabled and started in loopback-only bootstrap mode; v3.98.0 and earlier packages were enabled but required manual configuration and start. See the [Quick start](#quick-start) for local access and SSH forwarding. Upgrades preserve configuration and data and restart the service only if it was already running. Update from the WebUI's **System → Update** page, or install the next release's package with APT ([Upgrading](docs/install.md#upgrading)).
 
 Fresh installs and upgrades install the `pdf` and `computer` Python extras and
 provision private computer state with symlink rejection. Computer enablement is

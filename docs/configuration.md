@@ -458,13 +458,15 @@ go to the audit log (`data/audit.jsonl`), which the WebUI Audit and Logs pages r
 
 ## Restarts (self-update and setup wizard)
 
-The WebUI update check and `latest` release lookup run `gh api`. The GitHub CLI
-(`gh`) must be on the `PATH` of the account running Odin and authenticated there.
-Applying an update requires a **git-clone install**. Upgrade `.deb` installs via
-`apt` instead (the apply endpoint returns 409 with the same hint).
+The WebUI update check reads GitHub's public release information directly; it
+needs no GitHub CLI or login. One-click updates work on git-clone installs and on
+`.deb` installs, through the root update job described in
+[Upgrading](install.md#upgrading). Docker and other installs get the manual
+commands instead (the apply endpoint answers 409 with them).
 
-After a successful update, Odin restarts **in place** by re-executing itself
-once graceful shutdown completes. The first-boot setup wizard does not schedule
+After a successful git-clone update, Odin restarts **in place** by re-executing
+itself once graceful shutdown completes; a `.deb` update restarts the service from
+the package. The first-boot setup wizard does not schedule
 or perform that re-exec: it saves settings and reports when an operator restart
 is required. Startup-owned settings may remain unapplied until that restart.
 Update recovery therefore does not depend on the service unit's `Restart=`

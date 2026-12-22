@@ -1,23 +1,57 @@
-"""Self-update route registrars (RFC-003 P5 size split).
+"""Self-update routes: the release check, one-click updates and their progress.
 
-Carved from config_admin.py to honor the module-size gate; same verbatim
-section, same registrar shape, same composition position.
+How an update applies depends on how this Odin was installed
+(src/updates/install_kind.py):
+
+- A git checkout updates itself in the background: fetch the release tag,
+  fast-forward master, reinstall dependencies and restart in place.
+- A .deb install hands the update to the root update job the package ships
+  (src/updates/package_update.py and packaging/odin-update).
+- Docker and other installs get the manual steps.
+
+Both one-click paths answer at once (202) and report progress through
+GET /api/update/status, which the Update page polls through the restart.
+Every git, pip and systemctl call runs off the event loop, so Discord and the
+WebUI keep working while an update runs (#863).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
+import secrets
+import shutil
 import subprocess
+from collections.abc import Callable
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
+from typing import TypeVar
 
 from aiohttp import web
 
 from ... import restart
+from ...config.persistence import config_transaction
 from ...odin_log import get_logger
+from ...permissions.persistence import write_private_atomic
 from ...runtime_paths import runtime_install_root
+from ...updates import git_update, package_update, releases
+from ...updates import install_kind as kinds
 
 log = get_logger("web.api")
+
+_TAG = re.compile(r"v?\d+\.\d+\.\d+")
+_T = TypeVar("_T")
+# Folders the bytecode cleanup never enters: the running interpreter's own
+# environment, git internals and live data (#863).
+_PRUNE = frozenset({".git", ".venv", ".cache", "node_modules", "data", "logs"})
+_PIP_TIMEOUT = 900
+# Differs after the in-place re-exec, so a record written before a restart is
+# recognised by the process that comes back.
+_PROCESS = secrets.token_hex(8)
+_jobs: set[asyncio.Task] = set()
 
 
 def _repo_root() -> str:
@@ -46,249 +80,401 @@ def _repo_root() -> str:
     )
 
 
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _settled(call: Callable[..., _T], *args, **kwargs) -> _T:
+    """Don't release a transaction or start undo while its worker can still write.
+
+    As in config.persistence, remember cancellation until settlement. The
+    executor Future itself isn't an asyncio Task cancelled by shutdown.
+    """
+    worker = asyncio.get_running_loop().run_in_executor(None, partial(call, *args, **kwargs))
+    cancelled = False
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            break  # retrieve the exception from the settled Future below
+    if cancelled:
+        raise asyncio.CancelledError from worker.exception()
+    return worker.result()
+
+
+def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def _spawn(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _jobs.add(task)
+    task.add_done_callback(_jobs.discard)
+    return task
+
+
+async def drain_update_jobs() -> None:
+    """Wait until no background update is running (tests)."""
+    while _jobs:
+        await asyncio.gather(*list(_jobs), return_exceptions=True)
+
+
+def _decode(value: object) -> str:
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    return str(value or "")
+
+
+def _clear_bytecode(base: str) -> None:
+    """Delete stale __pycache__ folders of the updated source tree only."""
+    for root, dirs, _files in os.walk(base):
+        keep = []
+        for name in dirs:
+            if name == "__pycache__":
+                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            elif name not in _PRUNE:
+                keep.append(name)
+        dirs[:] = keep
+
+
+def _git_status_path(base: str) -> Path:
+    return Path(base) / "data" / "update-status.json"
+
+
+def _save_git_record(base: str, record: dict) -> None:
+    """Keep the git update's last report for the process that comes back."""
+    if not Path(base, "data").is_dir():
+        return
+    try:
+        write_private_atomic(_git_status_path(base),
+                             json.dumps(record, indent=2, sort_keys=True) + "\n")
+    except Exception as exc:  # the in-memory record still serves this process
+        log.warning("Could not record the update status: %s", exc)
+
+
+def _load_git_record(base: str) -> dict | None:
+    try:
+        raw = _git_status_path(base).read_text(encoding="utf-8")
+        record = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _settle(record: dict | None, current: str) -> dict | None:
+    """Finish a record written before the restart, read by the process that came back."""
+    if not record or record.get("process") in (None, _PROCESS):
+        return record
+    if record.get("state") == "installing":
+        return {**record, "state": "interrupted",
+                "message": "Odin restarted before this update finished.",
+                "finished_at": record.get("finished_at") or record.get("updated_at")}
+    if record.get("state") != "restarting":
+        return record
+    target = record.get("target")
+    if releases.version_tuple(target) == releases.version_tuple(current):
+        return {**record, "state": "done", "message": f"Updated to {target}.",
+                "finished_at": record.get("finished_at") or _now()}
+    return {**record, "state": "failed",
+            "message": f"Odin restarted but is still on {current}, not {target}.",
+            "finished_at": record.get("finished_at") or record.get("updated_at") or _now()}
+
+
+class _GitUpdates:
+    """The one in-process git update and its latest report."""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task | None = None
+        self.record: dict | None = None
+        # Held from the running check through task creation, so two requests can
+        # never both be admitted (Odin's PR #884 review).
+        self.admission = asyncio.Lock()
+
+    def running(self) -> bool:
+        return restart.restart_requested() or (self.task is not None and not self.task.done())
+
+
+async def _git_update(base: str, target: str, start: git_update.StartState,
+                      record: dict) -> None:
+    """Fetch, fast-forward, reinstall and restart; roll back on any failure.
+
+    The operator files are moved aside (on disk, recorded first) only while git
+    rewrites them, under the config transaction lock, in a worker thread that a
+    cancelled request cannot interrupt (Odin's PR #884 review).
+    """
+
+    tx = git_update.Transaction(start)
+
+    async def report(state: str, message: str) -> None:
+        now = _now()
+        record.update(state=state, message=message, updated_at=now, process=_PROCESS,
+                      finished_at=now if state in ("done", "failed", "interrupted") else None)
+        await _settled(_save_git_record, base, dict(record))
+
+    async def fail(reason: str, state: str = "failed") -> None:
+        if tx.applied:
+            try:
+                async with config_transaction():
+                    errors = await _settled(git_update.roll_back, base, tx)
+            except Exception as exc:  # the report below still names the original failure
+                errors = [f"rollback stopped: {exc or type(exc).__name__}"]
+            if errors:
+                reason += "; " + "; ".join(errors)
+        log.warning("Self-update to %s failed: %s", target, reason)
+        await report(state, reason)
+
+    try:
+        await report("installing", "Fetching the release from GitHub.")
+        try:  # nothing has been touched yet: a failure here needs no rollback
+            result = await _settled(_run, ["git", "-C", base, "fetch", "--tags", "origin"], 120)
+            problem = _decode(result.stderr).strip() if result.returncode != 0 else None
+        except Exception as exc:
+            problem = str(exc) or type(exc).__name__
+        if problem is not None:
+            await report("failed", f"fetch failed: {problem}")
+            return
+
+        await report("installing", f"Moving to {target}.")
+        async with config_transaction():  # no WebUI config save lands mid-swap
+            problems = await _settled(git_update.swap_and_fast_forward, base, target, tx)
+        if problems:
+            reason = "; ".join(problems)
+            log.warning("Self-update to %s failed: %s", target, reason)
+            await report("failed", reason)
+            return
+
+        # Stale build metadata (a leftover odin_bot.egg-info, e.g. root-owned
+        # from a manual install) can poison the reinstall and keep
+        # importlib.metadata reporting the previous version.
+        egg_info = os.path.join(base, "odin_bot.egg-info")
+        if os.path.isdir(egg_info):
+            await _settled(shutil.rmtree, egg_info, ignore_errors=True)
+
+        venv_pip = os.path.join(base, ".venv", "bin", "pip")
+        if os.path.exists(venv_pip):
+            await report("installing", "Installing Python dependencies.")
+            result = await _settled(_run, [venv_pip, "install", "-q", base], _PIP_TIMEOUT)
+            if result.returncode != 0:
+                await fail(f"dependency install failed: {_decode(result.stderr).strip()}")
+                return
+
+        await _settled(_clear_bytecode, base)
+
+        # Record restart intent, then trigger the normal graceful shutdown;
+        # main() re-execs in place once the loop drains, so coming back does
+        # not depend on the unit's Restart= policy.
+        if tx.warnings:
+            record["log_tail"] = tx.warnings
+            log.warning("Retrying at restart: %s", "; ".join(tx.warnings))
+        await report("restarting", f"Updated master to {target}; restarting.")
+        restart.request_restart()
+        asyncio.get_running_loop().call_later(2, lambda: os.kill(os.getpid(), 15))
+    except asyncio.CancelledError:
+        await fail("Odin stopped before this update finished.", "interrupted")
+        raise
+    except Exception as exc:
+        await fail(str(exc) or type(exc).__name__)
+
+
+async def _capability(kind: kinds.InstallKind) -> tuple[bool, str | None]:
+    if kind is kinds.InstallKind.GIT:
+        return True, None
+    if kind is kinds.InstallKind.PACKAGE:
+        return await asyncio.to_thread(package_update.job_ready)
+    if kind is kinds.InstallKind.DOCKER:
+        return False, ("Docker installs update on the host, not from inside the container: "
+                       "rebuild the image with the commands below.")
+    return False, ("This install is neither a git checkout nor the Odin .deb package, so the "
+                   "Update button cannot update it.")
+
+
 def register_self_update(routes: web.RouteTableDef, bot) -> None:
-    """Self-Update (verbatim from the monolith)."""
-    # ------------------------------------------------------------------
-    # Self-Update
-    # ------------------------------------------------------------------
+    """Release check, one-click updates and their progress."""
+    git = _GitUpdates()
+    package_lock = asyncio.Lock()
+
+    def _current() -> str:
+        from src.version import get_version
+        return get_version()
+
+    async def _resolve(target: object, current: str) -> tuple[str, web.Response | None]:
+        """A release tag for `target`, or ("", the error response)."""
+        if target == "latest":
+            try:
+                release = await releases.latest_release(force=True, user_agent=f"Odin/{current}")
+            except releases.ReleaseLookupError as exc:
+                return "", web.json_response(
+                    {"error": f"Failed to resolve latest release tag: {exc}"}, status=502)
+            target = release.tag
+        if not isinstance(target, str) or not _TAG.fullmatch(target):
+            return "", web.json_response(
+                {"error": f"Invalid version format: {target}"}, status=400)
+        return target, None
 
     @routes.get("/api/update/check")
-    async def check_update(_request: web.Request) -> web.Response:
-        from src.version import get_version
-        current = get_version()
+    async def check_update(request: web.Request) -> web.Response:
+        current = _current()
+        base = _repo_root()
+        kind = await asyncio.to_thread(kinds.detect, base)
         try:
-            import subprocess
-            result = subprocess.run(
-                ["gh", "api", "repos/Calmingstorm/Odin/releases/latest", "--jq", ".tag_name,.body"],
-                capture_output=True, text=True, timeout=15,
-            )
-            if result.returncode != 0:
-                return web.json_response(
-                    {"current": current, "error": "Failed to check GitHub"}, status=502
-                )
-            lines = result.stdout.strip().split("\n", 1)
-            latest_tag = lines[0].strip()
-            changelog = lines[1].strip() if len(lines) > 1 else ""
-            latest_version = latest_tag.lstrip("v")
-            update_available = latest_version != current and latest_tag != f"v{current}"
-            return web.json_response({
-                "current": current,
-                "latest": latest_tag,
-                "update_available": update_available,
-                "changelog": changelog[:2000],
-            })
-        except Exception as e:
-            return web.json_response({"current": current, "error": str(e)}, status=502)
+            release = await releases.latest_release(
+                force=request.query.get("refresh") == "1", user_agent=f"Odin/{current}")
+        except releases.ReleaseLookupError as exc:
+            return web.json_response(
+                {"current": current, "error": str(exc), "install_type": kind.value}, status=502)
+        available = releases.is_newer(release.tag, current)
+        can_apply, blocker = await _capability(kind)
+        return web.json_response({
+            "current": current,
+            "latest": release.tag,
+            "update_available": available,
+            "changelog": release.body[:2000],
+            "release_url": release.html_url,
+            "install_type": kind.value,
+            "can_apply": can_apply,
+            "apply_blocker": blocker,
+            "manual": kinds.manual_steps(kind, release.version, base),
+        })
+
+    async def _apply_git(base: str, requested: object, current: str) -> web.Response:
+        async with git.admission:
+            if git.running():
+                return web.json_response({"error": "An update is already running."},
+                                         status=409)
+            target, problem = await _resolve(requested, current)
+            if problem is not None:
+                return problem
+            try:
+                start = await asyncio.to_thread(git_update.capture_start, base)
+                prev_ref = start.head
+                installed = git_update.checkout_version(base)
+                if not installed or not _TAG.fullmatch(installed):
+                    raise git_update.GitStepError("Cannot determine this checkout's Odin version.")
+                if not releases.is_newer(target, installed):
+                    raise git_update.GitStepError(
+                        f"This checkout is Odin {installed}; the Update button only installs "
+                        "newer releases.")
+                await asyncio.to_thread(git_update.check_clean, base)
+
+                # ...a local command workspace the updated code could not use. The
+                # incoming code refuses to run local commands without one, and this
+                # updater re-execs in place, so systemd never re-applies
+                # StateDirectory= (PR #239 round-4 review).
+                ws_error = await asyncio.to_thread(_ensure_local_workspace_for_update, bot, base)
+                if ws_error:
+                    return web.json_response({
+                        "error": (
+                            "update refused: the local command workspace could not be "
+                            f"provisioned, so the updated Odin would be unable to run "
+                            f"local commands. {ws_error}"
+                        ),
+                    }, status=409)
+
+                # No await between taking the nonblocking lease and transferring
+                # it to the task. Even cancellation before its first turn closes it.
+                lease = git_update.try_lease(Path(base))
+                if lease is None:
+                    raise git_update.GitStepError("An update is already running.")
+                if os.path.lexists(Path(base, git_update.MANIFEST)):
+                    lease.close()
+                    raise git_update.GitStepError(
+                        "An earlier update did not finish; restart Odin to put its saved "
+                        "files back before updating.")
+            except git_update.GitStepError as exc:
+                return web.json_response({"error": str(exc)}, status=409)
+            except Exception as exc:
+                return web.json_response({"error": str(exc) or type(exc).__name__}, status=500)
+
+            now = _now()
+            record = {"id": secrets.token_hex(8), "install_type": "git", "target": target,
+                      "previous": current, "previous_ref": prev_ref, "started_at": now,
+                      "updated_at": now, "state": "installing",
+                      "message": "Starting the update.", "log_tail": [], "process": _PROCESS}
+            git.record = record
+            git.task = _spawn(_git_update(base, target, start, record))
+            git.task.add_done_callback(lambda _: lease.close())
+        return web.json_response({
+            "status": "started",
+            "install_type": "git",
+            "version": target,
+            "request_id": record["id"],
+            "previous": prev_ref[:12],
+            "message": f"Updating to {target}; Odin restarts when it is done.",
+        }, status=202)
+
+    async def _apply_package(base: str, requested: object, current: str) -> web.Response:
+        async with package_lock:
+            target, problem = await _resolve(requested, current)
+            if problem is not None:
+                return problem
+            version = target.lstrip("v")
+            manual = kinds.manual_steps(kinds.InstallKind.PACKAGE, version, base)
+            if not releases.is_newer(version, current):
+                return web.json_response({
+                    "error": (f"Odin {current} is installed; the Update button only installs "
+                              "newer releases."),
+                }, status=409)
+            ready, why = await asyncio.to_thread(package_update.job_ready)
+            if not ready:
+                return web.json_response({"error": why, "manual": manual}, status=409)
+            status = await asyncio.to_thread(package_update.effective_status)
+            if status and status.get("state") in package_update.ACTIVE_STATES:
+                return web.json_response({"error": "An update is already running."}, status=409)
+            message = f"Installing Odin {version}; Odin restarts during the install."
+            try:
+                request_id = await asyncio.to_thread(package_update.request_update, version)
+            except package_update.UncertainHandoffError as exc:
+                request_id, message = exc.request_id, str(exc)
+            except package_update.PackageUpdateError as exc:
+                return web.json_response({"error": str(exc), "manual": manual}, status=503)
+        return web.json_response({
+            "status": "started",
+            "install_type": "package",
+            "version": f"v{version}",
+            "request_id": request_id,
+            "message": message,
+        }, status=202)
 
     @routes.post("/api/update/apply")
     async def apply_update(request: web.Request) -> web.Response:
-        import re as _re
-        import shutil
         try:
             data = await request.json()
         except Exception:
             data = {}
-        target = data.get("version", "latest")
+        target = data.get("version", "latest") if isinstance(data, dict) else "latest"
+        current = _current()
         base = _repo_root()
+        kind = await asyncio.to_thread(kinds.detect, base)
+        if kind is kinds.InstallKind.GIT:
+            return await _apply_git(base, target, current)
+        if kind is kinds.InstallKind.PACKAGE:
+            return await _apply_package(base, target, current)
+        _can, blocker = await _capability(kind)
+        named = target if isinstance(target, str) and _TAG.fullmatch(target) else None
+        return web.json_response({
+            "error": blocker,
+            "install_type": kind.value,
+            "manual": kinds.manual_steps(kind, named, base),
+        }, status=409)
 
-        # Self-update mutates a git checkout; .deb installs ship without one
-        # (their upgrade path is apt). A linked worktree's .git is a FILE,
-        # so ask git itself rather than probing the filesystem. Fail closed
-        # to the friendly 409 before resolving tags or touching anything.
-        try:
-            r = subprocess.run(
-                ["git", "-C", base, "rev-parse", "--is-inside-work-tree"],
-                capture_output=True, text=True, timeout=10,
-            )
-            is_git = r.returncode == 0 and r.stdout.strip() == "true"
-        except Exception:
-            is_git = False
-        if not is_git:
-            return web.json_response({
-                "error": (
-                    "This install is not a git checkout, so self-update "
-                    "cannot run. For .deb installs, upgrade via apt."
-                ),
-            }, status=409)
-
-        # Resolve "latest" to actual release tag
-        if target == "latest":
-            r = subprocess.run(
-                ["gh", "api", "repos/Calmingstorm/Odin/releases/latest", "--jq", ".tag_name"],
-                capture_output=True, text=True, timeout=15,
-            )
-            if r.returncode != 0 or not r.stdout.strip():
-                return web.json_response(
-                    {"error": "Failed to resolve latest release tag"}, status=502
-                )
-            target = r.stdout.strip()
-
-        # Validate tag format
-        if not _re.fullmatch(r"v?\d+\.\d+\.\d+", target):
-            return web.json_response({"error": f"Invalid version format: {target}"}, status=400)
-
-        _preserve = {"config.yml", ".env"}
-        _backups: dict[str, bytes] = {}
-        prev_ref = None
-        mutation_started = False
-
-        def _rollback(reason: str) -> web.Response:
-            errors = []
-            try:
-                if mutation_started and prev_ref:
-                    for cmd in (
-                        ["git", "-C", base, "checkout", "master"],
-                        ["git", "-C", base, "reset", "--hard", prev_ref],
-                    ):
-                        try:
-                            result = subprocess.run(cmd, capture_output=True, timeout=10)
-                            if result.returncode != 0:
-                                errors.append("code rollback command failed")
-                        except Exception:
-                            errors.append("code rollback command raised")
-            finally:
-                # A failed rollback must never skip preserved operator bytes.
-                for fname, contents in _backups.items():
-                    try:
-                        Path(base, fname).write_bytes(contents)
-                    except OSError:
-                        errors.append(f"restoring {fname} failed")
-            if errors:
-                reason += "; " + "; ".join(errors)
-            return web.json_response({"error": reason}, status=500)
-
-        try:
-            # Backup user-modified config files before updating
-            for fname in _preserve:
-                fpath = os.path.join(base, fname)
-                if os.path.exists(fpath):
-                    _backups[fname] = open(fpath, "rb").read()
-
-            # Check for unexpected dirty files (anything besides config.yml/.env)
-            r = subprocess.run(
-                ["git", "-C", base, "diff", "--name-only", "HEAD"],
-                capture_output=True, text=True, timeout=10,
-            )
-            dirty = [
-                f for f in r.stdout.strip().splitlines() if f.strip() and f.strip() not in _preserve
-            ]
-            if dirty:
-                return web.json_response({
-                    "error": (
-                        f"Worktree has unexpected modifications ({', '.join(dirty[:5])}). "
-                        "Only config.yml and .env are preserved automatically."
-                    ),
-                }, status=409)
-
-            # PREFLIGHT: the incoming code runs local commands in a validated
-            # workspace outside the install and REFUSES to run without one.
-            # This updater re-execs in place, so systemd never starts the
-            # service and never applies StateDirectory= — meaning an update
-            # could succeed and leave Odin unable to run any local command
-            # (PR #239 round-4 review, verified against the live install).
-            # Provision it here, BEFORE committing to the update, and refuse
-            # the update rather than transition to code that cannot work.
-            ws_error = _ensure_local_workspace_for_update(bot, base)
-            if ws_error:
-                return web.json_response({
-                    "error": (
-                        "update refused: the local command workspace could not be "
-                        f"provisioned, so the updated Odin would be unable to run "
-                        f"local commands. {ws_error}"
-                    ),
-                }, status=409)
-
-            # Capture rollback authority before the first tracked-file mutation.
-            r = subprocess.run(
-                ["git", "-C", base, "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=5,
-            )
-            if r.returncode != 0 or not r.stdout.strip():
-                return web.json_response(
-                    {"error": "Cannot capture current ref for rollback"}, status=500
-                )
-            prev_ref = r.stdout.strip()
-            mutation_started = True
-            # Reset only the preserved config files for clean pull. Ask git
-            # whether it tracks each one and decide by exit code, never by
-            # message text: updates rolled back whenever git translated
-            # "pathspec" in the error for the untracked .env (#844).
-            for fname in _preserve:
-                probe = subprocess.run(
-                    ["git", "-C", base, "ls-files", "--error-unmatch", "-t", "--", fname],
-                    capture_output=True, timeout=10,
-                )
-                if probe.returncode == 1:
-                    continue  # untracked (e.g. .env): nothing to reset
-                if probe.returncode != 0:
-                    return _rollback("preserved config checkout failed")
-                tag = probe.stdout or ""
-                if isinstance(tag, bytes):
-                    tag = tag.decode(errors="replace")
-                if tag.startswith("S "):
-                    # skip-worktree: checkout leaves the operator's file in
-                    # place (git reports no match for it), so skip it as before.
-                    continue
-                result = subprocess.run(
-                    ["git", "-C", base, "checkout", "--", fname],
-                    capture_output=True, timeout=10,
-                )
-                # Failures are handled by rollback rather than proceeding
-                # half-mutated.
-                if result.returncode != 0:
-                    return _rollback("preserved config checkout failed")
-
-            # Fetch and update master to the release tag's commit
-            steps = [
-                (["git", "-C", base, "fetch", "--tags", "origin"], "fetch"),
-                (["git", "-C", base, "checkout", "master"], "checkout master"),
-                (["git", "-C", base, "merge", "--ff-only", target], "fast-forward to release tag"),
-            ]
-            for cmd, label in steps:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-                if r.returncode != 0:
-                    return _rollback(f"{label} failed: {r.stderr.strip()}")
-
-            # Restore user config files after update
-            for fname, data in _backups.items():
-                open(os.path.join(base, fname), "wb").write(data)
-
-            # Stale build metadata (a leftover odin_bot.egg-info, e.g.
-            # root-owned from a manual install) can poison the reinstall and
-            # keep importlib.metadata reporting the previous version — the
-            # updater then re-offers the release it just applied.
-            egg_info = os.path.join(base, "odin_bot.egg-info")
-            if os.path.isdir(egg_info):
-                shutil.rmtree(egg_info, ignore_errors=True)
-
-            # Install/update dependencies
-            venv_pip = os.path.join(base, ".venv", "bin", "pip")
-            if os.path.exists(venv_pip):
-                r = subprocess.run(
-                    [venv_pip, "install", "-q", base], capture_output=True, text=True, timeout=120
-                )
-                if r.returncode != 0:
-                    return _rollback(f"dependency install failed: {r.stderr.strip()}")
-
-            # Nuke pycache
-            for root, dirs, _files in os.walk(base):
-                for d in dirs:
-                    if d == "__pycache__":
-                        shutil.rmtree(os.path.join(root, d), ignore_errors=True)
-
-            # Record restart intent, then trigger the normal graceful
-            # shutdown; main() re-execs in place once the loop drains, so
-            # coming back does not depend on the unit's Restart= policy.
-            restart.request_restart()
-            asyncio.get_running_loop().call_later(2, lambda: os.kill(os.getpid(), 15))
-            return web.json_response({
-                "status": "updating",
-                "version": target,
-                "previous": prev_ref[:12] if prev_ref else None,
-                "message": f"Updated master to {target}. Restarting in place in 2 seconds...",
-            })
-        except Exception as e:
-            return _rollback(str(e))
+    @routes.get("/api/update/status")
+    async def update_status(_request: web.Request) -> web.Response:
+        current = _current()
+        base = _repo_root()
+        kind = await asyncio.to_thread(kinds.detect, base)
+        record: dict | None = None
+        if kind is kinds.InstallKind.PACKAGE:
+            record = await asyncio.to_thread(package_update.effective_status)
+        elif kind is kinds.InstallKind.GIT:
+            record = git.record or await asyncio.to_thread(_load_git_record, base)
+            record = _settle(record, current)
+        body: dict = {"install_type": kind.value, "current": current,
+                      "update": record or {"state": "idle"}}
+        if record and record.get("state") in ("failed", "rolled_back", "interrupted"):
+            body["manual"] = kinds.manual_steps(kind, record.get("target"), base)
+        return web.json_response(body)
 
     @routes.post("/api/loops/stop-all")
     async def stop_all_loops(_request: web.Request) -> web.Response:

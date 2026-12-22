@@ -7,7 +7,18 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from src.web.api import self_update
 from src.web.api.self_update import register_self_update
+
+
+@pytest.fixture(autouse=True)
+def project(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nversion = '1.0.0'\n")
+
+
+async def _report(client) -> dict:
+    await self_update.drain_update_jobs()
+    return (await (await client.get("/api/update/status")).json())["update"]
 
 
 @pytest.mark.asyncio
@@ -25,13 +36,18 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
     pip.parent.mkdir(parents=True)
     pip.touch()
     calls = []
+    head = "previous-ref"
 
     def run(cmd, **kwargs):
+        nonlocal head
         calls.append(cmd)
         if "--is-inside-work-tree" in cmd:
             return SimpleNamespace(returncode=0, stdout="true", stderr="")
+        if "symbolic-ref" in cmd:
+            return SimpleNamespace(returncode=0, stdout="refs/heads/master", stderr="")
         if "rev-parse" in cmd:
-            return SimpleNamespace(returncode=0, stdout="previous-ref", stderr="")
+            ref = "release" if cmd[-1].startswith("refs/tags/") else head
+            return SimpleNamespace(returncode=0, stdout=ref, stderr="")
         if "--" in cmd and "checkout" in cmd:
             config.write_bytes(b"tracked template")
             env.write_bytes(b"tracked env")
@@ -44,7 +60,9 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
             if failure_kind == "nonzero":
                 return SimpleNamespace(returncode=1, stdout="", stderr="mocked failure")
             raise subprocess.TimeoutExpired("mocked", 10)
-        if "reset" in cmd and rollback_raises:
+        if "merge" in cmd:
+            head = "release"
+        if "update-ref" in cmd and rollback_raises:
             if rollback_raises == "nonzero":
                 return SimpleNamespace(returncode=1, stdout="", stderr="rollback refused")
             raise OSError("mocked rollback failure")
@@ -69,36 +87,60 @@ async def test_update_exceptions_restore_bytes_even_if_rollback_fails(
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
-        assert response.status == 500
-        if rollback_raises:
-            assert "rollback" in (await response.json())["error"]
+        assert response.status == 202
+        report = await _report(client)
+        assert report["state"] == "failed"
+        # A rejected merge on master made no move. Only a successful merge
+        # followed by pip failure now requires a conditional ref rollback.
+        assert not any("reset" in cmd for cmd in calls)
+        if stage == "pip":
+            assert any(cmd[-4:] == ["update-ref", "refs/heads/master", "previous-ref", "release"]
+                       for cmd in calls)
+            if rollback_raises:
+                assert "rollback" in report["message"]
+        else:
+            assert not any("update-ref" in cmd for cmd in calls)
     assert config.read_bytes() == b"operator config\xff"
     assert env.read_bytes() == b"operator env\xfe"
-    assert any("reset" in cmd for cmd in calls)
+    assert not (tmp_path / ".config.yml.odin-update-backup").exists()
 
 
-async def test_rollback_reports_operator_restore_error_without_restart(tmp_path, monkeypatch):
-    from pathlib import Path
+async def test_a_file_that_cannot_be_moved_back_stays_saved_and_is_named(tmp_path, monkeypatch):
+    """If moving the operator file back fails, it stays saved beside the original,
+    the recovery manifest stays for the next start, and the report names both."""
+    from src.updates import git_update
+
     config = tmp_path / "config.yml"
     config.write_bytes(b"operator configuration")
     calls = []
 
     def run(cmd, **kwargs):
         calls.append(cmd)
+        if "symbolic-ref" in cmd:
+            return SimpleNamespace(returncode=0, stdout="refs/heads/master", stderr="")
         stdout = (
             "true" if "--is-inside-work-tree" in cmd
             else "old-ref" if "rev-parse" in cmd else ""
         )
-        return SimpleNamespace(
-            returncode=1 if "fetch" in cmd else 0, stdout=stdout, stderr="mock failure",
-        )
+        if "ls-files" in cmd:
+            code = 0 if cmd[-1] == "config.yml" else 1
+            return SimpleNamespace(returncode=code, stdout=b"H config.yml\n", stderr=b"")
+        return SimpleNamespace(returncode=1 if "merge" in cmd else 0, stdout=stdout,
+                               stderr="mock failure")
+
+    real_replace = git_update.os.replace
+
+    def refuse_move_back(src, dst):
+        if str(src).endswith(git_update.BACKUP_SUFFIX):
+            raise OSError("moving back denied")
+        return real_replace(src, dst)
 
     monkeypatch.setattr("src.web.api.self_update._repo_root", lambda: str(tmp_path))
     monkeypatch.setattr(
         "src.web.api.self_update._ensure_local_workspace_for_update", lambda *_: None,
     )
     monkeypatch.setattr("src.web.api.self_update.subprocess.run", run)
-    monkeypatch.setattr(Path, "write_bytes", Mock(side_effect=OSError("restore denied")))
+    monkeypatch.setattr(git_update.os, "replace", refuse_move_back)
     restart = Mock(side_effect=AssertionError("no restart"))
     monkeypatch.setattr("src.web.api.self_update.restart.request_restart", restart)
     monkeypatch.setattr(
@@ -110,9 +152,15 @@ async def test_rollback_reports_operator_restore_error_without_restart(tmp_path,
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
-        assert response.status == 500
-        assert "restoring config.yml failed" in (await response.json())["error"]
-    assert any("reset" in cmd for cmd in calls)
+        assert response.status == 202
+        report = await _report(client)
+    monkeypatch.undo()
+    assert report["state"] == "failed"
+    assert ("restoring config.yml failed (it is saved as .config.yml.odin-update-backup)"
+            in report["message"])
+    assert (tmp_path / ".config.yml.odin-update-backup").read_bytes() == b"operator configuration"
+    assert (tmp_path / "data" / "update-recovery.json").exists(), "the next start restores it"
+    assert not any("reset" in cmd or "update-ref" in cmd for cmd in calls)
     restart.assert_not_called()
 
 
@@ -165,6 +213,8 @@ async def test_successful_update_only_requests_fake_cleanup_and_fake_restart(tmp
     config.write_bytes(b"operator configuration")
 
     def run(cmd, **kwargs):
+        if "symbolic-ref" in cmd:
+            return SimpleNamespace(returncode=0, stdout="refs/heads/master", stderr="")
         stdout = (
             "true" if "--is-inside-work-tree" in cmd
             else "old-ref" if "rev-parse" in cmd else ""
@@ -200,8 +250,9 @@ async def test_successful_update_only_requests_fake_cleanup_and_fake_restart(tmp
     app.add_routes(routes)
     async with TestClient(TestServer(app)) as client:
         response = await client.post("/api/update/apply", json={"version": "v1.2.3"})
-        assert response.status == 200
-        assert (await response.json())["status"] == "updating"
+        assert response.status == 202
+        assert (await response.json())["status"] == "started"
+        assert (await _report(client))["state"] == "restarting"
     cleanup.assert_called_once_with(str(tmp_path / "__pycache__"), ignore_errors=True)
     restart.assert_called_once_with()
     assert len(captured) == 1
