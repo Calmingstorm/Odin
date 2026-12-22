@@ -158,6 +158,48 @@ def test_weekday_day_part_contradicting_the_clock_is_refused():
         parse_time("friday morning at 9pm", NOW)
 
 
+# #886: these all became Friday 09:00, without a word.
+@pytest.mark.parametrize("expression, expected", [
+    ("friday night at 9:00", "2026-03-20T21:00:00-04:00"),
+    ("next friday night at 11:30", "2026-03-20T23:30:00-04:00"),
+    ("friday night at 9", "2026-03-20T21:00:00-04:00"),
+    ("Friday night at 9:00 ET", "2026-03-20T21:00:00-04:00"),
+    ("Friday night at 9:00 UTC+2", "2026-03-20T21:00:00+02:00"),
+    # A clock that says which half of the day it is means what it always did.
+    ("friday night at 9pm", "2026-03-20T21:00:00-04:00"),
+    ("friday night at 21:00", "2026-03-20T21:00:00-04:00"),
+    ("friday night at midnight", "2026-03-21T00:00:00-04:00"),
+    ("friday night at 1am", "2026-03-20T01:00:00-04:00"),
+    ("friday night at 5:30 in the evening", "2026-03-20T17:30:00-04:00"),
+])
+def test_weekday_night_before_at(expression, expected):
+    now = NOW.astimezone(UTC) if expression.endswith(" ET") else NOW
+    assert parse_time(expression, now) == expected
+
+
+@pytest.mark.parametrize("expression", [
+    "friday evening", "friday night", "next friday night", "friday afternoon", "friday tonight",
+    "friday in the evening", "friday this evening", "friday, late evening",
+    "friday evening to call mom", "friday evening 8:00", "friday evening 8pm",
+    "friday night at 12:30", "friday night at 2",
+    "friday after 5pm", "next friday before 17:00", "friday after 5", "friday before noon",
+    "friday around 5pm", "friday between 5 and 6pm", "friday to call mom 5pm",
+    "friday morning 8:00", "friday morning 8",
+])
+def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
+    with pytest.raises(ValueError, match="Cannot parse time"):
+        parse_time(expression, NOW)
+
+
+@pytest.mark.parametrize("expression", [
+    "friday", "next friday", "fri", "friday morning", "friday in the morning",
+    "friday to call mom", "friday please", "friday about the 3 servers", "friday after lunch",
+    "friday to plan the night shift",
+])
+def test_a_weekday_without_another_time_is_nine_in_the_morning(expression):
+    assert parse_time(expression, NOW) == "2026-03-20T09:00:00-04:00"
+
+
 # A lowercase city before "time" names a zone just as its capitalized form does:
 # both are refused instead of the lowercase one being dropped as prose (#855).
 @pytest.mark.parametrize("expression", [
