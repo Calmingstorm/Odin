@@ -45,6 +45,9 @@ def _when_it_runs(schedule: dict) -> str:
     """How a create or update reply ends: what was set, on the schedule's own clock (#887)."""
     if schedule.get("paused"):
         return "It is paused and does not run until it is resumed."
+    if schedule.get("one_time") and schedule.get("run_started_at"):
+        # The scheduler keeps the due slot (including retry_at) until the run settles.
+        return "Its one-time run is in progress."
 
     def shown(when) -> str:
         local = _local_time(when, schedule.get("timezone")) if schedule.get("cron") else ""

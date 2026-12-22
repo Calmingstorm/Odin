@@ -7,6 +7,7 @@ is patched for determinism.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -345,6 +346,47 @@ class TestRepliesSayWhenItRuns:
         assert (await real._handle_update_schedule(
             {"schedule_id": stored["id"], "description": "d"})) == (
             f"Updated schedule {stored['id']}. It has no next run.")
+
+    @pytest.mark.parametrize("retry", [False, True], ids=["initial-run", "retry"])
+    async def test_a_running_one_time_check_is_not_its_next_run(self, real, monkeypatch, retry):
+        scheduler = real.scheduler
+        run_at = "2000-01-01T00:00:00+00:00"
+        retry_at = "2000-01-01T00:01:00+00:00"
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def callback(schedule):
+            if retry and not schedule.get("retry_at"):
+                raise RuntimeError("first attempt failed")
+            entered.set()
+            await release.wait()
+
+        scheduler._callback = callback
+        stored = await scheduler.add(
+            "one-time check", "check", "42", run_at=run_at, tool_name="run_command",
+            tool_input={"command": "true"}, max_retries=int(retry),
+        )
+        if retry:
+            monkeypatch.setattr(scheduler, "_compute_retry_at", lambda _: retry_at)
+            await scheduler._tick()
+
+        tick = asyncio.create_task(scheduler._tick())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            current, = scheduler.list_all()
+            assert current["run_started_at"]
+            assert current["next_run"] == run_at
+            assert current.get("retry_at") == (retry_at if retry else None)
+            reply = await real._handle_update_schedule(
+                {"schedule_id": stored["id"], "description": "renamed while running"}
+            )
+            assert scheduler.list_all()[0]["description"] == "renamed while running"
+        finally:
+            release.set()
+            await tick
+
+        assert scheduler.list_all() == []
+        assert reply == f"Updated schedule {stored['id']}. Its one-time run is in progress."
 
     @pytest.mark.parametrize("timing, reply", [
         ({"cron": "0 9 * * *", "cron_timezone": "America/New_York"},
