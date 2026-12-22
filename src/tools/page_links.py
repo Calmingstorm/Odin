@@ -121,7 +121,7 @@ def _join(base: str, href: str) -> str:
         if "//" in path:
             # urljoin drops empty segments when merging a relative path. Keep
             # them on the stack so '..' can remove an empty segment, too.
-            segments = []
+            segments: list[str] = []
             for segment in path[1:].split("/"):
                 if segment == "..":
                     if segments:
