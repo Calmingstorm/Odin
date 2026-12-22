@@ -578,13 +578,11 @@ class MCPServerConnection:
             raise MCPConnectError(f"{self.name}: probe returned an error that is not era evidence")
         if outcome.kind == RESULT_HTTP_ERROR:
             err = proto.rpc_error(response) if response is not None else None
-            if (
-                outcome.status in (404, 405)
-                and err is not None
-                and err.get("code") == proto.ERROR_METHOD_NOT_FOUND
-            ):
-                return False
-            if outcome.status != 400:
+            # An older server refuses any request before initialize, each
+            # library with a 4xx of its own (mcp-go 404, rmcp 415 or 422), so
+            # the specification has the client try initialize on every 4xx. A
+            # login or rate-limit answer says nothing about the server's age.
+            if not 400 <= outcome.status < 500 or outcome.status in (401, 403, 407, 429):
                 raise MCPConnectError(
                     f"{self.name}: probe failed with HTTP {outcome.status} — "
                     "not era evidence (check authentication/endpoint)"
@@ -597,7 +595,7 @@ class MCPServerConnection:
                 self.era = proto.ERA_MODERN
                 self.negotiated_version = selection.version
                 return True
-            return False  # 400 with empty/unrecognized body is legacy evidence
+            return False  # a 4xx with an empty or unrecognized body is legacy evidence
         # A 202, or a reply (JSON body or stream) carrying no matching
         # response, is out-of-contract for a request-probe.
         raise MCPConnectError(f"{self.name}: probe produced no usable reply")
@@ -617,7 +615,7 @@ class MCPServerConnection:
             era=proto.ERA_LEGACY,
             version=best,
         )
-        _outcome, response = await self._post_handshake(
+        outcome, response = await self._post_handshake(
             request,
             req_id,
             protocol_version=None,  # header only AFTER negotiation
@@ -627,7 +625,10 @@ class MCPServerConnection:
         )
         err = proto.rpc_error(response) if response else None
         if response is None or err is not None:
-            detail = _clean_text(str((err or {}).get("message", "no response")), 200)
+            missing = "no response"
+            if outcome.kind == RESULT_HTTP_ERROR:
+                missing = f"HTTP {outcome.status} (check authentication/endpoint)"
+            detail = _clean_text(str((err or {}).get("message", missing)), 200)
             raise MCPConnectError(f"{self.name}: initialize failed: {detail}")
         result = response.get("result")
         if not isinstance(result, dict):
@@ -1438,6 +1439,43 @@ def _resource_link_line(item: dict) -> str:
     return f"[resource_link: {' '.join(parts)}]" if parts else "[resource_link]"
 
 
+def _shows(text: str, value: Any) -> bool:
+    """Whether a text item already gives *value*, as it is or as JSON."""
+    if isinstance(value, str) and text == value:
+        return True
+    candidate = text.strip()
+    # Some servers wrap their compatibility JSON copy in a fence.
+    if candidate.startswith(("```json\n", "```\n")) and candidate.endswith("```"):
+        candidate = candidate.split("\n", 1)[1][:-3].strip()
+    try:
+        parsed = json.loads(candidate)
+    except (TypeError, ValueError):
+        return False
+    return type(parsed) is type(value) and parsed == value
+
+
+def _repeats_text(structured: Any, texts: list[str], items: list[str]) -> bool:
+    """Whether structuredContent only repeats the text of the result.
+
+    MCP recommends a text JSON copy for old clients. The Python SDK also wraps
+    every plain return value as ``{"result": value}`` beside its text, a list
+    with one text item per entry (#914). A list keeps its JSON copy when the
+    text does not show where one entry ends.
+    """
+    if any(_shows(text, structured) for text in texts):
+        return True
+    if not isinstance(structured, dict) or set(structured) != {"result"}:
+        return False
+    value = structured["result"]
+    if any(_shows(text, value) for text in items):
+        return True
+    return isinstance(value, list) and 0 < len(value) == len(items) and all(
+        _shows(text, entry)
+        and not (isinstance(entry, str) and (not entry or "\n" in entry))
+        for text, entry in zip(items, value, strict=True)
+    )
+
+
 def _render_tool_result(
     result: dict, *, images: list[dict] | None = None,
     attachments: list[BinaryAttachment] | None = None,
@@ -1451,6 +1489,7 @@ def _render_tool_result(
     """
     is_error = bool(result.get("isError", False))
     texts: list[str] = []
+    items: list[str] = []  # the text items alone, without the notes added here
     binary_count = 0
 
     def binary(item: dict, key: str, kind: str, index: int) -> None:
@@ -1498,7 +1537,8 @@ def _render_tool_result(
             if isinstance(item, dict):
                 kind = item.get("type")
                 if kind == "text":
-                    texts.append(str(item.get("text", "")))
+                    items.append(str(item.get("text", "")))
+                    texts.append(items[-1])
                 elif kind == "image":
                     texts.append(f"[image: {item.get('mimeType', 'unknown')}]")
                     binary(item, "data", "image", index)
@@ -1526,26 +1566,12 @@ def _render_tool_result(
             elif isinstance(item, str):
                 texts.append(item)
     structured = result.get("structuredContent")
-    if structured is not None:
-        # MCP recommends a text JSON copy for old clients. Preserve substantive
-        # structured records beside summaries, but do not repeat that copy.
-        repeated = False
-        for text in texts:
-            candidate = text.strip()
-            # Some servers wrap their compatibility JSON copy in a fence.
-            if candidate.startswith(("```json\n", "```\n")) and candidate.endswith("```"):
-                candidate = candidate.split("\n", 1)[1][:-3].strip()
-            try:
-                if json.loads(candidate) == structured:
-                    repeated = True
-                    break
-            except (TypeError, ValueError):
-                pass
-        if not repeated:
-            try:
-                texts.append(json.dumps(structured, indent=2))
-            except (TypeError, ValueError):
-                texts.append("[unrenderable structured content]")
+    # Structured records that differ from the text are shown beside it.
+    if structured is not None and not _repeats_text(structured, texts, items):
+        try:
+            texts.append(json.dumps(structured, indent=2))
+        except (TypeError, ValueError):
+            texts.append("[unrenderable structured content]")
     text = "\n".join(t for t in texts if t) or "(no output)"
     # Text that is not valid Unicode (a lone UTF-16 surrogate the JSON decoder
     # accepted, e.g. a JavaScript server cutting a string mid-emoji) is
