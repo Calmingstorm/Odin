@@ -406,6 +406,7 @@ class HostEnrollmentManager:
                 f"{candidate.ssh_user}@{candidate.address}",
                 remote,
             ]
+        output = b""
         try:
             code, output = await _run_argv(argv, _TEST_TIMEOUT)
         except TimeoutError:
@@ -435,9 +436,7 @@ class HostEnrollmentManager:
         # state is being persisted. Recheck identity inside the publication lock.
         async with self._publication_lock:
             active = self.registry.get(candidate.alias)
-            mismatch = not result["ok"] and _is_host_key_mismatch(
-                str(result.get("detail", ""))
-            )
+            mismatch = not result["ok"] and _is_host_key_mismatch(output)
             testing_active_identity = bool(
                 active is not None
                 and candidate.address == active.address
@@ -614,14 +613,16 @@ def scan_host_references(bot: Any, alias: str) -> list[dict[str, str]]:
     return refs
 
 
-def _is_host_key_mismatch(detail: str) -> bool:
+# The lines OpenSSH prints when a host's key is not the pinned one. A login banner
+# may use the same words ("Offending users will be reported"), so whole lines count.
+_HOST_KEY_MISMATCH = re.compile(
+    rb"^(?:[@ ]*(?:WARNING: )?REMOTE HOST IDENTIFICATION HAS CHANGED!?[@ ]*"
+    rb"|Host key verification failed\."
+    rb"|Offending (?:\S+ )?key (?:for IP )?in \S.*:\d+)\r?$",
+    re.MULTILINE,
+)
+
+
+def _is_host_key_mismatch(output: bytes) -> bool:
     """Recognize OpenSSH's strict host-identity refusal diagnostics."""
-    lowered = detail.lower()
-    return any(
-        marker in lowered
-        for marker in (
-            "remote host identification has changed",
-            "host key verification failed",
-            "offending ",
-        )
-    )
+    return _HOST_KEY_MISMATCH.search(output) is not None

@@ -104,6 +104,16 @@ Host key verification failed.\r
 """
 
 
+@pytest.mark.parametrize("output", [
+    b"Host key verification failed.\r\n",
+    b"No ED25519 host key is known for example.invalid and you have requested strict checking.\r\n"
+    b"Host key verification failed.\r\n",
+    b"Offending key for IP in /var/lib/example/known_hosts:12\r\n",
+])
+def test_each_of_sshs_own_lines_is_enough(output):
+    assert control._is_host_key_mismatch(output)
+
+
 async def test_a_changed_host_key_is_recognized_and_explained(monkeypatch, tmp_path):
     existing = _host()
     registry = HostRegistry({"build": existing}, trust_dir=tmp_path)
@@ -118,6 +128,25 @@ async def test_a_changed_host_key_is_recognized_and_explained(monkeypatch, tmp_p
     assert len(result["detail"]) <= 200 and "@@" not in result["detail"]
     assert registry.get("build").trust_state == "mismatch"
     assert registry.acquire("build") is None
+
+
+@pytest.mark.parametrize("line", [
+    "Offending users may face disciplinary action.",
+    "Offending key holders are reported in 2 days",
+    "Remote host identification has changed: this is now build-2.",
+    "If host key verification failed, call the help desk.",
+])
+async def test_a_banner_is_never_a_changed_host_key(monkeypatch, tmp_path, line):
+    existing = _host()
+    registry = HostRegistry({"build": existing}, trust_dir=tmp_path)
+    manager = HostEnrollmentManager(registry)
+    candidate = await _prepare(manager, monkeypatch, existing=existing)
+    _probe(monkeypatch, 255, f"Authorized use only.\n{line}\n"
+                             "deploy@example.invalid: Permission denied (publickey).\n".encode())
+    result = (await manager.test(candidate.token)).test_result
+    assert not result["ok"] and result["detail"].endswith("Permission denied (publickey).")
+    assert registry.get("build").trust_state == "pinned"
+    assert registry.acquire("build") is not None
 
 
 @pytest.mark.parametrize("banner", ["Authorized use only.\\n", "Authorized use only."])
