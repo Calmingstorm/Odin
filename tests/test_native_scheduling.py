@@ -349,7 +349,8 @@ class TestRepliesSayWhenItRuns:
     @pytest.mark.parametrize("timing, reply", [
         ({"cron": "0 9 * * *", "cron_timezone": "America/New_York"},
          r"Next run: 2099-01-01T12:00:00\+00:00 \(2099-01-01 07:00 EST\), a retry of its failed "
-         r"run\. Then: \S+ \(\d{4}-\d\d-\d\d 09:00 E[SD]T\), cron in America/New_York"),
+         r"run\. Regular slot: 2099-01-01T14:00:00\+00:00 \(2099-01-01 09:00 EST\), "
+         r"cron in America/New_York"),
         ({"run_at": "2098-12-31T09:00:00-05:00"},
          r"Next run: 2099-01-01T12:00:00\+00:00, a retry of its failed run\."),
         ({"trigger": {"source": "github", "event": "push"}},
@@ -360,11 +361,29 @@ class TestRepliesSayWhenItRuns:
         _reply, stored = await self._add(real, **timing)
         async with real.scheduler._lock:
             real.scheduler._schedules[0]["retry_at"] = "2099-01-01T12:00:00.123456+00:00"
+            if "cron" in timing:
+                real.scheduler._schedules[0]["next_run"] = "2099-01-01T14:00:00+00:00"
         update = {"schedule_id": stored["id"], "description": "d"}
         said = await real._handle_update_schedule(update)
         assert re.fullmatch(rf"Updated schedule {stored['id']}\. {reply}", said), said
         said = await real._handle_update_schedule({**update, "paused": True})
         assert said.endswith("It is paused and does not run until it is resumed.")
+
+    @pytest.mark.parametrize("slot", ["14:05:00", "14:10:10", "14:10:10.000001"])
+    async def test_regular_slot_at_or_before_retry_is_held(self, real, slot):
+        _reply, stored = await self._add(
+            real, cron="*/5 * * * *", cron_timezone="America/New_York")
+        async with real.scheduler._lock:
+            real.scheduler._schedules[0].update(
+                retry_at="2026-12-22T14:10:10.000001+00:00",
+                next_run=f"2026-12-22T{slot}+00:00",
+            )
+        said = await real._handle_update_schedule({"schedule_id": stored["id"], "description": "d"})
+        assert said == (
+            f"Updated schedule {stored['id']}. Next run: 2026-12-22T14:10:10+00:00 "
+            "(2026-12-22 09:10:10 EST), a retry of its failed run. "
+            "Regular runs wait for the retry, cron in America/New_York."
+        )
 
 
 class TestDeleteAndParse:

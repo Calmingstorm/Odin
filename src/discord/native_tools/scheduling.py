@@ -9,6 +9,7 @@ late-bound host resolution and the test patch seam.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from ...odin_log import get_logger
 from ...scheduler.scheduler import ScheduleConnectionUnavailableError
@@ -22,7 +23,6 @@ def _local_time(next_run, tz_name) -> str:
     """The stored UTC next run on the schedule's own clock, or "" when there is none."""
     if not tz_name or not isinstance(next_run, str):
         return ""
-    from datetime import datetime
     from zoneinfo import ZoneInfo
 
     try:
@@ -59,10 +59,18 @@ def _when_it_runs(schedule: dict) -> str:
         return f"{retry} Trigger: {_trigger_text(schedule)}".strip()
     if not next_run or (retry and schedule.get("one_time")):
         return retry or ("It has no next run." if schedule.get("one_time") else "")
-    text = f"{retry} Then: " if retry else "Next run: "
-    if not schedule.get("cron"):
-        return f"{text}{next_run}"
-    return f"{text}{shown(next_run)}, cron in {schedule.get('timezone') or 'UTC'}"
+    zone = f", cron in {schedule.get('timezone') or 'UTC'}" if schedule.get("cron") else ""
+    if not retry:
+        return f"Next run: {shown(next_run)}{zone}"
+    # A slot can already be overdue by the time the retry runs. Compare the
+    # stored instants, not the rounded times we show in the confirmation.
+    try:
+        later = datetime.fromisoformat(next_run) > datetime.fromisoformat(schedule["retry_at"])
+    except (TypeError, ValueError):
+        later = False
+    if later:
+        return f"{retry} Regular slot: {shown(next_run)}{zone}"
+    return f"{retry} Regular runs wait for the retry{zone}."
 
 
 class SchedulingTools:
