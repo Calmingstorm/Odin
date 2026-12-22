@@ -132,6 +132,7 @@ async def test_every_blank_value_means_no_list_for_both_tools(tmp_path, value):
     browser = MagicMock(allowed_urls=None)
     browser.new_page.return_value.__aenter__ = AsyncMock(return_value=page)
     browser.new_page.return_value.__aexit__ = AsyncMock(return_value=False)
+    browser.document_address = AsyncMock(return_value=URL)
     executor = ToolExecutor(
         ToolsConfig(), memory_path=str(tmp_path / "memory.json"), browser_manager=browser)
     with (

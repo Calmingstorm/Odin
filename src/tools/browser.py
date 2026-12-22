@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, TypeVar
 from weakref import WeakKeyDictionary
 
 from ..odin_log import get_logger
@@ -21,7 +21,7 @@ from .page_links import COLLECT_LINKS_JS, link_list, links_wanted
 from .result_capture import capture_active
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, Playwright, ViewportSize
+    from playwright.async_api import Browser, Page, Playwright, Request, ViewportSize
 
 log = get_logger("browser")
 
@@ -138,14 +138,15 @@ def _transport_abort_code(exc: BaseException) -> str:
     return "blockedbyclient"
 
 
-def _loads_the_page(request) -> bool:
-    """Whether a request loads a page itself, not a frame in it or a part of it."""
+def _navigation_page(request: Request) -> Page | None:
+    """Return the page whose main frame initiated this navigation, if known."""
     if not request.is_navigation_request():
-        return False
+        return None
     try:
-        return request.frame.parent_frame is None
+        frame = request.frame
     except Exception:  # noqa: BLE001 - a new window's first request has no frame yet
-        return True
+        return None
+    return frame.page if frame.parent_frame is None else None
 
 
 def _validate_url(url: str, allowed_urls: list[str] | None = None) -> None:
@@ -178,26 +179,36 @@ class BrowserManager:
         self._lock = asyncio.Lock()
         self._native = not bool(cdp_url)
         self.allowed_urls = allow_private_targets or []
-        # Per context, the address each load of a page ended at, by the one asked for.
-        self._landed: WeakKeyDictionary[Any, dict[str, str]] = WeakKeyDictionary()
+        # Per page, the latest reached address for each requested main document.
+        self._landed: WeakKeyDictionary[Page, dict[str, str]] = WeakKeyDictionary()
 
-    def document_address(self, page) -> str:
-        """The address the open page came from.
+    async def document_address(self, page: Page) -> str:
+        """The link base for the open document, not the most recent request.
 
-        The request guard follows redirects itself, so Chromium knows only the
-        address it asked for, and would resolve relative links against that one.
-        A page that then changes its own query (history.replaceState) is still
-        the page the redirect led to.
+        The guard follows redirects itself, so Chromium records the requested
+        address. Navigation timing identifies the document that actually opened,
+        even after a History API change or a later request that did not commit.
         """
-        landed = self._landed.get(page.context, {})
-        shown = page.url.partition("#")[0]
-        if shown in landed:
-            return landed[shown]
+        landed = self._landed.get(page)
+        if not landed:
+            return page.url
+        navigation = await page.evaluate(
+            '() => performance.getEntriesByType("navigation")[0]?.name'
+        )
+        visible = page.url
+        if not isinstance(navigation, str):
+            return visible
+        asked = navigation.partition("#")[0]
+        reached = landed.get(asked)
+        if reached is None:
+            return visible
+        shown = visible.partition("#")[0]
+        if shown == asked:
+            return reached
         path, mark, query = shown.partition("?")
-        for asked, final in reversed(landed.items()):
-            if asked.partition("?")[0] == path:
-                return final.partition("#")[0].partition("?")[0] + mark + query
-        return page.url
+        if asked.partition("?")[0] == path:
+            return reached.partition("#")[0].partition("?")[0] + mark + query
+        return visible
 
     def wait_timeout_ms(self, value: object = None) -> int:
         """Resolve a bounded selector/action wait without Playwright's zero=infinite."""
@@ -350,7 +361,6 @@ class BrowserManager:
         """
         from .safe_fetch import safe_fetch
 
-        landed = self._landed.setdefault(context, {})
         page_timeout = max(1.0, self._default_timeout_ms / 1000)
         route_timeout = max(0.5, page_timeout * 0.9)
         fetch_timeout = max(0.25, page_timeout * 0.8)
@@ -375,6 +385,7 @@ class BrowserManager:
                 async with asyncio.timeout(route_timeout):
                     request = route.request
                     url = str(request.url)
+                    navigation_page = _navigation_page(request)
                     request_headers = {
                         key: value
                         for key, value in (await request.all_headers()).items()
@@ -409,10 +420,10 @@ class BrowserManager:
                         for key, value in response.headers.items()
                         if key.lower() not in _RESPONSE_HEADERS_TO_DROP
                     }
-                    if _loads_the_page(request):
+                    if navigation_page is not None:
                         asked = url.partition("#")[0]
-                        landed.pop(asked, None)  # the latest load is looked at first
-                        landed[asked] = response.url
+                        # Publish before fulfill lets the document run its scripts.
+                        self._landed.setdefault(navigation_page, {})[asked] = response.url
                     await _await_bounded(
                         route.fulfill(
                             status=response.status,
@@ -599,7 +610,7 @@ async def handle_browser_read_page(
             text = await page.inner_text("body")
         if with_links:
             root = element or page.locator("body").first
-            links = await root.evaluate(COLLECT_LINKS_JS, manager.document_address(page))
+            links = await root.evaluate(COLLECT_LINKS_JS, await manager.document_address(page))
         title = await page.title()
         final_url = page.url
 

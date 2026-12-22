@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -548,6 +548,55 @@ class TestBrowserRequestGuard:
             "headers": {"Content-Type": "text/plain"},
             "body": b"ok",
         }
+
+    @pytest.mark.parametrize("source", ["other_page", "iframe", "frameless"])
+    async def test_only_a_pages_own_main_frame_load_sets_its_link_base(self, source):
+        from src.tools.safe_fetch import SafeFetchResponse
+
+        manager = BrowserManager()
+        context = MagicMock(route=AsyncMock(), route_web_socket=AsyncMock())
+        asked = "https://example.com/docs?lang=en"
+        landed = "https://example.com/en/index?from=redirect"
+        page = MagicMock(context=context, url=asked)
+        page.main_frame = MagicMock(page=page, parent_frame=None)
+        page.evaluate = AsyncMock(return_value=asked)
+        other_page = MagicMock(context=context, url=asked)
+        other_page.main_frame = MagicMock(page=other_page, parent_frame=None)
+        other_page.evaluate = AsyncMock(return_value=asked)
+        iframe = MagicMock(page=page, parent_frame=page.main_frame)
+        elsewhere = "https://example.com/elsewhere/index"
+
+        async def load(frame, final):
+            request = MagicMock(url=asked, method="GET", post_data_buffer=None)
+            request.is_navigation_request.return_value = True
+            request.all_headers = AsyncMock(return_value={})
+            if frame is None:
+                type(request).frame = PropertyMock(side_effect=RuntimeError("frame not available"))
+            else:
+                request.frame = frame
+            route = MagicMock(request=request, fulfill=AsyncMock(), abort=AsyncMock())
+            fetch.return_value = SafeFetchResponse(200, {}, b"", "text/html", final)
+            await handler(route)
+            route.fulfill.assert_awaited_once()
+            route.abort.assert_not_awaited()
+
+        frames = {"other_page": other_page.main_frame, "iframe": iframe, "frameless": None}
+        with patch("src.tools.safe_fetch.safe_fetch", new_callable=AsyncMock) as fetch:
+            await manager._install_request_guard(context)
+            handler = context.route.await_args.args[1]
+            await load(page.main_frame, landed)
+            await load(frames[source], elsewhere)
+
+        assert await manager.document_address(page) == landed
+        assert await manager.document_address(other_page) == (
+            elsewhere if source == "other_page" else asked
+        )
+        page.url = "https://example.com/docs?tab=summary#top"
+        assert await manager.document_address(page) == "https://example.com/en/index?tab=summary"
+        page.url = "https://example.com/docs?"
+        assert await manager.document_address(page) == "https://example.com/en/index?"
+        page.url = "https://example.com/new-path?tab=summary#top"
+        assert await manager.document_address(page) == page.url
 
     @pytest.mark.asyncio
     async def test_unexpected_request_metadata_failure_still_aborts_route(self):
@@ -1378,6 +1427,45 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
     async def to_tabs(request):
         raise web.HTTPFound("/caf\u00e9/" if "embed" in request.query else "/list/tabs?from=old")
 
+    async def docs(request):
+        if "lang" in request.query:
+            raise web.HTTPFound("/en/index?from=redirect")
+        raise web.HTTPFound("/chooser/index")
+
+    async def chooser(_request):
+        return web.Response(content_type="text/html", text="""<title>Chooser</title>
+            <a href="guide">Guide</a>
+            <script>setTimeout(() => location.replace('/docs?lang=en'), 50)</script>""")
+
+    async def english(_request):
+        return web.Response(content_type="text/html", text="""<title>English</title>
+            <main id="english"><a href="guide">Guide</a> <a href="#top">Top</a></main>
+            <script>history.replaceState(null, '', location.pathname)</script>""")
+
+    async def releases(_request):
+        return web.Response(content_type="text/html", text="""<title>Releases</title>
+            <a href="guide">Guide</a>
+            <script>setTimeout(() => location.href = '/file.zip', 50)</script>""")
+
+    downloads = []
+
+    async def download(request):
+        downloads.append(request.path)
+        return web.Response(body=b"fixture", headers={
+            "Content-Disposition": 'attachment; filename="file.zip"',
+            "Content-Type": "application/octet-stream",
+        })
+
+    own_address_requests = []
+
+    async def own_address(request):
+        own_address_requests.append(request.path)
+        raise web.HTTPFound("/opener/index" if len(own_address_requests) == 1 else "/popup/index")
+
+    async def opener(_request):
+        return web.Response(content_type="text/html", text="""<title>Opener</title>
+            <a href="guide">Guide</a><script>window.open('/self')</script>""")
+
     def redirect(address):
         async def handler(_request):
             raise web.HTTPFound(address)
@@ -1390,6 +1478,15 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
     app.router.add_get("/start", redirect("/list/news"))
     app.router.add_get("/café/", folder)
     app.router.add_get("/folder", redirect("/caf\u00e9/"))
+    app.router.add_get("/docs", docs)
+    app.router.add_get("/chooser/index", chooser)
+    app.router.add_get("/en/index", english)
+    app.router.add_get("/latest", redirect("/releases/index"))
+    app.router.add_get("/releases/index", releases)
+    app.router.add_get("/file.zip", download)
+    app.router.add_get("/self", own_address)
+    app.router.add_get("/opener/index", opener)
+    app.router.add_get("/popup/index", folder)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -1418,6 +1515,9 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
                 none = await read(links=True, selector="#plain")
                 folders = [await read(path, links=True) for path in ("/folder", "/caf%C3%A9/")]
                 own_query = await read("/tabs?id=7", links=True)
+                latest = await read("/docs", selector="#english", links=True)
+                after_download = await read("/latest", wait_seconds=0.5, links=True)
+                after_popup = await read("/self", wait_seconds=0.5, links=True)
     finally:
         await manager.shutdown()
         await runner.cleanup()
@@ -1436,3 +1536,13 @@ async def test_real_browser_lists_the_links_of_a_page_or_of_one_element():
     assert part.endswith(f"4.28.0\n\nNotes\n\n{heading}{in_main}")
     assert one.endswith(f"Notes\n\n{heading}- Notes: http://example.org/my%20file")
     assert none.endswith("No links here\n\nLinks: none.")
+    assert latest.startswith(f"**English** ({base}/docs)\n")
+    assert latest.splitlines()[-2:] == [
+        f"- Guide: {base}/en/guide", f"- Top: {base}/en/index#top"
+    ]
+    assert downloads == ["/file.zip"]
+    assert after_download.startswith(f"**Releases** ({base}/latest)\n")
+    assert after_download.endswith(f"- Guide: {base}/releases/guide")
+    assert own_address_requests == ["/self", "/self"]
+    assert after_popup.startswith(f"**Opener** ({base}/self)\n")
+    assert after_popup.endswith(f"- Guide: {base}/opener/guide")
