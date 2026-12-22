@@ -128,16 +128,24 @@ async def test_a_background_task_gives_skills_its_channel(step):
     _assert_chart_arrived(bot, channel)
 
 
-async def test_a_background_task_scrubs_what_a_skill_says():
+@pytest.mark.parametrize("runs_in", ["background task", "loop"])
+async def test_what_a_skill_says_is_scrubbed_beside_a_file_too(runs_in):
     bot = _bot()
     bot.skill_manager.create_skill("leaky", CHART_SKILL.replace("disk_chart", "leaky").replace(
-        "disk usage follows", "disk usage: password=hunter2-hunter2"))
+        "disk usage follows", "disk usage: password=hunter2-hunter2").replace(
+        '"today"', '"today: password=hunter2-hunter2"'))
     channel = FakeChannel(id=777)
-    task = BackgroundTask("t1", "chart", [{"tool_name": "leaky", "tool_input": {}}], channel,
-                          "sam", requester_id="4242")
-    await run_background_task(task, bot.tool_executor, bot.skill_manager)
-    said = [text for text in channel.sent_texts if text.startswith("disk usage:")]
-    assert len(said) == 1 and "hunter2" not in said[0]
+    if runs_in == "loop":
+        await bot.tool_loop.dispatch_loop_tool(
+            "leaky", {}, _LoopMessageProxy(channel, "4242"), "4242")
+    else:
+        task = BackgroundTask("t1", "chart", [{"tool_name": "leaky", "tool_input": {}}], channel,
+                              "sam", requester_id="4242")
+        await run_background_task(task, bot.tool_executor, bot.skill_manager)
+    said = [entry["content"] for entry in channel.sent
+            if (entry["content"] or "").startswith(("disk usage:", "today:"))]
+    assert len(said) == 2 and "hunter2" not in " ".join(said)
+    assert _files(channel.sent) == ["disk.png"]
 
 
 async def test_an_exported_skill_in_a_loop_is_posted_at_once():

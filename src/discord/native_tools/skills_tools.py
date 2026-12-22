@@ -49,11 +49,12 @@ def skill_message_callback(channel):
 
 
 def skill_file_callback(channel):
-    """A skill's ``post_file``: the file goes to *channel* when the skill posts it."""
+    """A skill's ``post_file``: the file goes to *channel* when the skill posts it,
+    secrets scrubbed from its caption as from a message."""
 
     async def _skill_file_send(data: bytes, filename: str, caption: str = "") -> None:
         await channel.send(
-            content=caption or None,
+            content=scrub_response_secrets(caption) if caption else None,
             file=discord.File(io.BytesIO(data), filename=filename),
         )
 
