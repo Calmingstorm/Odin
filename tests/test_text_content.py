@@ -117,6 +117,8 @@ class TestIsBinary:
         ("application/octet-stream", GERMAN.encode("cp1252")),
         ("application/octet-stream", GERMAN.encode("utf-16")),
         ("application/x-sh", b"\x1b[31mred\x1b[0m caf\xe9"),
+        # A log that a crash left zero bytes in.
+        pytest.param("application/octet-stream", b"job started\n" * 1000 + b"\x00" * 9, id="log"),
         ("", b""),
     ])
     def test_text_is_not(self, content_type, data):

@@ -135,11 +135,11 @@ def is_binary(content_type: str | None, data: bytes) -> bool:
 
     A type that names text is believed. Any other is checked against the bytes:
     servers send source code as video/mp2t and playlists as audio/mpegurl.
-    A zero byte settles it, because silence as WAV, an empty ZIP and a TAR of
-    text files are all valid UTF-8.
+    A zero byte near the start settles it, as in git: silence as WAV, an empty ZIP
+    and a TAR of text files are all valid UTF-8.
     """
     if is_text_type(content_type) or bom_encoding(data):
         return False
-    if b"\0" in data:
+    if b"\0" in data[:8000]:
         return True
     return len(data.translate(None, _NEVER_IN_TEXT)) < len(data) and not is_utf8(data)
