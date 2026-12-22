@@ -41,6 +41,18 @@ async def test_node_runs_modules_and_commonjs(tmp_path, script):
     assert result.ok and "ran" in result.output
 
 
+@pytest.mark.parametrize("filename, extension", [
+    ("script.json", ".js"), ("script.node", ".js"), ("report.txt", ".js"), ("a", ".js"),
+    ("a.mjs", ".mjs"), ("a.cjs", ".cjs"),
+])
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+async def test_node_runs_the_script_whatever_it_is_called(tmp_path, filename, extension):
+    result = await _run(tmp_path, "console.log(process.argv[1])",
+                        interpreter="node", filename=filename)
+    assert result.ok, result.output
+    assert Path(result.output.strip()).suffix == extension
+
+
 @pytest.mark.parametrize("inp, start, extension", [
     ({}, "odin_script.", ".sh"),
     ({"filename": "check.bash"}, "check.", ".bash"),
