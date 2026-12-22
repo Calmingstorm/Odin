@@ -464,6 +464,8 @@ class TestFetchUrlFiles:
         ("audio/mpegurl", b"#EXTM3U\nsong.mp3\n", "#EXTM3U\nsong.mp3\n"),
         ("image/svg+xml", b"<svg/>", "<svg/>"),
         ("application/octet-stream", b"", ""),
+        ("Text/HTML; charset=UTF-8", "<p>caf\xe9</p>".encode(), "caf\xe9"),  # any letter case
+        ("Application/JSON", b'{"a": 1}', '{"a": 1}'),
     ])
     async def test_text_is_returned_as_before(self, content_type, body, expected):
         assert await self._fetch(content_type, body) == expected
@@ -472,6 +474,7 @@ class TestFetchUrlFiles:
         from types import SimpleNamespace
 
         from src.config.schema import Config, ToolsConfig
+        from src.permissions.manager import PermissionManager
         from src.tools.builtin_policy import BuiltinToolPolicy
         from src.tools.executor import ToolExecutor
         from src.tools.safe_fetch import SafeFetchResponse
@@ -481,13 +484,16 @@ class TestFetchUrlFiles:
                           "a.pdf": ("application/pdf", PDF)}[url.rsplit("/", 1)[1]]
             return SafeFetchResponse(200, {}, body, kind, url, "OK")
 
-        async def ask(name):
+        async def ask(name, user_id="1"):
             result = await executor.execute(
-                "fetch_url", {"url": f"https://example.com/{name}"}, user_id="1")
+                "fetch_url", {"url": f"https://example.com/{name}"}, user_id=user_id)
             assert result.ok
             return result.output
 
-        executor = ToolExecutor(ToolsConfig(), memory_path=str(tmp_path / "memory.json"))
+        executor = ToolExecutor(
+            ToolsConfig(), memory_path=str(tmp_path / "memory.json"),
+            permission_manager=PermissionManager(
+                {"1": "admin", "7": "user"}, overrides_path=str(tmp_path / "permissions.json")))
         config = Config(discord={"token": "pin"})
         executor.set_builtin_policy(BuiltinToolPolicy(lambda: config))
         with (
@@ -499,6 +505,8 @@ class TestFetchUrlFiles:
             assert "analyze_pdf" not in await ask("a.pdf")  # PyMuPDF is not installed
             executor._audio_available = lambda: True
             assert "analyze_audio" in await ask("a.mp3")
+            for name in ("a.png", "a.mp3"):  # the user tier has fetch_url, but not these
+                assert (await ask(name, "7")).endswith("). fetch_url reads only text.")
             config = SimpleNamespace(tools=SimpleNamespace(disabled_tools=["analyze_image"]))
             assert "analyze_image" not in await ask("a.png")
         with (

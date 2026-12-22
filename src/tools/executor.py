@@ -1351,6 +1351,8 @@ class ToolExecutor:
         policy = getattr(self, "_builtin_policy", None)
         if (policy is not None and policy.is_disabled(name)) or not tool_scope_allows(name):
             return False
+        if self.check_permission(name, self._current_user_id):
+            return False
         if name == "analyze_audio":
             return self._audio_available()
         return name != "analyze_pdf" or pdf_library_installed()

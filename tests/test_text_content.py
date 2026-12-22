@@ -96,6 +96,10 @@ class TestIsBinary:
         # Its name contains "xml", but it is a ZIP file.
         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
          b"PK\x03\x04\x14\x00\xff"),
+        # Valid UTF-8, all of them: an empty ZIP, a second of silence, a TAR's first name.
+        ("application/zip", b"PK\x05\x06" + b"\x00" * 18),
+        ("audio/wav", b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 64),
+        ("application/x-tar", b"notes.txt" + b"\x00" * 91 + b"0000644\x00"),
         # A transport stream: 188-byte packets that start with 0x47.
         ("video/mp2t", (b"\x47\x40\x00\x10\x00\x00\xb0\x0d" + b"\xff" * 180) * 3),
     ])

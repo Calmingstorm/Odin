@@ -257,7 +257,7 @@ async def fetch_url(
     if kind:
         return _describe_file(kind, url, resp, can_use)
 
-    content_type = resp.content_type
+    content_type = media_type(resp.content_type)
     body = resp.text(errors="replace")
     after = ""
     if "json" in content_type:
