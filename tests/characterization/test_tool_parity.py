@@ -125,7 +125,7 @@ EXPECTED_TOOL_HASHES = {
     # "an available Astra" (2026-12-11).
     "spawn_agent": "5aad9498b555bc2c",
     # Parent-control contract: queued acknowledgement and interruptible child waits.
-    "send_to_agent": "9432455f7efb9750",  # routes interim reports to report_to_parent
+    "send_to_agent": "2a52cd55271a3b46",  # routes interim reports to report_to_parent
     "list_agents": "89bed3253e8298d8",
     "kill_agent": "a09fb31f1e55ef0c",
     "get_agent_results": "4742878b8c825633",

@@ -57,7 +57,37 @@ async def test_parent_arrival_during_generation_prevents_calls_or_final(final):
         ("consumed", 1),
         ("consumed", 2),
     ]
-    assert "not running" in manager.send(parent.id, "too late")
+    parent.ended_at -= 65
+    assert manager.send(parent.id, "too late") == (
+        f"Error: Agent '{parent.id}' ({parent.label}) ended 65s ago (status: completed). Your "
+        "message was not delivered. Use get_agent_results to read its result or error. For "
+        "additional work, use spawn_agent with the relevant findings and follow-up instructions."
+    )
+    assert parent.activity()["pending_inbox_count"] == 0
+
+
+@pytest.mark.parametrize("state", [AgentState.FAILED, AgentState.KILLED, AgentState.TIMEOUT])
+def test_a_message_to_an_ended_agent_names_its_status_and_the_next_step(state):
+    manager, parent = registry()
+    parent.transition(state)
+    parent.ended_at = None  # the end time is not known
+    refusal = manager.send(parent.id, "too late")
+    assert f"({parent.label}) ended (status: {parent.status})." in refusal
+    assert "get_agent_results" in refusal and "spawn_agent" in refusal
+    assert parent._inbox.empty()
+
+
+def test_a_message_to_a_label_says_that_ids_are_needed():
+    """#771: running agents were addressed by their label and only "not found" came back."""
+    manager, parent = registry()
+    parent.label = "reviewer"
+    assert manager.send(parent.label, "hello") == (
+        f"Error: Agent '{parent.label}' not found. Use the agent ID returned by spawn_agent or "
+        "shown by list_agents; labels are not accepted. Ended agents normally leave the live "
+        "registry after about five minutes. If you have a previously valid ID, try "
+        "get_agent_results for its retained result."
+    )
+    assert parent._inbox.empty()
 
 
 async def test_parent_does_not_cancel_running_mutation_and_skips_remaining_calls():

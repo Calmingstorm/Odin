@@ -869,7 +869,7 @@ Source: [`src/tools/defs/agents.py`](https://github.com/Calmingstorm/Odin/blob/f
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| <code>agent&#95;id</code> | string | Yes | Agent ID (from spawn&#95;agent) |
+| <code>agent&#95;id</code> | string | Yes | Agent ID returned by spawn&#95;agent or shown by list&#95;agents. Labels are not accepted. |
 | <code>message</code> | string | Yes | Message text to inject |
 
 ### list_agents

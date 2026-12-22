@@ -522,7 +522,7 @@ class TestAgentManagerWithStates:
         )
         await mgr._agents[aid]._task
         result = mgr.send(aid, "hello")
-        assert "not running" in result.lower() or "Error" in result
+        assert result.startswith(f"Error: Agent '{aid}' (t) ended ")
 
     async def test_active_count_uses_state_machine(self):
         mgr = AgentManager()
