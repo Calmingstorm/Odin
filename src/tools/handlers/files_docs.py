@@ -20,6 +20,11 @@ from pathlib import Path
 from ...llm.secret_scrubber import scrub_output_secrets
 from .deps import HandlerBase
 
+# One entry of analyze_pdf's pages: 3, 2-5 or 4- (some models write an en dash).
+_PAGE_RANGE = re.compile(
+    r"(?P<first>[0-9]{1,9})\s*(?:(?P<dash>[-\u2013])\s*(?P<last>[0-9]{1,9})?)?"
+)
+
 # Hard cap on a URL-fetched PDF so a huge or hostile body can't exhaust memory.
 _ANALYZE_PDF_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB
 
@@ -491,24 +496,41 @@ END {
 
     @staticmethod
     def _parse_page_range(pages: str, total: int) -> list[int]:
-        """Parse a page range string like '1-5' or '3' into 0-indexed page indices."""
+        """Turn '3', '1-5', '1,3,5' or '4-' into 0-indexed page indices.
+
+        A range that starts inside the document and runs past its end stops at
+        the last page. Raises ValueError, with the answer to give, for pages
+        the document does not have and for text that is not a page range.
+        """
         pages = pages.strip()
-        if "-" in pages:
-            parts = pages.split("-", 1)
-            try:
-                start = max(int(parts[0]) - 1, 0)
-                end = min(int(parts[1]), total)
-                return list(range(start, end))
-            except ValueError:
-                return list(range(total))
-        else:
-            try:
-                idx = int(pages) - 1
-                if 0 <= idx < total:
-                    return [idx]
-                return list(range(total))
-            except ValueError:
-                return list(range(total))
+        if pages.lower() in ("", "all"):
+            return list(range(total))
+        indices: dict[int, None] = {}  # each page once, in the order asked for
+        missing: list[str] = []
+        for item in pages.split(","):
+            match = _PAGE_RANGE.fullmatch(item.strip())
+            first = int(match["first"]) if match else 0
+            last = first
+            if match and match["dash"]:
+                first = max(first, 1)
+                last = int(match["last"]) if match["last"] else max(first, total)
+            if not match or last < first:
+                raise ValueError(
+                    f"Cannot read the page range {pages!r}. Use one page (3), a range (2-5), "
+                    "an open range (4-) or a list (1,3,5-7), or leave pages out for all pages."
+                )
+            if not 1 <= first <= total:
+                missing.append(f"{first}-{last}" if last > first else str(first))
+                continue
+            indices.update(dict.fromkeys(range(first - 1, min(last, total))))
+        if missing:
+            one = len(missing) == 1 and "-" not in missing[0]
+            raise ValueError(
+                f"{'Page' if one else 'Pages'} {', '.join(missing)} "
+                f"{'does' if one else 'do'} not exist; "
+                f"this PDF has {total} page{'' if total == 1 else 's'}."
+            )
+        return list(indices)
 
     async def _handle_analyze_pdf(self, inp: dict) -> str | tuple[str, int]:
         url = inp.get("url")
@@ -604,7 +626,10 @@ END {
         try:
             total = doc.page_count
             if pages_str:
-                indices = self._parse_page_range(pages_str, total)
+                try:
+                    indices = self._parse_page_range(str(pages_str), total)
+                except ValueError as exc:
+                    return str(exc), 1
             else:
                 indices = list(range(total))
 

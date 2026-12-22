@@ -301,7 +301,7 @@ TOOLS_SECTION: list[dict] = [
                 "path": {"type": "string", "description": "File path on host"},
                 "pages": {
                     "type": "string",
-                    "description": "Page range, e.g. '1-5' or '3' (default: all)",
+                    "description": "Pages, e.g. '3', '1-5', '4-' or '1,3,5' (default: all)",
                 },
             },
         },

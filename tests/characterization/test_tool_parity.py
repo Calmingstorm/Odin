@@ -104,7 +104,7 @@ EXPECTED_TOOL_HASHES = {
     "web_search": "387c3cf486568b5d",
     "fetch_url": "c98dffed630bc8c8",
     "set_permission": "c12a0a66bb423d59",
-    "analyze_pdf": "cbc3dc6146123fcb",
+    "analyze_pdf": "80c80987452ee709",
     # Battery fixes 2026-10-21: in a web or API chat it reads the stored conversation.
     "read_channel": "1ce1156d7d685e83",
     "add_reaction": "f466eef6573b0166",

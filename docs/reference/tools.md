@@ -681,7 +681,7 @@ Source: [`src/tools/defs/browser_web.py`](https://github.com/Calmingstorm/Odin/b
 | <code>url</code> | string | No | URL to fetch PDF from |
 | <code>host</code> | string | No | Host alias for file-based PDF |
 | <code>path</code> | string | No | File path on host |
-| <code>pages</code> | string | No | Page range, e.g. &#x27;1-5&#x27; or &#x27;3&#x27; (default: all) |
+| <code>pages</code> | string | No | Pages, e.g. &#x27;3&#x27;, &#x27;1-5&#x27;, &#x27;4-&#x27; or &#x27;1,3,5&#x27; (default: all) |
 
 ## channel_process_loops
 

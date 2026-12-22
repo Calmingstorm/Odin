@@ -12,6 +12,8 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from src.tools.handlers.files_docs import FilesDocsTools
 
 
@@ -153,13 +155,36 @@ class TestReadFile:
 
 
 class TestParsePageRange:
-    def test_range_single_and_fallbacks(self):
-        f = FilesDocsTools._parse_page_range
-        assert f("2-4", 10) == [1, 2, 3]
-        assert f("3", 10) == [2]
-        assert f("99", 10) == list(range(10))  # out of range → all
-        assert f("a-b", 10) == list(range(10))  # unparseable range → all
-        assert f("notanint", 10) == list(range(10))  # unparseable single → all
+    @pytest.mark.parametrize("pages, expected", [
+        ("3", [3]), ("2-4", [2, 3, 4]), (" 2 - 4 ", [2, 3, 4]), ("2\u20134", [2, 3, 4]),
+        ("8-15", [8, 9, 10]),  # starts inside the document: stops at its last page
+        ("0-2", [1, 2]),
+        ("1,3,5", [1, 3, 5]), ("1-3, 7", [1, 2, 3, 7]), ("7,2,7,1-2", [7, 2, 1]),
+        ("4-", [4, 5, 6, 7, 8, 9, 10]), ("10-", [10]),
+        ("all", list(range(1, 11))), ("ALL", list(range(1, 11))), ("  ", list(range(1, 11))),
+    ])
+    def test_pages_asked_for(self, pages, expected):
+        assert [i + 1 for i in FilesDocsTools._parse_page_range(pages, 10)] == expected
+
+    @pytest.mark.parametrize("pages, error", [
+        ("12", "Page 12 does not exist; this PDF has 10 pages."),
+        ("0", "Page 0 does not exist; this PDF has 10 pages."),
+        ("12-15", "Pages 12-15 do not exist; this PDF has 10 pages."),
+        ("12-", "Page 12 does not exist; this PDF has 10 pages."),
+        ("1,12,14-20", "Pages 12, 14-20 do not exist; this PDF has 10 pages."),
+    ])
+    def test_pages_the_document_does_not_have(self, pages, error):
+        """#902: these returned the whole document or "no extractable text"."""
+        with pytest.raises(ValueError) as caught:
+            FilesDocsTools._parse_page_range(pages, 10)
+        assert str(caught.value) == error
+
+    @pytest.mark.parametrize("pages", [
+        "5-3", "a-b", "notanint", "-5", "1,,3", "1,", "2-4-6", "3.5", "[1, 3]", "first", "9" * 5000,
+    ])
+    def test_unreadable_pages_get_the_accepted_forms(self, pages):
+        with pytest.raises(ValueError, match=r"Cannot read the page range .*1,3,5-7"):
+            FilesDocsTools._parse_page_range(pages, 10)
 
 
 class TestAnalyzePdf:
@@ -288,6 +313,13 @@ class TestAnalyzePdf:
         ):
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p", "pages": "2"})
             assert "Page 2" in out and "two" in out and "Page 1" not in out
+            for pages in (None, "", 0):
+                out = await _tools()._handle_analyze_pdf(
+                    {"host": "s", "path": "/p", "pages": pages})
+                assert out.count("## Page ") == 3
+            assert await _tools()._handle_analyze_pdf(
+                {"host": "s", "path": "/p", "pages": "4"}
+            ) == ("Page 4 does not exist; this PDF has 3 pages.", 1)
         # a 0-page doc yields no parts → empty result → the no-text fallback
         with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=[])}), _binary():
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p"})
