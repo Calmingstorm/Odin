@@ -128,6 +128,8 @@ SKILL_DEFINITION = {
 
 Dependencies are auto-installed via pip on skill creation (120s timeout). Max 10 per skill.
 
+While a skill is being saved, any other change to it, from chat or the WebUI, is refused and changes nothing. Try it again when the save is done.
+
 ## Skill Config
 
 Skills can declare a config schema for operator-tunable settings:

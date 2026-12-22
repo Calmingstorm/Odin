@@ -322,3 +322,58 @@ async def test_a_slow_skill_save_does_not_stop_everything_else(tmp_path, monkeyp
         assert (await deleting).status == 200
     assert finished_in_time == [True]
     assert name not in manager._skills
+
+
+async def test_a_change_never_crosses_one_that_is_still_loading(tmp_path, monkeypatch):
+    """Chat deleted a skill while the WebUI was saving it: the file was gone, but the
+    skill was back when its packages had been installed."""
+    bot = bot_for(tmp_path)
+    manager = bot.skill_manager
+    manager.create_skill("demo", code())
+    manager.create_skill("other", code("other"))
+    chat = SkillTools(skill_manager=manager, tool_catalog=bot.tool_catalog,
+                      prompt_builder=bot.prompt_builder, channel_state=None)
+    installing, installed = threading.Event(), threading.Event()
+
+    def slow_install(_packages):
+        installing.set()
+        assert installed.wait(5)
+        return [], [], []
+
+    async def in_chat(tool, **args):
+        result, _ = await chat.dispatch(tool, args, message=None, user_id="u",
+                                        skill_file_delivery="send", effects=SimpleNamespace())
+        return result
+
+    monkeypatch.setattr("src.tools.skill_manager.resolve_dependencies", slow_install)
+    needs_package = code(result="new").replace('"demo", "desc', '"demo", "dependencies": '
+                                               '["anything"], "desc')
+    async with TestClient(TestServer(app_for(bot))) as client:
+        # Saved in the WebUI, changed in chat.
+        saving = asyncio.create_task(client.put("/api/skills/demo", json={"code": needs_package}))
+        assert await asyncio.to_thread(installing.wait, 5)
+        for tool, args in (("delete_skill", {}), ("disable_skill", {}),
+                           ("edit_skill", {"code": code(result="chat")})):
+            refused = await in_chat(tool, name="demo", **args)
+            assert is_tool_failure(refused) and "still being saved" in refused
+        assert await in_chat("delete_skill", name="other") == "Skill 'other' deleted."
+        installed.set()
+        assert (await saving).status == 200
+        assert (manager.skills_dir / "demo.py").read_text() == needs_package.strip()
+        assert manager.is_enabled("demo")
+
+        # Saved in chat, changed in the WebUI.
+        installing.clear()
+        installed.clear()
+        saving = asyncio.create_task(in_chat("edit_skill", name="demo", code=needs_package))
+        assert await asyncio.to_thread(installing.wait, 5)
+        for method, path, body in (("DELETE", "", None), ("POST", "/disable", None),
+                                   ("PUT", "", {"code": code()})):
+            response = await client.request(method, f"/api/skills/demo{path}", json=body)
+            assert response.status == 409
+            assert "still being saved" in (await response.json())["result"]
+        installed.set()
+        assert "updated" in await saving
+
+        assert await in_chat("delete_skill", name="demo") == "Skill 'demo' deleted."
+    assert not (manager.skills_dir / "demo.py").exists() and not manager.has_skill("demo")

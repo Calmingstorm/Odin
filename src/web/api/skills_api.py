@@ -18,6 +18,7 @@ from ...permissions.host_access import HostAccessManager
 from ...permissions.manager import PermissionManager
 from ...tools.execution_outcome import ToolFailure, is_tool_failure
 from ...tools.output_authorization import request_tool_scope, web_output_scope
+from ...tools.skill_manager import SkillBusy
 from ..api_common import (
     _MAX_CODE_LEN,
     _MAX_NAME_LEN,
@@ -27,6 +28,14 @@ from ..api_common import (
 
 log = get_logger("web.api")
 
+
+def _change_status(result: str, refused: int, done: int = 200) -> int:
+    """The HTTP status of a skill change: 409 while chat is changing the same skill."""
+    if isinstance(result, SkillBusy):
+        return 409
+    return refused if isinstance(result, ToolFailure) else done
+
+
 def register_skills(routes: web.RouteTableDef, bot) -> None:
     """Skills (verbatim from the monolith)."""
     # ------------------------------------------------------------------
@@ -34,7 +43,8 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
     # ------------------------------------------------------------------
 
     # Saving a skill can run pip install for up to two minutes, so it happens
-    # in a thread. Changes made here still take effect one at a time.
+    # in a thread. Changes made here wait for each other; the skill manager
+    # refuses one that would cross a change made in chat.
     one_change = asyncio.Lock()
 
     @routes.get("/api/skills")
@@ -79,7 +89,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
             {"result": result},
-            status=400 if isinstance(result, ToolFailure) else 201,
+            status=_change_status(result, 400, 201),
         )
 
     @routes.put("/api/skills/{name}")
@@ -101,7 +111,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
             {"result": result},
-            status=400 if isinstance(result, ToolFailure) else 200,
+            status=_change_status(result, 400),
         )
 
     @routes.post("/api/skills/{name}/test")
@@ -152,7 +162,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         bot.prompt_builder.cached_skills_text = None
         return web.json_response(
             {"result": result},
-            status=404 if isinstance(result, ToolFailure) else 200,
+            status=_change_status(result, 404),
         )
 
     @routes.get("/api/skills/{name}")
@@ -184,7 +194,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         async with one_change:
             result = bot.skill_manager.enable_skill(name)
         if isinstance(result, ToolFailure):
-            return web.json_response({"result": result}, status=404)
+            return web.json_response({"result": result}, status=_change_status(result, 404))
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response({"result": result})
@@ -195,7 +205,7 @@ def register_skills(routes: web.RouteTableDef, bot) -> None:
         async with one_change:
             result = bot.skill_manager.disable_skill(name)
         if isinstance(result, ToolFailure):
-            return web.json_response({"result": result}, status=404)
+            return web.json_response({"result": result}, status=_change_status(result, 404))
         bot.tool_catalog.invalidate()
         bot.prompt_builder.cached_skills_text = None
         return web.json_response({"result": result})

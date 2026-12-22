@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import importlib.util
 import json
 import os
@@ -39,6 +40,36 @@ SKILL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
 BUILTIN_TOOL_NAMES = {t["name"] for t in TOOLS} | AGENT_ONLY_TOOL_NAMES
 SKILL_EXECUTE_TIMEOUT = 120  # seconds
 MAX_SKILL_OUTPUT_CHARS = 50000  # truncate skill output beyond this
+
+
+class SkillBusy(ToolFailure):
+    """Another change of this skill is still running; this one changed nothing."""
+
+
+def _changes_skill(method: Callable[..., str]) -> Callable[..., str]:
+    """Refuse a change of a skill while another change of it is running (#863).
+
+    New code is loaded in a thread and can install packages for minutes. A
+    delete in between would be undone when that ends. Chat, the WebUI and
+    installs all change skills through these methods.
+    """
+
+    @functools.wraps(method)
+    def guarded(self: SkillManager, name: str, *args: Any, **kwargs: Any) -> str:
+        with self._changing_lock:
+            if name in self._changing:
+                return SkillBusy(
+                    f"Skill '{name}' is still being saved, which can take minutes when it "
+                    "installs packages. Nothing was changed; try again when that is done."
+                )
+            self._changing.add(name)
+        try:
+            return method(self, name, *args, **kwargs)
+        finally:
+            with self._changing_lock:
+                self._changing.discard(name)
+
+    return guarded
 
 
 def validate_skill_definition(definition: Any) -> None:
@@ -664,6 +695,8 @@ class SkillManager:
         # contexts write the same <memory>_skills.json, so a per-context lock
         # would let concurrent remember() calls race and collide on the .tmp.
         self._skill_memory_lock = threading.Lock()
+        self._changing: set[str] = set()  # the skills a change is running for
+        self._changing_lock = threading.Lock()
         self._disabled: set[str] = self._load_disabled_set()
         # Optional service references — set after construction via set_services()
         self._knowledge_store = None
@@ -833,6 +866,7 @@ class SkillManager:
             return f"Name '{name}' conflicts with a built-in tool."
         return None
 
+    @_changes_skill
     def create_skill(self, name: str, code: str) -> str:
         """Write a new skill file and hot-load it."""
         error = self._validate_name(name)
@@ -901,6 +935,7 @@ class SkillManager:
             self.definition_errors[path.name] = previous_error
         return f" The previous {path.name} was kept unchanged."
 
+    @_changes_skill
     def edit_skill(self, name: str, code: str) -> str:
         """Replace a skill's code and reload it."""
         if name not in self._skills:
@@ -937,6 +972,7 @@ class SkillManager:
         self._skills[name] = skill
         return f"Skill '{name}' updated and reloaded successfully."
 
+    @_changes_skill
     def delete_skill(self, name: str) -> str:
         """Delete a skill file and unload it."""
         if name not in self._skills:
@@ -953,6 +989,7 @@ class SkillManager:
             self._save_disabled_set()
         return f"Skill '{name}' deleted."
 
+    @_changes_skill
     def delete_failed_skill(self, name: str) -> str:
         """WebUI-only removal of a recorded failed module, never a loaded skill.
 
@@ -969,6 +1006,7 @@ class SkillManager:
         del self.definition_errors[filename]
         return f"Skill '{name}' deleted."
 
+    @_changes_skill
     def enable_skill(self, name: str) -> str:
         """Enable a previously disabled skill."""
         if name not in self._skills:
@@ -982,6 +1020,7 @@ class SkillManager:
         skill.status = SkillStatus.LOADED
         return f"Skill '{name}' enabled."
 
+    @_changes_skill
     def disable_skill(self, name: str) -> str:
         """Disable a skill without deleting it. The file is preserved."""
         if name not in self._skills:
