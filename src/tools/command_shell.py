@@ -71,6 +71,11 @@ class CommandOutput(str):
         value.raw_returncode = returncode
         return value
 
+    def __getnewargs_ex__(self):
+        # copy and pickle rebuild a str subclass through __new__.
+        return (str(self),), {"shell": self.effective_shell, "reason": self.termination_reason,
+                              "returncode": self.raw_returncode}
+
 
 def raw_command_result(code: int, output: str) -> str:
     """Legacy host transport text; optional metadata never changes its bytes."""
