@@ -68,13 +68,13 @@ EXPECTED_TOOL_HASHES = {
     "schedule_task": "249d684c8b7b838b",
     "list_schedules": "6f72cb95cee9eb6c",
     # Updated with schedule_task: shared trigger shape, report_format clearing (B2).
-    "update_schedule": "3d3abea18fc3089f",
+    "update_schedule": "267ad1cb794a3eae",
     "delete_schedule": "01e54d37b70471a8",
     # Explicit-zone support changes the user-facing description, not input shape.
     "parse_time": "e6c8eb695950fdbd",
     "search_history": "72aaa6b1024b0fc0",
     "memory_manage": "f7aa460db948c1d5",
-    "search_audit": "1a8b5d45d62862d3",  # #819: separate event and call limits
+    "search_audit": "8d5b6526775ad71f",  # #819: separate event and call limits
     # C1 (#630): full executable skill module contract replaces unshipped template pointer.
     "create_skill": "8f40a7822fdbadd4",
     "edit_skill": "f4553310fb4d0d81",

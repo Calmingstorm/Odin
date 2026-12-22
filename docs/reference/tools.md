@@ -194,7 +194,7 @@ No input properties.
 | <code>schedule&#95;id</code> | string | Yes | Schedule ID to update (from list&#95;schedules) |
 | <code>description</code> | string | No | New description |
 | <code>cron</code> | string | No | New cron expression (replaces previous timing) |
-| <code>cron&#95;timezone</code> | string | No | IANA timezone for the cron expression (e.g. &#x27;America/New&#95;York&#x27;). Defaults to UTC. |
+| <code>cron&#95;timezone</code> | string | No | IANA timezone for the cron expression (e.g. &#x27;America/New&#95;York&#x27;). When omitted, the schedule keeps its current timezone. |
 | <code>run&#95;at</code> | string | No | New offset-aware ISO datetime for one-time (replaces previous timing) |
 | <code>trigger</code> | object | No | New webhook trigger (replaces previous timing)<br>Constraints: <code>&#123;&quot;additionalProperties&quot;:false&#125;</code> |
 | <code>trigger.source</code> | string | No | <br>Constraints: <code>&#123;&quot;enum&quot;:&#91;&quot;gitea&quot;,&quot;generic&quot;,&quot;github&quot;,&quot;gitlab&quot;&#93;&#125;</code> |
@@ -283,7 +283,7 @@ Source: [`src/tools/defs/memory_skills.py`](https://github.com/Calmingstorm/Odin
 | <code>user</code> | string | No | Filter by user name or ID |
 | <code>host</code> | string | No | Filter by host alias |
 | <code>keyword</code> | string | No | Free-text search across a call&#x27;s records, including its result text; command and script bodies are not stored |
-| <code>date</code> | string | No | Filter by date prefix (e.g. &#x27;2026-03-12&#x27;) |
+| <code>date</code> | string | No | Filter by UTC date prefix (e.g. &#x27;2026-03-12&#x27;) |
 | <code>status</code> | string | No | Filter by outcome: succeeded, failed, denied, cancelled, outcome&#95;unknown or started (&#x27;error&#x27; and &#x27;success&#x27; also work) |
 | <code>has&#95;error</code> | boolean | No | If true, only return entries with non-empty error fields |
 | <code>min&#95;duration&#95;ms</code> | integer | No | Only return entries that took at least this many milliseconds |

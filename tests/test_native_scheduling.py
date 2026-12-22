@@ -7,9 +7,12 @@ is patched for determinism.
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from src.discord.native_tools.scheduling import SchedulingTools
 from src.tools.nested_payload import ValidatedNestedPayload
@@ -285,6 +288,63 @@ class TestUpdateSchedule:
         )
         assert "remains paused and inert" in out
         assert "expired while paused" in out
+
+
+class TestRepliesSayWhenItRuns:
+    """#887: a new or changed schedule is confirmed on its own clock."""
+
+    @pytest.fixture
+    def real(self, tmp_path):
+        from src.scheduler.scheduler import Scheduler
+
+        return _tools(Scheduler(str(tmp_path / "schedules.json")))
+
+    async def _add(self, tools, **timing):
+        reply = await tools._handle_schedule_task(
+            _message(), {"description": "standup", "action": "reminder", "message": "m", **timing})
+        return reply, tools.scheduler.list_all()[0]
+
+    async def test_recurring(self, real):
+        reply, stored = await self._add(
+            real, cron="0 9 * * *", cron_timezone="America/New_York")
+        assert re.fullmatch(
+            rf"Scheduled recurring task \(ID: {stored['id']}\): standup\. "
+            rf"Next run: {re.escape(stored['next_run'])} "
+            r"\(\d{4}-\d\d-\d\d 09:00 E[SD]T\), cron in America/New_York", reply)
+        # The schedule keeps its timezone when only the cron changes, and says so.
+        reply = await real._handle_update_schedule(
+            {"schedule_id": stored["id"], "cron": "0 15 * * *"})
+        assert re.fullmatch(
+            rf"Updated schedule {stored['id']}\. Next run: \S+ "
+            r"\(\d{4}-\d\d-\d\d 15:00 E[SD]T\), cron in America/New_York", reply)
+        listed = real._handle_list_schedules()
+        assert reply.split("Next run: ")[1].split(", cron")[0] in listed
+
+    async def test_recurring_without_a_timezone_is_utc(self, real):
+        reply, stored = await self._add(real, cron="0 9 * * *")
+        assert reply.endswith(f"Next run: {stored['next_run']}, cron in UTC")
+
+    async def test_one_time_trigger_and_paused(self, real):
+        reply, stored = await self._add(real, run_at="2099-01-01T09:00:00-05:00")
+        assert reply.startswith("Scheduled one-time task")
+        assert reply.endswith(f"standup. Next run: {stored['next_run']}")
+        update = {"schedule_id": stored["id"]}
+        assert (await real._handle_update_schedule({**update, "description": "d"})) == (
+            f"Updated schedule {stored['id']}. Next run: {stored['next_run']}")
+        assert (await real._handle_update_schedule({**update, "paused": True})) == (
+            f"Updated schedule {stored['id']}. It is paused and does not run until it is resumed.")
+        trigger = {"source": "github", "event": "push"}
+        assert (await real._handle_update_schedule(
+            {**update, "paused": False, "trigger": trigger})) == (
+            f"Updated schedule {stored['id']}. Trigger: source=github, event=push")
+
+    async def test_a_spent_one_time_schedule_has_no_next_run(self, real):
+        _reply, stored = await self._add(real, run_at="2099-01-01T09:00:00-05:00")
+        async with real.scheduler._lock:
+            real.scheduler._schedules[0].pop("next_run")
+        assert (await real._handle_update_schedule(
+            {"schedule_id": stored["id"], "description": "d"})) == (
+            f"Updated schedule {stored['id']}. It has no next run.")
 
 
 class TestDeleteAndParse:

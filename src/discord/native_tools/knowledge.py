@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from ...audit.call_search import CallGroup, SearchFilters, search_calls
 from ...llm.secret_scrubber import scrub_output_secrets
@@ -23,6 +24,12 @@ from ...tools.output_delivery import RankedOutput
 log = get_logger("discord")
 
 
+def _audit_time(entry: dict) -> str:
+    """When an audit record was written. The log keeps UTC, which its date filter matches."""
+    stamp = str(entry.get("timestamp") or "")[:19]
+    return f"{stamp} UTC" if stamp else "?"
+
+
 def _audit_event_line(group: CallGroup) -> str:
     entry = group.canonical
     kind = entry.get("type") or "event"
@@ -33,7 +40,7 @@ def _audit_event_line(group: CallGroup) -> str:
         action = f"{entry.get('method', '')} {entry.get('path', '')}".strip() or action
         if entry.get("status") is not None:
             status = f"HTTP {entry['status']}, {status}"
-    line = f"[{entry.get('timestamp', '?')[:19]}] **{kind}** {action} by {actor} ({status})"
+    line = f"[{_audit_time(entry)}] **{kind}** {action} by {actor} ({status})"
     detail = str(entry.get("detail") or entry.get("error") or "")[:200]
     return f"{line}\n  {detail}" if detail else line
 
@@ -81,9 +88,9 @@ class KnowledgeTools:
         lines = []
         matches = []
         for r in results:
-            from datetime import datetime
-
-            ts = datetime.fromtimestamp(r["timestamp"]).strftime("%Y-%m-%d %H:%M")
+            # In UTC and said so, like read_channel: the host's own clock need
+            # not be the configured timezone (#893).
+            ts = datetime.fromtimestamp(r["timestamp"], UTC).strftime("%Y-%m-%d %H:%M UTC")
             role = r["type"]
             cid = str(r.get("channel_id", "unknown"))
             channel = self.get_channel(int(cid)) if self.get_channel and cid.isdecimal() else None
@@ -285,7 +292,7 @@ class KnowledgeTools:
         lines = []
         for group in groups:
             entry = group.canonical
-            ts = entry.get("timestamp", "?")[:19]
+            ts = _audit_time(entry)
             tool = entry.get("tool_name", "?")
             if group.call is not None:
                 user = entry.get("user_name", "?")

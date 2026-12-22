@@ -35,6 +35,28 @@ def _local_time(next_run, tz_name) -> str:
     return local.strftime("%Y-%m-%d %H:%M:%S %Z" if local.second else "%Y-%m-%d %H:%M %Z")
 
 
+def _trigger_text(schedule: dict) -> str:
+    return ", ".join(f"{k}={v}" for k, v in schedule["trigger"].items())
+
+
+def _when_it_runs(schedule: dict) -> str:
+    """How a create or update reply ends: what was set, on the schedule's own clock (#887)."""
+    if schedule.get("paused"):
+        return "It is paused and does not run until it is resumed."
+    if schedule.get("trigger"):
+        return f"Trigger: {_trigger_text(schedule)}"
+    next_run = schedule.get("next_run")
+    if not next_run:
+        return "It has no next run." if schedule.get("one_time") else ""
+    if not schedule.get("cron"):
+        return f"Next run: {next_run}"
+    local = _local_time(next_run, schedule.get("timezone"))
+    return (
+        f"Next run: {next_run}{f' ({local})' if local else ''}, "
+        f"cron in {schedule.get('timezone') or 'UTC'}"
+    )
+
+
 class SchedulingTools:
     def __init__(self, *, scheduler, tool_catalog=None) -> None:
         self.scheduler = scheduler
@@ -146,16 +168,12 @@ class SchedulingTools:
                 **({"nested_payload_validated": True} if nested_validated else {}),
             )
             if schedule.get("trigger"):
-                trigger_desc = ", ".join(f"{k}={v}" for k, v in schedule["trigger"].items())
-                return (
-                    f"Scheduled webhook-triggered task (ID: {schedule['id']}): "
-                    f"{schedule['description']}. Trigger: {trigger_desc}"
-                )
-            next_run = schedule.get("next_run", "unknown")
-            stype = "recurring" if schedule.get("cron") else "one-time"
+                stype = "webhook-triggered"
+            else:
+                stype = "recurring" if schedule.get("cron") else "one-time"
             return (
                 f"Scheduled {stype} task (ID: {schedule['id']}): "
-                f"{schedule['description']}. Next run: {next_run}"
+                f"{schedule['description']}. {_when_it_runs(schedule) or 'Next run: unknown'}"
             )
         except ScheduleConnectionUnavailableError as e:
             return ToolFailure(f"Scheduling unavailable: {e}")
@@ -172,8 +190,7 @@ class SchedulingTools:
         lines = []
         for s in schedules:
             if s.get("trigger"):
-                trigger_desc = ", ".join(f"{k}={v}" for k, v in s["trigger"].items())
-                stype = f"trigger: {trigger_desc}"
+                stype = f"trigger: {_trigger_text(s)}"
             elif s.get("cron"):
                 # A cron expression runs on its schedule's own wall clock; show it.
                 stype = f"cron `{s['cron']}` in {s.get('timezone') or 'UTC'}"
@@ -261,7 +278,7 @@ class SchedulingTools:
             return ToolFailure(f"Schedule {schedule_id} not found.")
         if result.get("inert_reason"):
             return f"Schedule {schedule_id} remains paused and inert: {result['inert_reason']}"
-        return f"Updated schedule {schedule_id}."
+        return f"Updated schedule {schedule_id}. {_when_it_runs(result)}".rstrip()
 
     def _nested_catalog(self):
         """Canonical tool definitions for selected target validation."""

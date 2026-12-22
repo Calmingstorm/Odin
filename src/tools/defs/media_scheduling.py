@@ -275,8 +275,8 @@ TOOLS_SECTION: list[dict] = [
                 "cron_timezone": {
                     "type": "string",
                     "description": (
-                        "IANA timezone for the cron expression (e.g. 'America/New_York'). Defaults "
-                        "to UTC."
+                        "IANA timezone for the cron expression (e.g. 'America/New_York'). When "
+                        "omitted, the schedule keeps its current timezone."
                     ),
                 },
                 "run_at": {

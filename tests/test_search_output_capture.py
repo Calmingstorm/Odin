@@ -73,19 +73,15 @@ async def test_short_knowledge_result_format_is_unchanged():
 
 
 async def test_short_history_has_location_and_background_format_is_unchanged():
-    from datetime import datetime
-
-    timestamp = 1700000000
     sessions = SimpleNamespace(search_history=AsyncMock(return_value=[
-        {"timestamp": timestamp, "type": "user", "content": "short\ntext"},
+        {"timestamp": 1700000000, "type": "user", "content": "short\ntext"},
     ]))
     tools = KnowledgeTools(
         sessions=sessions, get_knowledge_store=lambda: None, embedder=object(), audit=None
     )
     output = await tools._handle_search_history({"query": "q"})
-    date = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
-    assert output == (f"**Found 1 result(s) for 'q':**\n"
-                      f"[{date}] [Unknown channel (id: unknown)] (user): short text")
+    assert output == ("**Found 1 result(s) for 'q':**\n[2023-11-14 22:13 UTC] "
+                      "[Unknown channel (id: unknown)] (user): short text")
     assert isinstance(output, str) and not output.recovery_required
     assert deliver(output) == output
     store = SimpleNamespace(search_hybrid=AsyncMock(return_value=[

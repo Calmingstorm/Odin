@@ -104,7 +104,7 @@ TOOLS_SECTION: list[dict] = [
                 },
                 "date": {
                     "type": "string",
-                    "description": "Filter by date prefix (e.g. '2026-03-12')",
+                    "description": "Filter by UTC date prefix (e.g. '2026-03-12')",
                 },
                 "status": {
                     "type": "string",
