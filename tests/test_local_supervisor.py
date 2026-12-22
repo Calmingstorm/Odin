@@ -167,7 +167,8 @@ async def test_local_command_stdin_is_devnull():
     try:
         os.dup2(terminal, 0)
         code, output = await run_local_command(
-            'if [ -t 0 ]; then printf tty; else read -r answer; printf "answer: [%s]" "$answer"; fi',
+            'if [ -t 0 ]; then printf tty; '
+            'else read -r answer; printf "answer: [%s]" "$answer"; fi',
             timeout=5)
     finally:
         os.dup2(saved, 0)
