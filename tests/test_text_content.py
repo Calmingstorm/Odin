@@ -30,6 +30,7 @@ class TestDecodeTextFile:
         (GERMAN.encode("utf-8-sig"), "text/csv", (GERMAN, "")),
         # Then the declared charset, then Windows-1252.
         (GERMAN.encode("cp1252"), "text/csv", (GERMAN, "Windows-1252")),
+        (b"caf\xe9", "text/plain", ("café", "Windows-1252")),
         (GERMAN.encode("cp1252"), "text/csv; charset=ISO-8859-1", (GERMAN, "Windows-1252")),
         (GERMAN.encode("cp1252"), "text/csv; charset=utf-8", (GERMAN, "Windows-1252")),
         (GERMAN.encode("cp1252"), "text/csv; charset=nonsense", (GERMAN, "Windows-1252")),

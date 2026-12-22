@@ -35,6 +35,14 @@ async def _process(tmp_path, upload, *, audio=None, **limits):
 
 
 class TestTextEncodings:
+    @pytest.mark.parametrize("end", ["é", "雪", "😀"])
+    async def test_truncated_utf8_log_keeps_the_last_complete_accent(self, tmp_path, end):
+        data = ("Café opened\nCaf" + end).encode()[:-1]
+        upload = _upload("service.log", data, "text/plain; charset=utf-8")
+        result = await _process(tmp_path, upload)
+        assert "Café opened\nCaf�" in result.inline_text
+        assert "Windows-1252" not in result.inline_text
+
     @pytest.mark.parametrize("encoding, name", [("utf-16", "UTF-16"), ("cp1252", "Windows-1252")])
     async def test_a_windows_file_is_readable_and_its_encoding_named(
         self, tmp_path, encoding, name,

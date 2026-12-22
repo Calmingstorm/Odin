@@ -100,8 +100,13 @@ def decode_text_file(data: bytes, content_type: str | None = None) -> tuple[str,
     if marked:
         text = data.decode(marked, errors="replace")
         return text, "" if marked == "utf-8-sig" else marked.upper()
-    if is_utf8(data):
+    try:
         return data.decode("utf-8"), ""
+    except UnicodeDecodeError as error:
+        # A cut-off last character does not invalidate complete UTF-8 earlier
+        # in the log. An ASCII-only prefix is not evidence against Windows-1252.
+        if error.reason == "unexpected end of data" and not data[:error.start].isascii():
+            return data.decode("utf-8", errors="replace"), ""
     text = data.decode("utf-8", errors="replace")
     damaged = text.count("\ufffd")
     if len(text) - len(text.encode("ascii", "ignore")) > 2 * damaged:
