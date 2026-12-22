@@ -139,6 +139,23 @@ async def test_failure_isolated_reexec_veto(mode, tmp_path):
     assert json.loads(report.read_text())['cleanup_ok'] is True
 
 
+async def test_local_command_stdin_is_devnull():
+    # Odin started from a terminal has a tty on fd 0; local commands must not
+    # inherit it (a prompting command would then wait for the tool timeout).
+    controller, terminal = os.openpty()
+    saved = os.dup(0)
+    try:
+        os.dup2(terminal, 0)
+        code, output = await run_local_command(
+            'if [ -t 0 ]; then printf tty; else read -r answer; printf "answer: [%s]" "$answer"; fi',
+            timeout=5)
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, terminal, controller):
+            os.close(fd)
+    assert code == 0 and output == 'answer: []'
+
+
 async def test_non_ascii_process_comm_is_reaped():
     script = (
         'import ctypes,os,time; '

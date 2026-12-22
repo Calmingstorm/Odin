@@ -383,6 +383,7 @@ async def run_local_command(
         # (`sh -c 'x & ...'`) instead of just the shell leader.
         proc = await create_supervised_shell(
             command,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
