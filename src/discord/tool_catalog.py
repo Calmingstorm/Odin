@@ -12,11 +12,11 @@ the live object.
 
 from __future__ import annotations
 
-import importlib.util
 from collections.abc import Callable
 
 from ..odin_log import get_logger
 from ..tools import get_tool_definitions
+from ..tools.pdf_library import pdf_library_installed
 
 log = get_logger("tools")
 
@@ -175,11 +175,11 @@ class ToolCatalog:
         # analyze_pdf: PyMuPDF lives in the optional `pdf` extra, and no
         # install path used to install extras — so the tool was advertised on
         # every install while its dependency was present on none of them, and
-        # calls died with "No module named 'fitz'". Structural availability
-        # only; the handler still converts a load failure into a clean result,
-        # because find_spec proves the module is importable, not that the
-        # native library loads.
-        if importlib.util.find_spec("fitz") is None:
+        # calls died with "No module named 'fitz'" (its old name). Structural
+        # availability only; the handler still converts a load failure into a
+        # clean result, because a module that can be found may still not load
+        # its native library.
+        if not pdf_library_installed():
             hidden.add("analyze_pdf")
             log.info(
                 "analyze_pdf hidden from the tool catalog: PyMuPDF is not "

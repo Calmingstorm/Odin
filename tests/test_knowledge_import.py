@@ -27,7 +27,7 @@ from src.search.fts import FullTextIndex
 from src.tools.result_validator import ToolResult
 
 try:
-    import fitz  # noqa: F401 — availability probe for the [pdf] extra
+    import pymupdf  # noqa: F401 — availability probe for the [pdf] extra
     HAS_FITZ = True
 except ImportError:
     HAS_FITZ = False
@@ -879,9 +879,9 @@ class TestImportPdfUrl:
     async def test_fitz_not_available(self):
         importer, store = _make_importer()
         try:
-            with patch.dict("sys.modules", {"fitz": None}):
+            with patch.dict("sys.modules", {"pymupdf": None, "fitz": None}):
                 r = await importer.import_pdf_url("https://example.com/doc.pdf")
-                assert r.status == "error"
+                assert (r.status, r.error) == ("error", "PyMuPDF not installed")
         finally:
             _cleanup(store)
 
@@ -890,7 +890,7 @@ class TestImportPdfUrl:
         try:
             mock_fitz = MagicMock()
             mock_session = _mock_aiohttp_response(status=404)
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url("https://example.com/missing.pdf")
                 assert r.status == "error"
@@ -907,7 +907,7 @@ class TestImportPdfUrl:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"fake pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url("https://example.com/test.pdf")
                 assert r.status == "ok"
@@ -924,7 +924,7 @@ class TestImportPdfUrl:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url(
                     "https://example.com/test.pdf",
@@ -943,7 +943,7 @@ class TestImportPdfUrl:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url("https://example.com/empty.pdf")
                 assert r.status == "skipped"
@@ -957,7 +957,7 @@ class TestImportPdfUrl:
             from src.tools.safe_fetch import ResponseTooLargeError
             mock_fitz = MagicMock()
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch",
                        _fake_safe_fetch_raises(ResponseTooLargeError("too large"))):
                 r = await importer.import_pdf_url("https://example.com/huge.pdf")
@@ -974,7 +974,7 @@ class TestImportPdfUrl:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url("https://example.com/path/to/manual.pdf")
                 assert r.source == "https://example.com/path/to/manual.pdf"
@@ -992,7 +992,7 @@ class TestImportPdfUrl:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url("https://example.com/multi.pdf")
                 assert r.status == "ok"
@@ -1011,7 +1011,7 @@ class TestImportPdfUrl:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 r = await importer.import_pdf_url("https://example.com/big.pdf")
                 assert r.status == "ok"
@@ -1395,7 +1395,7 @@ class TestImportBatch:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 batch = await importer.import_batch([
                     {"type": "pdf", "url": "https://example.com/doc.pdf"},
@@ -1412,7 +1412,7 @@ class TestImportBatch:
             mock_fitz.open.return_value = doc
             mock_session = _mock_aiohttp_response(status=200, read_data=b"pdf bytes")
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch", mock_session):
                 batch = await importer.import_batch([
                     {"type": "pdf", "url": "https://example.com/doc.pdf", "source": "my-pdf"},
@@ -1843,7 +1843,7 @@ class TestEdgeCases:
         try:
             mock_fitz = MagicMock()
 
-            with patch.dict("sys.modules", {"fitz": mock_fitz}), \
+            with patch.dict("sys.modules", {"pymupdf": mock_fitz}), \
                  patch("src.tools.safe_fetch.safe_fetch",
                        _fake_safe_fetch_raises(Exception("connection refused"))):
                 r = await importer.import_pdf_url("https://example.com/err.pdf")

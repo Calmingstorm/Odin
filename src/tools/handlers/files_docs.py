@@ -529,11 +529,13 @@ END {
                 return "Error: blocked URL (localhost / private IP / cloud-metadata address).", 1
 
         # Structural gating hides this tool when PyMuPDF is missing, but the
-        # handler must still degrade cleanly: find_spec proves the module is
-        # importable, not that its native library loads, and a direct call can
-        # reach here on an install whose catalog was built elsewhere.
+        # handler must still degrade cleanly: a module that can be found may
+        # still not load its native library, and a direct call can reach here
+        # on an install whose catalog was built elsewhere.
+        from ..pdf_library import load_pdf_library
+
         try:
-            import fitz
+            pdf = load_pdf_library()
         except Exception as exc:
             return (
                 "PDF support unavailable: PyMuPDF could not be loaded "
@@ -595,7 +597,7 @@ END {
             return "Provide either 'url' or both 'host' and 'path'.", 1
 
         try:
-            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            doc = pdf.open(stream=pdf_bytes, filetype="pdf")
         except Exception as e:
             return f"Failed to open PDF: {e}", 1
 

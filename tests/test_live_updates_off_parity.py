@@ -579,7 +579,7 @@ def _freeze_clocks(setattr_) -> None:
     setattr_(durability, "_code_version", lambda: "4.34.0")
     find_spec = importlib.util.find_spec
     setattr_(importlib.util, "find_spec", lambda name, *a, **kw: (
-        None if name == "fitz" else find_spec(name, *a, **kw)
+        None if name in ("pymupdf", "fitz") else find_spec(name, *a, **kw)
     ))
 
 

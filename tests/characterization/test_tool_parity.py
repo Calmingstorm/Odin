@@ -203,7 +203,8 @@ class TestBackendGatedVisibility:
         """
         import importlib.util
 
-        return set() if importlib.util.find_spec("fitz") else {"analyze_pdf"}
+        installed = any(importlib.util.find_spec(name) for name in ("pymupdf", "fitz"))
+        return set() if installed else {"analyze_pdf"}
 
     def _catalog_names(self, *, audio_provider=None, **config_kwargs) -> set[str]:
         from src.config.schema import Config
@@ -237,10 +238,8 @@ class TestBackendGatedVisibility:
         installed the `pdf` extra, so every call failed with
         "No module named 'fitz'" (found in the v3.65.0 smoke test).
         """
-        import importlib.util
-
         visible = "analyze_pdf" in self._catalog_names()
-        assert visible is (importlib.util.find_spec("fitz") is not None)
+        assert visible is not bool(self._dependency_gated())
 
     @pytest.mark.usefixtures("audio_worker_available")
     def test_analyze_audio_follows_the_live_codex_route(self):

@@ -177,7 +177,7 @@ class TestAnalyzePdf:
         # Pass the pre-flight (public URL) so the block is raised by safe_fetch
         # itself (e.g. a redirect hop to a private address).
         with (
-            patch.dict(sys.modules, {"fitz": _fake_fitz()}),
+            patch.dict(sys.modules, {"pymupdf": _fake_fitz()}),
             patch("src.tools.url_safety.is_url_blocked", return_value=False),
             patch("src.tools.safe_fetch.safe_fetch", _blocked),
         ):
@@ -209,7 +209,7 @@ class TestAnalyzePdf:
         async def _raise(url, **kw):
             raise RuntimeError("neterr")
 
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["hello pdf"])}):
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["hello pdf"])}):
             with patch("src.tools.safe_fetch.safe_fetch", _ff(200)):
                 out = await _tools()._handle_analyze_pdf({"url": "http://ok/doc.pdf"})
                 assert "Page 1" in out and "hello pdf" in out
@@ -235,7 +235,7 @@ class TestAnalyzePdf:
                 )
 
     async def test_host_path(self):
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["from host"])}), _binary():
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["from host"])}), _binary():
             out = await _tools()._handle_analyze_pdf({"host": "srv", "path": "/doc.pdf"})
             assert "from host" in out
 
@@ -244,19 +244,19 @@ class TestAnalyzePdf:
         transport could carry. base64 crossed that at ~12,000 source bytes, so
         an ordinary 20KB PDF returned "Incorrect padding"."""
         big = b"%PDF" + b"x" * 20_000
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["big doc"])}), _binary(big):
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["big doc"])}), _binary(big):
             out = await _tools()._handle_analyze_pdf({"host": "srv", "path": "/big.pdf"})
             assert "big doc" in out
 
     async def test_host_read_error_is_reported(self):
-        with patch.dict(sys.modules, {"fitz": _fake_fitz()}), _binary(error="denied"):
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz()}), _binary(error="denied"):
             assert _failed(
                 await _tools()._handle_analyze_pdf({"host": "s", "path": "/p"}),
                 "Failed to read PDF from host",
             )
 
     async def test_host_path_errors(self):
-        with patch.dict(sys.modules, {"fitz": _fake_fitz()}):
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz()}):
             assert _failed(
                 await _tools(resolve=None)._handle_analyze_pdf({"host": "h", "path": "/p"}),
                 "Unknown or disallowed host",
@@ -268,12 +268,12 @@ class TestAnalyzePdf:
                 )
 
     async def test_neither_source(self):
-        with patch.dict(sys.modules, {"fitz": _fake_fitz()}):
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz()}):
             assert _failed(await _tools()._handle_analyze_pdf({}), "Provide either")
 
     async def test_open_failure(self):
         with (
-            patch.dict(sys.modules, {"fitz": _fake_fitz(error=RuntimeError("bad pdf"))}),
+            patch.dict(sys.modules, {"pymupdf": _fake_fitz(error=RuntimeError("bad pdf"))}),
             _binary(b"garbage"),
         ):
             assert _failed(
@@ -283,26 +283,26 @@ class TestAnalyzePdf:
 
     async def test_page_selection_and_empty(self):
         with (
-            patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["one", "two", "three"])}),
+            patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["one", "two", "three"])}),
             _binary(),
         ):
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p", "pages": "2"})
             assert "Page 2" in out and "two" in out and "Page 1" not in out
         # a 0-page doc yields no parts → empty result → the no-text fallback
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=[])}), _binary():
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=[])}), _binary():
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p"})
             assert "no extractable text" in out
         # a scanned (image-only) PDF: pages exist but none has text
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["", "  \n"])}), _binary():
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["", "  \n"])}), _binary():
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p"})
             assert "no extractable text" in out and "## Page" not in out
         # one text page is enough to return the pages as before
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["", "words"])}), _binary():
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["", "words"])}), _binary():
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p"})
             assert "## Page 1" in out and "## Page 2\nwords" in out
 
     async def test_truncation(self):
-        with patch.dict(sys.modules, {"fitz": _fake_fitz(pages=["x" * 13000])}), _binary():
+        with patch.dict(sys.modules, {"pymupdf": _fake_fitz(pages=["x" * 13000])}), _binary():
             out = await _tools()._handle_analyze_pdf({"host": "s", "path": "/p"})
             assert "truncated" in out
 
@@ -345,12 +345,12 @@ async def test_analyze_pdf_degrades_cleanly_without_pymupdf(monkeypatch):
 
     real_import = builtins.__import__
 
-    def _no_fitz(name, *args, **kwargs):
-        if name == "fitz":
-            raise ImportError("No module named 'fitz'")
+    def _cannot_load(name, *args, **kwargs):
+        if name in ("pymupdf", "fitz"):
+            raise ImportError("libmupdf.so: cannot open shared object file")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", _no_fitz)
+    monkeypatch.setattr(builtins, "__import__", _cannot_load)
 
     tools = _tools()
     result = await tools._handle_analyze_pdf({"host": "localhost", "path": "/tmp/x.pdf"})

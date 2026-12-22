@@ -74,7 +74,7 @@ async def test_pdf_basename_collisions_and_explicit_legacy_name(store, monkeypat
             pass
 
     monkeypatch.setattr("src.tools.safe_fetch.safe_fetch", fetch)
-    monkeypatch.setitem(sys.modules, "fitz", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace(
         open=lambda stream, filetype: Pdf(stream.decode())))
     importer = BulkImporter(store)
     urls = ["https://first.example/manual.pdf", "https://second.example/manual.pdf"]

@@ -52,7 +52,7 @@ def pdfs(monkeypatch):
         return doc
 
     monkeypatch.setattr("src.tools.safe_fetch.safe_fetch", fetch)
-    monkeypatch.setitem(sys.modules, "fitz", SimpleNamespace(open=open_pdf))
+    monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace(open=open_pdf))
     yield bodies
     assert all(doc.closed for doc in documents)
 
