@@ -191,6 +191,10 @@ def test_weekday_night_before_at(expression, expected):
     "friday before 5, then leave", "friday after 5 or 6", "friday by 9 o'clock",
     "friday around 5 in the evening", "friday by 5 please",
     "friday after 5 this evening to call mom",
+    "friday around 9 o'clock in the evening", "friday after 9 o'clock please",
+    "friday around 9 o’clock this evening please", "friday after 5 please tonight",
+    "friday around 5ish", "friday after 5ish", "friday around 5-ish",
+    "friday after 5-ish please in the evening", "friday by 5ish to call mom",
 ])
 def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
     with pytest.raises(ValueError, match="Cannot parse time"):
@@ -217,6 +221,7 @@ def test_a_weekday_time_that_cannot_be_used_is_refused(expression):
     "friday about 5 – 10 servers", "friday about 5, 6 and 7 people",
     "friday about 5, then 6 people",
     "friday about 5.5 hours", "friday about 5:30ish backups",
+    "friday about 5ish servers", "friday after 5-ish people reply", "friday about 50ish",
 ])
 def test_a_weekday_without_another_time_is_nine_in_the_morning(expression):
     assert parse_time(expression, NOW) == "2026-03-20T09:00:00-04:00"

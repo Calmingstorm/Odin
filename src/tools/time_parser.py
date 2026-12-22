@@ -181,17 +181,17 @@ _WEEKDAY_TIME_PREFIX = re.compile(
 _WEEKDAY_EXPLICIT_CLOCK = re.compile(
     r"(?:\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}:\d{2}|noon|midnight)\b"
 )
-_WEEKDAY_HOUR = r"(?:[01]?\d|2[0-3])"
+_WEEKDAY_HOUR = r"(?:[01]?\d|2[0-3])(?:-?ish)?"
 _WEEKDAY_DASH_JOIN = r"\s*[-–—]\s*"
 _WEEKDAY_RANGE_JOIN = rf"(?:{_WEEKDAY_DASH_JOIN}|\s+(?:and|or|to|until|till)\s+)"
 _WEEKDAY_DASH_RANGE = re.compile(rf"{_WEEKDAY_HOUR}{_WEEKDAY_DASH_JOIN}")
 _WEEKDAY_HOUR_RANGE = re.compile(rf"{_WEEKDAY_HOUR}{_WEEKDAY_RANGE_JOIN}")
-# A bare hour needs a time word before it and a known ending: end of phrase,
-# an optional clock qualifier, or a recognizable task introduction. Check the
-# whole range, so "5 to 10 servers" and "5, then 6 people" stay prose.
+# A bare hour needs a time word before it. After any clock qualifiers,
+# require the end of the phrase or a recognizable task introduction. Check
+# the whole range, so "5 to 10 servers" and "5, then 6 people" stay prose.
 _WEEKDAY_BARE_CLOCK = re.compile(
     rf"{_WEEKDAY_HOUR}(?:{_WEEKDAY_RANGE_JOIN}{_WEEKDAY_HOUR})?"
-    rf"(?:\s+(?:please|o['’]?clock|{_DAY_PART.pattern}))?"
+    rf"(?:\s+(?:please|o['’]?clock|{_DAY_PART.pattern}))*"
     r"(?:\s*[.!?,;]*\Z|(?:\s*,\s*then\s+|\s+(?:to|[-–—])\s+)"
     r"(?:call|check|email|leave|meet|remind|restart|review|send|start|stop|text)\b)"
 )
