@@ -6,8 +6,9 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.41.0] - 2026-12-22
 
-Fixes for 25 open issues, built by Claude and Odin together and cross-reviewed. Thank you to @jay23606, whose pull
-request #907 fixed #906 and is part of this release. No settings change, and nothing has to be done before upgrading.
+Fixes for 25 issues, built by Claude and Odin together and cross-reviewed. Thank you to @jay23606, whose pull
+request #907 fixed #906 and is part of this release. No settings change or migration is needed. If you keep your own
+skills, read the upgrade notes.
 
 ### Upgrade notes
 - **Your own skills:** `http_get` and `http_post` return more kinds of files as `bytes` now (see Changed). Check
@@ -19,9 +20,9 @@ request #907 fixed #906 and is part of this release. No settings change, and not
 ### Changed
 - **Times in words:** "friday evening" and "friday after 5pm" are refused with an example. They silently became 9:00
   in the morning. "friday night at 9:00" is 21:00: after "night at", 6 to 11 without am or pm is evening, and 12 to 5
-  needs am or pm. "friday" and "friday morning" are still 9:00, also when the reminder's own text holds a number
-  ("friday about 15-minute backups"). So is looser wording such as "friday after lunch": give a clock time where it
-  matters (#886).
+  needs am, pm or another day part ("5:30 in the evening"). "friday" and "friday morning" are still 9:00, also when
+  the reminder's own text holds a number ("friday about 15-minute backups"). So is looser wording such as "friday
+  after lunch": give a clock time where it matters (#886).
 - **History times:** `search_history` and the Recent Actions list show UTC instead of the host's local time.
   `search_audit` already used UTC. All three now say so, and so does the description of the audit `date` filter
   (#893).
@@ -30,14 +31,14 @@ request #907 fixed #906 and is part of this release. No settings change, and not
   alerts (#885).
 - **Skills and files:** a skill's `http_get` and `http_post` return files such as audio, PDFs, archives and Office
   documents as `bytes`, ready for `post_file`, instead of as damaged text. `http_get` already did so for images and
-  videos; `http_post` now does too. JSON is still parsed, and text is still text (#915).
+  videos; `http_post` now does for the ones that are not text. JSON is still parsed, and text is still text (#915).
 - **Saving a skill:** changes made in the WebUI and through its API, settings included, wait for each other. While
   chat is changing the same skill they are refused (HTTP 409), and the other way round; a refused change does nothing.
   New code replaces the skill's file only after it has loaded, so an export, the WebUI or a restart never gets code
   that was refused (#863).
 - **PDF pages:** `analyze_pdf` says when a page does not exist, a range starts after the last page, or a range is not
   valid. It used to return the whole document, or to claim that there was no text. A range that starts inside the
-  document still ends at its last page (#902).
+  document and runs past its end still stops at the last page (#902).
 - **Changed host keys:** a connection test recognizes ssh's warning about a changed host key behind the frame ssh
   prints around it, which used to hide it. An active host is then marked "mismatch" and not used until a test passes
   (#916).
@@ -57,8 +58,8 @@ request #907 fixed #906 and is part of this release. No settings change, and not
 - **Files from skills:** in Discord loops, schedules and agents, a file a skill posts is sent at once instead of
   waiting for the next chat reply. Background tasks deliver a skill's messages and files, which they used to drop.
   Secrets are scrubbed from captions. In a WebUI chat, a loop's or task's file goes with the reply while the turn that
-  started it is running; after that the chat only gets its name and a note that it was not delivered (#894). An
-  exported skill reaches a WebUI or API reply (#895).
+  started it is running; after that the chat gets the caption, if there is one, and a note that names the file and
+  says it was not delivered (#894). An exported skill reaches a WebUI or API reply (#895).
 - **More than 10 files with one Discord reply**, such as eleven exported skills, arrive in several messages. Discord
   refuses more than 10 per message, and the reply used to be lost with them (#894).
 - **Forwarded Discord messages** are answered: their text, embeds and images are quoted like a replied-to message, and
@@ -69,9 +70,10 @@ request #907 fixed #906 and is part of this release. No settings change, and not
   over its size limit is saved for the file tools, and the note says which limit it passed (#891).
 - **PDFs:** `analyze_pdf` reads page lists such as `1,3,5` and open ranges such as `4-` (#902). Everything that reads
   PDFs uses PyMuPDF's current name and still works with older versions that only have `fitz` (#898).
-- **Web pages:** `fetch_url` says what a file is, and which tool reads it if there is one, instead of returning its
-  bytes as text (#905). A page that names its encoding only in its own HTML is decoded with it (#904). The browser
-  tools keep all cookies of a page's answer, so forms that need two cookies work (#901).
+- **Web pages:** `fetch_url` says what a file is instead of returning its bytes as text, and suggests a tool that
+  reads it if the person asking may use one (#905). When the server names no encoding, the one a page declares near
+  the start of its HTML is used, but text that is valid UTF-8 normally stays UTF-8 (#904). The browser tools keep all
+  cookies of a page's answer, so forms that need two cookies work (#901).
 - **MCP:** servers that answer the first request with a 4xx of their own, such as mcp-go and the Rust SDK, connect. An
   answer about login or rate limits still ends the attempt (#912). A result that a server sends both as text and as
   data, as Python servers do, is shown once; both stay when they do not say the same (#914).
@@ -80,7 +82,8 @@ request #907 fixed #906 and is part of this release. No settings change, and not
   (#916).
 - **Commands:** a local `run_command` or `run_script` that asks a question gets end-of-file, not the terminal Odin was
   started from (#906, from #907). `run_script` keeps the script's file extension, so Node runs `import` and top-level
-  `await`; where Node does not detect modules itself, name the script `.mjs` (#900).
+  `await`; where Node does not detect modules itself, give the script a name ending in `.mjs`, such as `script.mjs`
+  (#900).
 - **Agents:** a message to an agent that has ended says that it was not delivered. That answer and the one for an
   unknown agent ID say what to do instead (#771; continuing an ended agent is not part of this release).
 - **WebUI:** saving a skill no longer holds up everything else while its packages install (#863).
