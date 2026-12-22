@@ -86,7 +86,11 @@ def html_encoding(data: bytes) -> str:
     name = usable_encoding(match[1].decode("ascii", "replace").lower()) if match else ""
     if name.startswith(("utf-16", "utf-32")):
         return ""  # the declaration could not have been read
-    return "" if is_utf8(data) and not name.startswith("iso2022") else name
+    # Genuine ISO-2022 is seven-bit and uses escape sequences to shift sets.
+    # A stale declaration cannot explain non-ASCII UTF-8 characters.
+    if name.startswith("iso2022") and data.isascii() and b"\x1b" in data:
+        return name
+    return "" if is_utf8(data) else name
 
 
 def decode_text_file(data: bytes, content_type: str | None = None) -> tuple[str, str]:

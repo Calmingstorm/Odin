@@ -295,6 +295,10 @@ JAPANESE = "天気予報は晴れです"
     ('text/html; charset="windows-1251"', "Привет".encode("cp1251"), "Привет"),
     # UTF-8 pages are as before, whatever they declare; so is text that is not HTML.
     ("text/html", '<meta charset="iso-8859-1">Café'.encode(), '<meta charset="iso-8859-1">Café'),
+    ("text/html", '<meta charset="iso-2022-jp">日本語'.encode(),
+     '<meta charset="iso-2022-jp">日本語'),
+    ("text/html", '<meta charset="iso-2022-jp">日本語'.encode("iso2022_jp"),
+     '<meta charset="iso-2022-jp">日本語'),
     ("text/html", "Café".encode(), "Café"),
     ("text/html", "Café".encode("latin-1"), "Caf\ufffd"),
     ("text/html; charset=no-such", "Café".encode(), "Café"),
