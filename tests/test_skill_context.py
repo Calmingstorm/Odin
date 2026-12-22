@@ -277,6 +277,8 @@ class TestHttp:
 
     @pytest.mark.parametrize("content_type, body", [
         ("application/pdf", b"%PDF-1.7\n\xe2\xe3\xcf\xd3\x00"),
+        ("application/pdf", b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"),
+        ("", b"\r\n  %PDF-1.5\n%%EOF\n"),
         ("audio/mpeg", b"ID3\x04\x00\xff\xfb"),
         ("application/zip", b"PK\x03\x04\x00\xff"),
         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",

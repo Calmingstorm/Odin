@@ -17,7 +17,7 @@ import aiohttp
 from ..odin_log import get_logger
 from .page_links import html_links, link_list
 from .result_capture import capture_active
-from .text_content import is_binary, is_text_type, media_type
+from .text_content import has_pdf_header, is_binary, media_type
 
 if TYPE_CHECKING:
     from .safe_fetch import SafeFetchResponse
@@ -145,13 +145,9 @@ def _file_kind(resp: SafeFetchResponse) -> str:
     """What a response holds when it is not text ("PDF", "image", "audio",
     "video" or "file"), or "" for text."""
     declared = media_type(resp.content_type)
-    if is_text_type(declared):
-        return ""
-    if resp.body[:1024].lstrip().startswith(b"%PDF-"):
-        return "PDF"  # some PDFs are all ASCII, and still not readable as text
     if not is_binary(declared, resp.body):
         return ""
-    if "pdf" in declared:
+    if "pdf" in declared or has_pdf_header(resp.body):
         return "PDF"
     family = declared.partition("/")[0]
     if family in ("image", "audio", "video"):

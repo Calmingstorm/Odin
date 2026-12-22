@@ -130,6 +130,11 @@ def is_text_type(content_type: str | None) -> bool:
     )
 
 
+def has_pdf_header(data: bytes) -> bool:
+    """Even a PDF made entirely of ASCII is a file, not plain text."""
+    return data[:1024].lstrip().startswith(b"%PDF-")
+
+
 def is_binary(content_type: str | None, data: bytes) -> bool:
     """Whether reading this content as text would damage it.
 
@@ -140,6 +145,6 @@ def is_binary(content_type: str | None, data: bytes) -> bool:
     """
     if is_text_type(content_type) or bom_encoding(data):
         return False
-    if b"\0" in data[:8000]:
+    if has_pdf_header(data) or b"\0" in data[:8000]:
         return True
     return len(data.translate(None, _NEVER_IN_TEXT)) < len(data) and not is_utf8(data)

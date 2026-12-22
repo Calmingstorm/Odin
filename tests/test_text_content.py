@@ -88,6 +88,8 @@ def test_labels_are_read_as_browsers_read_them(label, codec):
 class TestIsBinary:
     @pytest.mark.parametrize("content_type, data", [
         ("application/pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\nstream\n\x00\x9c\xff"),
+        ("application/octet-stream", b"  %PDF-1.4\n%%EOF"),
+        (None, b"%PDF-1.7\n%%EOF"),
         ("application/zip", b"PK\x03\x04\x14\x00\xff"),
         ("audio/mpeg", b"ID3\x04\x00\xff\xfb\x90"),
         ("image/png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
@@ -108,6 +110,8 @@ class TestIsBinary:
 
     @pytest.mark.parametrize("content_type, data", [
         ("text/html; charset=utf-8", b"\x00\xff"),  # a type that names text is believed
+        ("Text/Plain; charset=utf-8", b"%PDF-1.7 is an example header"),
+        ("", b"A PDF begins with %PDF-"),
         ("application/json", b"\x00\xff"),
         ("application/ld+json", b"\x00\xff"),
         ("image/svg+xml", b"\x00\xff"),
