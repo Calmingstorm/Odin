@@ -58,6 +58,8 @@ The `context` parameter passed to `execute()` provides:
 - `http_get(url, headers={})` → `dict | str | bytes`
 - `http_post(url, json={}, headers={})` → `dict | str | bytes`
 
+JSON comes back parsed and text as `str`. A file (image, audio, PDF, archive, Office document) comes back as `bytes`, ready for `post_file`.
+
 ### Memory & Knowledge
 - `remember(key, value)` — Store persistent fact
 - `recall(key)` → `str | None` — Retrieve fact

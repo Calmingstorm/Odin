@@ -11,6 +11,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from src.tools.skill_context import (
     MAX_SKILL_HTTP_REQUESTS,
     MAX_SKILL_MESSAGES,
@@ -272,6 +274,52 @@ class TestHttp:
                 assert await c.http_post("http://ok", data="x") == "posted"
             c._tracker.http_requests = MAX_SKILL_HTTP_REQUESTS
             assert "limit" in await c.http_post("http://ok")
+
+    @pytest.mark.parametrize("content_type, body", [
+        ("application/pdf", b"%PDF-1.7\n\xe2\xe3\xcf\xd3\x00"),
+        ("audio/mpeg", b"ID3\x04\x00\xff\xfb"),
+        ("application/zip", b"PK\x03\x04\x00\xff"),
+        ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         b"PK\x03\x04\x14\x00\xe9"),
+        ("", b"\x7fELF\x02\x01\x00\xff"),
+    ])
+    async def test_a_file_comes_back_as_its_bytes(self, content_type, body):
+        """#915: a PDF, a sound file or an archive was decoded as text, which
+        destroyed it; http_post did the same to images."""
+        from src.tools.safe_fetch import SafeFetchResponse
+
+        async def fetch(url, **_kwargs):
+            return SafeFetchResponse(200, {}, body, content_type, url, "")
+
+        async def image(url, **_kwargs):
+            return SafeFetchResponse(200, {}, b"\x89PNG\x00\xff", "image/png", url, "")
+
+        c = _ctx()
+        with patch("src.tools.skill_context.is_url_blocked", return_value=False):
+            with patch("src.tools.safe_fetch.safe_fetch", fetch):
+                assert await c.http_get("http://ok") == body
+                assert await c.http_post("http://ok", json={}) == body
+            with patch("src.tools.safe_fetch.safe_fetch", image):
+                assert await c.http_post("http://ok", json={}) == b"\x89PNG\x00\xff"
+        assert c._tracker.bytes_downloaded == len(body) * 2 + 6
+
+    async def test_text_sent_as_a_file_type_is_as_before(self):
+        from src.tools.safe_fetch import SafeFetchResponse
+
+        async def fetch(url, **_kwargs):
+            return SafeFetchResponse(200, {}, b"plain log line\n", kind, url, "")
+
+        c = _ctx()
+        with (
+            patch("src.tools.skill_context.is_url_blocked", return_value=False),
+            patch("src.tools.safe_fetch.safe_fetch", fetch),
+        ):
+            for kind in ("application/x-log", "application/xml", ""):
+                assert await c.http_get("http://ok") == "plain log line\n"
+                assert await c.http_post("http://ok", json={}) == "plain log line\n"
+            kind = "application/octet-stream"
+            assert await c.http_get("http://ok") == b"plain log line\n"
+            assert await c.http_post("http://ok", json={}) == "plain log line\n"
 
 
 # --------------------------------------------------------------------------- #

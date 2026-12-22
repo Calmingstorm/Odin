@@ -379,3 +379,130 @@ class TestWebSearch:
             assert await web.web_search("q") == "Error: web search network failure: neterr"
         with _session_patch(_Session(raise_on_get=RuntimeError("boom"))):
             assert "Error: boom" in await web.web_search("q")
+
+
+PDF = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n" + bytes(range(256)) * 512
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 8
+MP3 = b"ID3\x04\x00" + bytes(range(256)) * 8
+ZIP = b"PK\x03\x04" + bytes(range(256)) * 4096
+
+
+class TestFetchUrlFiles:
+    """#905: a file is named, with the tool that reads it, not returned as raw bytes."""
+
+    async def _fetch(self, content_type, body, *, final=None, **kwargs):
+        from src.tools.safe_fetch import SafeFetchResponse
+
+        async def fetch(url, **_kwargs):
+            return SafeFetchResponse(200, {}, body, content_type, final or url, "OK")
+
+        with patch("src.tools.safe_fetch.safe_fetch", fetch):
+            return await web.fetch_url("https://example.com/file", **kwargs)
+
+    @pytest.mark.parametrize("content_type, body, expected", [
+        ("application/pdf", PDF, "This URL is a PDF (128.0 KB). Read it with analyze_pdf."),
+        ("application/octet-stream", PDF,
+         "This URL is a PDF (128.0 KB). Read it with analyze_pdf."),
+        ("", PDF, "This URL is a PDF (128.0 KB). Read it with analyze_pdf."),
+        ("application/pdf", b"%PDF-1.4 all ascii",
+         "This URL is a PDF (0.0 KB). Read it with analyze_pdf."),
+        ("image/png", PNG,
+         "This URL is an image (image/png, 2.0 KB). Look at it with analyze_image."),
+        ("audio/mpeg", MP3,
+         "This URL is an audio file (audio/mpeg, 2.0 KB). Listen to it with analyze_audio."),
+        # Declared a PDF, but its start is damaged.
+        ("application/pdf", b"\x00\xff" * 1024,
+         "This URL is a PDF (2.0 KB). Read it with analyze_pdf."),
+        ("image/webp", b"RIFF\x00\x10\x00\x00WEBPVP8 \xff",
+         "This URL is an image (image/webp, 0.0 KB). Look at it with analyze_image."),
+        ("", b"RIFF\x00\x10\x00\x00WAVEfmt \xff",
+         "This URL is an audio file (no declared type, 0.0 KB). Listen to it with analyze_audio."),
+        ("application/zip; q=1", ZIP,
+         "This URL is a file (application/zip, 1.0 MB). fetch_url reads only text."),
+        ("", ZIP, "This URL is a file (no declared type, 1.0 MB). fetch_url reads only text."),
+        ("video/mp4", b"\x00\x00\x00\x18ftypmp42\xff",
+         "This URL is a video (video/mp4, 0.0 KB). fetch_url reads only text."),
+        # analyze_image refuses these: another format, or a type that is not an image's.
+        ("image/tiff", b"II*\x00\xff\xfe\x01",
+         "This URL is an image (image/tiff, 0.0 KB). fetch_url reads only text."),
+        ("application/octet-stream", PNG,
+         "This URL is an image (application/octet-stream, 2.0 KB). fetch_url reads only text."),
+    ])
+    async def test_a_file_is_named(self, content_type, body, expected):
+        assert await self._fetch(content_type, body) == expected
+
+    async def test_an_image_over_the_analyze_image_limit_is_only_named(self):
+        big = PNG + b"\x00" * (5 * 1024 * 1024)
+        assert await self._fetch("image/png", big) == (
+            "This URL is an image (image/png, 5.0 MB). fetch_url reads only text.")
+
+    async def test_the_final_address_is_given_where_the_tool_follows_no_redirect(self):
+        final = "https://cdn.example.com/a.png"
+        assert (await self._fetch("image/png", PNG, final=final)).endswith(
+            "Look at it with analyze_image, at its final address https://cdn.example.com/a.png.")
+        assert (await self._fetch("audio/mpeg", MP3, final=final)).endswith(
+            f"Listen to it with analyze_audio, at its final address {final}.")
+        # analyze_audio reads HTTPS only; analyze_pdf follows redirects itself.
+        assert (await self._fetch("audio/mpeg", MP3, final="http://x/a.mp3")).endswith(
+            "fetch_url reads only text.")
+        assert (await self._fetch("application/pdf", PDF, final=final)).endswith(
+            "Read it with analyze_pdf.")
+
+    @pytest.mark.parametrize("content_type, body", [
+        ("application/pdf", PDF), ("image/png", PNG), ("audio/mpeg", MP3)])
+    async def test_a_tool_this_turn_does_not_have_is_not_named(self, content_type, body):
+        result = await self._fetch(content_type, body, can_use=lambda _tool: False)
+        assert result.endswith("). fetch_url reads only text.") and "analyze" not in result
+
+    @pytest.mark.parametrize("content_type, body, expected", [
+        ("text/csv", "a;ö\n".encode(), "a;ö\n"),
+        ("application/xml", b"<a/>", "<a/>"),
+        ("text/plain", b"%PDF-1.7 is how a PDF starts", "%PDF-1.7 is how a PDF starts"),
+        ("application/octet-stream", b"plain log line\n", "plain log line\n"),
+        ("application/octet-stream", "caf\xe9\n".encode("latin-1"), "caf\ufffd\n"),
+        ("video/mp2t", b"export const retries = 3;\n", "export const retries = 3;\n"),
+        ("audio/mpegurl", b"#EXTM3U\nsong.mp3\n", "#EXTM3U\nsong.mp3\n"),
+        ("image/svg+xml", b"<svg/>", "<svg/>"),
+        ("application/octet-stream", b"", ""),
+    ])
+    async def test_text_is_returned_as_before(self, content_type, body, expected):
+        assert await self._fetch(content_type, body) == expected
+
+    async def test_through_the_executor_only_available_tools_are_named(self, tmp_path):
+        from types import SimpleNamespace
+
+        from src.config.schema import Config, ToolsConfig
+        from src.tools.builtin_policy import BuiltinToolPolicy
+        from src.tools.executor import ToolExecutor
+        from src.tools.safe_fetch import SafeFetchResponse
+
+        async def fetch(url, **_kwargs):
+            kind, body = {"a.mp3": ("audio/mpeg", MP3), "a.png": ("image/png", PNG),
+                          "a.pdf": ("application/pdf", PDF)}[url.rsplit("/", 1)[1]]
+            return SafeFetchResponse(200, {}, body, kind, url, "OK")
+
+        async def ask(name):
+            result = await executor.execute(
+                "fetch_url", {"url": f"https://example.com/{name}"}, user_id="1")
+            assert result.ok
+            return result.output
+
+        executor = ToolExecutor(ToolsConfig(), memory_path=str(tmp_path / "memory.json"))
+        config = Config(discord={"token": "pin"})
+        executor.set_builtin_policy(BuiltinToolPolicy(lambda: config))
+        with (
+            patch("src.tools.safe_fetch.safe_fetch", fetch),
+            patch("src.tools.pdf_library.pdf_library_installed", return_value=False),
+        ):
+            assert "analyze_image" in await ask("a.png")
+            assert "analyze_audio" not in await ask("a.mp3")  # no audio input here
+            assert "analyze_pdf" not in await ask("a.pdf")  # PyMuPDF is not installed
+            executor._audio_available = lambda: True
+            assert "analyze_audio" in await ask("a.mp3")
+            config = SimpleNamespace(tools=SimpleNamespace(disabled_tools=["analyze_image"]))
+            assert "analyze_image" not in await ask("a.png")
+        with (
+            patch("src.tools.safe_fetch.safe_fetch", fetch),
+            patch("src.tools.pdf_library.pdf_library_installed", return_value=True),
+        ):
+            assert "analyze_pdf" in await ask("a.pdf")
