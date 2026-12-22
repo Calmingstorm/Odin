@@ -154,6 +154,18 @@ def is_binary(content_type: str | None, data: bytes) -> bool:
     """
     if is_text_type(content_type) or bom_encoding(data):
         return False
-    if has_pdf_header(data) or b"\0" in data[:8000]:
+    if has_pdf_header(data):
+        return True
+    # A declared wide encoding can explain zero bytes even without a BOM
+    # (e.g. application/sql; charset=UTF-16LE). Don't trust it on bad data.
+    charset = declared_charset(content_type)
+    if charset and usable_encoding(charset).startswith(("utf-16", "utf-32")):
+        try:
+            text = data.decode(charset)
+        except (UnicodeError, LookupError):
+            pass
+        else:
+            return "\0" in text[:8000]
+    if b"\0" in data[:8000]:
         return True
     return len(data.translate(None, _NEVER_IN_TEXT)) < len(data) and not is_utf8(data)

@@ -91,6 +91,8 @@ class TestIsBinary:
         ("application/pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\nstream\n\x00\x9c\xff"),
         ("application/octet-stream", b"  %PDF-1.4\n%%EOF"),
         (None, b"%PDF-1.7\n%%EOF"),
+        ("application/sql; charset=UTF-16LE", b"\x00\x00\x00"),
+        ("application/sql; charset=UTF-16LE", b"\x00" * 16),
         ("application/zip", b"PK\x03\x04\x14\x00\xff"),
         ("audio/mpeg", b"ID3\x04\x00\xff\xfb\x90"),
         ("image/png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
@@ -113,6 +115,7 @@ class TestIsBinary:
         ("text/html; charset=utf-8", b"\x00\xff"),  # a type that names text is believed
         ("Text/Plain; charset=utf-8", b"%PDF-1.7 is an example header"),
         ("", b"A PDF begins with %PDF-"),
+        ('application/x-subrip; charset="utf-16be"', "1\r\nSubtitle".encode("utf-16be")),
         ("application/json", b"\x00\xff"),
         ("application/ld+json", b"\x00\xff"),
         ("image/svg+xml", b"\x00\xff"),

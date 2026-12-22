@@ -305,6 +305,23 @@ class TestHttp:
                 assert await c.http_post("http://ok", json={}) == b"\x89PNG\x00\xff"
         assert c._tracker.bytes_downloaded == len(body) * 2 + 6
 
+    @pytest.mark.parametrize("encoding", ["UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE"])
+    async def test_declared_wide_text_does_not_become_a_binary_file(self, encoding):
+        from src.tools.safe_fetch import SafeFetchResponse
+        from src.tools.web import fetch_url
+
+        text = "SELECT id, name FROM customers;"
+        kind = f"application/sql; charset={encoding}"
+        url = "https://example.com/example.sql"
+        response = SafeFetchResponse(200, {}, text.encode(encoding), kind, url, "OK")
+        with (
+            patch("src.tools.skill_context.is_url_blocked", return_value=False),
+            patch("src.tools.safe_fetch.safe_fetch", AsyncMock(return_value=response)),
+        ):
+            assert await fetch_url(url) == text
+            assert await _ctx().http_get(url) == text
+            assert await _ctx().http_post(url) == text
+
     async def test_text_sent_as_a_file_type_is_as_before(self):
         from src.tools.safe_fetch import SafeFetchResponse
 

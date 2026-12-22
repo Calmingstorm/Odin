@@ -145,7 +145,7 @@ def _file_kind(resp: SafeFetchResponse) -> str:
     """What a response holds when it is not text ("PDF", "image", "audio",
     "video" or "file"), or "" for text."""
     declared = media_type(resp.content_type)
-    if not is_binary(declared, resp.body):
+    if not is_binary(resp.content_type, resp.body):
         return ""
     if "pdf" in declared or has_pdf_header(resp.body):
         return "PDF"
