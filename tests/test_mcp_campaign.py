@@ -77,6 +77,7 @@ def _python_sdk_result(value, *texts):
     (42, ["42"]), (3.5, ["3.5"]), (True, ["true"]), (None, ["null"]),
     ("2026-12-22T09:00:00", ['"2026-12-22T09:00:00"']),
     ({"a": 1}, ['{\n  "a": 1\n}']),
+    ("[]", ["[]"]), ("5", ["5"]),  # the text is the value, letter for letter
     (["one", "two"], ["one", "two"]),
     ([{"id": 1}, {"id": 2}], ['{\n  "id": 1\n}', '{\n  "id": 2\n}']),
     ([1, 2, 3], ["1", "2", "3"]),
@@ -97,6 +98,10 @@ def test_a_wrapped_return_value_is_shown_once(value, texts):
     # The text alone would not show where one entry ends.
     (["one\ntwo", "three"], ["one\ntwo", "three"]),
     (["", "three"], ["", "three"]),
+    # Nothing of it would be seen, or it would be read as another value.
+    ("", [""]), (" ", [" "]),
+    (["[]"], ["[]"]), (["1", "2"], ["1", "2"]),
+    ({"active": True}, ['{"active": 1}']), ([{"on": False}], ['{"on": 0}']),
 ])
 def test_a_wrapped_value_the_text_does_not_show_is_kept(value, texts):
     shown = _python_sdk_result(value, *texts)

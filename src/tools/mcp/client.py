@@ -1439,19 +1439,43 @@ def _resource_link_line(item: dict) -> str:
     return f"[resource_link: {' '.join(parts)}]" if parts else "[resource_link]"
 
 
-def _shows(text: str, value: Any) -> bool:
-    """Whether a text item already gives *value*, as it is or as JSON."""
-    if isinstance(value, str) and text == value:
-        return True
+_NOT_JSON = object()
+
+
+def _read_json(text: str) -> Any:
     candidate = text.strip()
     # Some servers wrap their compatibility JSON copy in a fence.
     if candidate.startswith(("```json\n", "```\n")) and candidate.endswith("```"):
         candidate = candidate.split("\n", 1)[1][:-3].strip()
     try:
-        parsed = json.loads(candidate)
+        return json.loads(candidate)
     except (TypeError, ValueError):
-        return False
-    return type(parsed) is type(value) and parsed == value
+        return _NOT_JSON
+
+
+def _shows(text: str, value: Any) -> bool:
+    """Whether a text item already gives *value*, as it is or as JSON."""
+    if not text.strip():
+        return False  # nothing of it would be seen
+    if isinstance(value, str) and text == value:
+        return True
+    parsed = _read_json(text)
+    # Compared as JSON: to Python, true and 1 are equal.
+    return parsed is not _NOT_JSON and (
+        json.dumps(parsed, sort_keys=True) == json.dumps(value, sort_keys=True)
+    )
+
+
+def _shows_entry(text: str, entry: Any) -> bool:
+    """Whether a line of its own gives this entry of a list.
+
+    A text entry does not when it has line breaks, or reads as JSON itself:
+    ``[]`` would look like an empty list, and ``5`` like a number.
+    """
+    if isinstance(entry, str):
+        plain = bool(text.strip()) and "\n" not in text and _read_json(text) is _NOT_JSON
+        return plain and text == entry
+    return _shows(text, entry)
 
 
 def _repeats_text(structured: Any, texts: list[str], items: list[str]) -> bool:
@@ -1459,8 +1483,8 @@ def _repeats_text(structured: Any, texts: list[str], items: list[str]) -> bool:
 
     MCP recommends a text JSON copy for old clients. The Python SDK also wraps
     every plain return value as ``{"result": value}`` beside its text, a list
-    with one text item per entry (#914). A list keeps its JSON copy when the
-    text does not show where one entry ends.
+    with one text item per entry (#914). A list keeps its JSON copy when those
+    lines could be read as another list.
     """
     if any(_shows(text, structured) for text in texts):
         return True
@@ -1470,9 +1494,7 @@ def _repeats_text(structured: Any, texts: list[str], items: list[str]) -> bool:
     if any(_shows(text, value) for text in items):
         return True
     return isinstance(value, list) and 0 < len(value) == len(items) and all(
-        _shows(text, entry)
-        and not (isinstance(entry, str) and (not entry or "\n" in entry))
-        for text, entry in zip(items, value, strict=True)
+        map(_shows_entry, items, value)
     )
 
 
