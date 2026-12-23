@@ -9,11 +9,12 @@ Each GitHub release body is the matching section of this file.
 Three fixes, and background tasks now keep to the tools an API token allows. No settings change or migration is needed.
 
 ### Changed
-- **Background tasks and API tokens:** a token can be limited to certain tools. Each step of a background task is now
-  compared with that limit just before it runs, so a changed limit counts from the next step on. Steps with
-  `search_knowledge`, `list_knowledge`, `ingest_document` or `bulk_ingest_knowledge` used to run without this
-  comparison, and so did MCP tools with models of any provider other than Codex. A step that uses `invoke_skill` now
-  needs `invoke_skill` itself on the token's list, as in chat, and not only the skill (#923).
+- **Background tasks and API tokens:** a token can be limited to certain tools. Just before each step of a background
+  task runs, it is now checked against the tools the original request was allowed and against those the token allows at
+  that moment. Taking a tool away counts from the next step on. Adding one does not widen a task that is already
+  running. Steps with `search_knowledge`, `list_knowledge`, `ingest_document` or `bulk_ingest_knowledge` used to run
+  without this check, and so did MCP tools with models of any provider other than Codex. A step that uses
+  `invoke_skill` now needs `invoke_skill` itself on the token's list, as in chat, and not only the skill (#923).
 - **Deleted tokens and ended WebUI logins:** when one of these happens while a background task runs, the task's
   remaining MCP and knowledge steps are refused, as its other steps already were. Changing what a token may do also
   ends its WebUI logins, as before. Tasks started in Discord have no token and are not affected (#923).
