@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from src.config.persistence import ConfigPersistError, patch_webhook_targets
+from src.config.persistence import (
+    ConfigPersistError,
+    patch_config_paths,
+    patch_webhook_targets,
+)
 from src.config.webhook_text import WebhookTextPatch
 
 
@@ -187,3 +191,48 @@ def test_reparse_mismatch_or_failure_prevents_commit(tmp_path, monkeypatch, corr
     with pytest.raises(ConfigPersistError, match="source edit"):
         patch_webhook_targets([{"id": "new"}], changed_fields={"new": {"id"}}, path=path)
     assert path.read_text() == text
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("last", [False, True], ids=["before other fields", "last in the row"])
+def test_a_list_in_its_keys_own_column_can_be_replaced(tmp_path, newline, last):
+    events = "    events:  # which\n    - health\n    - alert\n"
+    text = (
+        "outbound_webhooks:\n  targets:\n  - id: one\n    name: Ops\n"
+        + (f"    enabled: true  # on\n{events}" if last else f"{events}    enabled: true  # on\n")
+        + "\n# tail\n  - id: two\n    events:\n    - agent\n"
+    ).replace("\n", newline)
+    result = _save(tmp_path, text, rows=[{"id": "one", "events": ["alert"]}],
+                   fields={"one": {"events"}})
+    old = "    - health\n    - alert\n".replace("\n", newline)
+    assert result == text.replace(old, "      [alert]" + newline)
+    rows = yaml.safe_load(result)["outbound_webhooks"]["targets"]
+    assert rows == [{"id": "one", "name": "Ops", "enabled": True, "events": ["alert"]},
+                    {"id": "two", "events": ["agent"]}]
+
+
+@pytest.mark.parametrize("field, old, new, written", [
+    ("name", "Old", "New", "New"),
+    ("events", "[health, agent]", ["alert"], "[alert]"),
+])
+def test_a_value_between_braces_stays_in_its_keys_column(tmp_path, field, old, new, written):
+    text = ("outbound_webhooks:\n  targets:\n    - {id: one,\n"
+            f"       {field}:\n       {old},\n       enabled: true}}\n")
+    row = {"id": "one", field: new, "enabled": True}
+    assert _save(tmp_path, text, rows=[row], fields={"one": {field}}) == text.replace(old, written)
+
+
+def test_events_can_be_changed_after_any_other_settings_save(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_text("tools:\n  command_timeout_seconds: 300\n")
+    row = {"id": "one", "name": "Ops", "url": "https://hooks.example.com/a",
+           "events": ["health", "alert"], "enabled": True}
+    patch_webhook_targets([row], changed_fields={"one": set(row)}, create_ids=["one"], path=path)
+    for number, events in enumerate((["alert"], [], ["agent", "health"]), 301):
+        # Any other save writes the whole file anew, each list in its key's own column.
+        patch_config_paths([(("tools", "command_timeout_seconds"), number)], path=path)
+        patch_webhook_targets([{**row, "events": events}], changed_fields={"one": {"events"}},
+                              path=path)
+        saved = yaml.safe_load(path.read_text())
+        assert saved["outbound_webhooks"]["targets"] == [{**row, "events": events}]
+        assert saved["tools"]["command_timeout_seconds"] == number

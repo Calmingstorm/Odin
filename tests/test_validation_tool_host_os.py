@@ -155,7 +155,8 @@ async def test_linux_probe_bytes_and_results_through_execute(
     report = await _validate(executor, [dict(check, host="linux")])
     assert executor._exec_command.await_args.args == ("192.0.2.20", command, "linux-user")
     kwargs = executor._exec_command.await_args.kwargs
-    assert kwargs["timeout"] == 20
+    # http and port probes stop themselves at the limit, then say what they found.
+    assert kwargs["timeout"] == (22 if check["type"] == "http" else 20)
     assert kwargs["use_workspace"] is (check["type"] == "command")
     assert kwargs["use_command_shell"] is (check["type"] == "command")
     assert report["checks"][0]["status"] == status

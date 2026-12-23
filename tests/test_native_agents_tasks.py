@@ -162,7 +162,7 @@ class TestDelegateTask:
             await asyncio.sleep(0)
         assert "Background task started" in out
         task = next(iter(t._channel_state.background_tasks.values()))
-        assert task.nested_payload_validated is False
+        assert task.current_tools is None
 
     async def test_validation(self):
         t = _tools()

@@ -106,7 +106,10 @@ class BackgroundTask:
     channel: discord.abc.Messageable
     requester: str
     requester_id: str = ""
-    nested_payload_validated: bool = False
+    # Set for steps that the request's own check accepted: gives the tools of the moment. Each
+    # step's final input is checked against them again just before it runs. The list says which
+    # tools exist, not who may run them.
+    current_tools: Callable[[], list[dict]] | None = field(default=None, repr=False)
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     status: str = "running"  # running, completed, failed, cancelled
     results: list[StepResult] = field(default_factory=list)
@@ -194,16 +197,14 @@ async def run_background_task(
 
         # Variable substitution in tool_input string values
         tool_input = _substitute_vars(tool_input, variables, prev_output)
-        if task.nested_payload_validated:
+        if task.current_tools is not None:
             try:
                 from ..tools.nested_payload import validate_nested_payload
 
-                catalog = getattr(executor, "_tool_catalog", None)
-                definitions = catalog.merged_definitions() if catalog is not None else []
                 validate_nested_payload(
                     "delegate_task",
                     {"steps": [{**step, "tool_input": tool_input}]},
-                    definitions,
+                    task.current_tools(),
                     allow_placeholders=False,
                 )
                 denial = executor.check_permission(tool_name, task.requester_id)
@@ -573,10 +574,19 @@ async def _execute_tool_captured(
     # restricted to the static built-in universe, so skills and MCP tools pass
     # through untouched.
     from ..tools.builtin_policy import BuiltinToolPolicy, disabled_rejection
+    from ..tools.output_authorization import tool_scope_allows
 
     policy = getattr(executor, "_builtin_policy", None)
     if isinstance(policy, BuiltinToolPolicy) and policy.is_disabled(tool_name):
         return disabled_rejection(tool_name)
+
+    # An API token may be limited to certain tools, and the limit can change while the task
+    # runs. MCP and the knowledge tools below have no other check of it.
+    if not tool_scope_allows(tool_name):
+        return ToolResult(
+            output="Permission denied: tool scope revoked or unavailable.",
+            ok=False, error="permission_denied", tool_name=tool_name,
+        )
 
     # Central RBAC gate for deferred/background execution. Skills, MCP, and the
     # knowledge tools below bypass ToolExecutor.execute() (the only place
@@ -694,8 +704,6 @@ async def _execute_tool_captured(
         target_name = tool_input.get("name")
         if not target_name:
             return "Error: invoke_skill requires 'name'."
-        from ..tools.output_authorization import tool_scope_allows
-
         if not tool_scope_allows(target_name):
             return ToolResult(
                 output="Permission denied: selected skill scope revoked or unavailable.",

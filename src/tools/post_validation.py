@@ -43,6 +43,10 @@ HostBinder = Callable[[str], AbstractContextManager[tuple[str, str, str] | None]
 MAX_CHECKS = 25
 MAX_TARGET_LEN = 500
 DEFAULT_CHECK_TIMEOUT = 20
+# An http or port probe stops itself at its check's limit and then prints what it found. The
+# command around it gets these seconds more: cut off at the same moment, it said nothing, and a
+# port whose host never answers read as an error instead of closed.
+PROBE_REPORT_SECONDS = 2
 DEFAULT_LOG_WINDOW_SECONDS = 120
 # Ceiling on in-bundle parallelism so a large fan-out doesn't starve
 # other bundles or overload the ssh / subprocess bulkheads. Twelve lets
@@ -429,6 +433,9 @@ def _build_command(check: Check, host_os: str = "linux") -> str | None:
         # user value exactly once for the outer shell.
         script = 'cat < /dev/null > "/dev/tcp/$1/$2"'
         if macos:
+            # The alarm ends only the shell. A command of its own, as cat is, would go on waiting
+            # for a host that never answers and keep the probe's output open.
+            script = ': > "/dev/tcp/$1/$2"'
             return (
                 f"perl -e 'alarm shift @ARGV; exec @ARGV' {timeout} "
                 f"bash -c {shlex.quote(script)} _ "
@@ -777,19 +784,22 @@ async def run_bundle(
                             f"could not build command for check type '{check.type}' (bad target?)"
                         )
                         return result
+                    limit = check.timeout_seconds
+                    if check.type in ("http", "port"):
+                        limit += PROBE_REPORT_SECONDS
                     try:
                         exit_code, output = await asyncio.wait_for(
                             exec_command(
                                 address,
                                 command,
                                 ssh_user,
-                                timeout=check.timeout_seconds,
+                                timeout=limit,
                                 # Raw user command text opts into the workspace;
                                 # fixed-shape probes keep pre-PR cwd semantics.
                                 use_workspace=check.type == "command",
                                 use_command_shell=check.type == "command",
                             ),
-                            timeout=check.timeout_seconds + 5,
+                            timeout=limit + 5,
                         )
                     except TimeoutError:
                         result.status = "error"

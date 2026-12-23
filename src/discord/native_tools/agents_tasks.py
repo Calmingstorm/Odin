@@ -842,7 +842,7 @@ class AgentTaskTools:
             channel=_outliving_channel(message.channel),
             requester=str(message.author),
             requester_id=str(message.author.id),
-            nested_payload_validated=nested_validated,
+            current_tools=self._tool_catalog.merged_definitions if nested_validated else None,
         )
 
         # Prune old completed tasks

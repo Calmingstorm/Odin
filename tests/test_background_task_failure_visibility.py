@@ -136,11 +136,9 @@ class TestStructuredFailureVisibility:
 
         executor = _FakeExecutor([])
         task = make_task([{"tool_name": "run_command", "tool_input": {"command": "x"}}])
-        task.nested_payload_validated = True
         # A selected tool's required field was removed after adapter admission.
         task.steps[0]["tool_input"] = {}
-        catalog = MagicMock()
-        catalog.merged_definitions.return_value = [
+        task.current_tools = lambda: [
             {
                 "name": "run_command",
                 "input_schema": {
@@ -150,7 +148,6 @@ class TestStructuredFailureVisibility:
                 },
             }
         ]
-        executor._tool_catalog = catalog
         await run_background_task(task, executor, _FakeSkillManager())
         assert task.status == "failed"
         assert "Invalid concrete step payload" in task.results[0].output
@@ -159,8 +156,10 @@ class TestStructuredFailureVisibility:
     async def test_nested_validated_tool_permission_is_rechecked_before_execution(self):
         executor = _FakeExecutor([])
         executor.check_permission = MagicMock(return_value="Permission denied: run_command")
-        executor._tool_catalog = MagicMock()
-        executor._tool_catalog.merged_definitions.return_value = [
+        task = make_task(
+            [{"tool_name": "run_command", "tool_input": {"command": "echo unsafe"}}]
+        )
+        task.current_tools = lambda: [
             {
                 "name": "run_command",
                 "input_schema": {
@@ -170,10 +169,6 @@ class TestStructuredFailureVisibility:
                 },
             }
         ]
-        task = make_task(
-            [{"tool_name": "run_command", "tool_input": {"command": "echo unsafe"}}]
-        )
-        task.nested_payload_validated = True
 
         await run_background_task(task, executor, _FakeSkillManager())
 
@@ -187,17 +182,13 @@ class TestStructuredFailureVisibility:
         executor.check_permission = MagicMock(
             side_effect=[None, "Permission denied: selected skill"]
         )
-        executor._tool_catalog = MagicMock()
-        executor._tool_catalog.merged_definitions.return_value = [
-            {"name": "selected", "input_schema": {"type": "object"}},
-        ]
         skill_manager = MagicMock()
         skill_manager.execute = AsyncMock()
         skill_manager.has_skill.return_value = True
         task = make_task(
             [{"tool_name": "invoke_skill", "tool_input": {"name": "selected"}}]
         )
-        task.nested_payload_validated = True
+        task.current_tools = lambda: [{"name": "selected", "input_schema": {"type": "object"}}]
 
         await run_background_task(task, executor, skill_manager)
 

@@ -4,6 +4,38 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.41.1] - 2026-12-23
+
+Three fixes, and background tasks now keep to the tools an API token allows. No settings change or migration is needed.
+
+### Changed
+- **Background tasks and API tokens:** a token can be limited to certain tools. Just before each step of a background
+  task runs, it is now checked against the tools the original request was allowed and against those the token allows at
+  that moment. Taking a tool away counts from the next step on. Adding one does not widen a task that is already
+  running. Steps with `search_knowledge`, `list_knowledge`, `ingest_document` or `bulk_ingest_knowledge` used to run
+  without this check, and so did MCP tools with models of any provider other than Codex. A step that uses
+  `invoke_skill` now needs `invoke_skill` itself on the token's list, as in chat, and not only the skill (#923).
+- **Deleted tokens and ended WebUI logins:** when one of these happens while a background task runs, the task's
+  remaining MCP and knowledge steps are refused, as its other steps already were. Changing what a token may do also
+  ends its WebUI logins, as before. Tasks started in Discord have no token and are not affected (#923).
+- **Unknown tools in background tasks:** with a Codex model, a task that names a tool that does not exist is refused
+  before it starts, even if that step has no input. The steps before it used to run first (#923).
+- **`validate_action`:** http and port checks keep their time limit, but the command that runs such a check now gets
+  two more seconds to report its result (#923).
+
+### Fixed
+- **Skills and MCP tools in background tasks** work with Codex models again. A step that named one directly failed with
+  "selects unknown tool" since 4.9.0, and a step with `invoke_skill` since 4.11.0. The messages and files that skills
+  post from background tasks, new in 4.41.0, therefore never came with a Codex model. Now they do. In a WebUI or API
+  chat, a file goes with the reply while that is still in progress. After that, the chat gets a note that names the
+  file (#923).
+- **Port checks:** a port on a host that never answers is a failed check ("port closed") again. Since 4.39.0 it was
+  reported as an error without a result. An http check of such a host now names the timeout. It used to complain about
+  an unexpected status (#923).
+- **Outgoing webhooks:** `PUT /api/outbound-webhooks/{id}` can change a webhook's events again after another setting
+  has been saved. It answered 503 when the dashes of the event list lined up with `events:` in the configuration file,
+  as an ordinary settings save writes them (#923).
+
 ## [4.41.0] - 2026-12-22
 
 Fixes for 25 issues, built by Claude and Odin together and cross-reviewed. Thank you to @jay23606, whose pull
