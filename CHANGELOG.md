@@ -4,6 +4,29 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.41.1] - 2026-12-23
+
+Three fixes, and background tasks now keep to the tools an API token allows. No settings change or migration is needed.
+
+### Changed
+- **Background tasks and API tokens:** a token can be limited to certain tools. Each step of a background task is now
+  compared with that limit just before it runs, so a change to the token counts from the next step on. The knowledge
+  tools, and MCP tools with an Ollama or custom endpoint model, used to run without this comparison. When the token is
+  deleted or the WebUI login ends while a task runs, its remaining MCP and knowledge steps are refused, as its other
+  steps already were. Tasks started in Discord have no token and are not affected (#923).
+- **`validate_action`:** a port or http check of a host that never answers can take up to two seconds longer than its
+  limit (#923).
+
+### Fixed
+- **Skills and MCP tools in background tasks** work with Codex models again. Since 4.9.0 such a step failed with
+  "selects unknown tool". The 4.41.0 notes say that background tasks deliver a skill's messages and files. With a Codex
+  model they did not, because the skill never ran. Now they do (#923).
+- **Port checks:** a port on a host that never answers is a failed check ("port closed") again. Since 4.39.0 it was
+  reported as an error without a result. An http check of such a host now names the timeout. It used to complain about
+  an unexpected status (#923).
+- **Outgoing webhooks:** `PUT /api/outbound-webhooks/{id}` can change a webhook's events again after another setting
+  has been saved. It answered 503 if the configuration file listed the events one per line (#923).
+
 ## [4.41.0] - 2026-12-22
 
 Fixes for 25 issues, built by Claude and Odin together and cross-reviewed. Thank you to @jay23606, whose pull
