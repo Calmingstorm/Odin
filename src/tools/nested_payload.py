@@ -133,10 +133,14 @@ def validate_nested_payload(
         raise ValueError("nested tool input exceeds maximum validation depth")
     args = decode_nested_payloads(tool_name, copy.deepcopy(canonical_arguments))
 
-    def check(target, payload, label):
+    def schema_of(target, label):
         schema = _schema_for(target, catalog) or _schema_for(target, TOOLS)
         if schema is None:
             raise ValueError(f"{label} selects unknown tool {target!r}")
+        return schema
+
+    def check(target, payload, label):
+        schema = schema_of(target, label)
         if not isinstance(payload, dict):
             raise ValueError(f"{label} must be an object")
         if target in _NESTED_FIELDS:
@@ -185,12 +189,12 @@ def validate_nested_payload(
                 check(step["tool_name"], step["tool_input"], f"step {i} tool_input")
     elif tool_name == "delegate_task":
         for i, step in enumerate(args.get("steps") or [], 1):
-            if (
-                isinstance(step, dict)
-                and step.get("tool_name")
-                and isinstance(step.get("tool_input"), dict)
-            ):
+            if not isinstance(step, dict) or not step.get("tool_name"):
+                continue
+            if isinstance(step.get("tool_input"), dict):
                 check(step["tool_name"], step["tool_input"], f"step {i} tool_input")
+            else:  # without input too, the tool must be one of the request's
+                schema_of(step["tool_name"], f"step {i} tool_input")
     elif tool_name == "invoke_skill":
         target = args.get("name")
         if target:
