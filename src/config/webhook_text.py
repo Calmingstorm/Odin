@@ -236,7 +236,8 @@ class WebhookTextPatch:
             rendered += self.newline
         # A block list may start in its key's own column, and every other settings save writes
         # it there. Its replacement, on one line, may not.
-        if value.start_mark.column == key.start_mark.column:
+        if (isinstance(value, SequenceNode) and not value.flow_style
+                and value.start_mark.column == key.start_mark.column):
             rendered = "  " + rendered
         self._splice(start, end, rendered)
 

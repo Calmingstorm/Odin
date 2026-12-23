@@ -211,6 +211,17 @@ def test_a_list_in_its_keys_own_column_can_be_replaced(tmp_path, newline, last):
                     {"id": "two", "events": ["agent"]}]
 
 
+@pytest.mark.parametrize("field, old, new, written", [
+    ("name", "Old", "New", "New"),
+    ("events", "[health, agent]", ["alert"], "[alert]"),
+])
+def test_a_value_between_braces_stays_in_its_keys_column(tmp_path, field, old, new, written):
+    text = ("outbound_webhooks:\n  targets:\n    - {id: one,\n"
+            f"       {field}:\n       {old},\n       enabled: true}}\n")
+    row = {"id": "one", field: new, "enabled": True}
+    assert _save(tmp_path, text, rows=[row], fields={"one": {field}}) == text.replace(old, written)
+
+
 def test_events_can_be_changed_after_any_other_settings_save(tmp_path):
     path = tmp_path / "config.yml"
     path.write_text("tools:\n  command_timeout_seconds: 300\n")
