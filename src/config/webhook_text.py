@@ -234,6 +234,10 @@ class WebhookTextPatch:
         # line boundary when replacing them with a quoted scalar/flow value.
         if self.text[start:end].endswith("\n"):
             rendered += self.newline
+        # A block list may start in its key's own column, and every other settings save writes
+        # it there. Its replacement, on one line, may not.
+        if value.start_mark.column == key.start_mark.column:
+            rendered = "  " + rendered
         self._splice(start, end, rendered)
 
     def update(self, index: int, fields: dict[str, Any]) -> None:
