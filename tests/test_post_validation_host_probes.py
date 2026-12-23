@@ -9,11 +9,13 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from src.tools.post_validation import Check, _build_command, _evaluate, run_bundle
+from src.tools.ssh import run_local_command
 
 
 def _stub(tmp_path: Path, name: str, script: str) -> dict[str, str]:
@@ -54,6 +56,43 @@ def _log_text(host_os: str, message: str) -> str:
     return message
 
 
+@pytest.fixture
+def silent_port():
+    """A port with a full queue: the next connection gets no answer at all, as on a host whose
+    firewall drops it."""
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(0)
+        waiting = []
+        try:
+            for _ in range(8):
+                waiting.append(socket.socket())
+                waiting[-1].settimeout(0.3)
+                waiting[-1].connect(server.getsockname())
+        except TimeoutError:
+            yield server.getsockname()[1]
+        else:
+            pytest.fail("the port still answers")
+        finally:
+            for client in waiting:
+                client.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux drops at a full queue")
+async def test_a_host_that_never_answers_is_a_closed_port_not_an_error(silent_port):
+    async def execute(address, command, ssh_user, *, timeout, **choices):
+        return await run_local_command(command, timeout=timeout)
+
+    report = await run_bundle(
+        [{"type": "port", "target": f"127.0.0.1:{silent_port}", "timeout_seconds": 1},
+         {"type": "http", "target": f"http://127.0.0.1:{silent_port}/", "timeout_seconds": 1}],
+        bundle_name="silent", default_host="localhost", exec_command=execute,
+        resolve_host=lambda alias: ("127.0.0.1", "u", "linux"))
+    port, page = report.checks
+    assert (port.status, port.error) == ("fail", "port closed")
+    assert page.status == "fail" and page.error.startswith("curl failed (exit 28)")
+
+
 @pytest.mark.parametrize("host_os", ["linux", "", "legacy-platform"])
 def test_linux_port_and_service_command_text_is_unchanged(host_os):
     assert _build_command(Check(type="port", target="127.0.0.1:8080"), host_os) == (
@@ -68,7 +107,7 @@ def test_linux_port_and_service_command_text_is_unchanged(host_os):
 def test_macos_port_builder_retains_constant_bash_probe():
     assert _build_command(Check(type="port", target="8080"), "macos") == (
         "perl -e 'alarm shift @ARGV; exec @ARGV' 20 "
-        "bash -c 'cat < /dev/null > \"/dev/tcp/$1/$2\"' _ "
+        "bash -c ': > \"/dev/tcp/$1/$2\"' _ "
         "127.0.0.1 8080 && echo OPEN || echo CLOSED"
     )
 
@@ -94,6 +133,13 @@ def test_macos_port_probe_open_and_closed_with_real_local_socket():
         check = Check(type="port", target=str(port), timeout_seconds=2)
         assert _probe(check, "macos")[0][0] == "pass"
     assert _probe(check, "macos")[0][0] == "fail"
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("perl"),
+                    reason="only Linux drops at a full queue")
+def test_macos_port_probe_ends_with_nothing_left_waiting(silent_port):
+    check = Check(type="port", target=str(silent_port), timeout_seconds=1)
+    assert _probe(check, "macos")[0] == ("fail", "port closed")
 
 
 @pytest.mark.skipif(not shutil.which("perl"), reason="needs perl")
