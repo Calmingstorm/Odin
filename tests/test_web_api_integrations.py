@@ -226,7 +226,8 @@ class TestOutboundWebhooks:
             assert "${HOOK_SECRET_B}" in after_create
             assert "resolved-alpha-secret" not in after_create
             assert "resolved-beta-secret" not in after_create
-            assert after_create.count(f"id: {created['id']}") == 1
+            # In quotes when the random id reads as a number, such as 1402412e4435.
+            assert after_create.count(created["id"]) == 1
             assert "&id" not in after_create and "*id" not in after_create
             assert "events: [health, alert]" in after_create
             assert "# flow list comment" in after_create

@@ -79,7 +79,9 @@ def silent_port():
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux drops at a full queue")
-async def test_a_host_that_never_answers_is_a_closed_port_not_an_error(silent_port):
+async def test_a_host_that_never_answers_is_a_closed_port_not_an_error(silent_port, monkeypatch):
+    monkeypatch.setenv("no_proxy", "127.0.0.1")  # curl would ask the environment's proxy instead
+
     async def execute(address, command, ssh_user, *, timeout, **choices):
         return await run_local_command(command, timeout=timeout)
 
