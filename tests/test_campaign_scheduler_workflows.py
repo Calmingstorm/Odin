@@ -193,7 +193,7 @@ async def test_delegated_invalid_selected_skill_never_executes(strict):
                               {"tool_name": "invoke_skill",
                                "tool_input": {"name": "needs_count", "input": {}}},
                           ])
-    task.nested_payload_validated = strict
+    task.current_tools = skill_catalog if strict else None
     await run_background_task(task, executor, skills)
     assert task.status == "failed"
     assert skills.calls == []

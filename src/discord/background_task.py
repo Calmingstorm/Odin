@@ -106,7 +106,9 @@ class BackgroundTask:
     channel: discord.abc.Messageable
     requester: str
     requester_id: str = ""
-    nested_payload_validated: bool = False
+    # Set for steps that the request's own check accepted: gives the tools of the moment. Each
+    # step's final input is checked against them again just before it runs.
+    current_tools: Callable[[], list[dict]] | None = field(default=None, repr=False)
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     status: str = "running"  # running, completed, failed, cancelled
     results: list[StepResult] = field(default_factory=list)
@@ -194,16 +196,14 @@ async def run_background_task(
 
         # Variable substitution in tool_input string values
         tool_input = _substitute_vars(tool_input, variables, prev_output)
-        if task.nested_payload_validated:
+        if task.current_tools is not None:
             try:
                 from ..tools.nested_payload import validate_nested_payload
 
-                catalog = getattr(executor, "_tool_catalog", None)
-                definitions = catalog.merged_definitions() if catalog is not None else []
                 validate_nested_payload(
                     "delegate_task",
                     {"steps": [{**step, "tool_input": tool_input}]},
-                    definitions,
+                    task.current_tools(),
                     allow_placeholders=False,
                 )
                 denial = executor.check_permission(tool_name, task.requester_id)

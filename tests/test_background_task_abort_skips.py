@@ -1,6 +1,6 @@
 """Aborted workflows retain a result for every unexecuted trailing step."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -37,9 +37,7 @@ async def test_abort_records_trailing_skip_and_counts_it(failure):
     summary_channel = task.channel
     executor = _FakeExecutor([])
     if failure == "invalid":
-        task.nested_payload_validated = True
-        executor._tool_catalog = MagicMock()
-        executor._tool_catalog.merged_definitions.return_value = [
+        task.current_tools = lambda: [
             {"name": "run_command", "input_schema": {
                 "type": "object", "required": ["command"],
                 "properties": {"command": {"type": "string"}},
