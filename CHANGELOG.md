@@ -4,7 +4,7 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
-## [4.42.0] - 2026-12-23
+## [4.42.0] - 2026-12-24
 
 Twelve issues: HTML mail as text, mail in every language, port 465, channels by name, and recurring schedules in your
 own time zone. No settings change or migration is needed.
@@ -15,12 +15,15 @@ own time zone. No settings change or migration is needed.
   lists the next runs on that clock, and the list shows the zone of every recurring schedule. Existing schedules stay
   on the zone they have, and `POST /api/schedules` still uses UTC when no `cron_timezone` is given (#870).
 - **HTML mail:** `email_read` returns a mail that has no text version as text instead of HTML code, so the length
-  limit is no longer used up by markup. The first line says so and counts the links; `links: true` lists up to 100 of
-  them with their addresses (#910).
+  limit is no longer used up by markup. A picture is shown by its description. The first line says that the mail was
+  converted and how many web, mail and phone links it has; with `links: true` up to 100 of them are listed with their
+  addresses instead. A mail without any text still comes as HTML (#910).
 - **Channels by name:** `read_channel` accepts a channel's mention or its name on the same server, besides its number.
-  When no channel has the name, or several do, it still reads the current channel, but now says so (#892).
+  It looks through the channels Odin can read, text channels first, then voice channels and threads. When no channel
+  has the name, or several do, it still reads the current channel, but now says so. The current channel is never passed
+  over for another one with its name (#892).
 - **Polls** can stay open for up to 32 days, which is Discord's limit. More than 7 days used to be cut to 7 without a
-  word, and more than 32 are now refused. The answer says when the poll closes (#899).
+  word. More than 32 days, or a part of an hour, is now refused. The answer says when the poll closes (#899).
 - **MCP servers that Odin starts himself (stdio)** get 60 seconds to start instead of 20, so one that Docker, `uvx` or
   `npx` downloads first can connect at the first attempt. A server that never answers is reported after 60 seconds.
   Servers over HTTP keep 20 seconds (#913).
@@ -29,7 +32,8 @@ own time zone. No settings change or migration is needed.
   was changed or deleted. Agents and loops started in the WebUI therefore lose their MCP tools when that login ends,
   as they already lost the others. Work started in Discord has no token and is not affected (#930).
 - **Loops that end in failure** say so. After its last run a loop posts that all its runs, or the last one, failed,
-  with the error, and has the status `error` if none succeeded. It used to post "completed" (#925).
+  with the reason, and has the status `error` if none succeeded. It used to post "completed". An answer that was cut
+  off stays out of that message, and out of the one after five failures in a row, which used to post it (#925).
 - **Silent loops** no longer post that they run less often after three equal results. They still post when they end
   (#869).
 
@@ -44,6 +48,8 @@ own time zone. No settings change or migration is needed.
   setting. They were refused, and their work was lost. Turns already paused by an older version resume too (#924).
 - **Cron preview:** an expression that never runs, such as 30 February, is answered as not valid instead of with
   HTTP 500. `POST /api/schedules/validate-cron` accepts `cron_timezone` (#870).
+- **Cron expressions that end,** with years in the seventh field, also run on their last date. That run never started,
+  and the log got an error about every second (#870).
 
 ## [4.41.1] - 2026-12-23
 
