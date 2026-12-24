@@ -10,7 +10,7 @@ from typing import Any
 
 from ruamel.yaml.nodes import MappingNode, SequenceNode
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
-from ruamel.yaml.tokens import BlockEntryToken
+from ruamel.yaml.tokens import BlockEntryToken, FlowEntryToken
 
 from .schema import _ENV_PLACEHOLDER
 from .webhook_text import _content_end, _entry, _implicit_null, _render, _yaml
@@ -21,7 +21,9 @@ class CollectionText:
         self.text = text
         masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
         self.root = _yaml().compose(masked)
-        self.dashes = [t.start_mark for t in _yaml().scan(masked) if isinstance(t, BlockEntryToken)]
+        tokens = list(_yaml().scan(masked))
+        self.dashes = [t.start_mark for t in tokens if isinstance(t, BlockEntryToken)]
+        self.commas = [t.start_mark.index for t in tokens if isinstance(t, FlowEntryToken)]
         self.edits: list[tuple[int, int, str]] = []
         self.additions: dict[Any, dict] = {}
         self.removals: dict[Any, set] = {}
@@ -198,9 +200,14 @@ class CollectionText:
                 continue
             if parent.flow_style:
                 start, end = key.start_mark.index, node.end_mark.index
-                if index + 1 < len(parent.value):
-                    end = self.text.index(",", end) + 1
                 self.edits.append((start, end, ""))
+                # Only remove the separator token, not comments between it
+                # and the value (which may themselves contain commas).
+                stop = (parent.value[index + 1][0].start_mark.index
+                        if index + 1 < len(parent.value) else parent.end_mark.index)
+                for at in self.commas:
+                    if end <= at < stop:
+                        self.edits.append((at, at + 1, ""))
             else:
                 start = key.start_mark.index - key.start_mark.column
                 end = self._end(key if _implicit_null(node) else node) + 1
@@ -216,7 +223,9 @@ class CollectionText:
                 at = parent.end_mark.index - 1
                 entry = _render(values, flow=True)[1:-1]
                 removed = self.removals.get(parent, set())
-                comma = parent.value and parent.value[-1][0].value not in removed
+                comma = (parent.value and parent.value[-1][0].value not in removed
+                         and not any(parent.value[-1][1].end_mark.index <= p < at
+                                     for p in self.commas))
                 self.edits.append((at, at, (", " if comma else "") + entry))
             else:
                 at = parent.end_mark.index

@@ -161,3 +161,13 @@ def test_delete_every_entry(tmp_path, source):
     patch_config_paths([(("row", name), DELETE_CONFIG_PATH) for name in "ab"], path=path)
     assert yaml.safe_load(path.read_text()) == {"row": {}}
     assert path.read_text().endswith("# trailer\n")
+
+
+def test_flow_delete_does_not_mistake_a_comma_inside_a_comment(tmp_path):
+    from src.config.persistence import DELETE_CONFIG_PATH
+
+    path = tmp_path / "config.yml"
+    path.write_text("row: {a: 1 # note, not syntax\n  , b: 2,}\n")
+    patch_config_paths([(("row", "a"), DELETE_CONFIG_PATH), (("row", "c"), 3)], path=path)
+    assert "# note, not syntax" in path.read_text()
+    assert yaml.safe_load(path.read_text()) == {"row": {"b": 2, "c": 3}}
