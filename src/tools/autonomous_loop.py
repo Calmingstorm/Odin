@@ -660,11 +660,9 @@ class LoopManager:
 
         # Post to channel (truncate for Discord limit)
         try:
-            text = response
-            if len(text) > 2000:
-                from ..discord.delivery import close_open_fence
+            from ..discord.fences import discord_len, truncated_copy
 
-                text = close_open_fence(text[:1950]) + "\n... (truncated)"
+            text = truncated_copy(response) if discord_len(response) > 2000 else response
             await channel.send(text)
         except Exception as e:
             log.warning("Loop %s: failed to post response: %s", info.id, e)

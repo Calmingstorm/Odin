@@ -102,6 +102,7 @@ if TYPE_CHECKING:
 from . import auto_steer
 from .channel_state import ChatTurnInbox
 from .delivery import DISCORD_MAX_LEN, TOOL_STATUS_LABELS
+from .fences import discord_len, truncated_copy
 from .live_updates import LiveUpdateSegment
 from .llm_gateway import LLMServingIdentity
 from .mcp_dispatch import dispatch_mcp_tool, is_mcp_tool
@@ -4738,7 +4739,7 @@ class ToolLoopRunner:
         # text).
         if st.completed_naturally:
             final_text = scrub_output_secrets(st.final_text)
-            if len(final_text) > DISCORD_MAX_LEN:
+            if discord_len(final_text) > DISCORD_MAX_LEN:
                 # The loop manager decides to stop from LOOP_STOP in this
                 # text, so the display cut must neither remove the request nor
                 # post a fragment of it: take the marker out, cut the display
@@ -4746,9 +4747,8 @@ class ToolLoopRunner:
                 stop_requested = LOOP_STOP_SENTINEL in final_text
                 if stop_requested:
                     final_text = final_text.replace(LOOP_STOP_SENTINEL, "")
-                final_text = final_text[: DISCORD_MAX_LEN - 50] + "\n... (truncated)"
-                if stop_requested:
-                    final_text += "\n" + LOOP_STOP_SENTINEL
+                suffix = "\n" + LOOP_STOP_SENTINEL if stop_requested else ""
+                final_text = truncated_copy(final_text, suffix=suffix)
             _had_tool_errors = any(d.get("error") for d in st._loop_details)
             _first_err = next((d for d in st._loop_details if d.get("error")), None)
             # Iteration succeeded after a mid-flight tool error: the turn is
