@@ -1927,7 +1927,7 @@ def _substitute_env_vars(text: str, *, staged_env: Mapping[str, str] | None = No
             if default is not None:
                 return default
             raise ValueError(f"Environment variable {var_name} is not set")
-        return value
+        return value.rstrip("\r\n")
 
     return _ENV_PLACEHOLDER.sub(replacer, text)
 

@@ -96,11 +96,13 @@ def quote_text(text: str, model: Any, bindings: dict[str, str]) -> str:
                 visit(item, get_args(kind)[0], node.flow_style)
         elif (isinstance(node, ScalarNode) and (kind is str or origin is Literal)
               and node.tag == "tag:yaml.org,2002:str" and pattern.search(node.value)):
-            value = expand(node.value)
+            value = pattern.sub(lambda m: bindings[m[0]].rstrip("\r\n"), node.value)
             if not node.style and node.value in bindings:
                 if flow_item and _splice(value):
                     return
                 value = bare_text(value)
+            elif not node.style:
+                value = value.strip(" \t")
             replacements[node.end_mark.index] = yaml.safe_dump(
                 value, default_style='"', width=float("inf")
             ).rstrip("\n")

@@ -281,6 +281,7 @@ def _placeholder_still_accurate(existing: Any, new_value: Any) -> bool:
 
         if _ENV_PLACEHOLDER.fullmatch(existing):
             return bare_text(resolved) == new_value
+        return resolved.strip(" \t") == new_value
     # YAML scalars arrive as strings; the validated model has already coerced
     # them (port "3002" → 3002, enabled "true" → True). Compare the way YAML
     # itself would, so a typed placeholder is not flattened to a literal: a
@@ -958,8 +959,10 @@ def _webhook_identity(item: Any, index: int) -> str | None:
         from .env_text import bare_text
 
         resolved = _substitute_env_vars(url)
-        url = (bare_text(resolved) if not getattr(url, "style", None)
-               and _ENV_PLACEHOLDER.fullmatch(url) else resolved)
+        if not getattr(url, "style", None) and _has_placeholder(url):
+            resolved = (bare_text(resolved) if _ENV_PLACEHOLDER.fullmatch(url)
+                        else resolved.strip(" \t"))
+        url = resolved
     except ValueError:
         pass
     return uuid.uuid5(uuid.NAMESPACE_URL, f"outbound-webhook:{index}:{url}").hex[:12]

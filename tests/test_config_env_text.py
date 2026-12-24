@@ -30,7 +30,8 @@ def test_text_in_every_position(tmp_path, monkeypatch, quote, value):
     assert cfg.email.smtp.password == expected
     server = cfg.mcp.servers["local"]
     assert server.env == {"NAME": expected}
-    assert server.headers == {"Authorization": f"Bearer {value}"}
+    header = f"Bearer {value}"
+    assert server.headers == {"Authorization": header if quote else header.strip(" \t")}
     assert server.args == [expected]
     assert cfg.personality.custom_identity == f"name: {value}"
 
@@ -120,3 +121,27 @@ def test_quoted_env_file_secret_is_not_written_back(tmp_path, monkeypatch):
     monkeypatch.setenv("P", ' "123456" ')
     patch_config_paths([(("email", "imap", "password"), "123456")], path=path)
     assert path.read_text() == source
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_file_line_endings_do_not_reach_headers(tmp_path, monkeypatch, quote, ending):
+    from src.config.persistence import _placeholder_still_accurate, resolve_submitted
+
+    path = tmp_path / "config.yml"
+    monkeypatch.setenv("LABEL", "abc" + ending)
+    path.write_text(f"email:\n  smtp:\n    password: {quote}${{LABEL}}{quote}\n"
+                    f"mcp:\n  servers:\n    api:\n      headers:\n"
+                    f"        Authorization: {quote}Bearer ${{LABEL}}{quote}\n"
+                    f"        Extra: {quote}${{LABEL}}:next{quote}\n")
+    data = _startup_view(path.read_text())
+    assert data["email"]["smtp"]["password"] == "abc"
+    assert data["mcp"]["servers"]["api"]["headers"] == {
+        "Authorization": "Bearer abc", "Extra": "abc:next"}
+    assert resolve_submitted("Bearer ${LABEL}") == "Bearer abc"
+    patch_config_paths([(("email", "imap", "password"), "${LABEL}")], path=path)
+    assert _startup_view(path.read_text())["email"]["imap"]["password"] == "abc"
+    monkeypatch.setenv("LABEL", "abc " + ending)
+    assert _placeholder_still_accurate("Bearer ${LABEL}", "Bearer abc")
+    monkeypatch.setenv("LABEL", "abc" + ending + "def" + ending)
+    assert _startup_view(path.read_text())["email"]["smtp"]["password"] == "abc" + ending + "def"
