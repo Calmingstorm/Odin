@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ruamel.yaml.nodes import MappingNode, SequenceNode
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 from ruamel.yaml.tokens import BlockEntryToken
 
 from .schema import _ENV_PLACEHOLDER
@@ -94,7 +95,11 @@ class CollectionText:
             new = str(new) if isinstance(new, str) else new
         if getattr(node, "flow_style", False) and node.start_mark.line != node.end_mark.line:
             return self._flow(node, old, new) + suffix
-        return _render(new, flow=True, style=style) + suffix
+        return _render(new, flow=True, style=self._style(node, new)) + suffix
+
+    @staticmethod
+    def _style(node: Any, new: Any) -> str | None:
+        return '"' if isinstance(new, DoubleQuotedScalarString) else getattr(node, "style", None)
 
     def _flow(self, node: Any, old: Any, new: Any) -> str:
         from .persistence import _same_literal
@@ -143,7 +148,7 @@ class CollectionText:
         elif parent.flow_style:
             value = (self._flow(node, old, new) if getattr(node, "flow_style", False)
                      and node.start_mark.line != node.end_mark.line
-                     else _render(new, flow=True, style=getattr(node, "style", None)))
+                     else _render(new, flow=True, style=self._style(node, new)))
             self.edits.append((node.start_mark.index, _content_end(node), value))
         else:
             start = node.start_mark.index

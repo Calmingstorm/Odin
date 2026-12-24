@@ -22,6 +22,7 @@ import os
 import re
 import smtplib
 import ssl
+from contextlib import contextmanager, suppress
 from email.header import decode_header
 from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr
 from pathlib import Path
@@ -202,6 +203,53 @@ def _address_header(values: list[str]) -> str:
     return ", ".join(shown)
 
 
+@contextmanager
+def _smtp_login(host, port, username, password, timeout, tls_verify):
+    context = _tls_context(tls_verify)
+    connection: smtplib.SMTP
+    if port == _IMPLICIT_TLS_PORT:
+        connection = smtplib.SMTP_SSL(host, port, timeout=timeout, context=context)
+    else:
+        connection = smtplib.SMTP(host, port, timeout=timeout)
+    with connection as server:
+        if port != _IMPLICIT_TLS_PORT:
+            server.starttls(context=context)
+        server.login(username, password)
+        yield server
+
+
+def _imap_login(host, port, username, password, timeout, tls_verify, operation):
+    try:
+        conn = imaplib.IMAP4_SSL(host, port, timeout=timeout, ssl_context=_tls_context(tls_verify))
+    except Exception as e:
+        raise RuntimeError(f"IMAP connect failed: {_safe_error(e, password)}") from None
+    try:
+        conn.login(username, password)
+    except Exception as e:
+        with suppress(Exception):
+            conn.logout()
+        raise RuntimeError(f"IMAP {operation} failed: {_safe_error(e, password)}") from None
+    return conn
+
+
+def check_mail_login(protocol, settings, password, timeout, tls_verify) -> bool:
+    """Authenticate and disconnect. Never return a server response or log it."""
+    args = (settings.host, settings.port, settings.username, password, timeout, tls_verify)
+    accepted = False
+    try:
+        if protocol == "smtp":
+            with _smtp_login(*args):
+                accepted = True
+        else:
+            conn = _imap_login(*args, "login")
+            accepted = True
+            conn.logout()
+    except Exception:
+        # QUIT/LOGOUT can fail after the server has already accepted login.
+        pass
+    return accepted
+
+
 def send_email(
     *,
     smtp_host: str,
@@ -276,19 +324,7 @@ def send_email(
     refused_map = None
     cleanup_warning = ""
     try:
-        context = _tls_context(tls_verify)
-        connection: smtplib.SMTP
-        if smtp_port == _IMPLICIT_TLS_PORT:
-            # This port speaks TLS from the first byte. A plain connection waits
-            # there for a greeting that never comes (#911).
-            connection = smtplib.SMTP_SSL(
-                smtp_host, smtp_port, timeout=timeout, context=context)
-        else:
-            connection = smtplib.SMTP(smtp_host, smtp_port, timeout=timeout)
-        with connection as server:
-            if smtp_port != _IMPLICIT_TLS_PORT:
-                server.starttls(context=context)
-            server.login(username, password)
+        with _smtp_login(smtp_host, smtp_port, username, password, timeout, tls_verify) as server:
             refused_map = server.sendmail(from_address, all_recipients, msg.as_string())
     except Exception as e:
         if refused_map is None:
@@ -518,14 +554,8 @@ def search_email(
     timeout: int = 30,
     tls_verify: bool = True,
 ) -> list[dict]:
+    conn = _imap_login(imap_host, imap_port, username, password, timeout, tls_verify, "search")
     try:
-        conn = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=timeout,
-                                 ssl_context=_tls_context(tls_verify))
-    except Exception as e:
-        raise RuntimeError(f"IMAP connect failed: {_safe_error(e, password)}") from None
-
-    try:
-        conn.login(username, password)
         _select_folder(conn, folder, password)
 
         if _GMAIL_HOST_MARKER in imap_host.lower():
@@ -572,14 +602,8 @@ def read_email(
     tls_verify: bool = True,
     links: bool = False,
 ) -> dict:
+    conn = _imap_login(imap_host, imap_port, username, password, timeout, tls_verify, "read")
     try:
-        conn = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=timeout,
-                                 ssl_context=_tls_context(tls_verify))
-    except Exception as e:
-        raise RuntimeError(f"IMAP connect failed: {_safe_error(e, password)}") from None
-
-    try:
-        conn.login(username, password)
         _select_folder(conn, folder, password)
 
         status, msg_data = conn.uid("FETCH", uid, "(RFC822)")
@@ -615,14 +639,8 @@ def list_recent(
     timeout: int = 30,
     tls_verify: bool = True,
 ) -> list[dict]:
+    conn = _imap_login(imap_host, imap_port, username, password, timeout, tls_verify, "list")
     try:
-        conn = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=timeout,
-                                 ssl_context=_tls_context(tls_verify))
-    except Exception as e:
-        raise RuntimeError(f"IMAP connect failed: {_safe_error(e, password)}") from None
-
-    try:
-        conn.login(username, password)
         _select_folder(conn, folder, password)
 
         status, data = conn.uid("SEARCH", None, "ALL")  # type: ignore[arg-type]  # stdlib None-charset idiom; IMAP4._command skips None

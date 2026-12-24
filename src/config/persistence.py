@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -96,6 +97,10 @@ class _DeleteConfigPath:
 
 
 DELETE_CONFIG_PATH = _DeleteConfigPath()
+
+
+class LiteralPassword(str):
+    """A write-only password, never a submitted environment template."""
 
 
 def _field_lookup(model_cls: Any) -> dict[str, tuple[str, Any, tuple[str, ...]]]:
@@ -330,6 +335,11 @@ def _load_document(config_path: Path) -> tuple[Any, int]:
     ry.preserve_quotes = True
     try:
         text = config_path.read_text()
+        # Preserve YAML-escaped dollars through later round-trip dumps. A
+        # literal password must never turn into a live environment binding.
+        dollar = f"odin-dollar-{uuid.uuid4().hex}"
+        text = re.sub(r"(?<!\\)((?:\\\\)*)\\x24(?=\{)", lambda m: m[1] + dollar, text)
+        restore = {dollar: r"\x24"} if dollar in text else {}
         try:
             existing = ry.load(text)
         except Exception:
@@ -338,7 +348,6 @@ def _load_document(config_path: Path) -> tuple[Any, int]:
             import yaml
 
             masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
-            restore = {}
             depth = 0
             edits = []
             for token in yaml.scan(masked, Loader=yaml.SafeLoader):
@@ -357,6 +366,7 @@ def _load_document(config_path: Path) -> tuple[Any, int]:
             ry = YAML()
             ry.preserve_quotes = True
             existing = ry.load(text)
+        if restore:
             existing._odin_bindings = restore
     except Exception as exc:
         # Generic client-facing message: ruamel parse errors (duplicate-key in
@@ -487,7 +497,7 @@ _NEUTRAL = "odin-placeholder-0b8f"
 
 def _has_placeholder(text: str) -> bool:
     """True when startup would substitute part of *text* (its own grammar)."""
-    return _ENV_PLACEHOLDER.search(text) is not None
+    return not isinstance(text, LiteralPassword) and _ENV_PLACEHOLDER.search(text) is not None
 
 
 def resolve_submitted(value: Any) -> Any:
@@ -1279,6 +1289,7 @@ def _patch_config_paths(
         if (
             not explicit_pin
             and not aliases
+            and not isinstance(value, LiteralPassword)
             and (
                 (
                     present_leaf
@@ -1346,8 +1357,9 @@ def _patch_config_paths(
                 changed = True
             continue
         for target in present or [_yaml11_safe(leaf)]:
-            if not explicit_pin and _placeholder_still_accurate(
-                node.get(target) if hasattr(node, "get") else None, value
+            if (
+                not explicit_pin and not isinstance(value, LiteralPassword)
+                and _placeholder_still_accurate(node.get(target), value)
             ):
                 # The file holds ${VAR} and the submitted value is just what that
                 # placeholder already resolves to — a client that PUT back a whole
@@ -1416,7 +1428,16 @@ def _patch_config_paths(
                 collection_edit |= isinstance(old, (list, dict)) or getattr(
                     old, "style", None
                 ) in ("|", ">")
-                node[target] = value if migrating else _yaml11_safe(value)
+                if isinstance(value, LiteralPassword):
+                    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+                    _assert_not_shared(old, written)
+                    collection_edit = True
+                    dollar = f"odin-literal-{uuid.uuid4().hex}"
+                    node[target] = DoubleQuotedScalarString(value.replace("${", dollar + "{"))
+                    bindings[dollar] = r"\x24"
+                else:
+                    node[target] = value if migrating else _yaml11_safe(value)
                 for sub, leaf_value in _flatten(value):
                     expected.append((((*written, *sub),), leaf_value))
             changed = True
@@ -1434,6 +1455,8 @@ def _patch_config_paths(
             for removed in deletions:
                 source.delete(removed)
             raw_text = source.result()
+            for marker, spelling in bindings.items():
+                raw_text = raw_text.replace(marker, spelling)
         _dump_atomic(document, config_path, orig_mode, raw_text=raw_text,
                      guard=(old_text, edited, expected),
                      staged_env=staged_env, offline=offline)

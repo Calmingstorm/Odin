@@ -4130,6 +4130,8 @@ a:focus-visible {
 .cfgc-write-only > span { display: inline-flex; align-items: center; gap: var(--hm-space-2); color: #cdb57e; font-size: var(--hm-text-xs); font-weight: 620; }
 .cfgc-write-only > small { grid-column: 1; color: var(--hm-text-dim); font-size: 0.6rem; }
 .cfgc-write-only > button { grid-column: 2; grid-row: 1 / span 2; }
+.cfgc-write-only.cfgc-mail { grid-template-columns: minmax(0, 1fr); gap: var(--hm-space-2); overflow-wrap: anywhere; }
+.cfgc-mail > small, .cfgc-mail > [role="status"] { font-size: var(--hm-text-xs); }
 
 .cfgc-mobile-action-bar { display: none; }
 .cfgc-review-overlay { position: fixed; inset: 0; z-index: 80; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, 0.66); backdrop-filter: blur(3px); }
