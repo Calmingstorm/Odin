@@ -95,6 +95,8 @@ class TestHtmlMail:
         ('$5<small>49</small>, $7<b style="vertical-align: 4px">25</b>', "$5 49, $7 25"),
         ('<s>$20</s>$10, <del>30</del><ins>25</ins>, colo<ins>u</ins>r', "$20 $10, 30 25, colour"),
         ('<b style="text-decoration: line-through">20</b>10', "20 10"),
+        # Without the tags a browser puts in: they are there for the rules.
+        ("<style>html > body > b{margin:4px}</style><b>$5</b><b>$6</b>", "$5 $6"),
     ])
     def test_every_word_stays_and_stays_apart(self, html, text):
         raw = ("Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b\n\n"
@@ -112,11 +114,21 @@ class TestHtmlMail:
         ".sum > *{position:absolute}",
         "*[class=line]{margin:4px}", "[class~='line']{margin:4px}", '[class^="li"]{margin:4px}',
         '[class*="in"]{margin:4px}', '.sum [class$="ne" i]{margin:4px}',
-        "[class~='sm:sum'] > *{margin:4px}",
+        "[class~='sm:sum'] > *{margin:4px}", '[class*=" "] > *{margin:4px}',
+        "[class|=line]{margin:4px}", '[class|="sm:sum sum"] *{margin:4px}',
         "a[href] > b + span{margin:4px}", "div .sum{display:inline-flex}",
+        # The names of Tailwind, and one that begins with a digit.
+        "@media (max-width:600px){.sm\\:sum > *{display:block !important}}",
+        ".\\32xl\\:w-1\\/2 span{margin:4px}", "[class*=sm\\:] > *{margin:4px}",
+        ":root .line{display:block}", ":root > body a > span:not(.x, .y){margin:4px}",
+        "* > .line{margin:4px}", "html[lang|=en] > body.dark > div .line{margin:4px}",
+        # Signs that would end a rule or a selector, in quotes and in brackets.
+        'a[title="A, b;}"] > *{margin:4px}', ".x::after{content:'}'}.line{margin:4px}",
+        ".x{background:url(data:image/svg+xml;utf8,{})}.line{margin:4px}",
     ])
     def test_the_mails_style_sheet_can_set_text_apart(self, rule, links):
-        html = (f'<style>{rule}</style><div><a class="Sm:sum sum" id="pay" '
+        html = (f'<html lang="en-US"><head><style>{rule}</style><body class="dark"><div class="'
+                f'{"p-1 " * 90}2xl:w-1/2"><a class="Sm:sum sum" id="pay" title="A, b;}}" '
                 'href="https://a.example"><span class="line">Total $10</span>'
                 '<span class="line">20 items</span></a></div>')
         shown = _body(_mail(html=html), links=links)
@@ -131,6 +143,12 @@ class TestHtmlMail:
         ".sum span::before{display:block}", ".footer{display:flex}",
         "[data-ogsc] .line{display:block}", "[class] > [style]{display:block}",
         ".a, {display:block}", ":root{padding:1em}", "@page :first{margin:1in}",
+        '[class|="li"]{display:block}', '[class*=""]{display:block}', '[class=""]{display:block}',
+        '[class^="cents"]{display:block}', ":root .foot .line{display:block}",
+        "[class~=cent]{display:block}", 'a[href$=".org"] span{display:block}',
+        "html > span, body > span{display:block}", "* html span{display:block}",
+        # Not understood: that rule is left out, and the mail is read.
+        "span:is(.a, .b){display:block}", ".li\\{margin:4px}", "[class='line]{display:block}",
     ])
     def test_a_rule_counts_only_where_it_fits(self, rule, links):
         html = (f'<style>{rule}</style><p class="footer"><span>Hat</span></p><a class="sum" '
@@ -148,7 +166,7 @@ class TestHtmlMail:
 
     def test_a_mail_made_to_take_long_is_still_read(self):
         """Its rules count no more after far more work than a real mail needs."""
-        html = f"<style>{'i ' * 200}b{{padding:4px}}</style>{'<i>' * 4000}{'<b>x</b>' * 4000}"
+        html = f"<style>{'i ' * 140}b{{padding:4px}}</style>{'<i>' * 4000}{'<b>x</b>' * 4000}"
         assert _body(_mail(html=html)) == (
             "[HTML mail shown as text.]\n" + "x" * 4000)
 
