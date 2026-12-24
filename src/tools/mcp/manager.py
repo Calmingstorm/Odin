@@ -59,6 +59,11 @@ _REFRESH_DEFAULT_S = 600.0
 _BACKOFF_BASE_S = 5.0
 _BACKOFF_MAX_S = 1800.0
 _CONNECT_BUDGET_S = 20.0
+# A server Odin starts himself may be downloading first (docker run, uvx, npx).
+# Stopping it there makes the next attempt begin again (#913).
+_STDIO_CONNECT_BUDGET_S = 60.0
+# How long a saved change waits for the first attempt before it answers.
+_FIRST_ATTEMPT_WAIT_S = 35.0
 
 
 def make_published_name(server: str, tool: str) -> str:
@@ -1004,7 +1009,7 @@ class MCPManager:
             if wait_for_first_attempt:
                 try:
                     await asyncio.wait_for(
-                        asyncio.shield(first_attempt), timeout=_CONNECT_BUDGET_S + 15
+                        asyncio.shield(first_attempt), timeout=_FIRST_ATTEMPT_WAIT_S
                     )
                 except TimeoutError:
                     pass
@@ -1093,9 +1098,11 @@ class MCPManager:
                 return False
             runtime.state = STATE_CONNECTING
             config = runtime.config
+            transport = config.get("transport", "stdio")
+            budget = _STDIO_CONNECT_BUDGET_S if transport == "stdio" else _CONNECT_BUDGET_S
             connection = MCPServerConnection(
                 name,
-                config.get("transport", "stdio"),
+                transport,
                 command=config.get("command", ""),
                 args=list(config.get("args", []) or []),
                 url=config.get("url", ""),
@@ -1109,7 +1116,7 @@ class MCPManager:
                 ),
             )
             try:
-                await asyncio.wait_for(connection.connect(), timeout=_CONNECT_BUDGET_S)
+                await asyncio.wait_for(connection.connect(), timeout=budget)
                 discovery = await connection.discover_tools()
             except asyncio.CancelledError:
                 await connection.disconnect()

@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestServer
 from src.tools.mcp import client as client_mod
 from src.tools.mcp import protocol as proto
 from src.tools.mcp.client import MCPServerConnection, ToolRecord
-from src.tools.mcp.errors import MCPConnectError, MCPProtocolError
+from src.tools.mcp.errors import MCPConnectError, MCPProtocolError, MCPTimeoutError
 from src.tools.mcp.transport_http import HttpTransport
 from tests.fakes.mcp_http import make_app
 
@@ -87,9 +87,42 @@ class TestStdioEraDetection:
 
     async def test_silent_server_times_out_through_both_phases(self, monkeypatch):
         monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.4)
-        monkeypatch.setattr(client_mod, "_INIT_TIMEOUT", 0.4)
+        monkeypatch.setattr(client_mod, "_STDIO_INIT_TIMEOUT", 0.4)
         conn = _stdio("silent")
-        with pytest.raises((MCPConnectError, Exception)):
+        with pytest.raises(MCPTimeoutError, match="no reply to initialize within 0.4s"):
+            await conn.connect()
+        assert not conn.connected
+
+    @pytest.mark.parametrize("mode,era", [
+        ("legacy", "legacy"),
+        # It answers the probe only once it is up, and refuses `initialize`.
+        ("modern", "modern"),
+        # It exits on the unknown probe and needs its second process.
+        ("legacy-die-on-discover", "legacy"),
+    ])
+    async def test_a_server_that_is_still_starting_connects(self, monkeypatch, mode, era):
+        """#913: docker run, uvx and npx download first; the probe's wait is over by then."""
+        monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.2)
+        slow = f"import runpy, sys, time; time.sleep(1); sys.argv = ['x', {mode!r}]; " \
+               f"runpy.run_path({FAKE!r}, run_name='__main__')"
+        conn = MCPServerConnection("slow", "stdio", command=sys.executable, args=["-c", slow])
+        await conn.connect()
+        try:
+            assert conn.era == era
+            discovery = await conn.discover_tools()
+            echo = next(t for t in discovery.tools if t.name == "echo")
+            assert "echo: hi" in (await conn.call_tool(echo, {"text": "hi"})).text
+        finally:
+            await conn.disconnect()
+
+    async def test_a_modern_server_without_a_shared_version_is_refused_when_slow_too(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.2)
+        slow = "import runpy, sys, time; time.sleep(1); sys.argv = ['x', 'modern-legacy-list']; " \
+               f"runpy.run_path({FAKE!r}, run_name='__main__')"
+        conn = MCPServerConnection("slow", "stdio", command=sys.executable, args=["-c", slow])
+        with pytest.raises(MCPConnectError, match="modern"):
             await conn.connect()
         assert not conn.connected
 

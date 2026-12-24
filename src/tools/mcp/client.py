@@ -65,6 +65,8 @@ log = get_logger("mcp.client")
 
 _PROBE_TIMEOUT = 15.0
 _INIT_TIMEOUT = 15.0
+# A stdio server that ignores the probe may still be starting (#913).
+_STDIO_INIT_TIMEOUT = 45.0
 _LIST_TIMEOUT = 30.0
 _DEFAULT_CALL_TIMEOUT = 120.0
 _MAX_SERVER_REPLY_TASKS = 32
@@ -281,9 +283,15 @@ class MCPServerConnection:
                 version=proto.MODERN_VERSIONS[0],
             )
             try:
-                reply = await self._stdio_roundtrip(probe_id, probe, _PROBE_TIMEOUT)
-            except MCPTimeoutError:
-                reply = None  # silence ⇒ legacy probe outcome
+                try:
+                    reply = await self._stdio_roundtrip(probe_id, probe, _PROBE_TIMEOUT)
+                except MCPTimeoutError:
+                    # Silence: a legacy server ignores the probe, or a server
+                    # of either era is still starting.
+                    late = await self._initialize_after_silence(probe_id)
+                    if late is None:
+                        return
+                    reply = late
             except MCPStdioEOFError:
                 # A strict legacy server closed stdout and exited on the
                 # unknown probe (die-on-unknown-method class — Uncraftbar's
@@ -293,10 +301,10 @@ class MCPServerConnection:
                 # that initialize returns a valid supported result.
                 await self._respawn_probe_casualty_for_legacy(transport)
                 return
-            if reply is not None and "result" in reply:
+            if "result" in reply:
                 self._adopt_modern(reply["result"])
                 return
-            err = proto.rpc_error(reply) if reply is not None else None
+            err = proto.rpc_error(reply)
             if proto.is_recognized_modern_error(err):
                 assert err is not None
                 selection = proto.select_modern_version(proto.supported_versions_from_error(err))
@@ -305,7 +313,7 @@ class MCPServerConnection:
                 self.era = proto.ERA_MODERN
                 self.negotiated_version = selection.version
                 return
-            # Any other error or timeout: legacy fallback.
+            # Any other error: legacy fallback.
             await self._initialize_legacy_stdio()
         except BaseException:
             # Reap the ACTIVE transport: after a compatibility respawn the
@@ -368,6 +376,27 @@ class MCPServerConnection:
                 f"fresh legacy initialization failed{second_suffix}: {detail}"
             ) from e
 
+    async def _initialize_after_silence(self, probe_id: Any) -> dict | None:
+        """The legacy handshake with a server that has not answered the probe yet.
+
+        A slow modern server answers the probe once it is up and then refuses
+        ``initialize``: that late answer is returned and decides the era. None
+        means the legacy handshake worked.
+        """
+        late: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
+        self._pending[probe_id] = late
+        try:
+            await self._initialize_legacy_stdio()
+            return None
+        except MCPConnectError:
+            if late.done() and late.exception() is None:
+                reply = late.result()
+                if "result" in reply or proto.is_recognized_modern_error(proto.rpc_error(reply)):
+                    return reply
+            raise
+        finally:
+            self._pending.pop(probe_id, None)
+
     async def _initialize_legacy_stdio(self) -> None:
         req_id = next(self._ids)
         request = proto.build_request(
@@ -381,7 +410,7 @@ class MCPServerConnection:
             era=proto.ERA_LEGACY,
             version=proto.LEGACY_VERSIONS_STDIO[0],
         )
-        reply = await self._stdio_roundtrip(req_id, request, _INIT_TIMEOUT)
+        reply = await self._stdio_roundtrip(req_id, request, _STDIO_INIT_TIMEOUT)
         err = proto.rpc_error(reply)
         if err is not None:
             raise MCPConnectError(
