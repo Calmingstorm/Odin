@@ -1,18 +1,18 @@
 """An HTML mail as the text its reader sees, with its links (#910).
 
-"Total $10" and "20 items" can be two lines only because of a style. So text of
-elements that a mail program may show apart is never joined into one word or
-amount, while text inside of one, as in "$<b>10</b>.00", stays joined.
+A style can make two lines of "Total $10" and "20 items", or one amount of "$1" and "29.00".
+What the styles of a mail do in the end is not worked out here, only what they may do. Words
+that one may set apart get a space. Between two numbers that one may set apart the mail's own
+tags stay, as in "Total $10</b><b>20 items", so that no amount is ever put together or split.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
-from collections.abc import Callable, Sequence
+from collections import defaultdict
 from typing import NamedTuple
 
-from .page_links import absolute_links
+from .page_links import PageParser, absolute_links
 from .web import _HTMLToText
 
 # Characters without any width. Newsletters pad the line shown in a mailbox's
@@ -22,194 +22,141 @@ _PADDING = re.compile(rf"(?:[^\S\n]|[{_NO_WIDTH}]){{3,}}")
 INVISIBLE = re.compile(rf"[\s{_NO_WIDTH}]+")
 
 # How far an element is set apart from the text beside it.
-_MARKED = 1  # as raised cents are: two numbers need a space between them
-_APART = 2  # in the same line: two words need a space
+_MARKED = 1  # as raised or struck digits are: that matters only between two numbers
+_APART = 2  # in the same line
 _LINES = 3  # on lines of its own
 
-_STYLES = (
-    (_LINES, re.compile(
-        r"(?:^|;)\s*display\s*:\s*(?:block|flex|grid|list-item|table(?!-))", re.I)),
-    (_APART, re.compile(
-        r"(?:^|;)\s*(?:display\s*:(?!\s*inline\s*(?:[;!]|$))|float\s*:(?!\s*none)"
-        r"|position\s*:\s*[af]|(?:margin|padding|top|right|bottom|left)[\w-]*\s*:[^;]*[1-9]"
-        r"|border(?!-top|-bottom)[\w-]*\s*:[^;]*(?:solid|dotted|dashed|double))", re.I)),
-    (_MARKED, re.compile(
-        r"(?:^|;)\s*(?:vertical-align\s*:\s*(?:su|t|[^;]*[1-9])"
-        r"|text-decoration[^:;]*:[^;]*through)", re.I)),
-)
-_BOX = re.compile(r"(?:^|;)\s*display\s*:\s*(?:inline-)?(?:flex|grid)", re.I)
+# What a declaration may do, written as "margin:0 4px".
+_SETS_APART = re.compile(
+    r"display:(?!(?:inline|contents)$)|float:(?!none)|position:[af]|content:"
+    r"|(?:margin|padding|left|right|inset)(?!-top|-bottom)[\w-]*:.*(?:[1-9]|var\()"
+    r"|border(?!-top|-bottom)[\w-]*:(?!0).*"
+    r"(?:solid|dotted|dashed|double|groove|ridge|inset|outset|var\()")
+_MARKS = re.compile(
+    r"vertical-align:(?!baseline)|(?:top|bottom):.*[1-9]|text-decoration[\w-]*:.*through"
+    r"|font(?:-size)?:|opacity:|visibility:")
+_AS_A_BLOCK = re.compile(r"display:(?:block|table|list-item|flex|grid)$")
+_IN_A_LINE = re.compile(
+    r"display:(?!(?:block|table|list-item|flex|grid)$)|float:(?!none)|position:[af]")
+_AS_A_ROW = re.compile(r"display:.*(?:flex|grid|box)")
 
-# Comments; and quotes, brackets and escapes, in which the signs "{};," have no meaning.
+# In CSS: comments, quotes, and the escapes that can be in front of one.
 _ASIDE = re.compile(
-    r"""/\*.*?(?:\*/|\Z)|<!--|-->
-      |\\.|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|\([^()"']*\)""", re.S | re.X)
-_HIDDEN = str.maketrans("{};,", "\ue000\ue001\ue002\ue003")
-_SHOWN = {hidden: sign for sign, hidden in _HIDDEN.items()}
-# A selector in parts: a test of an attribute, a state like ":first-child", the name of a tag,
-# ".class" or "#id", and how the element after it stands to this one.
-_PART = re.compile(
-    r"""\[\s*(?P<attribute>[\w-]+)\s*(?:(?P<test>[~|^$*]?)=\s*
-            (?:(?P<quote>["'])(?P<quoted>(?:\\.|(?!(?P=quote))[^\\])*)(?P=quote)
-              |(?P<bare>(?:[\w-]|\\.)+))\s*[is]?\s*)?\]
-      | (?P<state>::?[\w-]+)(?:\([^()]*\))?
-      | (?P<name>[.#]?(?:[\w-]|\\[0-9a-f]{1,6}\s?|\\.)+)
-      | \s*(?P<link>[>+~\s])\s*
-      | \*
-      | (?P<unknown>.)""", re.X | re.I | re.S)
-_ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})\s?|(.))", re.I | re.S)
-# A selector with one of these is about a part of an element, or only for while somebody
-# points at it, or it is not understood: it does not count.
-_NOT_COUNTED = re.compile(r"::|:(?:hover|active|focus|before|after|first-l|is|where|has)", re.I)
-_TESTS: dict[str, Callable[[str, str], bool]] = {
-    "": str.__eq__, "^": str.startswith, "$": str.endswith, "*": str.__contains__,
-    "~": lambda text, value: value in text.split(),
-    "|": lambda text, value: f"{text}-".startswith(f"{value}-"),
-}
-# These two are open from the start, as a mail can leave their tags out.
-_AROUND = ("html", "body")
+    r"""/\*.*?(?:\*/|\Z)|<!--|-->|\\.|"(?:[^"\\\n]|\\.)*+"?|'(?:[^'\\\n]|\\.)*+'?""", re.S)
+_WORDS = re.compile(r"""["'][\w\s-]*["']""")
+# In a selector: [class="line"] or [id=pay], and any other test or state.
+_NAME_TEST = re.compile(
+    r"""\[ ?(class|id) ?~?= ?["']?(?:[^"'\[\]]* )?([\w-]+) ?["']? ?[is]? ?\]""")
+_OTHER_TEST = re.compile(r"\[[^\[\]]*\]|\([^()]*\)")
+_NAMES = re.compile(r"\*?[\w%-]*(?:[.#][\w%-]+)*")
 
+# Two numbers that touch, or the two parts of one.
+_NUMBER_ENDS = re.compile(r"\d[.,:/'’–-]?$")
+_NUMBER_BEGINS = re.compile(r"[.,:/'’–-]?\d")
 # Next to these a space is never needed.
 _OPENING = "([{\"'‘“«"
 _CLOSING = ".,;:!?)]}\"'’”»%…"
 _IMAGE = re.compile(r"\[image: ([^\]]*)\]")
 
 
-def _look(style: str) -> tuple[int, bool]:
-    """How far a style sets an element apart, and whether its children are set apart too."""
-    level = next((level for level, pattern in _STYLES if pattern.search(style)), 0)
-    return level, bool(level and _BOX.search(style))
+class _Look(NamedTuple):
+    """What styles may do to an element."""
+
+    level: int = 0  # set it apart from the text beside it
+    in_line: bool = False  # if it is a block: put it beside other text
+    row: bool = False  # put its children beside each other
+    block: bool = False  # give it lines of its own
 
 
-def _plain(css: str) -> str:
-    """A name or value without the escapes of CSS: "sm\\:block" is "sm:block"."""
-    return _ESCAPE.sub(
-        lambda match: chr(min(int(match[1], 16), 0x10FFFF)) if match[1] else match[2], css,
-    ).translate(_SHOWN).lower()
+class _Open(NamedTuple):
+    """An element, as it stands to the text around it."""
+
+    level: int = 0
+    sure: bool = False  # it is a block, a cell or a picture
+    beside: bool = False  # a style can put it, and all blocks in it, beside other text
+    row: bool = False
+    around: bool = False  # the element around it is such a row
 
 
-class _Step(NamedTuple):
-    """What a selector wants of one element."""
-
-    names: frozenset[str]  # "td", ".total", "#pay", "[href]"
-    tests: tuple[tuple[str, str, str], ...]  # an attribute, one of _TESTS, and the value
-    in_parent: bool  # the next step is about its parent, not about any element around it
-    price: int  # the work of one comparison
+def _clean(css: str) -> str:
+    """CSS in small letters, without comments, and without quotes that hold more than words."""
+    return " ".join(_ASIDE.sub(
+        lambda match: " " if match[0][0] in "/<-" else match[0]
+        if match[0][0] == "\\" or _WORDS.fullmatch(match[0]) else "", css.lower()).split())
 
 
-def _steps(selector: str) -> tuple[_Step, ...]:
-    """What a selector wants of an element, and then of those around it, from the inside out.
+def _look(css: str) -> _Look:
+    """What the declarations of a rule, or of an element itself, may do."""
+    pairs = (declaration.partition(":") for declaration in css.split(";"))
+    texts = [f"{name.strip()}:{value.partition('!')[0].strip()}" for name, _, value in pairs]
 
-    () is for one that does not count, or is not understood. A state like ":first-child" and
-    an element beside this one are left out: the rule then counts for more than it is for.
+    def one(pattern: re.Pattern[str]) -> bool:
+        return any(pattern.match(text) for text in texts)
+
+    return _Look(
+        _APART if one(_SETS_APART) else _MARKED if one(_MARKS) else 0,
+        one(_IN_A_LINE), one(_AS_A_ROW), one(_AS_A_BLOCK))
+
+
+def _name(selector: str) -> str:
+    """The name of the elements that a rule is for: ".line" of "td > a.line:hover".
+
+    "" stands for all of them: for "*", or when the name is not a plain one. So a rule can
+    count for more elements than it is for, but not for fewer.
     """
-    selector = selector.strip()
-    if not 0 < len(selector) <= 300:  # no real one is as long
-        return ()
-    steps: list[_Step] = []
-    names: list[str] = []
-    tests: list[tuple[str, str, str]] = []
-    in_parent = False
-
-    def step() -> _Step:
-        price = 1 + (len(names) + sum(len(value) for _, _, value in tests)) // 4
-        return _Step(frozenset(names), tuple(tests), in_parent, price)
-
-    for part in _PART.finditer(selector):
-        attribute, state, name, link = part.group("attribute", "state", "name", "link")
-        if link:
-            if link not in "+~":
-                steps.append(step())
-                in_parent = link == ">"
-            names, tests = [], []
-        elif attribute:
-            names.append(f"[{attribute.lower()}]")
-            test, value = part["test"], _plain(part["quoted"] or part["bare"] or "")
-            if test and not value:
-                return ()  # a test for an empty part fails
-            if test is not None:
-                tests.append((attribute.lower(), test, value))
-        elif name:
-            names.append(_plain(name))
-        elif state and state.lower() == ":root":
-            names.append("html")
-        elif part["unknown"] or (state and _NOT_COUNTED.match(state)):
-            return ()
-    return (step(), *reversed(steps))
+    last = re.split(r"[\s>+~]", selector.strip())[-1].partition(":")[0]
+    if "\\" in selector or not _NAMES.fullmatch(last):
+        return ""
+    return re.split(r"(?=[.#])", last)[-1].strip("*")
 
 
-class _Sheet:
-    """The rules of a mail's style sheets that set elements apart."""
+class _Sheets(PageParser):
+    """What the rules in a mail's style sheets may do, by the name of the element."""
 
     def __init__(self) -> None:
-        self._rules: dict[str, dict[tuple[_Step, ...], tuple[int, bool]]] = {}
-        # Of each open element its names, and its attributes.
-        self._opened: list[tuple[frozenset[str], dict[str, str]]] = [
-            (frozenset((tag,)), {}) for tag in _AROUND]
-        # After so much work no rule counts any more. Real mails need up to 12,000.
-        self._left = 500_000
+        super().__init__()
+        self.looks: dict[str, _Look] = {}
+        self._css: list[str] = []
 
-    def read(self, css: str) -> None:
-        """A rule may be for another place or a small screen: it adds a space, not a line."""
-        css = _ASIDE.sub(
-            lambda match: "" if match[0][0] in "/<-" else match[0].translate(_HIDDEN), css)
-        for rule in css.split("}"):
-            selectors, _, style = rule.rpartition("{")
-            level, box = _look(style)
-            if not level:
-                continue
-            for selector in selectors.rpartition("{")[2].rpartition(";")[2].split(","):
-                steps = _steps(selector)
-                if steps:
-                    # Kept under one name, so that few rules are tried for an element.
-                    rules = self._rules.setdefault(min(steps[0].names, default=""), {})
-                    known = rules.get(steps, (0, False))
-                    rules[steps] = max(known[0], min(level, _APART)), known[1] or box
+    def handle_data(self, data: str) -> None:
+        if self.cdata_elem == "style":
+            self._css.append(data)
 
-    def open(self, tag: str, values: dict[str, str]) -> tuple[int, bool]:
-        """Open an element, and say how far the rules set it apart, and its children."""
-        values = {name: value[:1000].lower() for name, value in values.items()}
-        names = frozenset((
-            tag, "#" + values.get("id", ""),
-            *("." + name for name in values.get("class", "").split()),
-            *(f"[{name}]" for name in values)))
-        place = _AROUND.index(tag) if tag in _AROUND else len(self._opened)
-        self._opened[place:place + 1] = [(names, values)]
-        level, box = 0, False
-        for name in ("", *names):
-            rules = self._rules.get(name, {})
-            self._left -= len(rules)
-            if self._left < 0:
-                break
-            for steps, (ruled, holds) in rules.items():
-                if (ruled > level or holds > box) and self._fits(steps, place):
-                    level, box = max(level, ruled), box or holds
-        return level, box
+    def handle_endtag(self, tag: str) -> None:
+        if tag != "style":
+            return
+        parts = [*re.split(r"([{}])", _clean("".join(self._css))), "}"]
+        self._css = []
+        rules: list[tuple[set[str], list[str]]] = [(set(), [])]  # names and declarations
+        around = [rules[0]]  # one rule can be in another
+        for text, sign in zip(parts[::2], parts[1::2], strict=True):
+            style, _, selectors = text.rpartition(";") if sign == "{" else (text, "", "")
+            around[-1][1].append(style)
+            if sign == "}":
+                del around[max(1, len(around) - 1):]
+            elif selectors.strip().startswith("@"):
+                around.append(around[-1])  # "@media" is no rule itself
+            else:
+                selectors = _NAME_TEST.sub(
+                    lambda match: ".#"[match[1] == "id"] + match[2], selectors)
+                selectors = _OTHER_TEST.sub(":", selectors)
+                rules.append(({_name(one) for one in selectors.split(",") if one.strip()}, []))
+                around.append(rules[-1])
+        for names, styles in rules:
+            # A rule may be for another place or a small screen: it gives no line of its own.
+            look = _look(";".join(styles))._replace(block=False)
+            for name in names if any(look) else ():
+                self.looks[name] = _together(look, self.looks.get(name, _Look()))
 
-    def close(self) -> None:
-        self._opened.pop()
 
-    def _fits(self, steps: tuple[_Step, ...], place: int) -> bool:
-        """Whether the element at *place*, and those around it, are what a selector wants."""
-        places: Sequence[int] = [place]
-        for step in steps:
-            self._left -= len(places) * step.price
-            if self._left < 0:
-                return False
-            places = [
-                n for n in places if step.names <= self._opened[n][0] and all(
-                    _TESTS[test](self._opened[n][1][attribute], value)
-                    for attribute, test, value in step.tests)
-            ]
-            if not places:
-                return False
-            places = [n - 1 for n in places if n] if step.in_parent else range(places[-1])
-        return True
+def _together(*looks: _Look) -> _Look:
+    return _Look(*(max(values) for values in zip(*looks, strict=True)))
 
 
 class _MailText(_HTMLToText):
-    """A mail has no menus to leave out, so only code is skipped."""
+    """A mail has no menus to leave out: only what is never shown is skipped."""
 
-    _SKIP_TAGS = frozenset({"script", "style"})
+    _SKIP_TAGS = _HTMLToText._HEAD_SKIP_TAGS | {"script", "style"}
     _BLOCK_TAGS = _HTMLToText._BLOCK_TAGS | {
         "address", "article", "aside", "blockquote", "caption", "center", "dd", "details",
         "dialog", "dir", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h5",
@@ -221,70 +168,82 @@ class _MailText(_HTMLToText):
         "audio", "button", "canvas", "embed", "iframe", "img", "input", "marquee", "meter",
         "object", "optgroup", "option", "progress", "q", "select", "svg", "textarea", "video",
     })
-    # Digits in these are another number than those beside them: raised cents, an old price.
+    # Digits in these are often another number than those beside them: raised cents, an old price.
     _MARKED_TAGS = frozenset({"big", "del", "ins", "s", "small", "strike", "sub", "sup"})
     _EMPTY_TAGS = frozenset({
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
         "source", "track", "wbr",
     })
 
-    def __init__(self) -> None:
+    def __init__(self, looks: dict[str, _Look]) -> None:
         super().__init__()
         self.base = ""
         self.links: list[tuple[str, str]] = []
         self._link = ("", "", 0)  # the open one: address, name, where its text begins
         self._after_link = False
-        self._apart = 0  # from the text before
-        self._sheet = _Sheet()
-        self._open = [(tag, 0, False) for tag in _AROUND]
-        self._opened: Counter[str] = Counter()
+        self._looks = looks
+        self._open: defaultdict[str, list[_Open]] = defaultdict(list)  # by tag
+        # A mail can leave out the tag of its body.
+        self._row = self._styled("body", {}).row
+        self._last, self._end = "", 0  # the text before: its last characters, and where it ends
+        self._between = _Open()  # what the elements between it and the next text do
+        self._tags: list[str] = []
 
-    def _part(self, level: int) -> None:
+    def _styled(self, tag: str, values: dict[str, str]) -> _Look:
+        """What the mail's styles may do to an element."""
+        names = ["", tag, "#" + values.get("id", "").strip()]
+        names += ["." + name for name in values.get("class", "").split()]
+        rules = (self._looks.get(name.lower(), _Look()) for name in names)
+        return _together(_look(_clean(values.get("style", ""))), *rules)
+
+    def _part(self, one: _Open, level: int) -> None:
+        """The text before is set apart by the start or the end of an element."""
         if level == _LINES:
             self._pending_gap = "\n"
-        self._apart = max(self._apart, level)
-
-    def _open_one(self, tag: str, values: dict[str, str]) -> tuple[int, bool]:
-        """Open an element, and say how far it is set apart, and its children."""
-        level, box = _look(values.get("style", ""))
-        ruled, holds = self._sheet.open(tag, values)
-        level, box = max(level, ruled), box or holds
-        if tag in self._DRAWN_TAGS or self._open[-1][2]:
-            level = max(level, _APART)
-        elif tag in self._MARKED_TAGS:
-            level = max(level, _MARKED)
-        return level, box
+        self._between = _Open(max(self._between.level, level), self._between.sure or one.sure,
+                              self._between.beside or one.beside)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_starttag(tag, attrs)
-        if self._skipping or tag == "head":
+        if self._skipping or tag in ("html", "head"):
             return
-        if tag == "tr" and self._open[-1][0] == "table":
-            self.handle_starttag("tbody", [])  # as a browser does, for "tbody > tr"
         # Of an attribute that is there twice the first one counts.
         values = {name: value or "" for name, value in reversed(attrs)}
-        level, box = self._open_one(tag, values)
-        if tag in _AROUND:
-            self._open[_AROUND.index(tag)] = (tag, level, box)
+        look = self._styled(tag, values)
+        if tag == "body":
+            self._row = look.row
             return
+        own_line, drawn = tag in self._BLOCK_TAGS or look.block, tag in self._DRAWN_TAGS
+        apart = drawn or tag in ("td", "th")
+        level = max(look.level, _LINES if own_line else _APART if apart or self._row
+                    else _MARKED if tag in self._MARKED_TAGS else 0)
         if tag == "a":
             self.end_link()  # a link cannot hold another one
-            if self._after_link:
-                level = max(level, _APART)
-            name = values.get("aria-label") or values.get("title") or ""
-            self._link = (values.get("href", "").strip(), name, len(self._text))
+            address = values.get("href", "").strip()
+            label = values.get("aria-label") or values.get("title") or ""
+            self._link = (address, label, len(self._text))
+            level = max(level, _APART if address and self._after_link else 0)
         elif tag == "base":
             self.base = self.base or values.get("href", "")
-        self._part(level)
+        one = _Open(level, own_line or apart,
+                    self._row or look.in_line or (drawn and "align" in values), look.row, self._row)
+        written = " ".join((self.get_starttag_text() or "").split())
+        self._tags.append(written if len(written) <= 80 else f"<{tag}>")
+        # The line of a block has begun already.
+        self._part(one, min(level, _APART) if tag in self._BLOCK_TAGS else level)
         alt = " ".join(values.get("alt", "").split()) if tag == "img" else ""
         if alt:
             self.handle_data(f"[image: {alt}]")
-            self._part(level)
-        if tag in self._EMPTY_TAGS:
-            self._sheet.close()
-        else:
-            self._open.append((tag, level, box))
-            self._opened[tag] += 1
+            self._part(one, level)
+        if tag not in self._EMPTY_TAGS:
+            self._open[tag].append(one)
+            self._row = one.row
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """In HTML the slash of "<span/>" means nothing: the element stays open."""
+        self.handle_starttag(tag, attrs)
+        if self._skipping:  # but this would leave out the rest of the mail
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
         skipped = bool(self._skipping)
@@ -293,30 +252,35 @@ class _MailText(_HTMLToText):
             return
         if tag == "a":
             self.end_link()
-        while self._opened[tag]:  # with what was left open inside of it
-            name, level, _ = self._open.pop()
-            self._opened[name] -= 1
-            self._sheet.close()
-            self._part(level)
-            if name == tag:
-                break
-        if tag in self._BLOCK_TAGS and tag != "br":
-            self._part(_LINES)
+        self._tags.append(f"</{tag}>")
+        if self._open[tag]:
+            one = self._open[tag].pop()
+            self._row = one.around
+        else:
+            one = _Open(_LINES if tag in ("p", "br") else 0)  # browsers take only these as a start
+        self._part(one, one.level)
 
     def handle_data(self, data: str) -> None:
         if self._skipping:
-            if self._skipping[-1] == "style":
-                self._sheet.read(data)
             return
         before, after = self._text[-1][-1:] if self._text else "", data[:1]
-        if (
-            before.isdigit() and (after.isdigit() or after in "$€£¥")
-            if self._apart == _MARKED
-            else self._apart and before not in _OPENING and after not in _CLOSING
-        ):
+        level, sure, beside, *_ = self._between
+        if level == _MARKED:
+            numbers = self._last[-1:].isdigit() and after.isdigit()
+            words = before.isdigit() and after in "$€£¥"
+        else:
+            numbers = bool(_NUMBER_ENDS.search(self._last) and _NUMBER_BEGINS.match(data))
+            words = before not in _OPENING and after not in _CLOSING
+        if level and numbers and (beside or not sure):
+            # Only the tags stay between them.
+            self._text[self._end:] = [""] * (len(self._text) - self._end)
+            self._text[-1] += "".join(self._tags)
+            self._pending_gap = ""
+        elif level and (numbers or words):
             self._pending_gap = self._pending_gap or " "
-        self._apart, self._after_link = 0, False
         super().handle_data(data)
+        self._last, self._end = (self._last + data)[-2:], len(self._text)
+        self._between, self._tags, self._after_link = _Open(), [], False
 
     def end_link(self) -> None:
         address, name, start = self._link
@@ -329,7 +293,9 @@ class _MailText(_HTMLToText):
 
 def read_html(html: str) -> tuple[str, list[tuple[str, str]]]:
     """The mail's text ("" when it shows none), and each link as (label, address)."""
-    parser = _MailText()
+    sheets = _Sheets()
+    sheets.feed(html + "</style>")
+    parser = _MailText(sheets.looks)
     parser.feed(html)
     parser.close()  # it holds back a last text with an "&"
     parser.end_link()
