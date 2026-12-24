@@ -162,9 +162,13 @@ def _extract_body(
         if msg.get_content_type() == "text/html":
             return _html_body(text, max_chars, links)
         return _clip(text, max_chars)
-    parts = [(part.get_content_type(), _part_text(part)) for part in _body_parts(msg)]
-    plain = [text for kind, text in parts if kind == "text/plain" and text]
-    html = next((text for kind, text in parts if kind == "text/html" and text), "")
+    parts = [  # without the pictures in the mail
+        (part.get_content_subtype(), _part_text(part))
+        for part in _body_parts(msg)
+        if part.get_content_type() in ("text/plain", "text/html")
+    ]
+    plain = [text for kind, text in parts if kind == "plain" and text]
+    html = next((text for kind, text in parts if kind == "html" and text), "")
     readable = next((text for text in plain if _INVISIBLE.sub("", text)), "")
     if readable:
         body = _clip(readable, max_chars)
