@@ -180,15 +180,20 @@ def test_new_string_placeholder_round_trips_in_block_mapping(config_path, value)
     assert _preview(config_path).personality.custom_name == value
 
 
-@pytest.mark.parametrize("value", [None, r"prefix\nword", "two\n  lines"])
-def test_required_unset_or_lossy_quoted_substitution_cannot_commit(config_path, monkeypatch, value):
-    if value is not None:
-        monkeypatch.setenv("ODIN_828_ABSENT", value)
+def test_required_unset_substitution_cannot_commit(config_path):
     original = MINIMAL + 'personality:\n  custom_name: "before"\n'
     config_path.write_text(original)
     with pytest.raises(persistence.ConfigPersistError):
         persistence.patch_config_paths([(("personality", "custom_name"), "${ODIN_828_ABSENT}")])
     assert config_path.read_text() == original
+
+
+@pytest.mark.parametrize("value", [r"prefix\nword", "two\n  lines"])
+def test_quoted_substitution_commits_exact_text(config_path, monkeypatch, value):
+    monkeypatch.setenv("ODIN_828_ABSENT", value)
+    config_path.write_text(MINIMAL + 'personality:\n  custom_name: "before"\n')
+    persistence.patch_config_paths([(("personality", "custom_name"), "${ODIN_828_ABSENT}")])
+    assert _preview(config_path).personality.custom_name == value
 
 
 def test_real_candidate_is_validated_before_rename_without_loader_side_effects(
@@ -322,10 +327,9 @@ async def test_effective_webhook_name_cannot_change_in_yaml(config_path, monkeyp
         response = await client.post("/api/outbound-webhooks", json={
             "url": "https://example.invalid/hook", "name": "${ODIN_828_NAME}",
         })
-        assert response.status >= 400
-        assert "two" not in await response.text()
-    assert config_path.read_text() == MINIMAL
-    assert not bot.config.outbound_webhooks.targets and not dispatcher.list_webhooks()
+        assert response.status == 201
+    assert _preview(config_path).outbound_webhooks.targets[0].name == "two\n        words"
+    assert bot.config == _preview(config_path) and dispatcher.list_webhooks()
 
 
 @pytest.mark.asyncio

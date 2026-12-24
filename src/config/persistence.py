@@ -276,6 +276,11 @@ def _placeholder_still_accurate(existing: Any, new_value: Any) -> bool:
         resolved = _substitute_env_vars(existing)
     except ValueError:
         return False
+    if isinstance(new_value, str) and not getattr(existing, "style", None):
+        from .env_text import bare_text
+
+        if _ENV_PLACEHOLDER.fullmatch(existing):
+            return bare_text(resolved) == new_value
     # YAML scalars arrive as strings; the validated model has already coerced
     # them (port "3002" → 3002, enabled "true" → True). Compare the way YAML
     # itself would, so a typed placeholder is not flattened to a literal: a
@@ -323,8 +328,35 @@ def _load_document(config_path: Path) -> tuple[Any, int]:
     ry = YAML()
     ry.preserve_quotes = True
     try:
-        with open(config_path) as f:
-            existing = ry.load(f)
+        text = config_path.read_text()
+        try:
+            existing = ry.load(text)
+        except Exception:
+            # Bare placeholders in flow collections are only YAML after
+            # expansion. Keep their exact spelling, including bare list splices.
+            import yaml
+
+            masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
+            restore = {}
+            depth = 0
+            edits = []
+            for token in yaml.scan(masked, Loader=yaml.SafeLoader):
+                if token.id in ("[", "{"):
+                    depth += 1
+                elif token.id in ("]", "}"):
+                    depth -= 1
+                elif depth and isinstance(token, yaml.ScalarToken) and not token.style:
+                    start, end = token.start_mark.index, token.end_mark.index
+                    if text[start:end] != masked[start:end]:
+                        marker = f"odin-env-{uuid.uuid4().hex}"
+                        restore[marker] = text[start:end]
+                        edits.append((start, end, marker))
+            for start, end, marker in reversed(edits):
+                text = text[:start] + marker + text[end:]
+            ry = YAML()
+            ry.preserve_quotes = True
+            existing = ry.load(text)
+            existing._odin_bindings = restore
     except Exception as exc:
         # Generic client-facing message: ruamel parse errors (duplicate-key in
         # particular) echo the conflicting VALUES, which in this file are
@@ -364,6 +396,8 @@ def _dump_atomic(
     buf = io.StringIO()
     if raw_text is None:
         ry.dump(document, buf)
+        for marker, spelling in getattr(document, "_odin_bindings", {}).items():
+            buf = io.StringIO(buf.getvalue().replace(marker, spelling))
     else:
         buf.write(raw_text)
     if guard is not None:
@@ -550,7 +584,7 @@ def _assert_startup_reader_loads(text: str) -> None:
     """Refuse to write a config the startup reader (PyYAML) cannot parse.
 
     The writer (ruamel) accepts some plain scalars in flow collections that
-    PyYAML rejects, and placeholders are substituted as text before parsing;
+    PyYAML rejects, and structural placeholders expand before parsing;
     writing such a file would stop Odin at the next start. The save fails
     instead, and the file on disk is left as it was."""
     import yaml
@@ -823,8 +857,9 @@ def _yaml11_safe(value: Any) -> Any:
                 expanded = _substitute_env_vars(value)
             except ValueError:
                 return value  # staged setup is checked against its pending env
-            if not expanded or _yaml11_misreads(expanded) or (
-                "'" not in expanded and _needs_quotes(expanded)
+            if (
+                not expanded or expanded != expanded.strip(" \t") or _yaml11_misreads(expanded)
+                or ("'" not in expanded and _needs_quotes(expanded))
             ):
                 return SingleQuotedScalarString(value)
             return value
@@ -920,7 +955,11 @@ def _webhook_identity(item: Any, index: int) -> str | None:
     # sees the round-trip YAML node. Resolve only for identity; never write the
     # resolved value back to the document.
     try:
-        url = _substitute_env_vars(url)
+        from .env_text import bare_text
+
+        resolved = _substitute_env_vars(url)
+        url = (bare_text(resolved) if not getattr(url, "style", None)
+               and _ENV_PLACEHOLDER.fullmatch(url) else resolved)
     except ValueError:
         pass
     return uuid.uuid5(uuid.NAMESPACE_URL, f"outbound-webhook:{index}:{url}").hex[:12]
@@ -1219,6 +1258,9 @@ def _patch_config_paths(
             )
         present_leaf = isinstance(existing_node, dict) and segments[-1] in existing_node
         previous = existing_node.get(segments[-1]) if present_leaf else None
+        bindings = getattr(document, "_odin_bindings", {})
+        if isinstance(previous, str):
+            previous = bindings.get(previous, previous)
         is_image_model = (
             tuple(segments[:-1]) == IMAGE_MODEL_PREFIX and segments[-1] in IMAGE_MODEL_DEFAULTS
         )
