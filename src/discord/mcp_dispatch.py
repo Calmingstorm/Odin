@@ -31,6 +31,7 @@ import hashlib
 import time
 from typing import TYPE_CHECKING, TypeGuard
 
+from ..tools.output_authorization import tool_scope_allows
 from ..tools.result_validator import ToolResult
 
 if TYPE_CHECKING:
@@ -72,7 +73,17 @@ async def dispatch_mcp_tool(
     tool_name: str,
     tool_input: dict,
 ) -> ToolResult:
-    """Execute one published MCP tool and translate its typed outcome."""
+    """Execute one published MCP tool and translate its typed outcome.
+
+    Every call path ends here, so an API token's list of tools is checked here,
+    as it stands when the call runs: a list is shortened, or a token deleted,
+    while an agent or a loop still works for it (#930).
+    """
+    if not tool_scope_allows(tool_name):
+        return ToolResult(
+            output="Permission denied: restricted tool authority.",
+            ok=False, error="permission_denied", tool_name=tool_name,
+        )
     started = time.monotonic()
     outcome = await manager.execute(tool_name, dict(tool_input or {}))
     duration_ms = int((time.monotonic() - started) * 1000)
