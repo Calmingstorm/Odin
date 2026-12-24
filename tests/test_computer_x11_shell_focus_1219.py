@@ -140,7 +140,6 @@ def test_shell_is_only_a_private_switch_origin_never_an_input_target(scene, kind
         "no_xres",
         "child_dialog",
         "nested_prompt",
-        "root",
     ],
 )
 def test_shell_like_or_unproved_focus_cannot_authorize_a_switch(scene, fault):
@@ -173,12 +172,127 @@ def test_shell_like_or_unproved_focus_cannot_authorize_a_switch(scene, fault):
         scene.files.props["WM_TRANSIENT_FOR"] = [shell.id]
     elif fault == "nested_prompt":
         scene.display.focus.props["_NET_WM_WINDOW_TYPE"] = [DIALOG]
-    elif fault == "root":
-        scene.display.focus = scene.display.root
     reply = scene.capture()
     assert reply["input_scope"] is reply["focus_candidate_token"] is None
     assert reply["desktop"]["blocker"] and all(r["blocker"] for r in reply["desktop"]["windows"])
     x11_launcher.available_apps.assert_not_called()
+
+
+@pytest.fixture
+def parked(scene):
+    sys.modules["Xlib.ext"].res.ClientXIDMask = 1
+    display = scene.display
+    root = display.root
+    root.children.remove(scene.desktop)
+    root.props["_NET_CLIENT_LIST_STACKING"] = [scene.files.id]
+    parking, check, owner = (Window(display, wid, root) for wid in (40, 41, 42))
+    display.windows.update({w.id: w for w in (parking, check, owner)})
+    display.focus = parking
+    parking.override = True
+    parking.geo = SimpleNamespace(x=-100, y=-100, width=1, height=1, border_width=0)
+    parking.get_geometry = lambda: parking.geo
+    root.children.append(parking)
+    root.props["_NET_SUPPORTING_WM_CHECK"] = check.props["_NET_SUPPORTING_WM_CHECK"] = [check.id]
+    display.get_default_screen = lambda: 0
+    display.get_selection_owner = lambda atom: owner if atom == "WM_S0" else None
+    display.clients = {w.id: 0x400000 for w in (parking, check, owner)}
+    query = display.res_query_client_ids
+
+    def client_ids(specs):
+        if specs[0]["mask"] != 1:
+            return query(specs)
+        client = display.clients[specs[0]["client"]]
+        return SimpleNamespace(ids=[{"spec": {"mask": 1, "client": client}, "value": []}])
+
+    display.res_query_client_ids = client_ids
+    return scene
+
+
+@pytest.mark.parametrize("owner", ["root", "openbox", "separate"])
+@pytest.mark.parametrize("state", ["empty", "minimized", "viewable"])
+def test_unowned_map_preserves_focus_identity_and_launch_catalog(parked, owner, state):
+    display = parked.display
+    if owner == "root":
+        display.focus = display.root
+    elif owner == "openbox":
+        for w in (display.root, display.focus):
+            w.props["_NET_SUPPORTING_WM_CHECK"] = [display.focus.id]
+    if state == "empty":
+        display.root.props["_NET_CLIENT_LIST_STACKING"] = []
+    elif state == "minimized":
+        parked.files.props["_NET_WM_STATE"] = [HIDDEN]
+    reply = parked.capture()
+    assert reply["input_scope"] is None and reply["input_scope_reason"] == "no_focused_application"
+    desktop = reply["desktop"]
+    assert desktop["focused"] is desktop["blocker"] is None
+    assert desktop["keyboard_focus"] == display.focus.id
+    assert desktop["open_apps"] == [APP]
+    assert x11_launcher.available_apps.call_args.args[0]["session_uid"] is None
+    if state != "viewable":
+        assert not desktop["windows"] and not reply["focus_candidate_token"]
+        return
+    (row,) = desktop["windows"]
+    assert not row["blocker"] and row["scope"]["keyboard_focus"] == display.focus.id
+    assert reply["focus_candidate_token"][0]["keyboard_focus"] == display.focus.id
+    job = dict(operation="activate_window", prior_focus=None, keyboard_focus=display.focus.id,
+               selected=row["source"], scope=row["scope"])
+    x11_desktop._preflight(job, parked.discover())
+    display.focus = 1
+    for operation in ("activate_window", "open_app"):
+        with pytest.raises(RuntimeError, match="target_changed"):
+            x11_desktop._preflight(dict(job, operation=operation), parked.discover())
+
+
+@pytest.mark.parametrize("fault", [
+    "foreign", "selection", "missing", "spoof", "nested", "managed", "onscreen", "border",
+    "other_monitor", "no_xres", "unowned", "bad_client",
+])
+def test_unknown_keyboard_owner_remains_a_blocker(parked, fault):
+    display = parked.display
+    focus = display.focus
+    if fault == "foreign":
+        display.clients[focus.id] += 1
+    elif fault == "selection":
+        display.clients[42] += 1
+    elif fault == "missing":
+        display.root.props.pop("_NET_SUPPORTING_WM_CHECK")
+    elif fault == "spoof":
+        display.windows[41].props["_NET_SUPPORTING_WM_CHECK"] = [focus.id]
+    elif fault == "nested":
+        focus.parent = parked.files
+    elif fault == "managed":
+        focus.override = False
+    elif fault == "onscreen":
+        focus.geo.x = focus.geo.y = 0
+    elif fault == "border":
+        focus.geo.x = focus.geo.y = -2
+        focus.geo.border_width = 1
+    elif fault == "other_monitor":
+        display.monitors.append(SimpleNamespace(name=43, x=-320, y=-240, width_in_pixels=320,
+                                                height_in_pixels=240, crtcs=[89]))
+    elif fault == "no_xres":
+        display.clients.clear()
+    elif fault == "bad_client":
+        display.clients[focus.id] = 0
+    else:
+        display.get_selection_owner = lambda atom: 0
+    reply = parked.capture()
+    assert reply["desktop"]["blocker"] == "focus_unavailable_or_outside_grant"
+    assert reply["focus_candidate_token"] is None
+    x11_launcher.available_apps.assert_not_called()
+
+
+def test_parking_window_moved_onscreen_during_discovery(parked, monkeypatch):
+    original = parked.scope._snapshot
+
+    def moved(*args, **kwargs):
+        snap = original(*args, **kwargs)
+        parked.display.focus.geo.x = parked.display.focus.geo.y = 5
+        return snap
+
+    monkeypatch.setattr(parked.scope, "_snapshot", moved)
+    with pytest.raises(x11_app_scope.ScopeFailure, match="application_scope_changed"):
+        parked.discover()
 
 
 @pytest.mark.parametrize("fault", ["owner", "target", "focus", "role", "modal", "uid"])
@@ -313,6 +427,24 @@ def visual_binding(view):
     }
     binding["expect"] = {"type": "visual_change"}
     return binding
+
+
+async def test_parked_focus_allows_switch_but_not_keyboard_input(parked, attached):
+    controller, backend = attached
+    ctx = RequestContext("owner", "channel", "turn", "host")
+    view = await controller.session(ctx, {"operation": "start"})
+    assert not view["input_supported"] and view["input_blocker"] == "no_focused_application"
+    assert backend.desktop_candidate("open_app", APP)["prior_focus"] is None
+    binding = visual_binding(view)
+    obs = controller._live[view["session_id"]].observations[view["observation_id"]]
+    await controller.validate_observation_delivery(ctx, obs.frame_metadata, obs.image_sha256)
+    with pytest.raises(ComputerError, match="input_not_granted"):
+        await controller.act(ctx, dict(binding, operation="type", text="x", action_id="no"))
+    (row,) = view["window_map"]["windows"]
+    action = dict(binding, operation="activate_window", window_choice=row["window_choice"])
+    result = await controller.act(ctx, dict(action, action_id="yes"))
+    assert result["verification"]["focus_confirmed"]
+    assert result["next_observation"]["window_map"]["focused_app"] == "files"
 
 
 async def test_observe_window_choice_survives_model_scrubbing_and_activates(attached):

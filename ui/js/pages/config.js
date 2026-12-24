@@ -452,6 +452,25 @@ export default {
                               </div>
                             </template>
 
+                            <template v-else-if="mailProtocol(field.path)">
+                              <div class="cfgc-write-only cfgc-mail" v-for="protocol in [mailProtocol(field.path)]" :key="protocol">
+                                <span>{{ protocol === 'imap' ? 'Reading (IMAP)' : 'Sending (SMTP)' }} · {{ field.configured ? 'Password stored' : 'Not configured' }}</span>
+                                <input :id="fieldInputId(field.path)" class="hm-input" type="password" autocomplete="new-password"
+                                       :aria-label="protocol.toUpperCase() + ' password'" :disabled="mailBusy[protocol]"
+                                       placeholder="Leave blank to keep the stored password" v-model="mailPasswords[protocol]"
+                                       @input="mailResults[protocol] = ''" />
+                                <div class="flex gap-2 flex-wrap">
+                                  <button type="button" class="btn btn-primary text-xs" :id="'mail-' + protocol + '-save'"
+                                          :disabled="mailBusy[protocol] || !mailPasswords[protocol]" @click="mailAction(protocol, 'save')">Save password</button>
+                                  <button type="button" class="btn btn-ghost text-xs" :id="'mail-' + protocol + '-test'"
+                                          :disabled="mailBusy[protocol] || (!field.configured && !mailPasswords[protocol])" @click="mailAction(protocol, 'test')">Test login</button>
+                                </div>
+                                <small>Test uses the saved server and user, and the entered password or the stored one if blank. Save server or user edits first.</small>
+                                <small>Saving replaces any password variable in config.yml. Mail tools use the new password after a restart.</small>
+                                <div role="status" :id="'mail-' + protocol + '-result'">{{ mailResults[protocol] }}</div>
+                              </div>
+                            </template>
+
                             <template v-else-if="field.sensitivity !== 'public'">
                               <div class="cfgc-write-only">
                                 <span><odin-icon name="shield" :size="15" /> {{ field.configured ? 'Configured' : 'Not configured' }}</span>
@@ -651,6 +670,41 @@ export default {
     const listenerMessage = ref('');
     const listenerError = ref('');
     const listenerStatusError = ref('');
+    // Never include credentials in section drafts, undo history or review.
+    const mailPasswords = ref({ imap: '', smtp: '' });
+    const mailResults = ref({ imap: '', smtp: '' });
+    const mailBusy = ref({ imap: false, smtp: false });
+
+    function mailProtocol(path) {
+      return path === 'email.imap.password' ? 'imap' : path === 'email.smtp.password' ? 'smtp' : '';
+    }
+
+    async function mailAction(protocol, action) {
+      if (mailBusy.value[protocol] || saving.value) return;
+      const body = { protocol, password: mailPasswords.value[protocol] };
+      mailBusy.value[protocol] = true;
+      mailResults.value[protocol] = action === 'save' ? 'Saving…' : 'Testing login…';
+      try {
+        if (action === 'test') {
+          const result = await api.post('/api/config/email/test', body);
+          const status = result.accepted ? 'Login accepted' : 'Login failed';
+          mailResults.value[protocol] = `${status}: ${result.username} at ${result.host}:${result.port}.`;
+        } else {
+          await api.put('/api/config/email/password', body);
+          mailPasswords.value[protocol] = '';
+          mailResults.value[protocol] = 'Password saved. Restart to update mail tools.';
+          try {
+            meta.value = await loadConfigMeta();
+          } catch {
+            mailResults.value[protocol] += ' Reload to refresh stored status.';
+          }
+        }
+      } catch {
+        mailResults.value[protocol] = action === 'save' ? 'Could not save the password.' : 'Could not test login.';
+      } finally {
+        mailBusy.value[protocol] = false;
+      }
+    }
 
     function applyListenerState(state) {
       listenerState.value = state || null;
@@ -1358,6 +1412,7 @@ export default {
     }
 
     function fieldInputId(path) {
+      if (mailProtocol(path)) return `mail-${mailProtocol(path)}-password`;
       return `${fieldId(path)}-input`;
     }
 
@@ -1600,16 +1655,19 @@ export default {
     onDeactivated(disarmKeydown);
     onDeactivated(() => {
       listenerCredential.value = '';
+      mailPasswords.value = { imap: '', smtp: '' };
     });
 
     onUnmounted(() => {
       listenerCredential.value = '';
+      mailPasswords.value = { imap: '', smtp: '' };
       disarmKeydown();
       mobileMedia?.removeEventListener?.('change', updateMobileState);
       if (restartPollTimer) window.clearTimeout(restartPollTimer);
     });
 
     return {
+      mailProtocol, mailAction, mailPasswords, mailBusy, mailResults,
       listenerState, listenerConsent, listenerCredential, listenerSaving, listenerMessage, listenerError, listenerStatusError,
       listenerChoiceChanged, listenerStatusTone, listenerStatusLabel, listenerAuthorizationCopy,
       listenerConfiguredSourceCopy, listenerRunningCopy, saveListenerConsent,

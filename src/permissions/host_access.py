@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..json_store import StoreCorruptError, load_json_store, load_json_store_safe
@@ -12,14 +13,57 @@ from .persistence import write_private_atomic
 
 log = get_logger("host_access")
 
-_request_host_scope: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
-    "_request_host_scope",
-    default=None,
+
+def needs_default_host(tool_name: str, payload: dict) -> bool:
+    if tool_name == "validate_action":
+        return not str(payload.get("default_host") or "").strip() and any(
+            isinstance(check, dict) and not str(check.get("host") or "").strip()
+            for check in payload.get("checks") or []
+        )
+    return tool_name in {"run_command", "run_script"} and not payload.get("host")
+
+
+def scheduled_default_host(tool_name: str, default: str, allowed: list[str]) -> str:
+    """Match chat validation's localhost fallback only when no host was pinned."""
+    if default:
+        if default not in allowed:
+            raise ValueError("The scheduled default host is no longer allowed.")
+        return default
+    if tool_name != "validate_action":
+        raise ValueError("This schedule has no default host. Specify a host explicitly.")
+    if "localhost" not in allowed:
+        raise ValueError("Unknown or disallowed host: localhost")
+    return "localhost"
+
+
+@dataclass(frozen=True)
+class ScheduledHostScope:
+    """A live ceiling inherited by every step and child of a web schedule."""
+
+    allowed: Callable[[], list[str]]
+    default: str
+
+    @staticmethod
+    def current() -> ScheduledHostScope | None:
+        scope = _request_host_scope.get()
+        return scope if isinstance(scope, ScheduledHostScope) else None
+
+
+_request_host_scope: contextvars.ContextVar[list[str] | ScheduledHostScope | None] = (
+    contextvars.ContextVar("_request_host_scope", default=None)
 )
 _request_default_host: contextvars.ContextVar[str] = contextvars.ContextVar(
     "_request_default_host",
     default="",
 )
+
+
+def resolve_default_host(access, user_id: str, configured: str) -> str:
+    """Prefer request/user policy; never substitute another host for a pinned one."""
+    default = access.get_default_host(user_id)
+    if default or ScheduledHostScope.current() is not None:
+        return default
+    return configured if configured and access.is_host_allowed(user_id, configured) else ""
 
 
 def _validate_host_access(data: dict) -> None:
@@ -151,7 +195,7 @@ class HostAccessManager:
         return self._users.get(user_id, self._default_policy)
 
     @staticmethod
-    def set_request_host_scope(allowed_hosts: list[str]) -> contextvars.Token:
+    def set_request_host_scope(allowed_hosts: list[str] | ScheduledHostScope) -> contextvars.Token:
         """Set a request-scoped host scope (concurrency-safe via contextvars)."""
         return _request_host_scope.set(allowed_hosts)
 
@@ -173,6 +217,8 @@ class HostAccessManager:
             return []
         available = self._available()
         scope = _request_host_scope.get()
+        if isinstance(scope, ScheduledHostScope):
+            scope = scope.allowed()
         has_own_entry = user_id in self._users
         if scope is not None and not has_own_entry:
             return [h for h in scope if h in available]
@@ -190,6 +236,8 @@ class HostAccessManager:
             return ""
         available = self._available()
         scope = _request_host_scope.get()
+        if isinstance(scope, ScheduledHostScope):
+            return scope.default if scope.default in self.get_allowed_hosts(user_id) else ""
         request_default = _request_default_host.get()
         if request_default and request_default in available:
             effective = self.get_allowed_hosts(user_id)

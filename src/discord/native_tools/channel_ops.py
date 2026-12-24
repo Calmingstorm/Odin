@@ -8,6 +8,7 @@ internally).
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ import discord
 from ...json_store import StoreCorruptError
 from ...llm.secret_scrubber import scrub_output_secrets
 from ...odin_log import get_logger
+from ...sessions.reply_files import owns_reply_channel
 from ...tools.execution_outcome import ToolFailure
 from ...tools.input_defaults import default_if_empty, int_or_default
 from ..reply_context import message_snapshots
@@ -110,7 +112,7 @@ def _current_channel_note(requested: str, named: list, current) -> str:
     )
 
 
-def _stored_record_line(record) -> str:
+def _stored_record_line(record, attachments=()) -> str:
     """One stored session message, with its stored role and identity."""
     stamp = getattr(record, "timestamp", None)
     if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
@@ -134,7 +136,8 @@ def _stored_record_line(record) -> str:
     if not isinstance(content, str):
         body = "(non-text content omitted)"
     else:
-        body = content or "(empty message)"
+        body = content or " ".join(f"[attachment: {f['filename']}]" for f in attachments)
+        body = body or "(empty message)"
     return f"[{when}] {author}: {body}"
 
 
@@ -194,7 +197,7 @@ class ChannelOpsTools:
         current = getattr(message, "channel", None)
         if current is not None and getattr(current, "reads_stored_session", False) is True:
             if not requested or requested == str(current.id):
-                return self._read_stored_session(current, inp.get("limit"))
+                return await self._read_stored_session(current, inp.get("limit"))
             if not requested.isdigit():
                 return ToolFailure(
                     f"Channel {requested} not found. In this chat, omit channel_id to read "
@@ -276,7 +279,7 @@ class ChannelOpsTools:
         except Exception as e:
             return ToolFailure(f"Failed to read channel: {e}")
 
-    def _read_stored_session(self, channel, raw_limit) -> str:
+    async def _read_stored_session(self, channel, raw_limit) -> str:
         """This web or API chat's stored session: the newest records, oldest first.
 
         Read-only: a session is looked up, never created, restored, pruned or
@@ -312,7 +315,19 @@ class ChannelOpsTools:
                 "[Stored session: no messages are stored in this chat's conversation yet."
                 f"{notice}]"
             )
-        lines = "\n".join(_stored_record_line(record) for record in records)
+        owner = getattr(channel, "owner_id", None)
+        files = {}
+        if (getattr(channel, "keeps_later_files", False) is True and session.source == "web"
+                and owns_reply_channel(owner, str(channel.id))
+                and any(r.role == "post" and r.message_id and not r.content for r in records)):
+            files = await asyncio.to_thread(
+                self.sessions.reply_files.descriptors, owner, str(channel.id),
+            )
+            if self.sessions.get(str(channel.id)) is not session:
+                return "This chat was reset while reading its stored history. No history was read."
+        lines = "\n".join(_stored_record_line(
+            record, files.get(record.message_id, ()) if record.role == "post" else (),
+        ) for record in records)
         return scrub_output_secrets(
             f"[Stored session: {len(records)} message(s) from this chat's saved "
             f"conversation, oldest first, times in UTC. {_STORED_HISTORY_NOTICE}{notice}"

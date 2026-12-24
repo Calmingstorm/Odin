@@ -53,9 +53,14 @@ assert.equal(
 );
 assert.equal(
   (configPage.match(/await loadConfigMeta\(\)/g) || []).length,
-  5,
-  'initial load, post-save refresh, restart recovery, image operations and explicit image refresh must read the registry endpoint',
+  6,
+  'initial load, post-save refresh, restart recovery, image operations, image refresh and mail password saves must read the registry endpoint',
 );
+for (const path of ['email.imap.password', 'email.smtp.password', '/api/config/email/password', '/api/config/email/test']) {
+  assert(configPage.includes(path), `missing mail control or endpoint: ${path}`);
+}
+assert.match(configPage, /type="password" autocomplete="new-password"/);
+assert.doesNotMatch(configPage.slice(configPage.indexOf('async function mailAction'), configPage.indexOf('async function refreshListenerState')), /setFieldValue|recordUndoForField|drafts\.value/);
 
 const applyDetails = collectApplyDetails([{
   consumers: [{ name: 'Prompt builder', apply_mode: 'live_read', detail: 'Reads before each prompt.' }],

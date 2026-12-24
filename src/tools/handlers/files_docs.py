@@ -282,7 +282,7 @@ END {
                 f"-v count={lines} -v budget={numbered_budget} "
                 f"{shlex.quote(numbered_awk_program)} < {safe_path}"
             )
-        raw = await self._run_on_host(host, command)
+        raw = await self._run_on_host(host, command, machine_reply=True)
         is_tuple = isinstance(raw, tuple)
         if is_tuple:
             text, code = str(raw[0]), int(raw[1])
@@ -453,7 +453,7 @@ END {
                     "Split the patch into smaller apply_patch calls.",
                     1,
                 )
-        raw = await self._run_on_host(host, command)
+        raw = await self._run_on_host(host, command, machine_reply=True)
         if isinstance(raw, tuple):
             text, code = str(raw[0]), int(raw[1])
         else:

@@ -23,7 +23,7 @@ from ..error_presentation import LLM_SETUP_TEXT, user_facing_llm_failure
 from ..llm.cache_session import bind_session, channel_session_id
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..odin_log import get_logger
-from ..sessions.reply_files import owns_reply_channel
+from ..sessions.reply_files import MAX_FILE_BYTES, owns_reply_channel
 from .uploads import UploadError, UploadStore
 
 if TYPE_CHECKING:
@@ -117,15 +117,21 @@ class _NoOpContextManager:
 
 
 class _WebSentMessage:
-    """A web-visible sent message whose edits replace its captured content."""
+    """A web-visible message, captured inline or stored as a later post."""
 
-    def __init__(self, channel: _WebChannel, index: int | None) -> None:
+    def __init__(self, channel: _WebChannel, index: int | None,
+                 post_id: str | None = None) -> None:
         self._channel = channel
         self._index = index
+        self._post_id = post_id
 
     async def edit(self, **kwargs):
         if self._index is not None and "content" in kwargs:
             self._channel.captured_messages[self._index] = kwargs["content"] or ""
+        elif self._post_id is not None and "content" in kwargs:
+            sink = self._channel._post_sink
+            if isinstance(sink, _WebPostSink):
+                sink.edit(self._post_id, kwargs["content"] or "")
         return self
 
 
@@ -157,13 +163,13 @@ class _WebChannel:
         # Keep message identity so streamed/progress updates replace rather
         # than duplicate their initial text, just as Discord edits do.
         self.captured_messages: list[str] = []
-        self._post_sink: Callable[[str], None] | None = None
+        self._post_sink: Callable[[str], str | None] | None = None
         # Where this chat's later posts go, named by the turn that owns it.
-        self._later_post_sink: Callable[[str], None] | None = None
+        self._later_post_sink: Callable[[str], str | None] | None = None
         # For a later-posts view: the turn's own channel (see later_posts).
         self._turn_channel: _WebChannel | None = None
 
-    def bind_later_posts(self, sink: Callable[[str], None]) -> None:
+    def bind_later_posts(self, sink: Callable[[str], str | None]) -> None:
         """Name where this chat's later posts go, before any work outlives the turn."""
         self._later_post_sink = sink
 
@@ -187,7 +193,7 @@ class _WebChannel:
         view._turn_channel = self
         return view
 
-    def detach(self, sink: Callable[[str], None]) -> None:
+    def detach(self, sink: Callable[[str], str | None]) -> None:
         """Route sends made after the starting turn returned.
 
         A loop or background task started in this chat keeps this channel.
@@ -200,31 +206,29 @@ class _WebChannel:
     def can_deliver_files(self) -> bool:
         """Whether a file sent now reaches this chat, not only its name.
 
-        Once a turn has answered, its detached channel (and a later-posts view
-        of it) can only name a file in a later post. A view whose starting turn
-        still runs delivers files with that turn's reply.
+        A view whose starting turn still runs delivers files with that turn's
+        reply. Afterwards only an owned storage sink can deliver files.
         """
+        return (self._inline_file_target() is not None
+                or (isinstance(self._post_sink, _WebPostSink) and self._post_sink.keeps_files))
+
+    def _inline_file_target(self) -> _WebChannel | None:
         if self._post_sink is None:
-            return True
+            return self
         turn = self._turn_channel
-        return turn is not None and turn._post_sink is None
+        return turn if turn is not None and turn._post_sink is None else None
+
+    @property
+    def keeps_later_files(self) -> bool:
+        sink = self._post_sink or self._later_post_sink
+        return isinstance(sink, _WebPostSink) and sink.keeps_files
 
     async def send_retained_file(self, content, file) -> bool:
-        """Send *file* with *content* only while this chat can receive files.
-
-        Used by post_file's retained-file source: a names-only later post is
-        not a delivery, so nothing at all is sent when files can no longer
-        reach the chat. The check and send()'s capture run with no await in
-        between (send() does not suspend), so a turn that answers meanwhile
-        cannot turn the file into a names-only post. Returns whether the file
-        was captured into the reply's files.
-        """
-        target = self if self._post_sink is None else self._turn_channel
-        if target is None or not self.can_deliver_files():
+        """Return whether *file* was captured inline or stored in an owned post."""
+        if not self.can_deliver_files():
             return False
-        before = len(target.captured_files)
         await self.send(content=content, file=file)
-        return len(target.captured_files) > before
+        return True
 
     def typing(self):
         return _NoOpContextManager()
@@ -234,6 +238,8 @@ class _WebChannel:
         pending_files = []
         files = ([kwargs["file"]] if kwargs.get("file") is not None else [])
         files.extend(kwargs.get("files") or [])
+        if files and not self.can_deliver_files():
+            raise WebChannelSendError("This chat can no longer receive files. Nothing was posted.")
         # Admit every attachment before recording the message. A failed
         # capture must be visible to the tool as a failed send, never as an
         # invented successful web delivery.
@@ -243,10 +249,10 @@ class _WebChannel:
                 filename = getattr(file, "filename", "file")
                 if hasattr(fp, "seek"):
                     fp.seek(0)
-                data = fp.read(25 * 1024 * 1024 + 1)
+                data = fp.read(MAX_FILE_BYTES + 1)
                 if not isinstance(data, bytes):
                     raise TypeError("attachment stream did not return bytes")
-                if len(data) > 25 * 1024 * 1024:
+                if len(data) > MAX_FILE_BYTES:
                     raise ValueError("attachment exceeds 25MB web limit")
                 ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
                 content_type = {
@@ -270,18 +276,21 @@ class _WebChannel:
                 raise WebChannelSendError(f"Failed to capture web attachment: {e}") from e
 
         if self._post_sink is not None:
-            turn = self._turn_channel
-            if pending_files and turn is not None and turn._post_sink is None:
+            target = self._inline_file_target()
+            if pending_files and target is not None:
                 # The starting turn still runs: its reply carries the files.
-                turn.captured_files.extend(pending_files)
+                target.captured_files.extend(pending_files)
                 pending_files = []
-            text = "" if content is None else str(content)
-            for file in pending_files:
-                # Later posts are text: an attachment is named, not delivered.
-                text += f"\n[attachment not delivered to this chat: {file['filename']}]"
-            if text.strip():
-                self._post_sink(text.strip())
-            return _WebSentMessage(self, None)
+            text = "" if content is None else str(content).strip()
+            post_id = None
+            if isinstance(self._post_sink, _WebPostSink):
+                if pending_files:
+                    post_id = await self._post_sink.with_files(text, pending_files)
+                elif text:
+                    post_id = self._post_sink(text)
+            elif text:
+                self._post_sink(text)
+            return _WebSentMessage(self, None, post_id)
         self.captured_files.extend(pending_files)
         index = None
         if content is not None:
@@ -578,9 +587,9 @@ async def _do_process_web_chat(
         msg._computer_web_session_id, msg._computer_web_authorized = computer_binding
     web_channel = msg.channel  # type: _WebChannel
     # Where whatever this turn starts posts (a stateless request has no chat).
-    later_posts = (
-        _drop_later_post(channel_id) if ephemeral else web_post_sink(bot, channel_id, user_id)
-    )
+    authenticated = user_id != "web-user" or bool(authority and authority[0])
+    later_posts = (_drop_later_post(channel_id) if ephemeral else
+                   web_post_sink(bot, channel_id, user_id, authenticated=authenticated))
     web_channel.bind_later_posts(later_posts)
     tagged = f"[{username}]: {content}"
     question_id = _store_web_message(
@@ -661,7 +670,7 @@ async def _do_process_web_chat(
         # from a stateless request, anonymous chat or unowned channel.
         if (web_channel.captured_files and not ephemeral
                 and owns_reply_channel(user_id, channel_id)
-                and (user_id != "web-user" or (authority and authority[0]))):
+                and authenticated):
             web_channel.detach(later_posts)
             try:
                 await to_thread_settled(bot.sessions.save_reply_files, user_id, channel_id,
@@ -703,7 +712,7 @@ async def _do_process_web_chat(
         web_channel.detach(later_posts)
 
 
-def _drop_later_post(channel_id: str) -> Callable[[str], None]:
+def _drop_later_post(channel_id: str) -> Callable[[str], str | None]:
     """The sink of a stateless request: its later posts are not kept."""
 
     def drop(_text: str) -> None:
@@ -712,23 +721,65 @@ def _drop_later_post(channel_id: str) -> Callable[[str], None]:
     return drop
 
 
-def web_post_sink(bot: OdinBot, channel_id: str, owner_id: str) -> Callable[[str], None]:
-    """Deliver a later post: store it with the chat, push it to the owner's
-    open WebUI pages (never waiting on any socket), and have it saved soon."""
+class _WebPostSink:
+    """Store later posts and notify the owner's WebUI without waiting on sockets."""
 
-    def deliver(text: str) -> None:
-        text = _scrub(text)
-        timestamp = bot.sessions.add_post(channel_id, text)
-        _post_saver(bot.sessions).request(channel_id)
-        health = getattr(bot, "health_server", None)
+    def __init__(self, bot: OdinBot, channel_id: str, owner_id: str, *, authenticated: bool):
+        self.bot = bot
+        self.channel_id = channel_id
+        self.owner_id = owner_id
+        self.keeps_files = authenticated and owns_reply_channel(owner_id, channel_id)
+
+    def _publish(self, post_id: str, text: str, timestamp: float, *,
+                 revision: int = 0, files: list[dict] | None = None) -> None:
+        health = getattr(self.bot, "health_server", None)
         publish = getattr(health, "publish_chat_post", None)
         if callable(publish):
-            publish(owner_id, {
-                "type": "chat_post", "channel_id": channel_id,
-                "content": text, "timestamp": timestamp,
+            publish(self.owner_id, {
+                "type": "chat_post", "channel_id": self.channel_id,
+                "post_id": post_id, "content": text, "timestamp": timestamp,
+                **({"revision": revision} if revision else {}),
+                **({"files": files} if files else {}),
             })
 
-    return deliver
+    def __call__(self, text: str) -> str:
+        # ':' separates post IDs from caller-supplied chat message IDs in
+        # the shared attachment sidecar.
+        post_id = "post:" + secrets.token_hex(16)
+        text = _scrub(text)
+        timestamp = self.bot.sessions.add_post(self.channel_id, text, post_id=post_id)
+        _post_saver(self.bot.sessions).request(self.channel_id)
+        self._publish(post_id, text, timestamp)
+        return post_id
+
+    def edit(self, post_id: str, text: str) -> None:
+        text = _scrub(text)
+        updated = self.bot.sessions.edit_post(self.channel_id, post_id, text)
+        if updated is not None:
+            timestamp, revision = updated
+            _post_saver(self.bot.sessions).request(self.channel_id)
+            self._publish(post_id, text, timestamp, revision=revision)
+
+    async def with_files(self, text: str, files: list[dict]) -> str:
+        post_id = "post:" + secrets.token_hex(16)
+        sessions = self.bot.sessions
+        epoch = sessions.post_reset_epoch(self.channel_id)
+        saved = await to_thread_settled(sessions.add_post_with_files, self.owner_id,
+                                        self.channel_id, epoch, post_id, _scrub(text), files)
+        if saved is not None:
+            post, descriptors = saved
+            session = sessions.get(self.channel_id)
+            if session is not None and post in session.posts:
+                self._publish(post_id, post.content, post.timestamp, files=descriptors)
+                return post_id
+        raise WebChannelSendError("Could not retain files for this chat. Nothing was posted.")
+
+
+def web_post_sink(bot: OdinBot, channel_id: str, owner_id: str, *,
+                  authenticated: bool | None = None) -> _WebPostSink:
+    if authenticated is None:
+        authenticated = owner_id != "web-user"
+    return _WebPostSink(bot, channel_id, owner_id, authenticated=authenticated)
 
 
 # A later post arrives with no turn to save it, so it is saved here: off the
@@ -775,6 +826,7 @@ class _PostSaver:
             channels, self._channels = self._channels, set()
             try:
                 await asyncio.to_thread(sessions.save)
+                await asyncio.to_thread(sessions.flush_post_files)
             except Exception:
                 log.warning("Saving later chat posts failed", exc_info=True)
             # A chat posted to again meanwhile is simply saved on the next
@@ -798,8 +850,9 @@ def _log_post_save_fault(task: asyncio.Task) -> None:
         log.warning("Later-post save task failed", exc_info=task.exception())
 
 
-def detached_web_channel(bot: OdinBot, channel_id: str, owner_id: str) -> _WebChannel:
+def detached_web_channel(bot: OdinBot, channel_id: str, owner_id: str, *,
+                         authenticated: bool | None = None) -> _WebChannel:
     """A web chat's channel for work outliving any turn (a restarted loop)."""
     channel = _WebChannel(channel_id, owner_id=owner_id)
-    channel.detach(web_post_sink(bot, channel_id, owner_id))
+    channel.detach(web_post_sink(bot, channel_id, owner_id, authenticated=authenticated))
     return channel

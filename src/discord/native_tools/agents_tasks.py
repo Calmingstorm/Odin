@@ -964,7 +964,7 @@ class AgentTaskTools:
             if len(text) > 3800:
                 text = (
                     text[:3800]
-                    + "\n... (truncated, full results were posted in the progress message)"
+                    + "\n... (truncated; not all step output is shown)"
                 )
             return text
 

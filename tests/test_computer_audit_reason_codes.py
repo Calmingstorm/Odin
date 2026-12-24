@@ -176,7 +176,7 @@ def test_approved_audit_vocabulary_is_not_silently_shrunk():
     # Independent of the scanner: removing a code that is no longer emitted
     # must still fail. Update only after reviewing intentional vocabulary edits.
     assert hashlib.sha256("\n".join(sorted(_AUDIT_REASON_CODES)).encode()).hexdigest() == (
-        "a10884ccc009a2d6bc277215624073644d8cdd60099814d8825c7307d24eb1ca"
+        "a75a78b2baf473588e31b8460130cf17ab0d677eb15bfb299591d716e590be0b"
     )
 
 
@@ -186,6 +186,7 @@ def test_only_reviewed_desktop_codes_extend_the_previous_vocabulary():
         "app_started_window_not_located",
         "app_window_unfocused",
         "detail_focused_window_unavailable",
+        "libxkbcommon_x11_missing",
     }
     previous = _AUDIT_REASON_CODES - additions
     assert hashlib.sha256("\n".join(sorted(previous)).encode()).hexdigest() == (

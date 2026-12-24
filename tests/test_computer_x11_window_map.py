@@ -41,6 +41,8 @@ class Window:
 
 
 class Inventory:
+    id = 1000  # root XID
+
     def __init__(self, *windows):
         self.windows = {w.id: w for w in windows}
         self.children = list(windows)

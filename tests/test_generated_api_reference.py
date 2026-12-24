@@ -58,7 +58,7 @@ def test_api_links_resolve_to_registered_handlers_at_source_commit():
 def test_routes_exactly_match_characterization_method_path_name_and_order():
     rows = reference.collect_rest_routes()
     assert [(r.method, r.path, r.handler_name) for r in rows] == EXPECTED_ROUTES
-    assert len(rows) == 236
+    assert len(rows) == 238
     assert len({(r.method, r.path) for r in rows}) == len(rows)
     rendered = reference.render().split("## Other HTTP and WebSocket routes", 1)[0]
     table = [line.split(" | ") for line in rendered.splitlines() if line.startswith("| ")][2:]
@@ -105,6 +105,8 @@ def test_every_purpose_and_owner_come_from_the_registered_handler():
         ("POST", "/api/ollama/model", True, False),
         ("GET", "/api/config", True, False),
         ("POST", "/api/config/image-models", True, False),
+        ("PUT", "/api/config/email/password", True, True),
+        ("POST", "/api/config/email/test", True, True),
         ("POST", "/api/mcp/limits", True, False),
         ("POST", "/api/computer/reconcile", True, False),
         ("GET", "/api/sessions/token-usage", True, True),
@@ -237,7 +239,7 @@ def test_generation_does_not_load_config_start_services_or_read_ui(monkeypatch):
     # Constructors can register routes but must not inspect UI assets on disk.
     monkeypatch.setattr(reference.Path, "is_dir", forbidden)
     monkeypatch.setattr(reference.Path, "is_file", forbidden)
-    assert "**236 REST registrations**" in reference.render()
+    assert "**238 REST registrations**" in reference.render()
 
 
 def test_cli_is_offline_and_works_outside_repo_without_git(tmp_path):

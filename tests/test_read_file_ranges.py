@@ -455,8 +455,8 @@ def _after_a_banner(executor, banner="Authorized use only.\nActivity is monitore
     """Without connection reuse, a login banner is part of every command's output (#916)."""
     run = executor.files_docs_tools._run_on_host
 
-    async def run_on_host(host, command):
-        output, code = await run(host, command)
+    async def run_on_host(host, command, **kwargs):
+        output, code = await run(host, command, **kwargs)
         return banner + output, code
 
     executor.files_docs_tools._run_on_host = run_on_host

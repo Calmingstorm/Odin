@@ -13,7 +13,13 @@ from typing import Any, NamedTuple
 
 from ..config.schema import ToolsConfig
 from ..odin_log import get_logger
-from ..permissions.host_access import HostAccessManager
+from ..permissions.host_access import (
+    HostAccessManager,
+    ScheduledHostScope,
+    needs_default_host,
+    resolve_default_host,
+    scheduled_default_host,
+)
 from ..permissions.manager import PermissionManager
 from ..runtime_paths import runtime_install_root
 from .branch_freshness import (
@@ -442,13 +448,7 @@ class ToolExecutor:
         if self._host_access:
             if not user_id:
                 return ""
-            default = self._host_access.get_default_host(user_id)
-            if default:
-                return default
-            configured = self.host_registry.default_host
-            if configured and self._host_access.is_host_allowed(user_id, configured):
-                return configured
-            return ""
+            return resolve_default_host(self._host_access, user_id, self.host_registry.default_host)
         configured = self.host_registry.default_host
         if configured:
             return configured
@@ -766,6 +766,7 @@ class ToolExecutor:
             target.ssh_user,
             timeout=timeout,
             target=target,
+            machine_reply=True,
         )
 
     async def _exec_remote_target_once(self, target, command: str, timeout: int):
@@ -782,6 +783,7 @@ class ToolExecutor:
             target=target,
             max_ssh_attempts=1,
             ssh_multiplex=False,
+            machine_reply=True,
         )
 
     def check_permission(self, tool_name: str, user_id: str | None) -> str | None:
@@ -858,7 +860,18 @@ class ToolExecutor:
             from .builtin_policy import disabled_rejection
 
             return disabled_rejection(tool_name)
-        if tool_name in {"run_command", "run_script"} and not prepared.get("host"):
+        scheduled = ScheduledHostScope.current()
+        if scheduled and needs_default_host(tool_name, prepared):
+            # Bind before yielding to the handler. A later revocation must
+            # deny this alias, not send a validation bundle to localhost.
+            field = "default_host" if tool_name == "validate_action" else "host"
+            allowed = scheduled.allowed()
+            try:
+                prepared[field] = scheduled_default_host(tool_name, scheduled.default, allowed)
+            except ValueError as exc:
+                return ToolResult(output=str(exc), ok=False,
+                                  error="host_denied", tool_name=tool_name)
+        elif tool_name in {"run_command", "run_script"} and not prepared.get("host"):
             default = self._resolve_default_host(user_id)
             if default:
                 prepared["host"] = default
@@ -1277,7 +1290,9 @@ class ToolExecutor:
         async def exec_where_tests_run(addr: str, git_command: str, user: str):
             # The user-command context the test ran in: the local workspace, or
             # the remote login directory. Never Odin's own working directory.
-            return await self._exec_command(addr, git_command, user, use_workspace=True)
+            return await self._exec_command(
+                addr, git_command, user, use_workspace=True, machine_reply=True,
+            )
 
         try:
             status = await check_branch_freshness(
@@ -1390,6 +1405,7 @@ class ToolExecutor:
         max_ssh_attempts: int | None = None,
         ssh_multiplex: bool = True,
         end_with_channel: bool = False,
+        machine_reply: bool = False,
     ) -> tuple[int, str]:
         """Execute a command locally or via SSH depending on host address.
 
@@ -1473,6 +1489,8 @@ class ToolExecutor:
         )
         if end_with_channel:
             ssh_kwargs["end_with_channel"] = True
+        if machine_reply:
+            ssh_kwargs["machine_reply"] = True
         bh = self.bulkheads.get("ssh")
         if bh:
             try:
@@ -1493,6 +1511,7 @@ class ToolExecutor:
         use_command_shell: bool = False,
         raw_output: bool = False,
         end_with_channel: bool = False,
+        machine_reply: bool = False,
     ) -> str | tuple[str, int]:
         """Run a command on an aliased host.
 
@@ -1512,6 +1531,8 @@ class ToolExecutor:
             return f"Unknown or disallowed host: {alias}"
         record_host(lease)
         channel_kwargs: dict[str, Any] = {"end_with_channel": True} if end_with_channel else {}
+        if machine_reply:
+            channel_kwargs["machine_reply"] = True
         with lease:
             target = lease.target
             code, output = await lease.run(

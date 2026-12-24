@@ -145,9 +145,12 @@ is guidance, not authority.
   to a host file. With no `attachment`, `post_file` behaves exactly as before and
   never opens the output store. This tolerance of null or blank values is the
   handler's: canonical and nested inputs must omit unused fields.
-- A web or API chat whose reply has already been sent can only name files in a
-  later post, so posting a retained file there is refused before anything is
-  sent. Background tasks still cannot post files.
+- In a web or API chat, a retained file sent before the reply goes out travels
+  with that reply. Afterward, a loop can still post the file in the same chat
+  if the requester is signed in and owns the chat. Only the owner can download
+  it. Anonymous chats, chats the requester does not own and stateless
+  `/api/execute` requests refuse later files without posting even the caption.
+  Background tasks still cannot call `post_file`.
 - A posted file is a copy outside retention's lifetime: expiry does not retract
   it. Binary bytes are not secret-scrubbed. Posting a file from a failed tool
   result neither reruns that tool nor changes its recorded outcome.

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -25,10 +26,11 @@ from ..odin_log import get_logger
 from ..scheduler.scheduler import NonRetryableScheduleError
 from ..tools import ToolResult
 from ..tools.nested_payload import validate_nested_payload
+from ..tools.output_authorization import request_host_authorizer, tool_scope_allows
 from ..tools.output_delivery import DeliveredOutput
 from ..tools.runtime_delivery import complete_output_text
 from .background_task import _check_condition, _is_error_output
-from .delivery import close_open_fence
+from .fences import truncated_copy
 from .mcp_dispatch import uncertain_outcome as mcp_uncertain_outcome
 from .response_guards import scrub_response_secrets
 from .tool_loop import _LoopMessageProxy
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from ..audit.logger import AuditLogger
     from ..tools.executor import ToolExecutor
     from ..tools.hosts import HostRegistry
+    from ..web.schedule_delivery import WebScheduleDelivery
     from .llm_gateway import LLMGateway
     from .native_tools.agents_tasks import AgentTaskTools
     from .scheduled_report import ScheduledReportPaginationService
@@ -92,6 +95,7 @@ class ScheduledEventsDeps:
     agent_task_tools: AgentTaskTools  # agent result collection in workflows
     scheduled_reports: ScheduledReportPaginationService | None = None
     host_registry: HostRegistry | None = None
+    web_chat: WebScheduleDelivery | None = None
 
 
 class ScheduledEventHandlers:
@@ -106,14 +110,16 @@ class ScheduledEventHandlers:
         self._tool_loop = deps.tool_loop
         self._agent_task_tools = deps.agent_task_tools
         self._scheduled_reports = deps.scheduled_reports
+        self._web_chat = deps.web_chat
 
-    async def _on_scheduled_digest(self, schedule: dict) -> None:
+    async def _on_scheduled_digest(self, schedule: dict, channel=None) -> None:
         """Run the daily infrastructure digest and post results."""
         channel_id = schedule.get("channel_id")
         if not channel_id:
             raise RuntimeError(f"Digest {schedule['id']} has no channel_id")
 
-        channel = self._get_channel(int(channel_id))
+        if channel is None:
+            channel = self._get_channel(int(channel_id))
         if not channel:
             raise RuntimeError(f"Digest channel {channel_id} not found")
 
@@ -210,7 +216,10 @@ class ScheduledEventHandlers:
             if self._host_registry is not None
             else self._get_config().tools.hosts
         )
+        allowed = request_host_authorizer.get() if "_web_grant" in schedule else None
         for host_alias in aliases:
+            if allowed and not allowed(host_alias):
+                continue
             disk, memory = _digest_probes(self._declared_os(host_alias, aliases))
             tasks.append(
                 self._execute_scheduled_tool(
@@ -304,6 +313,8 @@ class ScheduledEventHandlers:
         scheduled_token = scheduled_dispatch.set(tool_name == "spawn_agent")
         try:
             denial = self._tool_executor.check_permission(tool_name, execution_id)
+            if not tool_scope_allows(tool_name):
+                denial = "Permission denied: restricted tool authority."
             if isinstance(denial, str) and denial:
                 return ToolResult(
                     output=denial, ok=False, error="permission_denied", tool_name=tool_name
@@ -416,7 +427,7 @@ class ScheduledEventHandlers:
                 for line in (condition_error, urgent):
                     if line and line not in text[:1900]:
                         text = f"{line}\n{text}"
-                text = close_open_fence(text[:1900]) + "\n... (truncated)"
+                text = truncated_copy(text, 1900)
             return text
 
         for i, step in enumerate(steps):
@@ -592,6 +603,14 @@ class ScheduledEventHandlers:
             )
         return workflow_ok
 
+    def _destination(self, schedule: dict, *, failure_alert: bool = False):
+        if schedule.get("web_chat") or "_web_grant" in schedule:
+            if self._web_chat is None:
+                raise RuntimeError("Web chat delivery unavailable")
+            return self._web_chat.open(schedule, self._get_channel, failure_alert=failure_alert)
+        channel_id = schedule.get("channel_id")
+        return nullcontext(self._get_channel(int(channel_id)) if channel_id else None)
+
     async def _on_schedule_failure(self, schedule: dict, consecutive: int) -> None:
         """Alert callback fired when a schedule crosses the consecutive-failure
         threshold. Previously never wired, so the alerting path was dead."""
@@ -603,10 +622,10 @@ class ScheduledEventHandlers:
             f"```\n{str(last_error)[:1000]}\n```"
         )
         try:
-            channel = self._get_channel(int(channel_id)) if channel_id else None
-            if channel:
-                await channel.send(scrub_response_secrets(text))
-            else:
+            with self._destination(schedule, failure_alert=True) as channel:
+                if channel:
+                    await channel.send(scrub_response_secrets(text))
+                    return
                 log.warning(
                     "Schedule %s failed %d times but channel %s is unavailable for alert",
                     schedule.get("id"),
@@ -633,18 +652,21 @@ class ScheduledEventHandlers:
         if not channel_id:
             raise RuntimeError(f"Scheduled task {schedule['id']} has no channel_id")
 
-        channel = self._get_channel(int(channel_id))
-        if not channel:
-            raise RuntimeError(f"Scheduled task channel {channel_id} not found")
+        with self._destination(schedule) as channel:
+            if not channel:
+                raise RuntimeError(f"Scheduled task channel {channel_id} not found")
+            await self._deliver_scheduled_task(schedule, channel)
 
+    async def _deliver_scheduled_task(self, schedule: dict, channel) -> None:
         if schedule["action"] == "digest":
-            await self._on_scheduled_digest(schedule)
+            await self._on_scheduled_digest(schedule, channel)
             return
 
         if schedule["action"] == "reminder":
             msg = schedule.get("message", schedule["description"])
             # Resolve @username mentions to proper Discord <@ID> mentions
-            msg = self._resolve_mentions(msg)
+            if not schedule.get("web_chat"):
+                msg = self._resolve_mentions(msg)
             try:
                 await channel.send(f"**Scheduled reminder:** {msg}")
             except Exception as e:

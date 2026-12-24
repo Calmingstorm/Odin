@@ -7,15 +7,45 @@ different paths: an outbound notifier is a separate subsystem, not covered here.
 ## Who scheduled work runs as
 
 Discord-created schedules run as their creator. System schedules created through
-the WebUI, REST API or a skill without a requester run as `scheduler` with the
-admin tool tier. Host access is *still enforced*: a Host Access entry named
-`scheduler` supplies its allowed hosts and default host, if present; otherwise
-the Default Policy applies. To create that entry (the WebUI Add user picker only
-accepts numeric Discord IDs), use `PUT /api/host-access/user/scheduler` with
+the Schedules page, the schedules REST API or a skill without a requester run
+as `scheduler` with the admin tool tier. Host access is *still enforced*: a
+Host Access entry named `scheduler` supplies its allowed hosts and default host,
+if present; otherwise the Default Policy applies. To create that entry (the
+WebUI Add user picker only accepts numeric Discord IDs), use
+`PUT /api/host-access/user/scheduler` with
 `{"allowed_hosts":["your-host"],"default_host":""}`. It then appears on
 System → Host Access. Widening the Default Policy grants access to every
 unlisted user, not just system schedules. Digests report denied or failed host
 probes as collection failures; if every probe fails, the digest run fails.
+
+## Schedules made in a web chat
+
+Reminders, check and workflow results, digests and failure alerts arrive in the
+chat where you scheduled them. No Discord connection is needed. `/api/execute`
+refuses chat schedules because it cannot receive later posts. Web chats reject
+`report_format` because it requires Discord reactions.
+
+Each run can use only tools and hosts allowed both when you scheduled the work
+and now. That includes inherited host policy. A command without a host uses the
+saved default or stops; it never switches to a new default. Editing the work or
+timing refreshes these permissions. Pausing or moving delivery does not.
+
+Rotating a key keeps the schedule working. For static keys sharing a `user_id`,
+only admin keys that allow `schedule_task` count, and their limits intersect.
+Losing the last eligible key blocks runs, including reminders. Schedules made
+locally without a login stop when you enable authentication.
+
+Only the owner can edit the work, timing or destination. You can move delivery
+to Discord and back to a chat you own. The same limits apply, but Discord
+delivery needs a connection. Other admins can pause, resume, run or delete the
+schedule and reset its failure count.
+
+On upgrade to 4.43.0, Odin matches older chat schedules to their owner's
+current scheduling credentials. If exactly one matches, its limits at upgrade apply and
+checks that requested Discord formatting now post plain text. If none or
+several match, Odin pauses the schedule. Recreate it in chat. Odin also pauses
+overdue one-time runs and those that ran out of retries. Set a new time on the
+Schedules page to re-arm them. A pending future retry keeps its time.
 
 ## When due schedules run
 
@@ -126,5 +156,6 @@ not ready to send. Schedules already fired even if this final delivery fails.
 Trigger machinery errors are logged without changing the response; individual
 action failures appear in that schedule's history. A sender retrying after a
 5xx can repeat the effects. Redeliveries are not deduplicated. While Discord
-is disconnected, non-webhook triggered schedules and paused schedules are
-skipped rather than queued.
+is disconnected, triggered schedules that need Discord are skipped rather than
+queued. Web chat schedules and webhook actions can still run. Paused schedules
+are always skipped.

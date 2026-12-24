@@ -60,6 +60,7 @@ from ..tools.workspace import DEFAULT_MEMORY_PATH
 from ..trajectories.saver import TrajectorySaver
 from ..turn_state import TurnStateStore
 from ..usage import UsageRollup
+from ..web.schedule_delivery import WebScheduleDelivery
 from .channel_config import ChannelConfigManager
 from .channel_logger import ChannelLogger
 from .channel_state import ChannelStateRegistry
@@ -1031,9 +1032,12 @@ def build_components(bot, services: BotServices) -> BotComponents:
         get_channel=lambda cid: bot.get_channel(cid),
     )
 
+    web_chat = WebScheduleDelivery(bot)
+    web_chat.bind_legacy(services.scheduler)
     scheduled_events = ScheduledEventHandlers(
         ScheduledEventsDeps(
             get_config=lambda: bot.config,
+            web_chat=web_chat,
             # late-bound through the bot: tests (and any future hot swap)
             # replace bot.get_channel per-instance — a captured bound method
             # would go stale (caught by characterization when first captured)

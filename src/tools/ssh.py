@@ -5,6 +5,7 @@ import codecs
 import contextlib
 import os
 import re
+import secrets
 import shlex
 import signal
 from collections.abc import Awaitable, Callable
@@ -454,6 +455,7 @@ async def run_ssh_command(
     target_id: str = "",
     multiplex: bool = True,
     end_with_channel: bool = False,
+    machine_reply: bool = False,
 ) -> tuple[int, str]:
     """Run a command on a remote host via SSH. Returns (exit_code, output).
 
@@ -485,7 +487,18 @@ async def run_ssh_command(
     """
     if not multiplex:
         pool = None
-    remote_command = remote_foreground_command(command) if end_with_channel else command
+    # Only non-streamed machine replies opt in. Print inside the final login
+    # shell (also on the no-python fallback), after both startup files. Move
+    # the command's own stderr onto stdout there: ssh may deliver earlier
+    # login stderr *after* the reply. Never put that stream in the evidence.
+    remote_command = command
+    boundary = ""
+    if machine_reply:
+        marker = f"odin-reply-{secrets.token_hex(16)}"
+        boundary = f"\n{marker}\n"
+        remote_command = f"exec 2>&1; printf '\\n{marker}\\n'; {command}"
+    if end_with_channel:
+        remote_command = remote_foreground_command(remote_command)
     if pool is not None:
         ssh_args: list[str] = []
     else:
@@ -574,9 +587,10 @@ async def run_ssh_command(
                 *ssh_args,
                 stdin=asyncio.subprocess.PIPE if end_with_channel else None,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
+                stderr=asyncio.subprocess.PIPE if machine_reply else asyncio.subprocess.STDOUT,
             )
-            if on_output is not None:
+            reply = None
+            if on_output is not None and not machine_reply:
                 exit_code, output = await _read_lines_with_callback(
                     proc,
                     timeout,
@@ -584,19 +598,32 @@ async def run_ssh_command(
                     single_deadline=end_with_channel,
                     settled_cleanup=True,
                 )
-            elif end_with_channel:
-                # Never communicate(): it closes stdin at once, which would
-                # end the remote command at once.
-                assert proc.stdout is not None
-                async with asyncio.timeout(timeout):
-                    stdout = await proc.stdout.read()
-                    await proc.wait()
-                output = stdout.decode("utf-8", errors="replace")
-                exit_code = proc.returncode or 0
             else:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                if end_with_channel:
+                    # communicate() would close channel stdin at once. Drain
+                    # both pipes concurrently under the same deadline.
+                    assert proc.stdout is not None
+                    async with asyncio.timeout(timeout):
+                        if machine_reply:
+                            assert proc.stderr is not None
+                            stdout, stderr = await asyncio.gather(
+                                proc.stdout.read(), proc.stderr.read(),
+                            )
+                        else:
+                            stdout, stderr = await proc.stdout.read(), None
+                        await proc.wait()
+                else:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
                 output = stdout.decode("utf-8", errors="replace")
                 exit_code = proc.returncode or 0
+                if machine_reply:
+                    # Only stdout carries a reply. Keep both streams intact for
+                    # failed connections, with ssh's own final diagnostic last.
+                    _, found, body = output.partition(boundary)
+                    if found:
+                        reply = body
+                    if stderr:
+                        output += ("\n" if output else "") + stderr.decode("utf-8", "replace")
 
             if pool is not None:
                 # Compatibility with a live socket inherited from the old
@@ -615,6 +642,16 @@ async def run_ssh_command(
                 note = _lost_connection_note(host)
                 output = output.rstrip("\n") + "\n" + note if output.strip() else note
 
+            if machine_reply and 0 <= exit_code < 255:
+                # No boundary means even a zero exit and plausible text are not
+                # evidence. A real empty reply, though, has a settled exit.
+                if reply is None:
+                    # Unlike validation, file, job and git callers use the
+                    # status alone to decide whether to parse a successful reply.
+                    code = exit_code if end_with_channel else exit_code or 1
+                    return code, CommandUnavailable(_truncate_output(output))
+                return exit_code, _truncate_output(reply)
+
             if end_with_channel:
                 # Handed to ssh once, so it is never sent again. 255 is ssh's
                 # own failure status (a lost channel) and also a status the
@@ -625,6 +662,8 @@ async def run_ssh_command(
                 # Neither an ambiguous SSH exit nor a killed local client
                 # supplies evidence for a command comparison.
                 if exit_code == 255 or exit_code < 0:
+                    if machine_reply:
+                        output = output.replace(boundary, "\n", 1)
                     return exit_code, CommandUnavailable(_truncate_output(output))
                 return exit_code, _truncate_output(output)
             if lost:

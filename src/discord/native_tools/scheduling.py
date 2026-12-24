@@ -169,6 +169,9 @@ class SchedulingTools:
 
     async def _handle_schedule_task(self, message, inp: dict) -> str:
         """Create a scheduled task."""
+        web = getattr(message.channel, "reads_stored_session", False) is True
+        if web and message.channel.ephemeral:
+            return ToolFailure("Nothing can arrive later in /api/execute. Use a persistent chat.")
         # Codex inputs arrive already decoded and checked by RequestToolAdapter.
         # Other providers keep the historical schedule input behavior.
         nested_validated = isinstance(inp, ValidatedNestedPayload)
@@ -190,6 +193,7 @@ class SchedulingTools:
                 cron_timezone=inp.get("cron_timezone"),
                 requester_id=str(message.author.id),
                 report_format=inp.get("report_format"),
+                **({"web_chat": True} if web else {}),
                 **({"nested_payload_validated": True} if nested_validated else {}),
             )
             if schedule.get("trigger"):
@@ -222,7 +226,9 @@ class SchedulingTools:
             else:
                 stype = "one-time"
             next_run = s.get("next_run", "on trigger" if s.get("trigger") else "N/A")
-            if s.get("cron") and not s.get("trigger"):
+            if s.get("retry_at") and not s.get("paused") and not self.scheduler.is_running(s["id"]):
+                next_run = _when_it_runs(s).removeprefix("Next run: ")
+            elif s.get("cron") and not s.get("trigger"):
                 local = _local_time(next_run, s.get("timezone"))
                 if local:
                     next_run = f"{next_run} ({local})"

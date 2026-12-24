@@ -579,6 +579,7 @@ export default {
         files: extras.files || [],
         // The stored message's id (a question's, a reply's), once known.
         serverId: extras.serverId || null,
+        postRevision: extras.postRevision || 0,
         // A correction sent to a running turn: { question, sequence, status, detail }.
         correction: extras.correction || null,
         // A question's attached files, as this page sent them: [{ name, size }].
@@ -958,9 +959,19 @@ export default {
       });
     }
 
-    // A post's identity: the server pushes it with its stored timestamp.
+    // New posts have ids. Older stored posts still match by time and text.
     function postKey(m) {
-      return `${m.timestamp}\u0000${m.content}`;
+      return m.serverId || `${m.timestamp}\u0000${m.content}`;
+    }
+
+    function updatePost(msg, content, revision, files) {
+      if (revision >= msg.postRevision) {
+        msg.content = content;
+        msg.html = renderMarkdown(content);
+        msg.images = extractImageUrls(content);
+        msg.postRevision = revision;
+      }
+      if (files) msg.files = files;
     }
 
     // WebSocket chat handler
@@ -996,10 +1007,16 @@ export default {
       const post = {
         content: data.content || '',
         timestamp: data.timestamp ? data.timestamp * 1000 : Date.now(),
+        serverId: data.post_id || null,
+        postRevision: data.revision || 0,
       };
-      // A history load that ran after it was stored already shows it.
-      if (messages.value.some((m) => m.post && postKey(m) === postKey(post))) return;
-      addMessage('bot', post.content, { post: true, timestamp: post.timestamp });
+      const same = messages.value.find((m) => m.post && postKey(m) === postKey(post));
+      if (same) {
+        updatePost(same, post.content, post.postRevision, data.files);
+        nextTick(() => attachCopyButtons());
+      } else {
+        addMessage('bot', post.content, { ...post, post: true, files: data.files });
+      }
     }
 
     async function sendViaRest(content, messageId, attachments = []) {
@@ -1092,20 +1109,26 @@ export default {
         // reply, by stored id and role) stays that message, once, in place.
         const onPage = new Map();
         for (const m of messages.value) {
-          if (m.serverId && !m.post) onPage.set(`${m.role}\u0000${m.serverId}`, m);
+          if (m.serverId) onPage.set(`${m.post ? 'post' : m.role}\u0000${m.serverId}`, m);
         }
         const { held } = keptState();
         const loaded = [];
         for (const m of records) {
           const role = m.role === 'user' ? 'user' : 'bot';
           const post = m.role === 'post';
-          const serverId = !post && m.message_id ? m.message_id : null;
+          const serverId = post ? m.post_id : m.message_id;
           const timestamp = m.timestamp ? m.timestamp * 1000 : Date.now();
-          const same = serverId && onPage.get(`${role}\u0000${serverId}`);
-          const files = m.role === 'assistant' && Array.isArray(m.files) ? m.files : [];
+          const same = serverId && onPage.get(`${post ? 'post' : role}\u0000${serverId}`);
+          const files = (post || m.role === 'assistant') && Array.isArray(m.files) ? m.files : [];
+          const postRevision = m.revision || 0;
           if (same) {
             same.timestamp = timestamp;
-            if (!same.files.length) same.files = files;
+            if (post) {
+              updatePost(same, m.content || '', postRevision, files);
+              if (!same.content.trim() && !same.files.length) continue;
+            } else if (!same.files.length) {
+              same.files = files;
+            }
             loaded.push(same);
             continue;
           }
@@ -1115,10 +1138,10 @@ export default {
             const prefixMatch = content.match(/^\[.*?\]:\s*/);
             if (prefixMatch) content = content.slice(prefixMatch[0].length);
           }
-          const details = role === 'bot' && serverId ? held.get(serverId) : undefined;
+          const details = !post && role === 'bot' && serverId ? held.get(serverId) : undefined;
           // A reply of files only has no text, even on a cold page.
           if (!content.trim() && !details && !files.length) continue;
-          const msg = makeMessage(role, content, { post, timestamp, serverId, files });
+          const msg = makeMessage(role, content, { post, timestamp, serverId, files, postRevision });
           if (details) applyHeld(msg, details);
           loaded.push(msg);
         }
