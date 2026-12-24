@@ -287,10 +287,18 @@ class TestConnectLimits:
         finally:
             await manager.shutdown()
 
-    def test_the_steps_of_a_connection_fit_in_its_limit(self):
-        # Otherwise a longer wait for one step would change nothing.
-        probe = client_mod._PROBE_TIMEOUT
-        assert probe + client_mod._STDIO_INIT_TIMEOUT <= manager_mod._STDIO_CONNECT_BUDGET_S
+    async def test_a_server_that_never_answers_says_what_was_missing(self, monkeypatch):
+        """The start ends itself: the limit around it knows no reason."""
+        monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.2)
+        monkeypatch.setattr(client_mod, "STDIO_START_TIMEOUT", 0.6)
+        manager = await self._started()
+        try:
+            await manager.add_server("mute", _stdio_config("silent"))
+            [server] = manager.get_status()["servers"]
+            assert "no reply to initialize within 0." in server["last_error"]
+        finally:
+            await manager.shutdown()
+        assert manager_mod._STDIO_CONNECT_BUDGET_S > 60  # the unpatched start fits into it
 
 
 class TestPublicationLimits:

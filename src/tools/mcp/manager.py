@@ -36,7 +36,7 @@ from ...config.schema import MCPConfig
 from ...llm.secret_scrubber import scrub_output_secrets
 from ...odin_log import get_logger
 from . import protocol as proto
-from .client import DiscoveryResult, MCPServerConnection, ToolRecord
+from .client import STDIO_START_TIMEOUT, DiscoveryResult, MCPServerConnection, ToolRecord
 from .errors import MCPConfigError, MCPError
 from .outcomes import OUTCOME_FAILED, MCPToolOutcome
 
@@ -60,8 +60,9 @@ _BACKOFF_BASE_S = 5.0
 _BACKOFF_MAX_S = 1800.0
 _CONNECT_BUDGET_S = 20.0
 # A server Odin starts himself may be downloading first (docker run, uvx, npx).
-# Stopping it there makes the next attempt begin again (#913).
-_STDIO_CONNECT_BUDGET_S = 60.0
+# Stopping it there makes the next attempt begin again (#913). The client ends the
+# start itself and says why; this is the limit around it.
+_STDIO_CONNECT_BUDGET_S = STDIO_START_TIMEOUT + 5.0
 # How long a saved change waits for the first attempt before it answers.
 _FIRST_ATTEMPT_WAIT_S = 35.0
 

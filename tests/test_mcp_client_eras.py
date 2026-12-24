@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestServer
 from src.tools.mcp import client as client_mod
 from src.tools.mcp import protocol as proto
 from src.tools.mcp.client import MCPServerConnection, ToolRecord
-from src.tools.mcp.errors import MCPConnectError, MCPProtocolError, MCPTimeoutError
+from src.tools.mcp.errors import MCPConnectError, MCPError, MCPProtocolError, MCPTimeoutError
 from src.tools.mcp.transport_http import HttpTransport
 from tests.fakes.mcp_http import make_app
 
@@ -87,9 +87,9 @@ class TestStdioEraDetection:
 
     async def test_silent_server_times_out_through_both_phases(self, monkeypatch):
         monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.4)
-        monkeypatch.setattr(client_mod, "_STDIO_INIT_TIMEOUT", 0.4)
+        monkeypatch.setattr(client_mod, "STDIO_START_TIMEOUT", 0.8)
         conn = _stdio("silent")
-        with pytest.raises(MCPTimeoutError, match="no reply to initialize within 0.4s"):
+        with pytest.raises(MCPTimeoutError, match="no reply to initialize within"):
             await conn.connect()
         assert not conn.connected
 
@@ -125,6 +125,79 @@ class TestStdioEraDetection:
         with pytest.raises(MCPConnectError, match="modern"):
             await conn.connect()
         assert not conn.connected
+
+    async def test_a_slow_server_that_dies_ends_the_start_at_once(self, monkeypatch):
+        monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.2)
+        slow = "import runpy, sys, time; time.sleep(0.6); sys.argv = ['x', 'legacy-die-always']; " \
+               f"runpy.run_path({FAKE!r}, run_name='__main__')"
+        conn = MCPServerConnection("slow", "stdio", command=sys.executable, args=["-c", slow])
+        async with asyncio.timeout(client_mod.STDIO_START_TIMEOUT / 2):
+            with pytest.raises(MCPConnectError, match="fresh legacy initialization failed"):
+                await conn.connect()
+
+
+# Answers each request in its own time: {method: [seconds, reply]}.
+_UNHURRIED = """
+import json, sys, threading
+plan, lock = json.loads(sys.argv[1]), threading.Lock()
+def say(request, reply):
+    with lock:
+        print(json.dumps({"jsonrpc": "2.0", "id": request, **reply}), flush=True)
+for line in sys.stdin:
+    message = json.loads(line)
+    if plan.get(message["method"]):
+        seconds, reply = plan[message["method"]]
+        threading.Timer(seconds, say, (message["id"], reply)).start()
+"""
+MODERN = {"result": {"resultType": "complete", "supportedVersions": ["2026-07-28"],
+                     "capabilities": {"tools": {}}}}
+LEGACY = {"result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                     "serverInfo": {"name": "s", "version": "1"}}}
+UNKNOWN = {"error": {"code": -32601, "message": "Method not found"}}
+
+
+class TestStdioStartLimit:
+    """#913: one limit from the launch to the handshake, and until then either answer counts."""
+
+    @staticmethod
+    def _server(discover, initialize) -> MCPServerConnection:
+        plan = json.dumps({"server/discover": discover, "initialize": initialize})
+        return MCPServerConnection(
+            "unhurried", "stdio", command=sys.executable, args=["-c", _UNHURRIED, plan])
+
+    @pytest.mark.parametrize("discover,initialize,era", [
+        ([0.5, MODERN], [0, UNKNOWN], "modern"),  # its refusal is ready first
+        ([0.5, MODERN], None, "modern"),
+        ([0.4, UNKNOWN], [0.5, LEGACY], "legacy"),
+        (None, [0.5, LEGACY], "legacy"),
+        ([0, UNKNOWN], [0.5, LEGACY], "legacy"),  # it loads only when it is initialized
+    ], ids=["refused first", "never initialized", "both late", "never probed", "slow handshake"])
+    async def test_it_connects_whichever_answer_comes_late(
+        self, monkeypatch, discover, initialize, era
+    ):
+        monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.2)
+        conn = self._server(discover, initialize)
+        await conn.connect()
+        try:
+            assert conn.era == era and conn.connected
+            assert conn._pending == {}  # noqa: SLF001
+        finally:
+            await conn.disconnect()
+
+    @pytest.mark.parametrize("discover,initialize,reason", [
+        (None, None, "no reply to initialize within"),
+        ([0, UNKNOWN], None, "no reply to initialize within"),
+        (None, [0, UNKNOWN], "initialize failed.*Method not found"),
+    ], ids=["silent", "loads too long", "refused"])
+    async def test_otherwise_it_fails_at_the_limit_with_its_reason(
+        self, monkeypatch, discover, initialize, reason
+    ):
+        monkeypatch.setattr(client_mod, "_PROBE_TIMEOUT", 0.2)
+        monkeypatch.setattr(client_mod, "STDIO_START_TIMEOUT", 1.0)
+        conn = self._server(discover, initialize)
+        with pytest.raises(MCPError, match=reason):
+            await conn.connect()
+        assert conn._stdio is None and conn._pending == {}  # noqa: SLF001
 
 
 class TestStdioDiscoveryAndCalls:
@@ -1208,13 +1281,13 @@ class TestStdioProbeCasualtyRespawn:
 
         monkeypatch.setattr(conn, "_new_stdio_transport", FreshTransport)
 
-        async def fail_initialize():
+        async def fail_initialize(_deadline):
             raise MCPConnectError("unsupported")
 
         monkeypatch.setattr(conn, "_initialize_legacy_stdio", fail_initialize)
         with pytest.raises(MCPConnectError):
             await conn._respawn_probe_casualty_for_legacy(  # noqa: SLF001
-                DeadTransport()  # type: ignore[arg-type]
+                DeadTransport(), 0.0  # type: ignore[arg-type]
             )
 
     async def test_stdio_server_reply_is_bound_to_originating_transport(self):
@@ -1275,13 +1348,13 @@ class TestStdioProbeCasualtyRespawn:
         fresh = FreshTransport()
         monkeypatch.setattr(conn, "_new_stdio_transport", lambda: fresh)
 
-        async def fail_initialize():
+        async def fail_initialize(_deadline):
             raise MCPConnectError("unsupported")
 
         monkeypatch.setattr(conn, "_initialize_legacy_stdio", fail_initialize)
         with pytest.raises(MCPConnectError) as excinfo:
             await conn._respawn_probe_casualty_for_legacy(  # noqa: SLF001
-                DeadTransport()  # type: ignore[arg-type]
+                DeadTransport(), 0.0  # type: ignore[arg-type]
             )
         assert "first process exit status 7" in str(excinfo.value)
 
@@ -1289,7 +1362,7 @@ class TestStdioProbeCasualtyRespawn:
     async def test_respawn_does_not_wrap_process_control_exceptions(self, monkeypatch, control):
         conn = _stdio("legacy-die-on-discover")
 
-        async def stop_control():
+        async def stop_control(_deadline):
             raise control
 
         monkeypatch.setattr(conn, "_initialize_legacy_stdio", stop_control)

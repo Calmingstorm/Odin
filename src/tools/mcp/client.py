@@ -65,8 +65,8 @@ log = get_logger("mcp.client")
 
 _PROBE_TIMEOUT = 15.0
 _INIT_TIMEOUT = 15.0
-# A stdio server that ignores the probe may still be starting (#913).
-_STDIO_INIT_TIMEOUT = 45.0
+# From the launch of a stdio server to its handshake: it may be downloaded first (#913).
+STDIO_START_TIMEOUT = 60.0
 _LIST_TIMEOUT = 30.0
 _DEFAULT_CALL_TIMEOUT = 120.0
 _MAX_SERVER_REPLY_TASKS = 32
@@ -74,6 +74,10 @@ _SERVER_REPLY_DRAIN_TIMEOUT = 5.0
 _COMPLETED_REQUEST_IDS_LIMIT = 256
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def _seconds_until(deadline: float) -> float:
+    return round(max(0.0, deadline - asyncio.get_running_loop().time()), 1)
 
 
 def _clean_text(text: str, cap: int) -> str:
@@ -270,28 +274,13 @@ class MCPServerConnection:
         return transport
 
     async def _connect_stdio(self) -> None:
+        deadline = asyncio.get_running_loop().time() + STDIO_START_TIMEOUT
         transport = self._new_stdio_transport()
         self._stdio = transport
         try:
             await transport.start()
-            probe_id = next(self._ids)
-            probe = proto.build_request(
-                probe_id,
-                "server/discover",
-                {},
-                era=proto.ERA_MODERN,
-                version=proto.MODERN_VERSIONS[0],
-            )
             try:
-                try:
-                    reply = await self._stdio_roundtrip(probe_id, probe, _PROBE_TIMEOUT)
-                except MCPTimeoutError:
-                    # Silence: a legacy server ignores the probe, or a server
-                    # of either era is still starting.
-                    late = await self._initialize_after_silence(probe_id)
-                    if late is None:
-                        return
-                    reply = late
+                reply = await self._probe_stdio_era(deadline)
             except MCPStdioEOFError:
                 # A strict legacy server closed stdout and exited on the
                 # unknown probe (die-on-unknown-method class — Uncraftbar's
@@ -299,7 +288,9 @@ class MCPServerConnection:
                 # first process completely, then grant exactly one
                 # fresh-process legacy attempt. Era is established only if
                 # that initialize returns a valid supported result.
-                await self._respawn_probe_casualty_for_legacy(transport)
+                await self._respawn_probe_casualty_for_legacy(transport, deadline)
+                return
+            if reply is None:
                 return
             if "result" in reply:
                 self._adopt_modern(reply["result"])
@@ -314,7 +305,7 @@ class MCPServerConnection:
                 self.negotiated_version = selection.version
                 return
             # Any other error: legacy fallback.
-            await self._initialize_legacy_stdio()
+            await self._initialize_legacy_stdio(deadline)
         except BaseException:
             # Reap the ACTIVE transport: after a compatibility respawn the
             # local ``transport`` is the phase-one corpse — cleaning up only
@@ -324,7 +315,9 @@ class MCPServerConnection:
                 await active.shutdown()
             raise
 
-    async def _respawn_probe_casualty_for_legacy(self, dead: StdioTransport) -> None:
+    async def _respawn_probe_casualty_for_legacy(
+        self, dead: StdioTransport, deadline: float
+    ) -> None:
         """The one-shot compatibility respawn for servers that die on the
         era probe. Fully retires the first process group (bounded), starts
         exactly one fresh identical transport, and runs the legacy
@@ -346,7 +339,7 @@ class MCPServerConnection:
         self._stdio = fresh
         try:
             await fresh.start()
-            await self._initialize_legacy_stdio()
+            await self._initialize_legacy_stdio(deadline)
             # The replacement can return a valid initialize response and then
             # immediately close stdout. Give the reader a short, bounded
             # publication fence: it returns instantly on closure and never
@@ -376,28 +369,51 @@ class MCPServerConnection:
                 f"fresh legacy initialization failed{second_suffix}: {detail}"
             ) from e
 
-    async def _initialize_after_silence(self, probe_id: Any) -> dict | None:
-        """The legacy handshake with a server that has not answered the probe yet.
+    async def _probe_stdio_era(self, deadline: float) -> dict | None:
+        """The server's answer to the era probe, or None when it took the legacy handshake.
 
-        A slow modern server answers the probe once it is up and then refuses
-        ``initialize``: that late answer is returned and decides the era. None
-        means the legacy handshake worked.
+        A server that stays silent ignores the probe, or is still starting. It
+        gets ``initialize`` as well, and until the deadline either answer counts:
+        a modern one to the probe, which wins as it does for a server that starts
+        faster, or a legacy handshake. A refusal of one leaves the other open.
         """
-        late: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
-        self._pending[probe_id] = late
+        request = proto.build_request(
+            next(self._ids),
+            "server/discover",
+            {},
+            era=proto.ERA_MODERN,
+            version=proto.MODERN_VERSIONS[0],
+        )
+        probe = asyncio.create_task(
+            self._stdio_roundtrip(request["id"], request, _seconds_until(deadline)))
+        tasks: list[asyncio.Task] = [probe]
         try:
-            await self._initialize_legacy_stdio()
+            await asyncio.wait(tasks, timeout=_PROBE_TIMEOUT)
+            if probe.done():
+                return probe.result()
+            legacy = asyncio.create_task(self._initialize_legacy_stdio(deadline))
+            tasks.append(legacy)
+            while not all(task.done() for task in tasks):
+                await asyncio.wait(
+                    [task for task in tasks if not task.done()],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if probe.done() and probe.exception() is None:
+                    reply = probe.result()
+                    if "result" in reply or proto.is_recognized_modern_error(
+                        proto.rpc_error(reply)
+                    ):
+                        return reply
+                if legacy.done() and legacy.exception() is None:
+                    return None
+            legacy.result()  # raises why the handshake failed
             return None
-        except MCPConnectError:
-            if late.done() and late.exception() is None:
-                reply = late.result()
-                if "result" in reply or proto.is_recognized_modern_error(proto.rpc_error(reply)):
-                    return reply
-            raise
         finally:
-            self._pending.pop(probe_id, None)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _initialize_legacy_stdio(self) -> None:
+    async def _initialize_legacy_stdio(self, deadline: float) -> None:
         req_id = next(self._ids)
         request = proto.build_request(
             req_id,
@@ -410,7 +426,7 @@ class MCPServerConnection:
             era=proto.ERA_LEGACY,
             version=proto.LEGACY_VERSIONS_STDIO[0],
         )
-        reply = await self._stdio_roundtrip(req_id, request, _STDIO_INIT_TIMEOUT)
+        reply = await self._stdio_roundtrip(req_id, request, _seconds_until(deadline))
         err = proto.rpc_error(reply)
         if err is not None:
             raise MCPConnectError(

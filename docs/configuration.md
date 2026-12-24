@@ -562,8 +562,8 @@ published; use `tool_allowlist` to narrow discovery when appropriate.
 
 A stdio server gets 60 seconds to start and answer, time for one that `npx` or
 `uvx` downloads first. An HTTP server gets 20 seconds to answer. A server that
-takes longer is reported as "connect timed out" and tried again, with growing
-pauses in between.
+takes longer is shown with an error and tried again, with growing pauses in
+between.
 
 Odin supports MCP tools over stdio and Streamable HTTP in both the deployed
 sessionful 2025 generation and the stateless 2026-07-28 generation. The
