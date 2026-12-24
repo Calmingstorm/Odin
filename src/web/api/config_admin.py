@@ -961,6 +961,75 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
         # here invented a 36th section and duplicated that logic badly.
         return web.json_response(after_config)
 
+    require_mail_admin = admin_gate(bot)
+
+    async def mail_request(request):
+        denied = require_mail_admin(request)
+        if denied is not None:
+            return denied
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        if (not isinstance(body, dict) or set(body) - {"protocol", "password"}
+                or body.get("protocol") not in ("imap", "smtp")
+                or not isinstance(body.get("password", ""), str)):
+            return web.json_response({"error": "Expected imap or smtp and a password"}, status=400)
+        return body["protocol"], body.get("password", "")
+
+    @routes.put("/api/config/email/password")
+    async def save_mail_password(request: web.Request) -> web.Response:
+        """Save an IMAP or SMTP password for the next restart. Blank keeps the stored value."""
+        from ...config.persistence import LiteralPassword
+
+        parsed = await mail_request(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        protocol, password = parsed
+        async with config_transaction():
+            email = bot.config.email
+            settings = getattr(email, protocol)
+            if not password:
+                return web.json_response({"configured": bool(settings.password)})
+            error, cancelled = await persist_config_paths_locked([
+                (("email", protocol, "password"), LiteralPassword(password)),
+            ])
+            if error is None:
+                # The mail executor retains its startup object until restart.
+                updated = settings.model_copy(update={"password": password})
+                bot.config = bot.config.model_copy(update={
+                    "email": email.model_copy(update={protocol: updated}),
+                })
+            if cancelled:
+                raise asyncio.CancelledError
+            if error is not None:
+                return web.json_response({"error": "Could not save mail password"}, status=500)
+            return web.json_response({"configured": True})
+
+    @routes.post("/api/config/email/test")
+    async def test_mail_login(request: web.Request) -> web.Response:
+        """Test the saved server and user with an entered or stored password, without mail I/O."""
+        from ...tools.email_client import check_mail_login
+
+        parsed = await mail_request(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        protocol, password = parsed
+        async with config_transaction():
+            email = bot.config.email
+            settings = getattr(email, protocol)
+            password = password or settings.password
+        if not password:
+            return web.json_response({"error": "No password entered or stored"}, status=400)
+        accepted = await asyncio.to_thread(
+            check_mail_login, protocol, settings, password,
+            email.connect_timeout_seconds, email.tls_verify,
+        )
+        return web.json_response({
+            "protocol": protocol, "host": settings.host, "port": settings.port,
+            "username": settings.username, "accepted": accepted,
+        })
+
 
 def register_quick_actions(routes: web.RouteTableDef, bot) -> None:
     """Quick actions (verbatim from the monolith)."""

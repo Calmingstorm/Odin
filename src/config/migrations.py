@@ -731,7 +731,7 @@ def apply_image_defaults_migration(data: dict, config_path: str | Path, original
     """
     from .image_defaults import IMAGE_MODEL_DEFAULTS, LEGACY_IMAGE_MODEL_DEFAULTS
     from .persistence import _assert_not_shared, _config_file_lock, _dump_atomic, _load_document
-    from .schema import _substitute_config_env_vars
+    from .schema import _ENV_PLACEHOLDER, _substitute_config_env_vars
 
     def reconcile(raw):
         # Expand the exact committed source, never a YAML reserialization: quoting
@@ -790,10 +790,16 @@ def apply_image_defaults_migration(data: dict, config_path: str | Path, original
                 return
 
             document, mode = _load_document(target)
-            root = yaml.compose(raw, Loader=yaml.SafeLoader)
+            # The raw source may contain bare flow bindings. Mask rather than
+            # resolve them: preserve source offsets and never migrate a pin.
+            def mask(text: str) -> str:
+                return _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
+
+            masked = mask(raw)
+            root = yaml.compose(masked, Loader=yaml.SafeLoader)
             scalar_tokens = {
                 token.end_mark.index: token
-                for token in yaml.scan(raw, Loader=yaml.SafeLoader)
+                for token in yaml.scan(masked, Loader=yaml.SafeLoader)
                 if isinstance(token, yaml.tokens.ScalarToken)
             }
             edits = []
@@ -838,7 +844,7 @@ def apply_image_defaults_migration(data: dict, config_path: str | Path, original
                 rewritten = rewritten[:start] + replacement + rewritten[end:]
             # Prove the postimage's actual YAML values before writing either
             # provenance or config. Planned replacements are not parsed values.
-            verified_root = yaml.compose(rewritten, Loader=yaml.SafeLoader)
+            verified_root = yaml.compose(mask(rewritten), Loader=yaml.SafeLoader)
             for leaf, expected in updates.items():
                 verified = verified_root
                 for segment in ("image", "openai", leaf):

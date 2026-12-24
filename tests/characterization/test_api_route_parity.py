@@ -3,7 +3,7 @@
 The load-bearing contract for the api.py domain carve. Pins, BEFORE any
 handler moves:
 
-1. The exact ordered list of (method, path, handler_name) for all 236
+1. The exact ordered list of (method, path, handler_name) for all 238
    routes — the carve cannot lose, rename, reorder, or duplicate a route.
    ORDER is behavior: aiohttp resolves overlapping static/variable paths
    by registration order.
@@ -41,6 +41,8 @@ EXPECTED_ROUTES = [
     ("GET", "/api/config/meta", "get_config_meta"),
     ("POST", "/api/config/image-models", "update_image_model_intent"),
     ("PUT", "/api/config", "update_config"),
+    ("PUT", "/api/config/email/password", "save_mail_password"),
+    ("POST", "/api/config/email/test", "test_mail_login"),
     ("GET", "/api/discord/connection", "get_connection"),
     ("POST", "/api/discord/connection", "update_connection"),
     ("GET", "/api/discord/users/{user_id}", "discord_user"),
@@ -284,7 +286,7 @@ class TestRouteTableParity:
     def test_exact_route_list_and_order(self):
         actual = _routes()
         expected = [tuple(e) for e in EXPECTED_ROUTES]
-        assert len(actual) == len(expected) == 236
+        assert len(actual) == len(expected) == 238
         # set equality first for a readable diff on failure
         missing = set(expected) - set(actual)
         added = set(actual) - set(expected)

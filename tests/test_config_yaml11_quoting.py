@@ -254,28 +254,24 @@ def test_a_migrated_typed_placeholder_keeps_its_value_across_two_starts(
     assert load_config(config).openai_compatible.stream_stall_timeout_seconds == first
 
 
-def test_a_placeholder_that_breaks_the_kept_quotes_is_refused(tmp_path, monkeypatch):
-    """The writer keeps an updated value's quotes; a placeholder whose value
-    holds that quote would not parse at startup, so the save is refused."""
+def test_a_placeholder_can_contain_the_kept_quote(tmp_path, monkeypatch):
     monkeypatch.setenv("ODIN_823_NAME", "O'Brien")
     config = tmp_path / "config.yml"
     original = MCP_FIXTURE + "      env:\n        LABEL: 'old'\n"
     config.write_text(original)
-    with pytest.raises(ConfigPersistError):
-        _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
-                            path=config)
-    assert config.read_text() == original
+    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
+                        path=config)
+    assert config.read_text() == original.replace("'old'", "'${ODIN_823_NAME}'")
 
 
-def test_a_placeholder_whose_value_breaks_its_quoting_is_refused(tmp_path, monkeypatch):
+def test_a_placeholder_can_contain_both_quotes(tmp_path, monkeypatch):
     monkeypatch.setenv("ODIN_823_NAME", "O'Brien said \"hi\"")
     config = tmp_path / "config.yml"
     original = MCP_FIXTURE + "      env: {LANG: C}\n"
     config.write_text(original)
-    with pytest.raises(ConfigPersistError):
-        _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
-                            path=config)
-    assert config.read_text() == original
+    _patch_config_paths([(("mcp", "servers", "local", "env", "LABEL"), "${ODIN_823_NAME}")],
+                        path=config)
+    assert "${ODIN_823_NAME}" in config.read_text()
 
 
 def test_literal_dollar_brace_text_is_not_a_placeholder(tmp_path):
@@ -337,14 +333,8 @@ def test_a_webhook_name_placeholder_loads_or_is_refused(tmp_path, monkeypatch, f
     config.write_text(original)
     target = {"id": "one", "url": "https://example.invalid/hook?project=test",
               "name": "${ODIN_823_NAME}"}
-    if flow:
-        with pytest.raises(ConfigPersistError):
-            patch_webhook_targets([target], changed_fields={"one": {"name", "url"}},
-                                  path=config)
-        assert config.read_text() == original
-    else:
-        patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
-        assert load_config(config).outbound_webhooks.targets[0].name == "O'Brien"
+    patch_webhook_targets([target], changed_fields={"one": {"name", "url"}}, path=config)
+    assert load_config(config).outbound_webhooks.targets[0].name == "O'Brien"
 
 
 def test_a_webhook_update_keeps_the_quoting_chosen_for_its_new_value(tmp_path):

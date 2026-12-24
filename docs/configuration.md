@@ -2,6 +2,8 @@
 
 Odin reads configuration from `config.yml` at startup. Environment variable substitution is supported via `${VAR}` and `${VAR:-default}` syntax. An unset `${VAR}` stops startup with a configuration error, except inside a YAML comment, where placeholders are ignored.
 
+In text settings, trailing line endings (LF, CR or CRLF) are removed from each variable, even inside a longer string; internal line breaks stay. `"${VAR}"` or `'${VAR}'` gives exactly the remaining text, including spaces, quotes and backslashes. An unquoted setting strips outer blanks, and a bare `${VAR}` reads a pair of quotes around the whole value as YAML quotes, for compatibility with env files. Numbers, switches, whole lists and maps still use YAML syntax, as do defaults and unquoted list expansions such as `allowed_users: [${IDS}]`.
+
 ## Discord
 
 ```yaml

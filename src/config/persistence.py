@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -96,6 +97,10 @@ class _DeleteConfigPath:
 
 
 DELETE_CONFIG_PATH = _DeleteConfigPath()
+
+
+class LiteralPassword(str):
+    """A write-only password, never a submitted environment template."""
 
 
 def _field_lookup(model_cls: Any) -> dict[str, tuple[str, Any, tuple[str, ...]]]:
@@ -276,6 +281,12 @@ def _placeholder_still_accurate(existing: Any, new_value: Any) -> bool:
         resolved = _substitute_env_vars(existing)
     except ValueError:
         return False
+    if isinstance(new_value, str) and not getattr(existing, "style", None):
+        from .env_text import bare_text
+
+        if _ENV_PLACEHOLDER.fullmatch(existing):
+            return bare_text(resolved) == new_value
+        return resolved.strip(" \t") == new_value
     # YAML scalars arrive as strings; the validated model has already coerced
     # them (port "3002" → 3002, enabled "true" → True). Compare the way YAML
     # itself would, so a typed placeholder is not flattened to a literal: a
@@ -316,15 +327,48 @@ def _assert_not_shared(node: Any, path: tuple[str, ...]) -> None:
         )
 
 
-def _load_document(config_path: Path) -> tuple[Any, int]:
+def _load_document(config_path: Path, *, for_dump: bool = False) -> tuple[Any, int]:
     """Round-trip load the config file. Returns (document, original mode)."""
     from ruamel.yaml import YAML
 
     ry = YAML()
     ry.preserve_quotes = True
     try:
-        with open(config_path) as f:
-            existing = ry.load(f)
+        text = config_path.read_text()
+        # Preserve YAML-escaped dollars through later round-trip dumps. A
+        # literal password must never turn into a live environment binding.
+        dollar = f"odin-dollar-{uuid.uuid4().hex}"
+        if for_dump:
+            text = re.sub(r"(?<!\\)((?:\\\\)*)\\x24(?=\{)", lambda m: m[1] + dollar, text)
+        restore = {dollar: r"\x24"} if dollar in text else {}
+        try:
+            existing = ry.load(text)
+        except Exception:
+            # Bare placeholders in flow collections are only YAML after
+            # expansion. Keep their exact spelling, including bare list splices.
+            import yaml
+
+            masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
+            depth = 0
+            edits = []
+            for token in yaml.scan(masked, Loader=yaml.SafeLoader):
+                if token.id in ("[", "{"):
+                    depth += 1
+                elif token.id in ("]", "}"):
+                    depth -= 1
+                elif depth and isinstance(token, yaml.ScalarToken) and not token.style:
+                    start, end = token.start_mark.index, token.end_mark.index
+                    if text[start:end] != masked[start:end]:
+                        marker = f"odin-env-{uuid.uuid4().hex}"
+                        restore[marker] = text[start:end]
+                        edits.append((start, end, marker))
+            for start, end, marker in reversed(edits):
+                text = text[:start] + marker + text[end:]
+            ry = YAML()
+            ry.preserve_quotes = True
+            existing = ry.load(text)
+        if restore:
+            existing._odin_bindings = restore
     except Exception as exc:
         # Generic client-facing message: ruamel parse errors (duplicate-key in
         # particular) echo the conflicting VALUES, which in this file are
@@ -364,6 +408,8 @@ def _dump_atomic(
     buf = io.StringIO()
     if raw_text is None:
         ry.dump(document, buf)
+        for marker, spelling in getattr(document, "_odin_bindings", {}).items():
+            buf = io.StringIO(buf.getvalue().replace(marker, spelling))
     else:
         buf.write(raw_text)
     if guard is not None:
@@ -452,7 +498,7 @@ _NEUTRAL = "odin-placeholder-0b8f"
 
 def _has_placeholder(text: str) -> bool:
     """True when startup would substitute part of *text* (its own grammar)."""
-    return _ENV_PLACEHOLDER.search(text) is not None
+    return not isinstance(text, LiteralPassword) and _ENV_PLACEHOLDER.search(text) is not None
 
 
 def resolve_submitted(value: Any) -> Any:
@@ -550,7 +596,7 @@ def _assert_startup_reader_loads(text: str) -> None:
     """Refuse to write a config the startup reader (PyYAML) cannot parse.
 
     The writer (ruamel) accepts some plain scalars in flow collections that
-    PyYAML rejects, and placeholders are substituted as text before parsing;
+    PyYAML rejects, and structural placeholders expand before parsing;
     writing such a file would stop Odin at the next start. The save fails
     instead, and the file on disk is left as it was."""
     import yaml
@@ -823,8 +869,9 @@ def _yaml11_safe(value: Any) -> Any:
                 expanded = _substitute_env_vars(value)
             except ValueError:
                 return value  # staged setup is checked against its pending env
-            if not expanded or _yaml11_misreads(expanded) or (
-                "'" not in expanded and _needs_quotes(expanded)
+            if (
+                not expanded or expanded != expanded.strip(" \t") or _yaml11_misreads(expanded)
+                or ("'" not in expanded and _needs_quotes(expanded))
             ):
                 return SingleQuotedScalarString(value)
             return value
@@ -920,7 +967,13 @@ def _webhook_identity(item: Any, index: int) -> str | None:
     # sees the round-trip YAML node. Resolve only for identity; never write the
     # resolved value back to the document.
     try:
-        url = _substitute_env_vars(url)
+        from .env_text import bare_text
+
+        resolved = _substitute_env_vars(url)
+        if not getattr(url, "style", None) and _has_placeholder(url):
+            resolved = (bare_text(resolved) if _ENV_PLACEHOLDER.fullmatch(url)
+                        else resolved.strip(" \t"))
+        url = resolved
     except ValueError:
         pass
     return uuid.uuid5(uuid.NAMESPACE_URL, f"outbound-webhook:{index}:{url}").hex[:12]
@@ -1147,7 +1200,7 @@ def _patch_config_paths(
     config_path = _resolve_path(path).resolve()
     if not config_path.exists():
         raise ConfigPersistError("config file does not exist")
-    document, orig_mode = _load_document(config_path)
+    document, orig_mode = _load_document(config_path, for_dump=True)
     old_text = config_path.read_text()
     old_view: list = []
 
@@ -1190,10 +1243,14 @@ def _patch_config_paths(
     # model that only restates its default, is deliberately left as it is).
     expected: list[tuple[tuple, Any]] = []
     changed = False
+    replacements: dict[tuple, Any] = {}
+    deletions = []
+    collection_edit = False
 
     # An explicit map replaces the entire schema default on load. Seed only
     # an absent map on its first partial edit, never a live/resolved sibling.
     profiles = ("openai_compatible", "model_profiles")
+    seeded_profiles = False
     if any(path[:2] == profiles and len(path) > 2 for path in edited):
         section = document.get("openai_compatible")
         if section is None or (isinstance(section, dict) and "model_profiles" not in section):
@@ -1204,6 +1261,7 @@ def _patch_config_paths(
                 section = document["openai_compatible"] = {}
             _assert_not_shared(section, ("openai_compatible",))
             section["model_profiles"] = OpenAICompatibleConfig().model_dump()["model_profiles"]
+            seeded_profiles = True
             edited.append(profiles)
             changed = True
 
@@ -1219,6 +1277,9 @@ def _patch_config_paths(
             )
         present_leaf = isinstance(existing_node, dict) and segments[-1] in existing_node
         previous = existing_node.get(segments[-1]) if present_leaf else None
+        bindings = getattr(document, "_odin_bindings", {})
+        if isinstance(previous, str):
+            previous = bindings.get(previous, previous)
         is_image_model = (
             tuple(segments[:-1]) == IMAGE_MODEL_PREFIX and segments[-1] in IMAGE_MODEL_DEFAULTS
         )
@@ -1231,6 +1292,7 @@ def _patch_config_paths(
         if (
             not explicit_pin
             and not aliases
+            and not isinstance(value, LiteralPassword)
             and (
                 (
                     present_leaf
@@ -1293,12 +1355,15 @@ def _patch_config_paths(
                 _assert_not_shared(node[target], tuple(segments))
         if value is DELETE_CONFIG_PATH:
             for target in present:
+                deletions.append((*segments[:-1], target))
+                collection_edit = True
                 del node[target]
                 changed = True
             continue
         for target in present or [_yaml11_safe(leaf)]:
-            if not explicit_pin and _placeholder_still_accurate(
-                node.get(target) if hasattr(node, "get") else None, value
+            if (
+                not explicit_pin and not isinstance(value, LiteralPassword)
+                and _placeholder_still_accurate(node.get(target), value)
             ):
                 # The file holds ${VAR} and the submitted value is just what that
                 # placeholder already resolves to — a client that PUT back a whole
@@ -1361,14 +1426,47 @@ def _patch_config_paths(
                     and isinstance(value, str) and _has_placeholder(value)
                     and value == node.get("timeout")
                 )
-                node[target] = value if migrating else _yaml11_safe(value)
                 written = (*segments[:-1], str(target))
+                old = node.get(target)
+                replacements[written] = old
+                collection_edit |= isinstance(old, (list, dict)) or getattr(
+                    old, "style", None
+                ) in ("|", ">")
+                if isinstance(value, LiteralPassword):
+                    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+                    _assert_not_shared(old, written)
+                    collection_edit = True
+                    dollar = f"odin-literal-{uuid.uuid4().hex}"
+                    node[target] = DoubleQuotedScalarString(value.replace("${", dollar + "{"))
+                    bindings[dollar] = r"\x24"
+                else:
+                    node[target] = value if migrating else _yaml11_safe(value)
                 for sub, leaf_value in _flatten(value):
                     expected.append((((*written, *sub),), leaf_value))
             changed = True
 
     if changed:
-        _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, expected),
+        raw_text = None
+        if collection_edit:
+            from .collection_text import CollectionText
+
+            source = CollectionText(old_text)
+            if seeded_profiles:
+                replacements[profiles] = None
+            for written, old in replacements.items():
+                if not seeded_profiles or written[:2] != profiles or written == profiles:
+                    source.replace(written, old, _lookup(document, written))
+            for removed in deletions:
+                if not seeded_profiles or removed[:2] != profiles:
+                    source.delete(removed)
+            raw_text = source.result()
+            if b"\r\n" in config_path.read_bytes():
+                raw_text = raw_text.replace("\n", "\r\n")
+            for marker, spelling in bindings.items():
+                raw_text = raw_text.replace(marker, spelling)
+        _dump_atomic(document, config_path, orig_mode, raw_text=raw_text,
+                     guard=(old_text, edited, expected),
                      staged_env=staged_env, offline=offline)
     elif expected or edited:
         # Nothing was written, so nothing claimed may be false: a removal the
