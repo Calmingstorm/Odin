@@ -432,6 +432,12 @@ class TestHtmlMail:
          "<tr><td>A<td><td>C</table>", "A B C\nStart End\nA C"),
         ("<table><tr><td>A<td>B<td>C<tr><td colspan=2><table><tr><td>Left</table>"
          "<td><table><tr><td>Right</table></table>", "A B C\n\nLeft\n\nRight"),
+        ("<table><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr><tr><td>5</td>"
+         "<td colspan=2>6</td><td>7</td></tr></table>",
+         "1</td><td>2</td><td>3</td><td>4\n5 <td colspan=2>6</td> 7"),
+        # Without its end a table ends with the mail.
+        ("<table><tr><td>Item<td>Qty<td>Price<tr><td colspan=2>Total<td>$5<tr><td>Hat<td><td>$5",
+         "Item Qty Price\n<td colspan=2>Total</td> $5\nHat <td></td> $5"),
     ])
     def test_a_table_keeps_its_columns(self, html, text):
         assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
@@ -608,6 +614,23 @@ class TestHtmlMail:
                 '<table><tr><td>C<b>D</b></td></tr></table></html>')
         assert _body(_mail(html=html)).endswith('A<hidden?>B</hidden?>\n\nC<hidden?>D</hidden?>')
 
+    @pytest.mark.parametrize("rule,html,text", [
+        # Any depth will do for a descendant, only the next one for a child.
+        (".order span", "<p class=order>#1 <b><i><span>-</span></i></b>$42</p>",
+         "#1 <hidden?>-</hidden?>$42"),
+        (".order > span", "<p class=order>#1 <b><i><span>-</span></i></b>$42</p>", "#1 -$42"),
+        # A line break holds nothing, so it is no parent.
+        (".order > span", "<p class=order>Order<br>#1<span>-</span></p>",
+         "Order\n#1<hidden?>-</hidden?>"),
+        ("html > body > p span", "<html><body><p>#1 <span>-</span></p></body></html>",
+         "#1 <hidden?>-</hidden?>"),
+        ("thead > tr > th span", "<table><thead><tr><th>#1 <span>-</span></table>",
+         "#1 <hidden?>-</hidden?>"),
+    ])
+    def test_a_rule_follows_the_elements_as_a_browser_nests_them(self, rule, html, text):
+        body = _body(_mail(html=f"<style>{rule}{{display:none}}</style>{html}"))
+        assert body == f"[HTML mail shown as text.]\n{text}"
+
     def test_many_rules_for_the_same_tag_keep_possible_marks_and_all_words(self):
         rules = ','.join(f'.x{i} span' for i in range(500))
         html = (f'<html><body><style>{rules}{{display:none}}</style><div class=x499>'
@@ -669,6 +692,12 @@ class TestHtmlMail:
          ["- <struck?>Pay $80</struck?>: https://a.example"]),
         ('<del><area href="https://a.example" alt="Buy"></del>',
          ["- <s>Buy</s>: https://a.example"]),
+        ('<s><a href="https://a.example">$89</a></s><ol><li><a href="https://a.example">$39</a></ol>',
+         ["- $39: https://a.example"]),
+        ('<s><a href="https://a.example">$89</a> <a href="https://a.example">$79</a></s>',
+         ["- <s>$89</s>: https://a.example"]),
+        ('<a href="https://a.example" title="Pay $39"><img></a><a href="https://a.example">More</a>',
+         ["- Pay $39: https://a.example"]),
     ])
     def test_links_as_mails_write_them(self, html, links):
         shown = _body(_mail(html=html), links=True)
