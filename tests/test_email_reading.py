@@ -123,7 +123,8 @@ WITH_ODD_FILE = WITH_FILE.replace(b'"a.pdf"', b"{5}\r\n\xfcb.pd", 1)
 
 
 class _Server(socketserver.ThreadingTCPServer):
-    """One mailbox with one message. ``fetch`` turns the asked items into the reply's items."""
+    """One mailbox with one message. ``fetch`` turns the asked items into the reply's items,
+    or into a refusal: NO or BAD."""
 
     daemon_threads = True
 
@@ -156,8 +157,10 @@ class _Session(socketserver.StreamRequestHandler):
             status = b"OK"
             if verb == b"UID FETCH":
                 items = self.server.fetch(asked)
-                untagged = items and b"1 FETCH (UID 5 " + items + b")"
-                status = b"OK" if items else b"NO"
+                if items in (b"NO", b"BAD"):
+                    status = items
+                else:
+                    untagged = b"1 FETCH (UID 5 " + items + b")"
             self.wfile.write((b"* " + untagged + b"\r\n" if untagged else b"")
                              + tag + b" " + status + b" done\r\n")
             if verb == b"LOGOUT":
@@ -285,12 +288,14 @@ class TestAttachmentMark:
         if function is ec.list_recent:
             assert (mail["size_bytes"], mail["flags"]) == (2048, ["\\Seen"])
 
-    def test_a_mail_whose_structure_the_server_cannot_give_is_still_listed(self, mailbox):
+    @pytest.mark.parametrize("refusal", [b"NO", b"BAD"])
+    def test_a_mail_whose_structure_the_server_cannot_give_is_still_listed(self, mailbox, refusal):
         def fetch(asked):
-            if b"BODYSTRUCTURE" in asked:
-                return b""  # answered with NO
-            return b"FLAGS () RFC822.SIZE 9 " + _header()
+            return refusal if b"BODYSTRUCTURE" in asked else b"FLAGS () RFC822.SIZE 9 " + _header()
 
         [mail], asked = mailbox(ec.list_recent, fetch=fetch)
         assert (mail["subject"], mail["size_bytes"]) == ('about ("attachment" rules', 9)
         assert mail["has_attachments"] is False and len(asked) == 4
+
+    def test_a_mail_that_is_gone_by_then_is_left_out(self, mailbox):
+        assert mailbox(ec.list_recent, fetch=lambda asked: b"NO")[0] == []
