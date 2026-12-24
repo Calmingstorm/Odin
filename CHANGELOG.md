@@ -14,14 +14,14 @@ own time zone. No settings change or migration is needed.
   choose another one. The page used to create them on UTC without saying so. Clear the new field to keep UTC. Validate
   lists the next runs on that clock, and the list shows the zone of every recurring schedule. Existing schedules stay
   on the zone they have, and `POST /api/schedules` still uses UTC when no `cron_timezone` is given (#870).
-- **HTML mail:** `email_read` returns a mail that has no text version as text instead of HTML code, so the length
-  limit is no longer used up by markup. A picture is shown by its description, a form field by its value, and an empty
-  table cell as `<td></td>` where the columns would shift without it. Where it is not certain that two numbers belong
-  together, the tag between them stays, as in `$10<b class="line">20 items`, so that they do not become one. Text that
-  the mail's styles usually hide is marked, as in `<hidden?>-</hidden?>$42`, and so is text that is struck out, quoted
-  or in a numbered list: `<s>$20</s> $10`. The first line says that the mail was converted and how many web, mail and
-  phone links it has; with `links: true` up to 100 of them are listed with their addresses instead. A mail without any
-  text still comes as HTML (#910).
+- **HTML mail:** When a message has no readable plain-text version, `email_read` converts the HTML to text before
+  applying the length limit. Pictures with descriptions show those descriptions, text inputs show their values and
+  checkboxes show whether they are checked. Some tags stay to keep numbers apart, preserve numbered choices and show
+  where table cells are empty or span several columns. Quotes and crossed-out text are marked, as in `<s>$20</s> $10`.
+  Text that a style may hide stays in the message, marked like `<hidden?>-</hidden?>$42`. The first line reports the
+  conversion and counts web, email and phone links. With `links: true`, Odin lists up to 100 addresses instead and
+  prefers a label that isn't hidden or crossed out when an address repeats. If there is no text to show, Odin returns
+  the HTML (#910).
 - **Channels by name:** `read_channel` accepts a channel's mention or its name on the same server, besides its number.
   It looks through the channels Odin can read: first the text channels, then voice channels, stages and threads
   together. When no channel has the name, or several do, it still reads the current channel, but now says so. The

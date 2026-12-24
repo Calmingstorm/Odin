@@ -83,6 +83,7 @@ class TestHtmlMail:
          "Your code:\nGIFT-1234\nUse at checkout."),
         ("Code<input value=' GIFT\n 1234 '><input type=Submit value=Redeem>.",
          "Code GIFT 1234 Redeem."),
+        ('Code: <input readonly value="AB&#10;12&#13;3">', 'Code: AB123'),
         ("<input type=hidden value=1><input type=PASSWORD value=2><input type=file value=3>"
          "<input type=color value=#fff><input type=range value=5><param value=6>Go", "Go"),
         ("<input type=checkbox checked value=on> Paid<br><input type=checkbox> Sent<br>"
@@ -386,7 +387,7 @@ class TestHtmlMail:
         ("<table><tr><th><th>Basic<th>Pro<tr><td> <td> <td><tr><td><td>Now<td><tr><td>SMS<td>"
          "<td>$5</table>", "<td></td> Basic Pro\n\n<td></td> Now <td></td>\nSMS <td></td> $5"),
         ("<table><tr><td>Hat<br>Red<td><td>7<td><td>9<tr><td>Tie<td>L<td>1 pc<td>x<td>y</table>",
-         "Hat\nRed\n<td></td> 7<td> <td></td> 9\nTie L 1 pc x y"),
+         "Hat\nRed\n<td></td> 7 <td></td> 9\nTie L 1 pc x y"),
         # A row or a column without any text is only a gap.
         ("<table><td>Hat<td> <td>$10<tr><td> <td> <td>$7<tr><td> <td> <td> <tr><td>Tie<td> <td>$5"
          "</table>", "Hat $10\n<td></td> $7\n\nTie $5"),
@@ -398,7 +399,7 @@ class TestHtmlMail:
         # A cell can be as wide as more of them.
         ("<table><tr><th colspan=2>Name<th colspan=0>Debit<th colspan=x>Credit"
          f"<th colspan={'9' * 5000}>Of<tr><td>Ann<td>Lee<td><td>$5<td><td></table>",
-         "Name Debit Credit Of\nAnn Lee <td></td> $5 <td></td>"),
+         "<td colspan=2>Name</td> Debit Credit Of\nAnn Lee <td></td> $5 <td></td>"),
         # Each table has its own columns, and a cell can stand in none.
         ("<table><tr><td>Hat<td>1<tr><td><table><tr><td>Red<td>2<tr><td><td>3</table><td><tr><td>"
          "<td>4</table><td>Tie<td><td>5",
@@ -418,11 +419,64 @@ class TestHtmlMail:
          "Hat\nTax\nTotal\n$10\n$1\n$11"),
         ("<table><tr><td>To:</td><td>Ann<p>Bonn</p></td><td>Mr<br></td><td>Bo <br> </td>"
          "<td>No\n 5</td><td>x</td></tr></table>",
-         "To: Ann\nBonn\nMr\nBo\nNo\n5 x"),
+         "To: Ann\nBonn\nMr\nBo\nNo\n5\nx"),
         ("<table><tr><td>Hat<td><br>Red <b>L</b><td>$5</table>", "Hat\nRed L $5"),
+        ("<table><tr><td>1<td></tr></table><p>2</p>", "1\n2"),
+        ('<style>.bill span{display:block}</style><table><tr><td class=bill>Subtotal'
+         '<span>Tax</span><span>Total</span><td>$10<br>$1<br>$11</table>',
+         'Subtotal\nTax\nTotal\n$10\n$1\n$11'),
+        ("<table><tr><td>1<td><td>2<tr><td>A<td>B<td>C</table>", "1 <td></td> 2\nA B C"),
+        ("<table><tr><td>1<td>2<td>3<tr><td colspan=2 hidden>4<td>5</table>",
+         "1<td>2<td>3\n<td colspan=2><hidden?>4</hidden?></td> 5"),
+        ("<table role=presentation><tr><td>A<td>B<td>C<tr><td colspan=2>Start<td>End"
+         "<tr><td>A<td><td>C</table>", "A B C\nStart End\nA C"),
+        ("<table><tr><td>A<td>B<td>C<tr><td colspan=2><table><tr><td>Left</table>"
+         "<td><table><tr><td>Right</table></table>", "A B C\n\nLeft\n\nRight"),
     ])
     def test_a_table_keeps_its_columns(self, html, text):
         assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("cell,shown", [
+        ("Subtotal<br>Tax<br>Total", "Subtotal\nTax\nTotal"),
+        ("Subtotal<br class=x>Tax<br class=x>Total", "Subtotal\nTax\nTotal"),
+        ("10<br class=x>11", "10\n11"),
+        ('<span style="white-space:pre-line">Tax\r\nTotal</span>', "Tax\nTotal"),
+        ('<b style="white-space:pre">Tax\n<i>Total</i></b>', "Tax\nTotal"),
+        ("<ul><li>Tax<li>Total</ul>", "Tax\nTotal"),
+        ("<ol><li>Tax<li>Total</ol>", "<ol><li>Tax</li>\n<li>Total</li></ol>"),
+        ("<table><tr><td>Tax<tr><td>Total</table>", "Tax\nTotal"),
+        ("<p>Tax</p><div>Total</div>", "Tax\nTotal"),
+    ])
+    @pytest.mark.parametrize("sheet", ["", ".footer br{display:none}.footer li{display:inline}"])
+    def test_the_last_line_of_a_cell_is_never_paired_with_the_next_cell(self, cell, shown, sheet):
+        html = (f"<style>{sheet}</style><table><tr><td>{cell}</td><td>10<br>1<br>11</td>"
+                "<td>Paid</td></tr></table>")
+        assert _body(_mail(html=html)).split("]\n")[1] == shown + "\n10\n1\n11\nPaid"
+
+    @pytest.mark.parametrize("first", [True, False])
+    @pytest.mark.parametrize("cell,shown", [("$5", "$5"), ("", ""), ("<img alt=''>", "[image]")])
+    def test_a_span_advances_by_the_columns_that_have_text(self, cell, shown, first):
+        head = "<tr><th>Feature<th>Basic<th><th>Plus<th>Pro"
+        row = f"<tr><th>SMS<td colspan='3'>{cell}<td>Free"
+        html = "<table>" + (head + row if first else row + head) + "</table>"
+        lines = ["Feature Basic Plus Pro", f"SMS <td colspan=2>{shown}</td> Free"]
+        assert _body(_mail(html=html)).splitlines()[1:] == (lines if first else lines[::-1])
+
+    @pytest.mark.parametrize("row,shown", [
+        ("<td>$5<td colspan=2>Free", "$5 Free"),
+        ("<td colspan=2>$5<td>Free", "<td colspan=2>$5</td> Free"),
+        ("<th colspan=2><b>SMS</b></th><th>Calls", "<td colspan=2>SMS</td> Calls"),
+        ("<td colspan=2>Logo<td>", "Logo <td></td>"),
+        ("<td colspan=2><img><td>Yes", "<td colspan=2>[image]</td> Yes"),
+        ("<td colspan=2><td>Yes", "<td colspan=2></td> Yes"),
+    ])
+    def test_only_mark_a_span_needed_to_place_a_later_cell(self, row, shown):
+        html = f"<table><tr><th>A<th>B<th>C<tr>{row}</table>"
+        assert _body(_mail(html=html)).splitlines()[-1] == shown
+
+    def test_no_marks_for_a_layout_spacer_or_a_final_span(self):
+        html = "<table><tr><td>Hat<td><td>Size<tr><td colspan=2>Cap<td>M<tr><td colspan=3>End"
+        assert _body(_mail(html=html + "</table>")).splitlines()[1:] == ["Hat Size", "Cap M", "End"]
 
     @pytest.mark.parametrize("html,text", [
         ("Reply with a number:<ol><li>Yes<li>No</ol>Thanks",
@@ -430,12 +484,43 @@ class TestHtmlMail:
         ("<ol start=3 type=a><li>One<ul><li>x<li>y</ul><li value=7>Two</ol><ul><li>z</ul>",
          "<ol start=3 type=a><li>One\n\nx\ny</li>\n<li value=7>Two</li></ol>\n\nz"),
         ('<ul><li>x<ol reversed class="a" start="12345678901"><li><p>One</p></ol></ul>',
-         "x\n\n<ol reversed start=123456789><li>One</li></ol>"),
+         "x\n\n<ol reversed><li>One</li></ol>"),
         ('<ol style="text-decoration:line-through"><li>One<li hidden>Two</ol>',
-         "<s><li>One</li>\n<hidden?>Two</hidden?></s>"),
+         "<ol><s><li>One</li>\n<hidden?>Two</hidden?></s></ol>"),
+        ('<ol start=3><li>Check<li style="text-decoration:line-through" value=7>Card<li>Cash</ol>',
+         '<ol start=3><li>Check</li>\n<li value=7><s>Card</s></li>\n<li>Cash</li></ol>'),
+        ('<ol start="1234567890"><li value=-1234567890>Card</ol>',
+         '<ol start=1234567890><li value=-1234567890>Card</li></ol>'),
+        ('<ol reversed="reversed" start="abc" type="bad"><li value=" +7">A<li>B</ol>',
+         '<ol reversed><li value=7>A</li>\n<li>B</li></ol>'),
+        ('<ol reversed><li>Last<li>', '<ol reversed><li>Last</li>\n\n<li></li></ol>'),
+        ('<ol><li>A<li style="display:block">Note<li>B</ol>',
+         '<ol><li>A</li>\nNote\n<li>B</li></ol>'),
+        ('<ol reversed><li>One<li><ol><li value=4><li>Nested</ol><li>Last</ol>',
+         '<ol reversed><li>One</li>\n\n<li><ol><li value=4></li>\n<li>Nested</li></ol></li>'
+         '\n<li>Last</li></ol>'),
     ])
     def test_a_numbered_list_can_be_counted(self, html, text):
         assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("item", ["", "<br>", " ", "&nbsp;", "<p></p>", "<img>", "<!-- -->"])
+    def test_empty_list_items_still_have_numbers(self, item):
+        html = f"<ol><li>Check</li><li>{item}</li><li>Cash</li></ol>"
+        text = _body(_mail(html=html))
+        assert text.count("<li>") == text.count("</li>") == 3
+        assert text.endswith("<li></li>\n<li>Cash</li></ol>")
+
+    @pytest.mark.parametrize("style,counted", [
+        ("visibility:hidden", True), ("opacity:0", True), ("display:none", False),
+    ])
+    def test_only_an_item_that_takes_no_space_loses_its_number(self, style, counted):
+        html = (f"<style>ol > li.old{{{style}}} ol .was{{text-decoration:line-through}}</style>"
+                "<ol reversed><li class=old value=8>X<li class=was>Y<li>Z</ol>")
+        item = "<hidden?>X</hidden?>"
+        if counted:
+            item = f"<li value=8>{item}</li>"
+        assert _body(_mail(html=html)).endswith(
+            f"<ol reversed>{item}\n<li><struck?>Y</struck?></li>\n<li>Z</li></ol>")
 
     @pytest.mark.parametrize("html,text", [
         ("<p>All   in  one</p><pre>\nRent       <b>900.00</b>  \nPay  \t        2000.00\n   Sum\n"
@@ -471,7 +556,7 @@ class TestHtmlMail:
         html = f'Hat<b style="{style}">Tie</b>'
         own = "s" if mark == "struck?" else mark
         assert _body(_mail(html=html)).splitlines()[1:] == [f"Hat<{own}>Tie</{own}>"]
-        for rule in (".a", "#b", "b", "i, b", "p > .a", "p #b", "td.c, b.a", "*[class~=a]",
+        for rule in (".a", "#b", "b", "i, b", "body > .a", "body #b", "td.c, b.a", "*[class~=a]",
                      ".a, .a:hover", ".a{color:red}.a:hover{color:blue}.a", "@media all{.a",
                      "@media only screen {.a", "@media/**/screen{.a",
                      ".x{color:red}</style><style media=Screen>.a",
@@ -492,10 +577,42 @@ class TestHtmlMail:
                      "@media print{@media screen{.a", "@media print{.x{.a",
                      ".x{color:red}</style><style media='(max-width:600px)'>.a",
                      # These are for other places, for another moment, or for more than the text.
-                     "p b", "*", "[class*=a]", ".a:hover", ".a::after", ".b"):
+                     "p b", "p > .a", "i.a", "*", "[class*=a]", ".a:hover", ".a::after", ".b"):
             for style in ("display:none", "text-decoration:line-through"):
                 html = f"<style>{rule}{{{style}}}</style>Hat<b class=a>Tie</b>"
                 assert _body(_mail(html=html)).splitlines()[1:] == ["HatTie"], rule
+
+    @pytest.mark.parametrize("rule", [
+        ".credit span", ".credit > span", "a.credit>span.sign", "body a #minus", ".credit .sign",
+        "a [id=minus]", "#pay > [class~=sign]", "html body > a.credit span", "a.credit > *",
+        "a.missing span, .credit span", "a.credit.link > span#minus.sign",
+    ])
+    def test_the_whole_selector_matters_in_the_mail_and_the_link(self, rule):
+        html = (f"<style>{rule}{{visibility:hidden}}</style>"
+                '<a class="credit link" id=pay href="https://a.example">Credit: '
+                '<span class=sign id=minus>-</span>$42.00</a><span class=sign>Paid</span>')
+        text = _body(_mail(html=html), links=True)
+        assert text.count("Credit: <hidden?>-</hidden?>$42.00") == 2
+        assert "<hidden?>Paid" not in text
+
+    def test_an_ancestor_match_ends_even_where_the_closing_tag_is_optional(self):
+        html = ('<style>.order > span{display:none}td.old b{text-decoration:line-through}</style>'
+                '<p class=order>Order #AB123<span>AB123</span><p><span>Sent</span>'
+                '<table><tr><td class=old><b>$89</b><td><b>$39</b></table>')
+        assert _body(_mail(html=html)).endswith(
+            'Order #AB123<hidden?>AB123</hidden?>\nSent\n\n<struck?>$89</struck?> $39')
+
+    def test_implied_parents_count_in_child_rules(self):
+        html = ('<html><head><style>body > p span, table > tbody > tr > td b{display:none}'
+                'table > tr{text-decoration:line-through}</style></head><p>A<span>B</span></p>'
+                '<table><tr><td>C<b>D</b></td></tr></table></html>')
+        assert _body(_mail(html=html)).endswith('A<hidden?>B</hidden?>\n\nC<hidden?>D</hidden?>')
+
+    def test_many_rules_for_the_same_tag_keep_possible_marks_and_all_words(self):
+        rules = ','.join(f'.x{i} span' for i in range(500))
+        html = (f'<html><body><style>{rules}{{display:none}}</style><div class=x499>'
+                + '<span>-</span>$42 ' * 100 + '</div></body></html>')
+        assert _body(_mail(html=html)).count('<hidden?>-</hidden?>$42') == 100
 
     @pytest.mark.parametrize("text", [None, "View your latest receipt online."])
     @pytest.mark.parametrize("inside,label", [
@@ -542,13 +659,35 @@ class TestHtmlMail:
          '<area href="https://c.example"></map>Thanks',
          ["- Buy now: https://a.example", "- Help: https://b.example", "- https://c.example"]),
         ('<s> <a href="https://a.example"> <i>One</i></a>, <a href="https://b.example">Two</a></s>',
-         ["- One: https://a.example", "- Two: https://b.example"]),
+         ["- <s>One</s>: https://a.example", "- <s>Two</s>: https://b.example"]),
         ('<s><q><a href="https://a.example"><b hidden>One</b> Two</a></q></s>',
-         ["- <hidden?>One</hidden?> Two: https://a.example"]),
+         ["- <s><q><hidden?>One</hidden?> Two</q></s>: https://a.example"]),
+        ('<a href="https://a.example" hidden title="Pay $80"><img alt=""></a>',
+         ["- <hidden?>Pay $80</hidden?>: https://a.example"]),
+        ('<style>.old a{text-decoration:line-through}</style><div class=old>'
+         '<a href="https://a.example" aria-label="Pay $80"></a></div>',
+         ["- <struck?>Pay $80</struck?>: https://a.example"]),
+        ('<del><area href="https://a.example" alt="Buy"></del>',
+         ["- <s>Buy</s>: https://a.example"]),
     ])
     def test_links_as_mails_write_them(self, html, links):
         shown = _body(_mail(html=html), links=True)
         assert shown.split("instructions:\n")[1].splitlines() == links
+
+    @pytest.mark.parametrize("plain", [None, "See the original receipt."])
+    @pytest.mark.parametrize("old", [
+        '<del><a href="pay">$89</a></del>', '<a href="pay"><s>$89</s></a>',
+        '<a href="pay"><s>$89</s> - </a>',
+        '<a hidden href="pay" title="Pay $80"><img alt=""></a>',
+        '<a href="pay"><i hidden>$89</i></a>', '<a href="pay" class=old>$89</a>',
+        '<a href="pay" style="text-decoration:line-through" aria-label="$89"></a>',
+    ])
+    def test_a_repeated_address_keeps_its_first_current_label(self, plain, old):
+        html = ('<base href="https://a.example/"><style>.old{text-decoration:line-through}</style>'
+                f'{old}<a href="help">Help</a><a href="https://a.example/pay">'
+                '<b hidden>-</b>$39</a><a href="pay">More</a>')
+        assert _body(_mail(plain, html), links=True).endswith(
+            "- <hidden?>-</hidden?>$39: https://a.example/pay\n- Help: https://a.example/help")
 
     @pytest.mark.parametrize("html,address", [
         ('<a href="mailto:help@a.example">us</a>', "- us: mailto:help@a.example"),
