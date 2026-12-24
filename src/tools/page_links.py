@@ -172,23 +172,24 @@ def html_links(html: str, url: str) -> list[tuple[str, str]]:
     return [(label, _absolute(base, href)) for label, href in collector.links]
 
 
-def _web_links(links: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """Each web address once, with its first label."""
+def _addresses(links: Iterable[tuple[str, str]], source: str) -> dict[str, str]:
+    """Each web address once, with its first label. A mail's contact links count too."""
+    schemes = ("http://", "https://") + (("mailto:", "tel:") if source == "mail" else ())
     labels: dict[str, str] = {}
     for label, address in links:
-        if address.lower().startswith(("http://", "https://")):
+        if address.lower().startswith(schemes):
             labels[address] = labels.get(address) or " ".join(label.split())
     return labels
 
 
-def count_links(links: Iterable[tuple[str, str]]) -> int:
-    """How many different web addresses the links lead to."""
-    return len(_web_links(links))
+def count_links(links: Iterable[tuple[str, str]], *, source: str = "page") -> int:
+    """How many different addresses ``link_list`` has for these links."""
+    return len(_addresses(links, source))
 
 
 def link_list(links: Iterable[tuple[str, str]], *, source: str = "page") -> str:
-    """The list as text: each web address once, whole, with its first label."""
-    labels = _web_links(links)
+    """The list as text: each address once, whole, with its first label."""
+    labels = _addresses(links, source)
     if not labels:
         return "Links: none."
     lines: list[str] = []

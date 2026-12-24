@@ -115,14 +115,35 @@ _INVISIBLE = re.compile(rf"[\s{_NO_WIDTH}]+")
 
 
 class _MailText(_HTMLToText):
-    """A mail has no menus to leave out, so only code is skipped."""
+    """A mail has no menus to leave out, so only code is skipped.
+
+    Its text can be all there is of a receipt or an order: words of two blocks stay
+    apart, and a picture's own text stands in its place.
+    """
 
     _SKIP_TAGS = frozenset({"script", "style"})
+    _BLOCK_TAGS = _HTMLToText._BLOCK_TAGS | {
+        "address", "article", "aside", "blockquote", "caption", "center", "dd", "details", "dl",
+        "dt", "fieldset", "figcaption", "figure", "footer", "form", "h5", "h6", "header", "hr",
+        "legend", "main", "nav", "ol", "pre", "section", "summary", "table", "ul",
+    }
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_starttag(tag, attrs)
+        alt = " ".join((dict(attrs).get("alt") or "").split()) if tag == "img" else ""
+        if alt:
+            self.handle_data(f"[image: {alt}]")
+
+    def handle_endtag(self, tag: str) -> None:
+        super().handle_endtag(tag)
+        if tag in self._BLOCK_TAGS and tag != "br" and not self._skipping:
+            self._pending_gap = "\n"
 
 
 def _html_mail_text(html: str) -> str:
     parser = _MailText()
     parser.feed(html)
+    parser.close()  # it holds back a last text with an "&"
     text = _PADDING.sub(" ", parser.get_text())
     text = re.sub(r" ?\n ?", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
@@ -137,7 +158,7 @@ def _html_body(html: str, max_chars: int, links: bool) -> str:
         body = "[HTML content]\n" + _clip(html, max_chars)
     else:
         note = ""
-        count = count_links(found)
+        count = count_links(found, source="mail")
         if count and not links:
             # The text of a link stays, its address does not.
             note = (
@@ -395,31 +416,6 @@ def _utf7_encoded(name: str) -> str:
     return re.sub(r"[^\x20-\x7e]+", run, name.replace("&", "&-"))
 
 
-def _utf7_decoded(name: str) -> str:
-    """The reverse. ValueError when a run holds no text."""
-
-    def run(match: re.Match) -> str:
-        data = match.group(1).replace(",", "/")
-        return base64.b64decode(data + "=" * (-len(data) % 4)).decode("utf-16-be") or "&"
-
-    return re.sub(r"&([^-]*)-", run, name)
-
-
-def _mailbox_name(folder: str) -> str:
-    """A folder name as IMAP writes it.
-
-    An ASCII name may already be in that form (``Entw&APw-rfe``) and then stays.
-    ``R&D-2026`` only looks like it: what it decodes to is not written that way.
-    """
-    if folder.isascii():
-        try:
-            if _utf7_encoded(_utf7_decoded(folder)) == folder:
-                return folder
-        except ValueError:
-            pass
-    return _utf7_encoded(folder)
-
-
 def _select_folder(conn, folder: str, password: str | None) -> None:
     """SELECT a mailbox read-only, quoted for IMAP, and refuse what the server refuses.
 
@@ -428,17 +424,27 @@ def _select_folder(conn, folder: str, password: str | None) -> None:
     """
     if any(ch in folder for ch in "\r\n\0"):
         raise RuntimeError("IMAP folder name must not contain line breaks")
-    name = _mailbox_name(folder)
-    quoted = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    status, data = conn.select(quoted, readonly=True)
-    if status != "OK":
-        detail = " ".join(
-            item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
-            for item in (data or []) if item is not None
-        ).strip()
-        # Redact before clipping, as for every other IMAP error the tools report.
-        detail = _safe_error(RuntimeError(detail), password)
-        raise RuntimeError(f"IMAP could not open folder '{folder}': {detail[:200] or status}")
+    # An ASCII name can already be as IMAP writes it ("Entw&APw-rfe"), or be a plain one
+    # ("R&D-2026"). Nothing in it tells which, so the plain one is tried second.
+    names = [folder] if folder.isascii() else []
+    names += [name for name in [_utf7_encoded(folder)] if name not in names]
+    for name in names:
+        quoted = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        try:
+            status, data = conn.select(quoted, readonly=True)
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error as e:  # the server calls the name malformed
+            status, data = "BAD", [str(e)]
+        if status == "OK":
+            return
+    detail = " ".join(
+        item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+        for item in (data or []) if item is not None
+    ).strip()
+    # Redact before clipping, as for every other IMAP error the tools report.
+    detail = _safe_error(RuntimeError(detail), password)
+    raise RuntimeError(f"IMAP could not open folder '{folder}': {detail[:200] or status}")
 
 
 # A quoted string, or a run without spaces, quotes or parentheses.
@@ -481,6 +487,40 @@ def _search(conn, *criteria: str):
     return conn.uid("SEARCH", "CHARSET", "UTF-8", pieces[0])
 
 
+_QUOTED = re.compile(rb'"(?:\\.|[^"\\])*"')
+
+
+def _header_and_items(reply) -> tuple[bytes, bytes] | None:
+    """The header in a FETCH reply, and the record it came in as one line of text.
+
+    The server may add news of other messages to the reply ("37 (FLAGS ...)"):
+    only the record that was asked for has a header. Its other literals, such as
+    a file name with odd letters, become quoted strings.
+    """
+    records: list[list[tuple[bytes, bytes | None]]] = []
+    for item in reply or []:
+        said, data = item if isinstance(item, tuple) else (item or b"", None)
+        if not records or re.match(rb"\d+ \(", said):
+            records.append([])
+        records[-1].append((said, data))
+    for record in records:
+        literals = [(said, data) for said, data in record if data is not None]
+        if not literals:
+            continue
+        header = next(
+            (data for said, data in literals if re.search(rb"RFC822\.HEADER \{\d+\}$", said, re.I)),
+            literals[0][1],
+        )
+        line = b""
+        for said, data in record:
+            line += said
+            if data is not None:
+                text = b"" if data is header else re.sub(rb'(["\\])', rb"\\\1", data)
+                line = re.sub(rb"\{\d+\}$", b"", line) + b'"' + text + b'"'
+        return header, line
+    return None
+
+
 def _fetch_summary(conn, uid: bytes, items: str) -> tuple[dict, str] | None:
     """One listed message's summary, and what the reply says besides its header.
 
@@ -496,22 +536,18 @@ def _fetch_summary(conn, uid: bytes, items: str) -> tuple[dict, str] | None:
         status, reply = "BAD", None
     if status != "OK":
         status, reply = conn.uid("FETCH", uid, f"({items})")
-    literals = [item for item in reply or [] if isinstance(item, tuple)]
-    if status != "OK" or not literals:
+    found = _header_and_items(reply) if status == "OK" else None
+    if found is None:
         return None
-    # The structure can hold literals too, before or after the header.
-    header = next(
-        (data for said, data in literals if re.search(rb"RFC822\.HEADER \{\d+\}$", said, re.I)),
-        literals[0][1],
-    )
-    said = b" ".join(item[0] if isinstance(item, tuple) else item for item in reply if item)
+    header, said = found
     summary = _message_summary(
         email_lib.message_from_bytes(header), uid.decode() if isinstance(uid, bytes) else str(uid))
-    # A disposition is a list of its own: ("attachment" ("filename" "a.pdf")).
-    if re.search(rb'\("attachment"', said, re.I):
+    # Only a disposition has this shape: ("attachment" ("filename" "a.pdf")) or
+    # ("attachment" NIL). A sender's name or a parameter goes on with a string.
+    if re.search(rb'\("attachment" (?:\(|NIL\))', said, re.I):
         summary["has_attachments"] = True
     # Without quoted strings: a file name can hold any text.
-    return summary, re.sub(rb'"(?:\\.|[^"\\])*"', b'""', said).decode("ascii", "replace")
+    return summary, _QUOTED.sub(b'""', said).decode("ascii", "replace")
 
 
 def search_email(

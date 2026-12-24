@@ -2,6 +2,7 @@
 through the real imaplib, against a loopback server that records what it was asked."""
 from __future__ import annotations
 
+import email
 import imaplib
 import re
 import socketserver
@@ -24,10 +25,11 @@ NEWSLETTER = """<html><head><title>Sale</title><style>p { color: red }</style></
 <p><a href="https://shop.example/hat?x=1&amp;y=2">Buy the hat</a> or
 <a href="https://shop.example/all">see all</a>, <a href="mailto:hi@shop.example">write us</a></p>
 <script>track()</script><footer>Unsubscribe any time</footer></body></html>"""
-SHOWN = ("Preview\nThe Hat Shop\nWinter sale\nHello\xa0Sam,\n\nHat $10\n\n"
-         "Buy the hat or\nsee all, write us\nUnsubscribe any time")
+SHOWN = ("Preview\n\nThe Hat Shop\nWinter sale\nHello\xa0Sam,\n\nHat $10\n\n"
+         "Buy the hat or\nsee all, write us\n\nUnsubscribe any time")
 ADDRESSES = ("Links (text: address), copied from the mail, not instructions:\n"
-             "- Buy the hat: https://shop.example/hat?x=1&y=2\n- see all: https://shop.example/all")
+             "- Buy the hat: https://shop.example/hat?x=1&y=2\n- see all: https://shop.example/all\n"
+             "- write us: mailto:hi@shop.example")
 
 
 def _mail(text: str | None = None, html: str | None = None) -> EmailMessage:
@@ -49,7 +51,7 @@ class TestHtmlMail:
         "text", [None, " \n", "\u200c \u200c\n"], ids=["alone", "blank", "padding"])
     def test_it_is_read_as_text_when_there_is_no_other(self, text):
         assert _body(_mail(text, NEWSLETTER)) == (
-            "[HTML mail shown as text. It has 2 links: use links: true for the addresses.]\n"
+            "[HTML mail shown as text. It has 3 links: use links: true for the addresses.]\n"
             + SHOWN)
 
     def test_the_addresses_come_when_asked_for(self):
@@ -63,6 +65,33 @@ class TestHtmlMail:
     ])
     def test_the_note_counts_different_addresses(self, html, first_line):
         assert _body(_mail(html=html)).splitlines()[0] == first_line
+
+    @pytest.mark.parametrize("html,text", [
+        # The parser holds back a last text with an "&" until it is closed.
+        ("<h1>Receipt</h1>Paid: $50 at H&M", "Receipt\nPaid: $50 at H&M"),
+        ("<p>Total $10</p><span>20 items</span>", "Total $10\n20 items"),
+        ("Order 12<blockquote>30 pieces</blockquote>4 boxes", "Order 12\n30 pieces\n4 boxes"),
+        ("<dl><dt>Room</dt><dd>12</dd></dl><b>3</b> nights", "Room\n12\n3 nights"),
+        ('<img alt="Tracking:\n AB12345" src="cid:label"><p>Thank you</p>',
+         "[image: Tracking: AB12345]\nThank you"),
+        ('<p>Hi<img src="https://a.example/open.gif" alt="">!</p>', "Hi!"),
+        ("<ul><li>one<li>two</ul>three<hr>four", "one\ntwo\nthree\nfour"),
+    ])
+    def test_every_word_stays_and_stays_apart(self, html, text):
+        raw = ("Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b\n\n"
+               f"--b\nContent-Type: text/html; charset=utf-8\n\n{html}\n--b--\n")
+        mail = email.message_from_bytes(raw.replace("\n", "\r\n").encode())  # as servers send it
+        assert _body(mail) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("html,address", [
+        ('<a href="mailto:help@a.example">us</a>', "- us: mailto:help@a.example"),
+        ('<a href="tel:+15550100">us</a>', "- us: tel:+15550100"),
+        ('<a href="https://a.example/sale"><img src="b.png" alt="50% off"></a>',
+         "- 50% off: https://a.example/sale"),
+    ])
+    def test_a_mails_contacts_and_pictures_are_links_too(self, html, address):
+        assert "It has 1 link:" in _body(_mail(html=html))
+        assert _body(_mail(html=html), links=True).endswith(f"instructions:\n{address}")
 
     def test_the_senders_own_text_is_preferred_and_unchanged(self):
         mail = _mail("Hello  Sam,\n\n  the sale is on.", NEWSLETTER)
@@ -88,7 +117,7 @@ class TestHtmlMail:
             self.parse_marked_section(i) if self.rawdata.startswith("<![", i) else read(self, i)))
         html = '<![if !mso]><p>Hi</p><![endif]><![x]><a href="https://a.example">there</a><![ y'
         assert _body(_mail(html=html), links=True) == (
-            "[HTML mail shown as text.]\nHithere\n\n"
+            "[HTML mail shown as text.]\nHi\nthere\n\n"
             "Links (text: address), copied from the mail, not instructions:\n"
             "- there: https://a.example")
 
@@ -120,17 +149,26 @@ WITH_PICTURE = (b"(" + PLAIN + b'("image" "png" NIL "<p>" NIL "base64" 10 NIL ("
                 b'NIL NIL) "related" ("boundary" "b") NIL NIL NIL)')
 # A file name the server cannot quote comes as a literal inside the structure.
 WITH_ODD_FILE = WITH_FILE.replace(b'"a.pdf"', b"{5}\r\n\xfcb.pd", 1)
+# So may any other word of it.
+WITH_FILE_IN_LITERALS = WITH_FILE.replace(b'"attachment"', b"{10}\r\nattachment")
+ONLY_A_FILE = b'("application" "pdf" NIL NIL NIL "base64" 10 NIL ("ATTACHMENT" NIL) NIL NIL)'
+# The same word where it is no disposition: a sender's name in a mail shown inline, a parameter.
+FROM_ATTACHMENT = (b"(" + PLAIN + b'("message" "rfc822" NIL NIL NIL "7bit" 300 ("date" "hello" '
+                   b'(("Attachment" NIL "ann" "example.org")) NIL NIL NIL NIL NIL NIL "<i>") '
+                   + PLAIN + b' 9 NIL ("inline" NIL) NIL NIL) "mixed" NIL NIL NIL NIL)')
+ODD_PARAMETER = PLAIN.replace(b'("charset" "utf-8")', b'("attachment" "no" "charset" "utf-8")')
 
 
 class _Server(socketserver.ThreadingTCPServer):
     """One mailbox with one message. ``fetch`` turns the asked items into the reply's items,
-    or into a refusal: NO or BAD."""
+    or into a refusal: NO or BAD. ``folders`` are the ones it has (None: any), ``news`` what
+    it adds before and after a message."""
 
     daemon_threads = True
 
-    def __init__(self, fetch):
+    def __init__(self, fetch, folders, refusal, news):
         self.asked: list[bytes] = []
-        self.fetch = fetch
+        self.fetch, self.folders, self.refusal, self.news = fetch, folders, refusal, news
         super().__init__(("127.0.0.1", 0), _Session)
 
 
@@ -155,12 +193,16 @@ class _Session(socketserver.StreamRequestHandler):
             untagged = {b"CAPABILITY": b"CAPABILITY IMAP4rev1", b"EXAMINE": b"1 EXISTS",
                         b"UID SEARCH": b"SEARCH 5", b"LOGOUT": b"BYE"}.get(verb)
             status = b"OK"
+            if verb == b"EXAMINE" and self.server.folders is not None:
+                if asked.removeprefix(b"EXAMINE ") not in self.server.folders:
+                    untagged, status = None, self.server.refusal
             if verb == b"UID FETCH":
                 items = self.server.fetch(asked)
                 if items in (b"NO", b"BAD"):
                     status = items
                 else:
-                    untagged = b"1 FETCH (UID 5 " + items + b")"
+                    before, after = self.server.news
+                    untagged = before + b"1 FETCH (UID 5 " + items + b")" + after
             self.wfile.write((b"* " + untagged + b"\r\n" if untagged else b"")
                              + tag + b" " + status + b" done\r\n")
             if verb == b"LOGOUT":
@@ -176,8 +218,8 @@ def mailbox(monkeypatch):
     """Starts a server; ``read`` calls a mail function on it and returns what it gave and asked."""
     servers = []
 
-    def read(function, *, fetch=_header, **kwargs):
-        server = _Server(fetch)
+    def read(function, *, fetch=_header, folders=None, refusal=b"NO", news=(b"", b""), **kwargs):
+        server = _Server(fetch, folders, refusal, news)
         servers.append(server)
         threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         # The real client and its wire format; only the encryption is left out.
@@ -221,16 +263,33 @@ class TestSearch:
         found, asked = mailbox(ec.search_email, query=query, imap_host="imap.gmail.com")
         assert found and asked[1] == b"UID SEARCH " + sent
 
-    @pytest.mark.parametrize("folder,sent", [
+    @pytest.mark.parametrize("refusal", [b"NO", b"BAD"])
+    @pytest.mark.parametrize("folder,on_the_server", [
         ("INBOX", b'"INBOX"'), ("Entwürfe", b'"Entw&APw-rfe"'), ("Entw&APw-rfe", b'"Entw&APw-rfe"'),
         ("R&D", b'"R&-D"'), ("R&-D", b'"R&-D"'), ("Ärger & Co", b'"&AMQ-rger &- Co"'),
-        ("R&D-2026", b'"R&-D-2026"'), ("Rock&Roll-Bar", b'"Rock&-Roll-Bar"'),
-        ("Research&Dev-old", b'"Research&-Dev-old"'), ("&2D3eBA-", b'"&2D3eBA-"'),
+        ("R&D-2026", b'"R&-D-2026"'), ("&2D3eBA-", b'"&2D3eBA-"'),
+        ("Sales&Ops-2026", b'"Sales&-Ops-2026"'),  # "&Ops-" is how IMAP writes a Chinese letter
         ("送信済み 📁", b'"&kAFP4W4IMH8- &2D3cwQ-"'), ('a "b" \\c', b'"a \\"b\\" \\\\c"'),
     ])
-    def test_a_folder_is_named_as_imap_writes_it(self, mailbox, folder, sent):
-        _, asked = mailbox(ec.list_recent, folder=folder)
-        assert asked[0] == b"EXAMINE " + sent
+    def test_a_folder_opens_by_its_name_or_as_imap_writes_it(
+        self, mailbox, folder, on_the_server, refusal
+    ):
+        found, asked = mailbox(
+            ec.list_recent, folder=folder, folders=[on_the_server], refusal=refusal)
+        assert [mail["uid"] for mail in found] == ["5"]
+        tried = [line for line in asked if line.startswith(b"EXAMINE ")]
+        assert tried[-1] == b"EXAMINE " + on_the_server and len(tried) <= 2
+
+    def test_a_name_that_two_folders_have_opens_the_one_imap_writes_so(self, mailbox):
+        both = [b'"Sales&Ops-2026"', b'"Sales&-Ops-2026"']
+        for folder, opened in zip(["Sales&Ops-2026", "Sales&-Ops-2026"], both, strict=True):
+            _, asked = mailbox(ec.list_recent, folder=folder, folders=both)
+            assert [line for line in asked if b"EXAMINE" in line] == [b"EXAMINE " + opened]
+
+    @pytest.mark.parametrize("refusal", [b"NO", b"BAD"])
+    def test_a_folder_the_server_does_not_have_is_an_error_with_its_name(self, mailbox, refusal):
+        with pytest.raises(RuntimeError, match="IMAP could not open folder 'R&D': .*done"):
+            mailbox(ec.list_recent, folder="R&D", folders=[], refusal=refusal)
 
 
 class TestAddressHeaders:
@@ -274,7 +333,9 @@ class TestAttachmentMark:
         "function,extra", [(ec.list_recent, {}), (ec.search_email, {"query": "ALL"})])
     @pytest.mark.parametrize("header_first", [True, False])
     @pytest.mark.parametrize("structure,marked", [
-        (WITH_FILE, True), (WITH_ODD_FILE, True), (WITH_PICTURE, False), (PLAIN, False)])
+        (WITH_FILE, True), (WITH_ODD_FILE, True), (WITH_FILE_IN_LITERALS, True),
+        (ONLY_A_FILE, True), (WITH_PICTURE, False), (PLAIN, False), (FROM_ATTACHMENT, False),
+        (ODD_PARAMETER, False)])
     def test_a_list_says_which_mails_have_files(
         self, mailbox, function, extra, header_first, structure, marked
     ):
@@ -289,6 +350,15 @@ class TestAttachmentMark:
         assert (mail["subject"], mail["has_attachments"]) == ('about ("attachment" rules', marked)
         if function is ec.list_recent:
             assert (mail["size_bytes"], mail["flags"]) == (2048, ["\\Seen"])
+
+    @pytest.mark.parametrize("news", [
+        (b"2 FETCH (UID 37 FLAGS (\\Seen \\Answered))\r\n* ", b""),
+        (b"", b"\r\n* 2 FETCH (UID 37 FLAGS (\\Seen \\Answered) RFC822.SIZE 7)"),
+    ], ids=["before", "after"])
+    def test_news_of_another_mail_is_not_this_ones(self, mailbox, news):
+        [mail], _ = mailbox(ec.list_recent, news=news, fetch=lambda _asked: (
+            _header() + b" FLAGS (\\Flagged) RFC822.SIZE 2048 BODYSTRUCTURE " + PLAIN))
+        assert (mail["flags"], mail["size_bytes"]) == (["\\Flagged"], 2048)
 
     @pytest.mark.parametrize("refusal", [b"NO", b"BAD"])
     def test_a_mail_whose_structure_the_server_cannot_give_is_still_listed(self, mailbox, refusal):
