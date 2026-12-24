@@ -160,6 +160,37 @@ async def test_owner_after_restart_offline_tick_trigger_manual_and_alert(bot):
     bot.discord.assert_not_called()
 
 
+@pytest.mark.parametrize("spec", [
+    CHECK,
+    dict(action="workflow", steps=[dict(tool_name="run_command", tool_input={"command": "true"})],
+         **CRON),
+], ids=["check", "workflow"])
+async def test_revoked_default_blocks_runs_but_not_the_failure_alert(bot, spec):
+    wire(bot)
+    cid = "web:123:session:disk"
+    sid = await create(bot, spec, cid)
+    bot.config.web.api_tokens[0].allowed_hosts = []
+    error = "The scheduled default host is no longer allowed."
+    for _ in range(3):
+        run = await bot.scheduler.run_now(sid)
+        assert run["status"] == "failure" and run["error"] == error
+    bot.dispatch.assert_not_awaited()
+    bot.health_server.publish_chat_post.assert_called_once()
+    [alert] = posts(bot, cid)
+    assert "3 consecutive failures" in alert and error in alert
+
+
+async def test_lost_scheduling_permission_also_blocks_failure_alert(bot):
+    wire(bot)
+    sid = await create(bot, CHECK)
+    bot.config.web.api_tokens[0].allowed_tools = ["run_command"]
+    for _ in range(3):
+        assert (await bot.scheduler.run_now(sid))["status"] == "failure"
+    bot.dispatch.assert_not_awaited()
+    bot.health_server.publish_chat_post.assert_not_called()
+    assert bot.sessions.get("123") is None
+
+
 async def test_no_retarget_or_foreign_edit_from_tools_or_rest(bot):
     sid = await create(bot, TEA)
     with pytest.raises(ValueError, match="not by entering its ID"):
