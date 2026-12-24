@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .x11_app_scope import MAX_INVENTORY_WINDOWS, ScopeFailure, _xid
+from .x11_app_scope import MAX_INVENTORY_WINDOWS, ScopeFailure, _xid, no_keyboard_owner
 
 MAX_CLIENTS = 96
 MAX_CHOICES = 24
@@ -91,15 +91,16 @@ def discover(scope, topology, sources):
     clients = scope._values(root, "_NET_CLIENT_LIST_STACKING")
     if len(clients) > MAX_CLIENTS or len(set(clients)) != len(clients):
         raise ScopeFailure("application_scope_unavailable")
-    if not clients and focus > 1:
-        raise ScopeFailure("application_scope_unavailable")
     stack = _stack(root, deadline)
     focused = switch_focus(scope, topology, sources)
+    unowned = focused is None and no_keyboard_owner(scope, root, focus)
+    if not clients and not unowned:
+        raise ScopeFailure("application_scope_unavailable")
     if focused and focused["focus_window"] != focus:
         raise ScopeFailure("application_scope_changed")
     shell = bool(focused and focused["window_kind"] == "shell")
     blocker = None
-    if (focused is None and focus > 1) or (
+    if (focused is None and not unowned) or (
         shell and (focused["window"] not in clients or focused["ancestor_path"][-1] not in stack)
     ):
         blocker = "focus_unavailable_or_outside_grant"
@@ -164,6 +165,7 @@ def discover(scope, topology, sources):
     if (
         time.monotonic() > deadline
         or _xid(scope.connection.get_input_focus().focus) != focus
+        or (unowned and not no_keyboard_owner(scope, root, focus))
         or scope._values(root, "_NET_CLIENT_LIST_STACKING") != clients
     ):
         raise ScopeFailure("application_scope_changed")

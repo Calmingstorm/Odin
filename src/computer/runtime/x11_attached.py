@@ -1023,6 +1023,9 @@ class X11AttachedBackend:
                 # No created pair, lifecycle FD, or sudo closefrom permission.
                 device = await self._read_worker("input_capabilities")
                 self._accept_device_receipt(device)
+                if device.get("keyboard_blocker") == "libxkbcommon_x11_missing":
+                    self.input_limits.update(text="unavailable", key_chords="unavailable",
+                                             keyboard_blocker="libxkbcommon_x11_missing")
                 if (
                     device.get("released") is not True
                     or self._device_identity is None

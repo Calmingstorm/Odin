@@ -78,6 +78,59 @@ def _field(value, name):
     return value[name] if isinstance(value, dict) else getattr(value, name)
 
 
+def _x_client(connection, window):
+    """XRes client resource base, not a PID shared by several connections."""
+    from Xlib.ext import res  # type: ignore[import-untyped]
+
+    (entry,) = connection.res_query_client_ids(
+        [{"client": _xid(window), "mask": res.ClientXIDMask}]
+    ).ids
+    spec = _field(entry, "spec")
+    client = _field(spec, "client")
+    if _field(spec, "mask") != res.ClientXIDMask or not client:
+        raise ScopeFailure("application_identity_unavailable")
+    return client
+
+
+def no_keyboard_owner(scope, root, focus):
+    """Recognize X no-focus values and the WM's off-screen focus sink only."""
+    if focus <= 1 or focus == _xid(root):
+        return True
+    try:
+        window = scope._window(focus)
+        if (not window.get_attributes().override_redirect
+                or _xid(window.query_tree().parent) != _xid(root)):
+            return False
+        geo = window.get_geometry()
+        right = geo.x + geo.width + 2 * geo.border_width
+        bottom = geo.y + geo.height + 2 * geo.border_width
+        # Use all monitors, including those outside this session's grant.
+        monitors = root.xrandr_get_monitors(True).monitors
+        if not monitors or any(
+            max(geo.x, m.x) < min(right, m.x + m.width_in_pixels)
+            and max(geo.y, m.y) < min(bottom, m.y + m.height_in_pixels)
+            for m in monitors
+        ):
+            return False
+        check = scope._values(root, "_NET_SUPPORTING_WM_CHECK")
+        if len(check) != 1 or check[0] <= 1:
+            return False
+        wm = scope._window(check[0])
+        if scope._values(wm, "_NET_SUPPORTING_WM_CHECK") != check:
+            return False
+        connection = scope.connection
+        owner = connection.get_selection_owner(
+            scope._atom(f"WM_S{connection.get_default_screen()}")
+        )
+        return bool(
+            owner and _x_client(connection, window) == _x_client(connection, wm)
+            == _x_client(connection, owner)
+        )
+    except Exception:
+        # Missing evidence never turns an unidentified keyboard owner into nobody.
+        return False
+
+
 def _trusted_file(path):
     """Record root-owned, non-writable ancestry as evidence, never admission."""
     try:
@@ -336,11 +389,10 @@ class AppScope:
         root = self.connection.screen().root
         source, topology = self._topology(root, monitor)
         focused = self.connection.get_input_focus().focus
-        if _xid(focused) <= 1 or _xid(focused) == _xid(root):
-            if allow_unfocused and candidate is not None:
-                focused = candidate
-            else:
-                raise ScopeFailure("no_focused_application")
+        if not (allow_unfocused and candidate is not None) and no_keyboard_owner(
+            self, root, _xid(focused)
+        ):
+            raise ScopeFailure("no_focused_application")
         actual_focus = _xid(self.connection.get_input_focus().focus)
         # Private pointer-hit evidence only, never public window authority.
         if candidate is not None:

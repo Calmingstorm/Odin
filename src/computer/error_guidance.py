@@ -111,6 +111,10 @@ _PREFLIGHT_RETRY = frozenset(
     }
 )
 _INPUT_OUTCOMES = frozenset({"not_dispatched", "released_verified", "release_unknown"})
+_KEYBOARD_INSTALL = (
+    "X11 keyboard input needs libxkbcommon-x11.so.0. Ask the operator to install "
+    "libxkbcommon-x11-0 on Debian or Ubuntu, or libxkbcommon-x11 elsewhere."
+)
 
 # Only stable, fixed reason codes enter durable audit metadata. Unknown values
 # remain useful in the immediate response, but collapse to a generic audit code.
@@ -139,6 +143,7 @@ _AUDIT_REASON_CODES = frozenset(
         "permission_denied",
         "unsupported_operation",
         "backend_refused",
+        "libxkbcommon_x11_missing",
         "unsupported_character",
         "sequence_interrupted",
         "sequence_cancelled",
@@ -734,6 +739,9 @@ def guidance(
             if reason == "user_active" else
             f"Movement, resize or changed pixels were not rebased. {inspect} before replanning."
         )
+    elif not terminal and reason == "libxkbcommon_x11_missing":
+        next_action = "install_keyboard_library"
+        instruction = _KEYBOARD_INSTALL
     elif not terminal and reason == "app_started_window_not_located":
         next_action = "observe_fresh_target"
         instruction = ("The launch was sent. Do not launch again. Observe an overview and "
@@ -1111,6 +1119,8 @@ def action_next_step(receipt: dict, view: dict | None = None) -> str:
         return "Start a fresh authorized session if more input is needed; do not replay."
     if action == "resume" or receipt.get("state") == "paused":
         return "Resume with the current generation and inspect the resulting view; do not replay."
+    if action == "install_keyboard_library":
+        return _KEYBOARD_INSTALL
     if reason == "user_active" or action in (
         "wait_for_human", "wait_for_intended_application_then_observe_without_crop",
         "observe_intended_application",
