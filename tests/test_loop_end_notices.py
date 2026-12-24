@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.error_presentation import INCOMPLETE_RESPONSE_NOTE
 from src.llm.errors import LLMTransportError
 from src.tools.autonomous_loop import LoopIterationResult, LoopManager
 
@@ -57,6 +58,18 @@ async def test_a_loop_that_failed_only_at_its_end_says_so():
     assert loop.status == "completed"  # some of its runs did work
     assert posts == ["fine", "Loop `ID` ended after 2 iterations and the last one failed. "
                              "Error: The backup host did not answer."]
+
+
+@pytest.mark.parametrize("runs,start", [
+    (2, "Loop `ID` ended after 2 iterations and all of them failed. Error: 1 word"),
+    (5, "Loop `ID` stopped after 5 consecutive errors. Last error: 1 word"),
+])
+async def test_a_long_answer_that_was_cut_off_still_fits_in_the_notice(runs, start):
+    answer = " ".join(f"{n} words" for n in range(1, 900))
+    cut_off = LoopIterationResult(f"{answer}\n\n{INCOMPLETE_RESPONSE_NOTE}", is_error=True)
+    loop, [post] = await _run([cut_off] * runs)
+    assert loop.status == "error" and len(post) <= 2000  # Discord refuses a longer one
+    assert post.startswith(start) and post.endswith(INCOMPLETE_RESPONSE_NOTE)
 
 
 async def test_a_failure_that_a_later_run_made_good_is_not_an_ending():

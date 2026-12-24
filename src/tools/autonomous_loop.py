@@ -71,6 +71,16 @@ RUNAWAY_THRESHOLD = 3  # Identical outputs before interval increase
 LOOP_STOP_SENTINEL = "LOOP_STOP"
 
 
+def _short_error(text: str) -> str:
+    """A run's error with room for the sentence around it in one Discord message.
+
+    A run the provider cut off has its whole text here, and the reason at its end.
+    """
+    if len(text) <= 1500:
+        return text
+    return text[:1000] + "\n... (shortened) ...\n" + text[-400:]
+
+
 def _end_notice(loop_id: str, runs: int, failed_in_a_row: int, last_error: str) -> str:
     """What a loop posts after its last planned run."""
     if not failed_in_a_row:
@@ -440,7 +450,7 @@ class LoopManager:
                     # exception text (which can carry upstream HTML pages).
                     err_msg = (scrub_output_secrets(str(e)) if isinstance(e, _IterationError)
                                else user_facing_llm_failure(e))
-                    last_error = err_msg
+                    last_error = _short_error(err_msg)
                     info._iteration_history.append(
                         f"Iteration {info.iteration_count}: ERROR - {err_msg}"
                     )
@@ -460,7 +470,7 @@ class LoopManager:
                         try:
                             await channel.send(
                                 f"Loop `{info.id}` stopped after {MAX_CONSECUTIVE_ERRORS} "
-                                f"consecutive errors. Last error: {err_msg}"
+                                f"consecutive errors. Last error: {last_error}"
                             )
                         except Exception:
                             pass
