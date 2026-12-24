@@ -11,10 +11,11 @@ TOOLS_SECTION: list[dict] = [
     {
         "name": "read_channel",
         "description": (
-            "Reads recent messages from the CURRENT Discord channel into your context. "
-            "Returns channel history from ALL users and bots. In a web or API chat it reads "
-            "that chat's stored conversation instead. Do NOT pass channel_id — "
-            "omit it to read the channel the message came from. The returned messages are "
+            "Reads recent messages from a Discord channel into your context. "
+            "Returns channel history from ALL users and bots. Leave channel_id empty to read "
+            "the channel the message came from. To read another channel, pass the number from "
+            "its mention (<#123>) or its name. In a web or API chat, an empty channel_id reads "
+            "that chat's stored conversation instead. The returned messages are "
             "for YOUR eyes only — do NOT paste or echo them. Read, understand, then respond "
             "with your own summary, analysis, or action."
         ),
@@ -27,7 +28,10 @@ TOOLS_SECTION: list[dict] = [
                 },
                 "channel_id": {
                     "type": "string",
-                    "description": "Numeric channel ID. Omit to use current channel (recommended).",
+                    "description": (
+                        "Another channel's number (<#123> is 123) or its name on this server. "
+                        "Leave empty for the current channel."
+                    ),
                 },
             },
         },
@@ -49,7 +53,7 @@ TOOLS_SECTION: list[dict] = [
     {
         "name": "create_poll",
         "description": "Creates a Discord native poll in the current channel. "
-        "Max 10 options. Duration in hours (default 24, max 168/7 days).",
+        "Max 10 options. Duration in hours (default 24, max 768 = 32 days).",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -61,7 +65,7 @@ TOOLS_SECTION: list[dict] = [
                 },
                 "duration_hours": {
                     "type": "integer",
-                    "description": "Poll duration in hours (default 24)",
+                    "description": "Poll duration in hours, 1 to 768 (default 24)",
                 },
                 "multiple": {
                     "type": "boolean",
