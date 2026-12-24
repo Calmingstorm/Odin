@@ -738,11 +738,13 @@ class Scheduler:
         web_chat: bool = False,
     ) -> dict:
         destination: dict[str, Any] = {"requester_id": requester_id}
-        if web_chat:
-            destination.update(web_chat=True, _web_grant=current_grant.get() or {})
-        elif isinstance(channel_id, str) and owns_reply_channel(requester_id, channel_id):
-            destination["web_chat"] = False  # never infer a web origin on reload
-        validate_destination(destination, channel_id, report_format, creating=True)
+        # A webhook action sends its request to the configured URL, not to the chat.
+        if action != "webhook":
+            if web_chat:
+                destination.update(web_chat=True, _web_grant=current_grant.get() or {})
+            elif isinstance(channel_id, str) and owns_reply_channel(requester_id, channel_id):
+                destination["web_chat"] = False  # never infer a web origin on reload
+            validate_destination(destination, channel_id, report_format, creating=True)
         self._validate_report_format(report_format, action)
         if action == "digest":
             # Digest is a predefined action, no tool validation needed
@@ -1204,7 +1206,7 @@ class Scheduler:
             target = copy.deepcopy(original)
             # Any administrator may operate an existing schedule. Only its
             # owner may change the payload, timing or destination of a web job.
-            if any(v is not None for v in (
+            if original["action"] != "webhook" and any(v is not None for v in (
                 description, cron, run_at, message, tool_name, tool_input, steps, trigger,
                 channel_id, max_retries, retry_backoff_seconds, webhook_config, cron_timezone,
                 report_format,

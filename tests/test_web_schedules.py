@@ -146,6 +146,9 @@ async def test_owner_after_restart_offline_tick_trigger_manual_and_alert(bot):
 
 async def test_no_retarget_or_foreign_edit_from_tools_or_rest(bot):
     sid = await create(bot, TEA)
+    with pytest.raises(ValueError, match="not by entering its ID"):
+        await bot.scheduler.add("ping", "reminder", "web:123:session:mine",
+                                requester_id="123", trigger={"source": "github"})
     discord = await bot.scheduler.add("d", "reminder", "789", requester_id="other", **CRON)
     tools = SchedulingTools(scheduler=bot.scheduler)
     assert "chat" in await tools._handle_update_schedule(dict(schedule_id=sid, message="foreign"))
