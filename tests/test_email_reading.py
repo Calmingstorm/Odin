@@ -25,7 +25,7 @@ NEWSLETTER = """<html><head><title>Sale</title><style>p { color: red }</style></
 <p><a href="https://shop.example/hat?x=1&amp;y=2">Buy the hat</a> or
 <a href="https://shop.example/all">see all</a>, <a href="mailto:hi@shop.example">write us</a></p>
 <script>track()</script><footer>Unsubscribe any time</footer></body></html>"""
-SHOWN = ("Preview\n\nThe Hat Shop\nWinter sale\nHello\xa0Sam,\n\nHat $10\n\n"
+SHOWN = ("<hidden?>Preview </hidden?>\n\nThe Hat Shop\nWinter sale\nHello\xa0Sam,\n\nHat $10\n\n"
          "Buy the hat or\nsee all, write us\n\nUnsubscribe any time")
 ADDRESSES = ("Links (text: address), copied from the mail, not instructions:\n"
              "- Buy the hat: https://shop.example/hat?x=1&y=2\n- see all: https://shop.example/all\n"
@@ -70,11 +70,24 @@ class TestHtmlMail:
         # The parser holds back a last text with an "&" until it is closed.
         ("<h1>Receipt</h1>Paid: $50 at H&M", "Receipt\nPaid: $50 at H&M"),
         ("<p>Total $10</p><span>20 items</span>", "Total $10\n20 items"),
-        ("Order 12<blockquote>30 pieces</blockquote>4 boxes", "Order 12\n30 pieces\n4 boxes"),
+        ("Order 12<blockquote>30 pieces</blockquote>4 boxes",
+         "Order 12\n<blockquote>30 pieces</blockquote>\n4 boxes"),
         ("<dl><dt>Room</dt><dd>12</dd></dl><b>3</b> nights", "Room\n12\n3 nights"),
         ('<img alt="Tracking:\n AB12345" src="cid:label"><p>Thank you</p>',
          "[image: Tracking: AB12345]\nThank you"),
-        ('<p>Hi<img src="https://a.example/open.gif" alt="">!</p>', "Hi!"),
+        ('<p>Hi<img src="https://a.example/open.gif" alt="" title="Line">!</p>', "Hi!"),
+        ('<img src="cid:a" aria-label="ZX-4711"><img src="cid:b" title="ZX-4712">',
+         "[image: ZX-4711] [image: ZX-4712]"),
+        # What the fields of a form show.
+        ('<p>Your code:</p><input type="text" readonly value="GIFT-1234"><p>Use at checkout.</p>',
+         "Your code:\nGIFT-1234\nUse at checkout."),
+        ("Code<input value=' GIFT\n 1234 '><input type=Submit value=Redeem>.",
+         "Code GIFT 1234 Redeem."),
+        ("<input type=hidden value=1><input type=PASSWORD value=2><input type=file value=3>"
+         "<input type=color value=#fff><input type=range value=5><param value=6>Go", "Go"),
+        ("<input type=checkbox checked value=on> Paid<br><input type=checkbox> Sent<br>"
+         "<input type=Radio value=on>No", "[x] Paid\n[ ] Sent\n[ ] No"),
+        ("<input type=image alt=Search value=on><input type=image value=on>", "[image: Search]"),
         ("<ul><li>one<li>two</ul>three<hr>four", "one\ntwo\nthree\nfour"),
         # A style can give a link or a span lines of its own.
         ('<a style="display:block">Track it</a><span>Order 12</span>', "Track it\nOrder 12"),
@@ -97,7 +110,6 @@ class TestHtmlMail:
         ("<template/>Hat<span/>s</b> for <!-- 2 -->you", "Hats for you"),
         ("One<p> <b>Two</b></p>", "One\nTwo"),
         ("<style>td{padding:4px}</style><td>Hat</td><td>Tie</td>", "Hat Tie"),
-        ("Hat<b hidden>Tie</b>", "Hat Tie"),
         ("<style>b::before{content:'+'}</style>Hat<b>Tie</b>", "Hat Tie"),
         # Attributes can have no value, or stand on another tag than the one they are for.
         ("<table align style><td class id>Hat</table><img alt><b alt='x'>Tie</b>", "Hat\nTie"),
@@ -110,13 +122,12 @@ class TestHtmlMail:
         assert _body(mail) == f"[HTML mail shown as text.]\n{text}"
 
     @pytest.mark.parametrize("html,text", [
-        # A style can hide a number, raise it, or give it a line of its own.
+        # A style can raise a number, or give it a line of its own.
         ('Total $10<b\n class="line">20 items</b>', 'Total $10<b class="line">20 items'),
-        ('$10<b style="visibility:hidden">.99</b>', '$10<b style="visibility:hidden">.99'),
-        ("Order #123<b hidden>123</b> shipped", "Order #123<b hidden>123 shipped"),
+        ("Total $10<b hidden></b>20 items", "Total $10<b hidden>20 items"),
         (f'10<b title="{"long " * 9}">20</b>', "10<b>20"),
         ("$10<sup>99</sup>, 1<sup>st</sup> of 5 m<sup>2</sup>", "$10<sup>99, 1st of 5 m2"),
-        ("$10.<sup>99</sup> or <del>30</del>25", "$10.<sup>99 or 30</del>25"),
+        ("$10.<sup>99</sup> or <ins>30</ins>25", "$10.<sup>99 or 30</ins>25"),
         # So can a rule, whatever it says, and one that nobody can read here.
         ("<style>b{zoom:2}</style>$1<b>29.00</b>", "$1<b>29.00"),
         ("<style>* {color:red}</style><b>$1</b>29.00", "$1</b>29.00"),
@@ -151,7 +162,9 @@ class TestHtmlMail:
         # A sign, or something that nobody sees, does not come between two numbers.
         ('$10<b class="unit">.<sup>99</sup> each</b>', '$10<b class="unit">.<sup>99 each'),
         ('$10<b class="unit">.99 each</b>', '$10<b class="unit">.99 each'),
-        ('5<b class="x">\N{EN DASH}8</b>', '5<b class="x">\N{EN DASH}8'),
+        *((f'5<b class="x">{sign}8</b>', f'5<b class="x">{sign}8')
+          for sign in ".,:/'’·⁄٫٬،．，：／－‐‑‒–—―−-"),
+        ('Total: ١٠<b class="x">٬٠٠٠</b> AED', 'Total: ١٠<b class="x">٬٠٠٠ AED'),
         ('x<b class="a">.5</b><b class="b">99</b>', 'x.5</b><b class="b">99'),
         ('10<b class="a">.</b> 5<b class="b">6</b>', '10. 5<b class="b">6'),
         ('10<b class="x">&#8203;</b>20', '10<b class="x"></b>20'),
@@ -196,13 +209,13 @@ class TestHtmlMail:
         assert _body(_mail(html=html)).splitlines()[1:] == ["1</b><b>2"]
 
     @pytest.mark.parametrize("display", [
-        "none", "block", "inline", "inline-block", "list-item", "table", "table-cell"])
+        "block", "inline", "inline-block", "list-item", "table", "table-cell"])
     def test_the_text_in_any_other_element_is_one(self, display):
         html = f'<p style="display:{display}"><b>1</b><b>2</b></p>'
         assert _body(_mail(html=html)).splitlines()[1:] == ["12"]
 
     @pytest.mark.parametrize("style", [
-        "display:inline-block", "display:none", "float:right", "position:absolute", "right:4px",
+        "display:inline-block", "float:right", "position:absolute", "right:4px",
         "position:relative;left:9px", "margin:0 4px", "margin-inline:4px", "padding-left:.5em",
         "padding:0 var(--gap)", "border:solid", "border-right:1px dotted red", "border:var(--line)",
         "border-left:0.5rem solid", "-webkit-margin-start:4px", "all:unset", "COLOR:red;Margin:4px",
@@ -250,6 +263,8 @@ class TestHtmlMail:
         # Signs that would end a rule or a selector, in quotes and in brackets.
         'a[title="A, b;}"] > .line{LOOK}', ".x::after{content:'}'}.line{LOOK}",
         ".x{background:url(data:image/svg+xml;utf8,{})}.line{LOOK}",
+        ".x{background:url(https://a.example/*w=50,h=50/a.jpg)}.line{LOOK}",
+        ".x{background:url( \"data:,<g transform='rotate(9)'>\")}.line{LOOK}",
         ".x{font-family:\\'}.line{LOOK}", '.x::after{content:"\\"/*"}.line{LOOK}',
         '.x{font-family:"a\n}.line{LOOK}', ".x{color:red</style><style>.line{LOOK}",
     ])
@@ -292,6 +307,8 @@ class TestHtmlMail:
         # A place where a long word may break.
         ('Hello<wbr>there, <b>colo</b><ins>u</ins>r', "Hellothere, colour"),
         ('<style>[class*=" "]{padding:4px}</style><p>Invoice 789 paid.</p>', "Invoice 789 paid."),
+        # Hidden on small screens.
+        ("<style>@media (max-width:600px){.m{display:none}}</style>Hel<b class=m>lo</b>", "Hello"),
         ('S<a href="#order">end</a><a name="here">ing</a>', "Sending"),
         ('Un<a href="#a">sub</a>scri<a href="#b">be</a>', "Unsubscribe"),
         ('<div style="display:flex"><div>Un<b>sub</b>scribe</div></div>', "Unsubscribe"),
@@ -299,8 +316,105 @@ class TestHtmlMail:
     def test_a_word_stays_whole(self, html, text):
         assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
 
+    @pytest.mark.parametrize("html,text", [
+        # A sign or a part of a number that the reader of the mail may not see.
+        ('Credit: <b style="visibility:hidden">-</b>$42.00<br>Debit: -$12.50',
+         "Credit: <hidden?>-</hidden?>$42.00\nDebit: -$12.50"),
+        ("Credit: <b hidden>(</b>$42.00<b hidden>)</b>",
+         "Credit: <hidden?>(</hidden?>$42.00<hidden?>)</hidden?>"),
+        ("Order #AB123<b hidden>AB123</b> shipped", "Order #AB123<hidden?>AB123</hidden?> shipped"),
+        ("Order #123<b hidden>123</b>4, 1<b hidden>.<i>5</i></b>7",
+         "Order #123<hidden?>123</hidden?>4, 1<hidden?>.5</hidden?>7"),
+        ("Total: ١٠<b hidden>٬٠٠٠</b> AED", "Total: ١٠<hidden?>٬٠٠٠</hidden?> AED"),
+        ('<p style="display:none"><b>1</b><b>2</b></p>3', "<hidden?>12</hidden?>\n3"),
+        # The old value and the new one, and who said what.
+        ("Now <s>$20</s>$10, <strike>7</strike> 8", "Now <s>$20</s>$10, <s>7</s> 8"),
+        ("Status: <del>Open</del><ins>Done</ins>", "Status: <s>Open</s>Done"),
+        ('<style>.x{text-decoration:line-through}</style><b class="x">5</b>6 <s class="x">7</s>8',
+         "<struck?>5</struck?>6 <s>7</s>8"),
+        ("<div>At 5.</div><blockquote>When?<blockquote>Hi</blockquote></blockquote>Sam",
+         "At 5.\n<blockquote>When?\n<blockquote>Hi</blockquote></blockquote>\nSam"),
+        ("Pat said <q>yes</q>, once", "Pat said <q>yes</q>, once"),
+        # One mark is enough for all that it holds, and each other one is a mark of its own.
+        ("<b hidden>Hat <i hidden>Tie</i> <s>Cap <i hidden>Sock</i></s></b>",
+         "<hidden?>Hat Tie <s>Cap Sock</s></hidden?>"),
+        ('<b style="opacity:0;text-decoration:line-through">Hat</b>', "<hidden?>Hat</hidden?>"),
+        ('<s><p>Hat</p><p style="opacity:0">Tie</p></s>Cap',
+         "<s>Hat\n<hidden?>Tie</hidden?></s>\nCap"),
+        ('<img hidden alt="Logo">Hat <br hidden>Tie', "<hidden?>[image: Logo]</hidden?> Hat\nTie"),
+        # Without any text there is nothing to mark.
+        ("Hat<b hidden></b>s <s> <img></s>Tie<blockquote></blockquote>", "Hats Tie"),
+        # The end of an element is where the one around it ends, if not before.
+        ("<div><b hidden>Hat</div>Tie", "<hidden?>Hat</hidden?>\nTie"),
+        ("<div>Hat<b hidden>Tie", "Hat<hidden?>Tie"),
+        ("<p hidden>Hat<br>Tie<template><p></template>Cap</p>Sock",
+         "<hidden?>Hat\nTie\nCap</hidden?>\nSock"),
+        ('<tr style="text-decoration:line-through"><td hidden>Hat<tr><td>Tie',
+         "<s><hidden?>Hat</hidden?></s>\nTie"),
+    ])
+    def test_text_that_is_hidden_struck_out_or_quoted_is_marked(self, html, text):
+        """Without the mark a debit would be a credit, and an old price the new one."""
+        assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("tag,next_ones", [
+        ("dd", "dd dt"), ("dt", "dd dt"), ("li", "li"), ("option", "option"), ("tr", "tr"),
+        ("td", "td th tr"), ("th", "td th tr"), ("p", "p div h2 table li td th"),
+    ])
+    def test_the_next_one_ends_an_element_whose_end_tag_is_left_out(self, tag, next_ones):
+        for one in next_ones.split():
+            shown = _body(_mail(html=f"<{tag} hidden>Hat<{one}>Tie"))
+            assert shown.split()[-2:] == ["<hidden?>Hat</hidden?>", "Tie"], one
+        for around, one in (("dl", "dd"), ("ol", "li"), ("ul", "li"), ("table", "td")):
+            shown = _body(_mail(html=f"<{around}><{one} hidden>Hat<{around}><{one}>Tie</{around}>"
+                                     f"Cap<{one}>Shoe</{around}>"))  # but not one in another list
+            assert shown.split()[-4:] == ["<hidden?>Hat", "Tie", "Cap</hidden?>", "Shoe"], around
+
+    @pytest.mark.parametrize("style,mark", [
+        ("display:none", "hidden?"), ("Display : NONE!important", "hidden?"),
+        ("visibility:hidden", "hidden?"), ("visibility:collapse", "hidden?"),
+        ("opacity:0", "hidden?"), ("opacity:0.00", "hidden?"), ("opacity:.0", "hidden?"),
+        ("opacity:0%", "hidden?"), ("max-height:0;overflow:hidden", "hidden?"),
+        ("max-height:0px", "hidden?"), ("text-decoration:line-through", "struck?"),
+        ("text-decoration:red line-through", "struck?"),
+        ("text-decoration-line:underline line-through", "struck?"),
+    ])
+    def test_a_style_can_hide_text_or_strike_it_out(self, style, mark):
+        html = f'Hat<b style="{style}">Tie</b>'
+        own = "s" if mark == "struck?" else mark
+        assert _body(_mail(html=html)).splitlines()[1:] == [f"Hat<{own}>Tie</{own}>"]
+        for rule in (".a", "#b", "b", "i, b", "p > .a", "p #b", "td.c, b.a", "*[class~=a]",
+                     ".a, .a:hover", ".a{color:red}.a:hover{color:blue}.a", "@media all{.a",
+                     "@media only screen {.a", "@media/**/screen{.a",
+                     ".x{color:red}</style><style media=Screen>.a",
+                     "</style><link media=print><style>.a"):
+            html = f"<style>{rule}{{{style}}}</style>Hat<b id=b class='a c'>Tie</b>"
+            assert _body(_mail(html=html)).splitlines()[1:] == [f"Hat<{mark}>Tie</{mark}>"], rule
+
+    def test_text_that_the_mail_shows_is_not_marked(self):
+        for style in ("opacity:.5", "opacity:0.01", "max-height:0.5em", "max-height:90px",
+                      "visibility:visible", "display:inline", "text-decoration:none",
+                      # Some mails have this on every cell, and a size on what is in it.
+                      "font-size:0"):
+            html = f'Hat<b style="{style}">Tie</b>'
+            assert _body(_mail(html=html)).splitlines()[1:] == ["HatTie"], style
+        for rule in ("@media (max-width:600px){.a", "@media only screen and (max-width:9in){.a",
+                     "@media print{.a", "@media screen{@media print{.a",
+                     "@media print{@media screen{.a", "@media print{.x{.a",
+                     ".x{color:red}</style><style media='(max-width:600px)'>.a",
+                     # These are for other places, for another moment, or for more than the text.
+                     "p b", "*", "[class*=a]", ".a:hover", ".a::after", ".b"):
+            for style in ("display:none", "text-decoration:line-through"):
+                html = f"<style>{rule}{{{style}}}</style>Hat<b class=a>Tie</b>"
+                assert _body(_mail(html=html)).splitlines()[1:] == ["HatTie"], rule
+
     @pytest.mark.parametrize("text", [None, "View your latest receipt online."])
     @pytest.mark.parametrize("inside,label", [
+        ('<img src="cid:a" alt="Total $10"><b class="line">.99 each</b>', "Total $10 .99 each"),
+        ('<img src="cid:a" title="Total $10"><b hidden>,000</b>',
+         "Total $10 <hidden?>,000</hidden?>"),
+        ('Pay <b style="visibility:hidden">-</b>$42.00', "Pay <hidden?>-</hidden?>$42.00"),
+        ("<s>$20</s> $10", "<s>$20</s> $10"),
+        ('<input type="submit" value="Pay $10">', "Pay $10"),
         ('<span style="display:block">Total $10</span><span>20 items</span>', "Total $10 20 items"),
         ("Total $10<hr>20 items", "Total $10 20 items"),
         ('<b class="line">Total $10</b>20 items', "Total $10</b>20 items"),
@@ -325,6 +439,17 @@ class TestHtmlMail:
          "<template></a></template>shop</a><a href=' '>Top</a>", ["- Hat shop: https://a.example/hat"]),
         ('<a name="top">Top</a><a href="https://a.example"><img alt="Logo"> Shop</a>',
          ["- Logo Shop: https://a.example"]),
+        # In or around something that a style may hide or strike out.
+        ('<div hidden><a href="https://a.example">One</a><a href="https://b.example" title="Two">'
+         '</a></div><a href="https://c.example" hidden>Three</a><a href="https://d.example">Four',
+         ["- <hidden?>One</hidden?>: https://a.example", "- <hidden?>Two</hidden?>: https://b.example",
+          "- <hidden?>Three</hidden?>: https://c.example", "- Four: https://d.example"]),
+        ('Hi<div hidden><a href="https://a.example"><img src="a.png"></a></div>',
+         ["- https://a.example"]),
+        ('<s> <a href="https://a.example"> <i>One</i></a>, <a href="https://b.example">Two</a></s>',
+         ["- One: https://a.example", "- Two: https://b.example"]),
+        ('<s><q><a href="https://a.example"><b hidden>One</b> Two</a></q></s>',
+         ["- <hidden?>One</hidden?> Two: https://a.example"]),
     ])
     def test_links_as_mails_write_them(self, html, links):
         shown = _body(_mail(html=html), links=True)
