@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from src.config.persistence import LiteralPassword
 from src.discord.channel_state import StopResult
 from src.llm.context_compressor import emergency_compress_for_window
 from src.llm.types import ChatText
@@ -23,6 +24,7 @@ from src.tools.execution_outcome import ToolFailure, ToolSuccess
 from src.tools.output_delivery import DeliveredOutput, RankedOutput
 
 INSTANCES = [
+    LiteralPassword("literal ${NOT_A_BINDING}"),
     RankedOutput("two hits", matches=("first body", "second body"), recovery_required=False),
     DeliveredOutput("bounded", evidence_digest="abc123"),
     ToolFailure("refused", uncertain_outcome=True),
