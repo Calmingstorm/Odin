@@ -204,7 +204,7 @@ class TestManageList:
             user_id="u1")
         denied = await tools._handle_manage_list(
             {"action": "show", "list_name": "secret"}, user_id="u2")
-        assert "don't have access" in denied
+        assert denied == "The 'secret' list is empty."
         allv = await tools._handle_manage_list({"action": "list_all"}, user_id="u2")
         assert "secret" not in allv
 

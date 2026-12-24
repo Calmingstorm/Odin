@@ -25,6 +25,42 @@ from .deps import HandlerBase, HandlerDeps
 MEMORY_MAX_KEYS_PER_SECTION = 200
 
 
+def _visible_lists(lists: dict, user_id: str | None) -> dict[tuple[str, str], str]:
+    """Index logical (name, scope) by visibility, never by guessing a storage key."""
+    visible: dict[tuple[str, str], str] = {}
+    for key, entry in lists.items():
+        owner = entry.get("owner")
+        if owner in (None, "shared"):
+            scope = "shared"
+        elif user_id and owner == user_id:
+            scope = "personal"
+        else:
+            continue
+        name = entry.get("list_name", key)
+        # A downgrade can recreate a vacated name alongside its alias. Keep
+        # both reachable on re-upgrade, in their original insertion order.
+        suffix = 1
+        candidate = name
+        while (candidate, scope) in visible:
+            suffix += 1
+            candidate = f"{name} ({suffix})"
+        visible[candidate, scope] = key
+    return visible
+
+
+def _create_list(lists: dict, name: str, owner: str) -> dict:
+    """Keep the flat 4.42 format. A collision is a real, editable list even there."""
+    entry: dict = {"owner": owner, "items": []}
+    key = name
+    suffix = 1
+    while key in lists:
+        suffix += 1
+        key = f"{name} ({suffix})"
+        entry["list_name"] = name
+    lists[key] = entry
+    return entry
+
+
 def _list_key(name: str) -> str:
     """How list item names compare: trimmed and case-folded."""
     return name.strip().casefold()
@@ -279,7 +315,7 @@ class StateTools(HandlerBase):
         action = inp["action"]
         list_name = inp.get("list_name", "").strip().lower()
         raw_items = inp.get("items", [])
-        owner_pref = inp.get("owner", "shared")
+        owner_pref = inp.get("owner")
 
         return await self._manage_list_locked(action, list_name, raw_items, owner_pref, user_id)
 
@@ -301,61 +337,67 @@ class StateTools(HandlerBase):
                     )
                 lists = {}
 
+            visible = _visible_lists(lists, user_id)
             if action == "list_all":
-                if not lists:
+                if not visible:
                     return "No lists exist yet. Add items to create one."
                 lines = ["**Your Lists**\n"]
-                for name, lst in sorted(lists.items()):
-                    lst_owner = lst.get("owner", "shared")
-                    if lst_owner != "shared" and lst_owner != user_id:
-                        continue
+                for (name, owner_label), key in sorted(visible.items()):
+                    lst = lists[key]
                     count = len(lst.get("items", []))
                     done = sum(1 for i in lst.get("items", []) if i.get("done"))
-                    owner_label = "shared" if lst_owner == "shared" else "personal"
                     if done:
                         lines.append(f"- **{name}** ({count} items, {done} done) [{owner_label}]")
                     else:
                         lines.append(f"- **{name}** ({count} items) [{owner_label}]")
-                if len(lines) == 1:
-                    return "No lists visible to you."
                 return "\n".join(lines)
 
             if not list_name:
                 return ToolFailure("list_name is required for this action.")
 
-            # Resolve the list — check for personal or shared
-            lst = lists.get(list_name)
-            if lst and lst.get("owner") not in ("shared", user_id, None):
-                return ToolFailure(f"You don't have access to the '{list_name}' list.")
+            # `shared` was the default on *every* action in 4.42. Never take
+            # that legacy argument as permission to bypass a personal list.
+            mine = visible.get((list_name, "personal"))
+            shared = visible.get((list_name, "shared"))
+            personal = owner_pref == "personal" or (
+                mine is not None and owner_pref != "shared_only"
+            )
+            key = mine if personal else shared
+            lst = lists.get(key)
+            label = ""
+            if personal and (shared is not None or owner_pref == "shared"):
+                label = "[personal] "
+            elif owner_pref == "shared_only":
+                label = "[shared] "
 
             if action == "show":
                 if not lst or not lst.get("items"):
-                    return f"The '{list_name}' list is empty."
-                return self._format_list(list_name, lst)
+                    return f"{label}The '{list_name}' list is empty."
+                return label + self._format_list(list_name, lst)
 
             if action == "clear":
                 if not lst or not lst.get("items"):
-                    return f"The '{list_name}' list is already empty."
+                    return f"{label}The '{list_name}' list is already empty."
                 count = len(lst["items"])
                 lst["items"] = []
                 await to_thread_settled(self._save_lists, lists)
-                return f"Cleared {count} item(s) from the '{list_name}' list."
+                return f"{label}Cleared {count} item(s) from the '{list_name}' list."
 
             if action == "delete":
-                if list_name not in lists:
-                    return ToolFailure(f"The '{list_name}' list doesn't exist.")
-                del lists[list_name]
+                if key is None:
+                    return ToolFailure(f"{label}The '{list_name}' list doesn't exist.")
+                del lists[key]
                 await to_thread_settled(self._save_lists, lists)
-                return f"Deleted the '{list_name}' list."
+                return f"{label}Deleted the '{list_name}' list."
 
             if action == "add":
                 if not raw_items:
                     return ToolFailure("No items specified to add.")
                 # Create list on the fly if it doesn't exist
                 if not lst:
-                    owner = user_id if owner_pref == "personal" and user_id else "shared"
-                    lst = {"owner": owner, "items": []}
-                    lists[list_name] = lst
+                    if personal and (not user_id or user_id == "shared"):
+                        return ToolFailure("A personal list requires a user ID.")
+                    lst = _create_list(lists, list_name, user_id if personal else "shared")
                 added, already = [], []
                 for name in raw_items:
                     name = name.strip()
@@ -380,11 +422,11 @@ class StateTools(HandlerBase):
                 if already:
                     parts.append(f"Already on the list: {', '.join(already)}")
                 parts.append(f"\n{self._format_list(list_name, lst)}")
-                return "\n".join(parts)
+                return label + "\n".join(parts)
 
             if action in ("remove", "mark_done", "mark_undone"):
                 if not lst:
-                    return ToolFailure(f"The '{list_name}' list doesn't exist.")
+                    return ToolFailure(f"{label}The '{list_name}' list doesn't exist.")
                 if not raw_items:
                     if action == "remove":
                         return ToolFailure("No items specified to remove.")
@@ -465,7 +507,7 @@ class StateTools(HandlerBase):
                     parts.append(f"\nThe '{list_name}' list is now empty.")
                 else:
                     parts.append(f"\n{self._format_list(list_name, lst)}")
-                result = "\n".join(parts)
+                result = label + "\n".join(parts)
                 return ToolFailure(result) if notes and not changed else result
 
             return ToolFailure(f"Unknown action: {action}")
