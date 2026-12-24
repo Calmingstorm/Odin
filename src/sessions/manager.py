@@ -1351,7 +1351,7 @@ class SessionManager:
             session = self.get_or_create(channel)
 
         def is_current() -> bool:
-            return (self.get(channel) is session and session.source in {None, "web"}
+            return (session.source in {None, "web"} and self.get(channel) is session
                     and channel not in self._ephemeral_channels
                     and channel not in self._pending_reset_epochs)
 
@@ -1542,7 +1542,7 @@ class SessionManager:
         while path.exists():
             timestamp = math.nextafter(timestamp, math.inf)
             path = archive_dir / f"{channel_id}_{timestamp}.json"
-        data = asdict(session)
+        data = self._session_data(session)
         # Atomic write: a bare write_text left a truncated newest archive on an
         # OOM/crash mid-write, and _restore_from_archive aborts on the newest
         # file — so one bad write erased the channel despite good older archives.
@@ -2054,7 +2054,7 @@ class SessionManager:
                         self._dirty.discard(cid)
                         continue
                     revision = self.mutation_revision(cid)
-                    data = asdict(session)
+                    data = self._session_data(session)
                     data["reset_epoch"] = self._reset_epochs.get(cid, 0.0)
                 try:
                     _atomic_json(self.persist_dir / f"{cid}.json", data)
@@ -2069,10 +2069,28 @@ class SessionManager:
                         self._dirty.discard(cid)
 
     @staticmethod
+    def _session_data(session: Session) -> dict:
+        # 4.42.0 ignores extra session fields but constructs Message(**post).
+        # Keep its exact record shape for both live sessions and archives.
+        data = asdict(session)
+        revisions = {}
+        for post in data["posts"]:
+            revision = post.pop("revision", 0)
+            if revision:
+                revisions[post["message_id"]] = revision
+        if revisions:
+            data["post_revisions"] = revisions
+        return data
+
+    @staticmethod
     def _session_from_dict(data: dict) -> Session:
         """Build a Session from persisted JSON, accepting v1 files (no
         schema_version / summary_segments) transparently."""
         messages = [Message(**m) for m in data.get("messages", [])]
+        posts = [Post(**m) for m in data.get("posts", [])]
+        revisions = data.get("post_revisions", {})
+        for post in posts:
+            post.revision = revisions.get(post.message_id, post.revision)
         return Session(
             channel_id=data["channel_id"],
             messages=messages,
@@ -2085,7 +2103,7 @@ class SessionManager:
             channel_name=data.get("channel_name"),
             is_dm=data.get("is_dm"),
             source=data.get("source"),
-            posts=[Post(**m) for m in data.get("posts", [])],
+            posts=posts,
         )
 
     @_publication_owned

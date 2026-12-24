@@ -127,6 +127,7 @@ async def test_limits_and_unowned_sinks_cannot_claim_success(chat, monkeypatch):
     tools = MediaTools(get_config=None, browser_manager=None, tool_executor=None)
     ephemeral = _WebChannel("api-execute", ephemeral=True)
     ephemeral.bind_later_posts(lambda _: None)
+    ephemeral.detach(lambda _: None)
     for target in (channel, detached_web_channel(bot, CHAT, "bob"),
                    ephemeral.later_posts()):
         result = await tools._handle_generate_file(Namespace(channel=target), {
@@ -134,6 +135,48 @@ async def test_limits_and_unowned_sinks_cannot_claim_success(chat, monkeypatch):
         })
         assert "attached to channel" not in result
     assert not posts
+
+
+async def test_stateless_children_can_send_files_until_the_response_is_sealed():
+    turn = _WebChannel("api-execute", ephemeral=True)
+    turn.bind_later_posts(lambda _: None)
+    child = turn.later_posts()
+    await skill_file_callback(child)(b"inline", "inline.txt")
+    assert [f["filename"] for f in turn.captured_files] == ["inline.txt"]
+    turn.detach(lambda _: None)
+    assert not child.can_deliver_files()
+    assert len(turn.captured_files) == 1
+
+
+async def test_442_can_reopen_edited_and_unedited_posts_and_their_archive(chat, tmp_path):
+    bot, channel, _ = chat
+    sessions = bot.sessions
+    sessions.add_message(CHAT, "user", "question", source="web")
+    sessions.add_post(CHAT, "pre-upgrade")
+    sent = await channel.send("one")
+    await sent.edit(content="two")
+    await sent.edit(content="three")
+    await channel.send("unchanged")
+    sessions.save()
+
+    def check_442(path):
+        data = json.loads(path.read_text())
+        # 4.42.0 calls Message(**m) on both collections, ignoring extra root fields.
+        assert [m["content"] for m in data["messages"]] == ["question"]
+        assert [p["content"] for p in data["posts"]] == ["pre-upgrade", "three", "unchanged"]
+        for record in data["messages"] + data["posts"]:
+            assert set(record) == {"role", "content", "timestamp", "user_id", "message_id"}
+
+    check_442(tmp_path / f"{CHAT}.json")
+    restored = SessionManager(50, 24, str(tmp_path))
+    restored.load()
+    progress = restored.get(CHAT).posts[1]
+    assert progress.revision == 2
+    restored.get(CHAT).last_active -= restored.max_age_seconds + 1
+    assert restored.prune() == 1
+    check_442(next((tmp_path / "archive").glob("*.json")))
+    restored.get_or_create(CHAT)
+    assert restored.edit_post(CHAT, progress.message_id, "four")[1] == 3
 
 
 async def test_later_file_quota_is_shared_with_replies(chat, monkeypatch):

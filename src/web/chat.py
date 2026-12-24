@@ -216,7 +216,7 @@ class _WebChannel:
         if self._post_sink is None:
             return self
         turn = self._turn_channel
-        return turn if turn is not None and not turn.ephemeral and turn._post_sink is None else None
+        return turn if turn is not None and turn._post_sink is None else None
 
     @property
     def keeps_later_files(self) -> bool:
