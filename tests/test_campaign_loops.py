@@ -97,7 +97,7 @@ async def test_final_iteration_never_sleeps(failed):
                                  max_iterations=1, interval_seconds=10000)
     await manager._loops[loop_id]._task
     assert waits == []
-    assert manager._loops[loop_id].status == "completed"
+    assert manager._loops[loop_id].status == ("error" if failed else "completed")
 
 
 @pytest.mark.parametrize("kind", ["provider", "cap", "absent"])
