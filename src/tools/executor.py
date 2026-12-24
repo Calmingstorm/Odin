@@ -13,7 +13,13 @@ from typing import Any, NamedTuple
 
 from ..config.schema import ToolsConfig
 from ..odin_log import get_logger
-from ..permissions.host_access import HostAccessManager
+from ..permissions.host_access import (
+    SCHEDULED_DEFAULT_DENIED,
+    HostAccessManager,
+    ScheduledHostScope,
+    needs_default_host,
+    resolve_default_host,
+)
 from ..permissions.manager import PermissionManager
 from ..runtime_paths import runtime_install_root
 from .branch_freshness import (
@@ -442,13 +448,7 @@ class ToolExecutor:
         if self._host_access:
             if not user_id:
                 return ""
-            default = self._host_access.get_default_host(user_id)
-            if default:
-                return default
-            configured = self.host_registry.default_host
-            if configured and self._host_access.is_host_allowed(user_id, configured):
-                return configured
-            return ""
+            return resolve_default_host(self._host_access, user_id, self.host_registry.default_host)
         configured = self.host_registry.default_host
         if configured:
             return configured
@@ -860,7 +860,16 @@ class ToolExecutor:
             from .builtin_policy import disabled_rejection
 
             return disabled_rejection(tool_name)
-        if tool_name in {"run_command", "run_script"} and not prepared.get("host"):
+        scheduled = ScheduledHostScope.current()
+        if scheduled and needs_default_host(tool_name, prepared):
+            if scheduled.default not in scheduled.allowed():
+                return ToolResult(output=SCHEDULED_DEFAULT_DENIED, ok=False,
+                                  error="host_denied", tool_name=tool_name)
+            # Bind before yielding to the handler. A later revocation must
+            # deny this alias, not send a validation bundle to localhost.
+            field = "default_host" if tool_name == "validate_action" else "host"
+            prepared[field] = scheduled.default
+        elif tool_name in {"run_command", "run_script"} and not prepared.get("host"):
             default = self._resolve_default_host(user_id)
             if default:
                 prepared["host"] = default

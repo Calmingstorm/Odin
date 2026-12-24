@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from datetime import UTC, datetime
 
 from ..config.schema import ApiTokenIdentity
 from ..permissions import HostAccessManager, PermissionManager
+from ..permissions.host_access import (
+    SCHEDULED_DEFAULT_DENIED,
+    ScheduledHostScope,
+    needs_default_host,
+    resolve_default_host,
+)
 from ..sessions.reply_files import owns_reply_channel
 from .api_common import _SESSION_ID_RE
 from .authentication import resolve_credential
@@ -17,11 +23,12 @@ from .authentication import resolve_credential
 current_grant: ContextVar[dict | None] = ContextVar("web_schedule_grant", default=None)
 
 
-def credential_grant(bot, source, identity, bearer="") -> dict | None:
+def _credential_grant(bot, source, identity, bearer) -> dict | None:
     if source == "development" and identity is None and hasattr(bot, "permissions"):
-        return dict(owner="web-user", source=source, tier=bot.permissions.get_tier("web-user"),
-                    tools=None, hosts=None, default="", generation="")
-    if not isinstance(identity, ApiTokenIdentity):
+        identity = ApiTokenIdentity(user_id="web-user", tier=bot.permissions.get_tier("web-user"))
+    elif not isinstance(identity, ApiTokenIdentity) or source not in (
+        "static", "legacy", "dynamic"
+    ):
         return None
     generation: str | None = ""
     if source == "dynamic":
@@ -30,12 +37,29 @@ def credential_grant(bot, source, identity, bearer="") -> dict | None:
         generation = snapshot.schedule_generation(issued) if issued == identity else None
         if generation is None:
             return None
-    elif source not in ("static", "legacy"):
-        return None
+    hosts: list[str] = []
+    default = ""
+    access = getattr(bot, "host_access_manager", None)
+    if access is not None and callable(getattr(access, "get_allowed_hosts", None)):
+        if identity.allowed_hosts is not None:
+            HostAccessManager.set_request_host_scope(identity.allowed_hosts)
+        HostAccessManager.set_request_default_host(identity.default_host)
+        hosts = access.get_allowed_hosts(identity.user_id)
+        configured = getattr(getattr(bot, "host_registry", None), "default_host", "")
+        default = resolve_default_host(access, identity.user_id, configured)
     return dict(owner=identity.user_id, source=source, generation=generation, tier=identity.tier,
-                tools=list(identity.allowed_tools) or None,
-                hosts=None if identity.allowed_hosts is None else list(identity.allowed_hosts),
-                default=identity.default_host)
+                tools=list(identity.allowed_tools) or None, hosts=hosts, default=default)
+
+
+def credential_grant(bot, source, identity, bearer="") -> dict | None:
+    # A live recheck may run inside an earlier grant or another admin's request.
+    # In particular, a null host list must inherit policy, not the outer scope.
+    return Context().run(_credential_grant, bot, source, identity, bearer)
+
+
+def _may_schedule(grant):
+    return grant and grant["tier"] == "admin" and (
+        grant["tools"] is None or "schedule_task" in grant["tools"])
 
 
 def public_schedule(schedule: dict) -> dict:
@@ -79,6 +103,9 @@ class WebScheduleDelivery:
         self.bot = bot
 
     def _grants(self, owner):
+        return filter(_may_schedule, self._credentials(owner))
+
+    def _credentials(self, owner):
         web = self.bot.config.web
         manager = self.bot.api_token_manager
         snapshot = manager.auth_snapshot() if manager else None
@@ -103,30 +130,36 @@ class WebScheduleDelivery:
                 continue
             changed = row["web_chat"] = True
             grants = list(self._grants(owner))
-            if len(grants) != 1 or not grants[0]:
+            if len(grants) != 1:
                 scheduler._quarantine_schedule(
                     row, "No unique web credential; recreate this schedule in chat.")
                 continue
             row["_web_grant"] = grants[0]
             # A legacy embed never worked in a chat. Deliver ordinary check text.
             row.pop("report_format", None)
-            due = scheduler._parse_persisted_time(row.get("retry_at") or row.get("next_run"))
-            if row.get("one_time") and due and due < datetime.now(UTC).replace(tzinfo=None):
+            # 4.42 removes next_run on terminal failure but keeps run_at. A
+            # pending retry, on the other hand, supersedes the original slot.
+            if not row.get("one_time") or row.get("inert_reason"):
+                continue
+            slot = row.get("retry_at") or row.get("next_run")
+            due = scheduler._parse_persisted_time(slot or row.get("run_at"))
+            if due and due < datetime.now(UTC).replace(tzinfo=None):
                 scheduler._quarantine_schedule(
                     row, "Web chat run time has passed; supply new timing.")
+            elif not slot:
+                scheduler._quarantine_schedule(
+                    row, "One-time web chat run has no attempts left; supply new timing.")
         if changed:
             scheduler._save()
 
     def _current(self, saved):
         # A config can contain several keys for the same user. Without a key
         # fingerprint we cannot tell which one was replaced. Never take their union.
-        matches = [g for g in self._grants(saved["owner"]) if g
-                   and g["source"] == saved["source"] and g["generation"] == saved["generation"]]
+        matches = [g for g in self._grants(saved["owner"])
+                   if g["source"] == saved["source"] and g["generation"] == saved["generation"]]
         if not matches:
             return None
         live = matches[0]
-        if any(g["tier"] != "admin" for g in matches):
-            return None
         for other in matches[1:]:
             for key in ("tools", "hosts"):
                 live[key] = _intersection(live[key], other[key])
@@ -150,29 +183,31 @@ class WebScheduleDelivery:
         live = self._current(saved)
         # schedule_task itself is admin-only. Loss of that grant also stops
         # reminders; a missing credential never falls back to Discord RBAC.
-        if not live or any(g["tier"] != "admin" or (
-            g["tools"] is not None and "schedule_task" not in g["tools"]
-        ) for g in (saved, live)):
+        if not live or not _may_schedule(saved):
             raise ValueError("Web scheduling credential removed or no longer authorized")
         hosts = _intersection(saved["hosts"], live["hosts"])
         tools = _intersection(saved["tools"], live["tools"])
         # An omitted host must never silently redirect a command to some
         # other machine (including the installation default) after an edit.
         default = saved["default"]
-        if default and hosts is not None and default not in hosts:
+        if not default or default not in hosts:
             for step in schedule.get("steps") or [schedule]:
-                if (step.get("tool_name") in {"run_command", "run_script"}
-                        and not (step.get("tool_input") or {}).get("host")):
-                    raise ValueError("The scheduled default host is no longer allowed.")
+                if needs_default_host(step.get("tool_name", ""), step.get("tool_input") or {}):
+                    raise ValueError(SCHEDULED_DEFAULT_DENIED)
         effective = dict(saved, tools=tools, hosts=hosts, default=default)
 
         # In-flight workflows and the children they spawn cannot carry stale
         # authority onward after policy changes. A later run intersects afresh.
         def allowed_tools():
-            return tools if self._current(saved) == live else False
+            current = self._current(saved)
+            return current["tools"] if current else False
+
+        def allowed_hosts():
+            current = self._current(saved)
+            return _intersection(hosts, current["hosts"]) if current else []
 
         def allowed_host(alias):
-            return (hosts is None or alias in hosts) and self._current(saved) == live
+            return alias in allowed_hosts()
 
         with ExitStack() as stack:
             stack.callback(current_grant.reset, current_grant.set(effective))
@@ -184,11 +219,9 @@ class WebScheduleDelivery:
                            request_scope_id.set("schedule:" + schedule["id"]))
             stack.callback(PermissionManager.reset_request_tier,
                            PermissionManager.set_request_tier(effective["tier"]))
-            if hosts is not None:
-                stack.callback(HostAccessManager.reset_request_host_scope,
-                               HostAccessManager.set_request_host_scope(hosts))
-            stack.callback(HostAccessManager.reset_request_default_host,
-                           HostAccessManager.set_request_default_host(default))
+            scope = ScheduledHostScope(allowed_hosts, default)
+            stack.callback(HostAccessManager.reset_request_host_scope,
+                           HostAccessManager.set_request_host_scope(scope))
             if schedule["web_chat"]:
                 yield detached_web_channel(self.bot, channel, owner,
                                            authenticated=saved["source"] != "development")

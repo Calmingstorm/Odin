@@ -1,6 +1,7 @@
 """Web chat schedules must keep their destination and their authority across restarts."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -94,6 +95,21 @@ def posts(bot, channel="123"):
     return [p.content for p in bot.sessions.get(channel).posts]
 
 
+def page(bot):
+    routes = web.RouteTableDef()
+    register_schedules(routes, bot)
+
+    @web.middleware
+    async def identity(request, handler):
+        who = bot.config.web.resolve_api_identity(request.headers["Authorization"][7:])
+        request._api_identity, request._auth_source = who, "static"
+        return await handler(request)
+
+    app = web.Application(middlewares=[identity])
+    app.add_routes(routes)
+    return TestClient(TestServer(app))
+
+
 async def test_offline_from_web_not_execute_or_discord(bot):
     sch = bot.scheduler
     sch.set_connection_state_provider(
@@ -154,19 +170,8 @@ async def test_no_retarget_or_foreign_edit_from_tools_or_rest(bot):
     assert "chat" in await tools._handle_update_schedule(dict(schedule_id=sid, message="foreign"))
     assert "chat" in await tools._handle_update_schedule(
         dict(schedule_id=discord["id"], channel_id="web:123:session:mine"))
-    routes = web.RouteTableDef()
-    register_schedules(routes, bot)
-
-    @web.middleware
-    async def identity(request, handler):
-        who = bot.config.web.resolve_api_identity(request.headers["Authorization"][7:])
-        request._api_identity, request._auth_source = who, "static"
-        return await handler(request)
-
-    app = web.Application(middlewares=[identity])
-    app.add_routes(routes)
     wire(bot)
-    async with TestClient(TestServer(app)) as client:
+    async with page(bot) as client:
         url = f"/api/schedules/{sid}"
         for idx, who in enumerate(bot.config.web.api_tokens):
             headers = request(who).headers
@@ -260,19 +265,29 @@ async def test_websocket_dynamic_scope_narrow_delete_and_replace(bot):
 
 
 async def test_workflow_rechecks_static_origin_and_legacy_bearer(bot):
+    from src.config.schema import ToolHost, ToolsConfig
+    from src.tools.executor import ToolExecutor
+
     wire(bot)
     step = dict(tool_name="run_command", tool_input={"command": "true"})
     workflow = dict(description="daily", action="workflow", steps=[step, step], **CRON)
     sid = await create(bot, workflow)
 
-    async def first(name, inp, msg, owner):
-        bot.config.web.api_tokens[0].allowed_hosts = []
-        assert not tool_scope_allows(name)
-        return ToolResult(output="ok", ok=True, tool_name=name)
+    executor = ToolExecutor(ToolsConfig(hosts={"a": ToolHost(address="127.0.0.1")}),
+                            host_access_manager=bot.host_access_manager)
 
-    bot.dispatch.side_effect = first
+    async def first(*args, **kwargs):
+        bot.config.web.api_tokens[0].allowed_hosts = []
+        return 0, "ok"
+
+    async def dispatch(name, inp, msg, owner):
+        return await executor.execute(name, inp, user_id=owner)
+
+    executor._exec_command = AsyncMock(side_effect=first)
+    bot.dispatch.side_effect = dispatch
     assert (await bot.scheduler.run_now(sid))["status"] == "failure"
-    assert bot.dispatch.await_count == 1 and "Workflow" in posts(bot)[-1]
+    executor._exec_command.assert_awaited_once()
+    assert "scheduled default host" in posts(bot)[-1]
     bot.config.web.api_token = "legacy-test"
     admin = bot.config.web.resolve_api_identity(bot.config.web.api_token)
     with web_output_scope(bot, request(admin, "legacy")):
@@ -438,3 +453,269 @@ async def test_real_dispatch_limited_token_and_scheduled_file(tmp_path, monkeypa
     check = await create(bot, dict(CHECK, host="allowed"))
     assert (await bot.scheduler.run_now(check))["status"] == "failure"
     assert "disallowed host" in posts(bot, "web-user")[-1]
+
+
+async def test_legacy_grant_at_real_startup_uses_loaded_inventory_and_policy(tmp_path, monkeypatch):
+    from tests.fakes import make_bot
+
+    monkeypatch.chdir(tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "host_access.json").write_text(json.dumps({
+        "default_policy": {"allowed_hosts": ["a", "gone"], "default_host": "a"},
+    }))
+    path = data / "schedules.json"
+    path.write_text(json.dumps([dict(id="old", requester_id="123", channel_id="123", **TEA)]))
+    make_bot(config_overrides={
+        "web": {"api_tokens": [ApiTokenIdentity(user_id="123", token="fixture")]},
+        "tools": {"hosts": {name: {"address": "127.0.0.1"} for name in ["a", "b"]}},
+    })
+    grant = json.loads(path.read_text())[0]["_web_grant"]
+    assert grant["hosts"] == ["a"] and grant["default"] == "a"
+
+
+@pytest.mark.parametrize("policy", ["default", "user", "inventory"])
+async def test_grant_intersects_effective_hosts_and_live_policy(bot, policy):
+    wire(bot)
+    who = bot.config.web.api_tokens[0]
+    who.allowed_hosts = None if policy == "default" else ["a", "b"]
+    access = bot.host_access_manager
+
+    async def change(hosts):
+        if policy == "default":
+            await access.set_default_policy(hosts, "")
+        elif policy == "user":
+            await access.set_user("123", hosts, "")
+        else:
+            access.set_available_hosts(hosts)
+
+    await change(["a"])
+    sid = await create(bot, dict(description="health", action="digest", **CRON))
+    bot.dispatch.return_value = ToolResult(output="ok", ok=True, tool_name="run_command")
+    await change(["a", "b"])
+    assert (await bot.scheduler.run_now(sid))["status"] == "success"
+    assert [c.args[1]["host"] for c in bot.dispatch.await_args_list] == ["a", "a"]
+    await change(["b"])
+    assert (await bot.scheduler.run_now(sid))["status"] == "failure"
+    assert bot.dispatch.await_count == 2
+
+
+@pytest.mark.parametrize("via_page", [False, True])
+async def test_owner_edits_refresh_authority_but_pause_does_not(bot, via_page):
+    wire(bot)
+    who = bot.config.web.api_tokens[0]
+    sid = await create(bot, dict(CHECK, host="a"))
+    who.allowed_hosts = ["a", "b"]
+    who.default_host = "b"
+    with web_output_scope(bot, request(who)):
+        await bot.scheduler.update(sid, paused=True)
+        await bot.scheduler.update(sid, paused=False)
+    assert bot.scheduler._schedules[0]["_web_grant"]["hosts"] == ["a"]
+    edit = {"tool_input": {"command": "true", "host": "b"}}
+    if via_page:
+        async with page(bot) as client:
+            response = await client.put(f"/api/schedules/{sid}", headers=request(who).headers,
+                                        json=edit)
+            assert response.status == 200
+    else:
+        with web_output_scope(bot, request(who)):
+            result = await SchedulingTools(scheduler=bot.scheduler)._handle_update_schedule(
+                dict(schedule_id=sid, **edit))
+            assert result.startswith("Updated")
+    grant = json.loads(bot.scheduler.data_path.read_text())[0]["_web_grant"]
+    assert grant["hosts"] == ["a", "b"] and grant["default"] == "b"
+    bot.scheduler = Scheduler(str(bot.scheduler.data_path))
+    wire(bot)
+
+    async def dispatch(name, inp, msg, owner):
+        assert inp["host"] == "b" and request_host_authorizer.get()("b")
+        return ToolResult(output="ok", ok=True, tool_name=name)
+
+    bot.dispatch.side_effect = dispatch
+    assert (await bot.scheduler.run_now(sid))["status"] == "success"
+
+
+@pytest.mark.parametrize("initial,later", [(["a"], ["a", "b"]), (["a", "b"], ["a"])])
+async def test_workflow_rechecks_the_requested_alias_not_the_whole_list(bot, initial, later):
+    wire(bot)
+    who = bot.config.web.api_tokens[0]
+    who.allowed_hosts = initial
+    step = dict(tool_name="run_command", tool_input={"host": "a", "command": "true"})
+    sid = await create(bot, dict(action="workflow", steps=[step, step], **CRON))
+
+    async def dispatch(name, inp, msg, owner):
+        who.allowed_hosts = later
+        assert request_host_authorizer.get()("a") and not request_host_authorizer.get()("b")
+        assert bot.host_access_manager.get_allowed_hosts(owner) == ["a"]
+        return ToolResult(output="ok", ok=True, tool_name=name)
+
+    bot.dispatch.side_effect = dispatch
+    assert (await bot.scheduler.run_now(sid))["status"] == "success"
+    assert bot.dispatch.await_count == 2
+
+
+@pytest.mark.parametrize("default_source", ["default", "user", "installation", "none"])
+async def test_omitted_host_never_follows_a_later_default(bot, default_source):
+    wire(bot)
+    who = bot.config.web.api_tokens[0]
+    who.allowed_hosts = None
+    who.default_host = ""
+    access = bot.host_access_manager
+    bot.host_registry = NS(default_host="a" if default_source == "installation" else "")
+    if default_source == "default":
+        await access.set_default_policy(None, "a")
+    if default_source == "user":
+        await access.set_user("123", None, "a")
+    sid = await create(bot, CHECK)
+    await access.set_user("123", None, "b")
+    bot.host_registry.default_host = "b"
+    seen = []
+
+    async def dispatch(name, inp, msg, owner):
+        seen.append(access.get_default_host(owner))
+        return ToolResult(output="ok", ok=True, tool_name=name)
+
+    bot.dispatch.side_effect = dispatch
+    run = await bot.scheduler.run_now(sid)
+    if default_source != "none":
+        assert run["status"] == "success" and seen == ["a"]
+        await access.set_user("123", ["b"], "b")
+        run = await bot.scheduler.run_now(sid)
+    assert run["status"] == "failure" and "scheduled default host" in run["error"]
+    assert "b" not in seen
+
+
+@pytest.mark.parametrize("limits", [{"tier": "user"}, {"allowed_tools": ["run_command"]}, {}])
+async def test_shared_static_user_only_counts_keys_that_can_schedule(bot, limits):
+    wire(bot)
+    keys = bot.config.web.api_tokens
+    keys.append(ApiTokenIdentity(user_id="123", token="also-123", **limits))
+    sid = await create(bot, TEA)
+    assert (await bot.scheduler.run_now(sid))["status"] == "success"
+    keys.pop(0)
+    assert (await bot.scheduler.run_now(sid))["status"] == ("failure" if limits else "success")
+    keys.pop()
+    assert (await bot.scheduler.run_now(sid))["status"] == "failure"
+
+
+async def test_legacy_binding_ignores_a_shared_read_only_key(bot):
+    bot.config.web.api_tokens.append(ApiTokenIdentity(user_id="123", token="read", tier="user"))
+    bot.scheduler._schedules = [dict(TEA, id="old", channel_id="123", requester_id="123")]
+    wire(bot)
+    assert (await bot.scheduler.run_now("old"))["status"] == "success"
+
+
+async def test_revoked_default_cannot_fall_back_during_child_dispatch(tmp_path, monkeypatch):
+    from tests.fakes import make_bot
+
+    monkeypatch.chdir(tmp_path)
+    who = ApiTokenIdentity(user_id="123", token="test", default_host="a")
+    bot = make_bot(config_overrides={
+        "web": {"api_tokens": [who]},
+        "tools": {"hosts": {h: {"address": "127.0.0.1"} for h in ("a", "localhost")},
+                  "default_host": "localhost"},
+    })
+    executor = bot.tool_executor
+    executor._exec_command = AsyncMock(return_value=(0, "ok"))
+    await create(bot, TEA)
+    with bot.scheduled_events._destination(bot.scheduler._schedules[0]):
+        assert executor._resolve_default_host("123") == "a"
+        probe = {"checks": [{"type": "port", "target": "80"}]}
+        await executor.execute("validate_action", probe, user_id="123")
+        assert executor._exec_command.await_args.kwargs["target"].alias == "a"
+        executor._exec_command.reset_mock()
+        await bot.host_access_manager.set_default_policy(["localhost"], "localhost")
+        assert executor._resolve_default_host("123") == ""
+        for name, payload in [("run_command", {"command": "true", "host": "a"}),
+                              ("run_script", {"script": "true"}),
+                              ("validate_action", probe)]:
+            result = await executor.execute(name, payload, user_id="123")
+            assert not result.ok
+        executor._exec_command.assert_not_awaited()
+        assert (await executor.execute("run_command", {"host": "localhost", "command": "true"},
+                                       user_id="123")).ok
+        executor._exec_command.assert_awaited_once()
+    assert executor._resolve_default_host("123") == "localhost"
+
+
+async def test_legacy_manual_failure_consumed_a_future_slot(bot):
+    old = bot.scheduler
+    old._callback = AsyncMock(side_effect=RuntimeError("channel unavailable"))
+    row = await old.add("one", "reminder", "456", requester_id="123",
+                        run_at="2099-01-01T00:00:00Z")
+    await old.run_now(row["id"])
+    old._schedules[0]["channel_id"] = "123"
+    assert "next_run" not in old._schedules[0]
+    wire(bot)
+    assert old.list_all()[0]["paused"] and "attempts" in old.list_all()[0]["inert_reason"]
+
+
+@pytest.mark.parametrize("failures", [0, 1, 2])
+async def test_v442_connected_schedule_lifecycle_and_page_rearm(bot, monkeypatch, failures):
+    """Reproduce 853e059e's persisted rows using the same add/tick/failure paths."""
+    import src.scheduler.scheduler as scheduling
+    import src.web.schedule_delivery as delivery
+
+    class Clock(datetime):
+        current = datetime(2026, 12, 24, 8, 59, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+    monkeypatch.setattr(scheduling, "datetime", Clock)
+    monkeypatch.setattr(delivery, "datetime", Clock)
+    old = bot.scheduler
+    old.set_connection_state_provider(
+        lambda: ConnectionAvailability(True, ConnectionReason.AVAILABLE, 1))
+
+    async def discord_only(row):
+        int(row["channel_id"])  # 4.42.0 could not look up a chat as a Discord channel
+
+    old._callback = discord_only
+    step = dict(tool_name="run_command", tool_input={"command": "true"})
+    for action, payload in [("reminder", {"message": "tea"}), ("check", step),
+                            ("workflow", {"steps": [step]}), ("digest", {})]:
+        for timing in [{"run_at": "2026-12-24T09:00:00Z"}, CRON]:
+            # Only 4.43 knows about destinations. Add as a Discord job, then
+            # restore the old channel and absence of a destination marker.
+            await old.add(action, action, "456", requester_id="123", max_retries=1,
+                          **payload, **timing)
+    for row in old._schedules:
+        row["channel_id"] = "web:123:session:old"
+    old._save()
+    for _ in range(failures):
+        Clock.current += timedelta(minutes=1)
+        for _ in range(6):  # one work item per tick, reminders have a separate lane
+            await old._tick()
+    before = old.list_all()
+    assert len(before) == 8 and all(r["consecutive_failures"] == failures for r in before)
+    Clock.current += timedelta(seconds=15)
+    bot.scheduler = Scheduler(str(old.data_path))
+    wire(bot)
+    bot.scheduler = Scheduler(str(old.data_path))
+    wire(bot)
+    headers = request(bot.config.web.api_tokens[0]).headers
+    async with page(bot) as client:
+        rows = await (await client.get("/api/schedules", headers=headers)).json()
+        for prior, row in zip(before, rows, strict=True):
+            assert row["web_chat"] and row["id"] == prior["id"]
+            if prior["one_time"] and failures == 2:
+                assert "next_run" not in prior and "retry_at" not in prior and prior["run_at"]
+                assert row.get("paused") and row["inert_reason"] and row["last_error"]
+                new_time = "2026-12-25T09:00:00+00:00"
+                res = await client.put(f"/api/schedules/{row['id']}", headers=headers,
+                                       json={"run_at": new_time})
+                assert res.status == 200
+                row = await res.json()
+                assert row["next_run"] == row["run_at"] == new_time
+            else:
+                assert row["next_run"] == prior["next_run"]
+                assert row.get("retry_at") == prior.get("retry_at")
+            assert not row.get("paused") and not row.get("inert_reason")
+    bot.dispatch.return_value = ToolResult(output="ok", ok=True, tool_name="run_command")
+    Clock.current = datetime(2026, 12, 25 if failures == 2 else 24, 9, 1, tzinfo=UTC)
+    for _ in range(6):
+        await bot.scheduler._tick()
+    assert len(posts(bot, "web:123:session:old")) == 8
+    assert len(bot.scheduler.list_all()) == 4
