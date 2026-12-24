@@ -30,7 +30,8 @@ def _executor_in(shell: str) -> ToolExecutor:
         config=ToolsConfig(hosts={"localhost": ToolHost(address="127.0.0.1")})
     )
 
-    async def run_in_login_shell(host, command):
+    async def run_in_login_shell(host, command, *, machine_reply):
+        assert machine_reply
         proc = subprocess.run(
             [shell, "-c", command], capture_output=True, text=True, timeout=30,
         )

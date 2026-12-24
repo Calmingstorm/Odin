@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 from unittest.mock import Mock
 
@@ -45,6 +46,8 @@ exit "$rc"''')
         assert args[0] == "ssh"
         # Substitute only macOS's absolute log reader on the test host.
         cmd = args[-1].replace('/usr/bin/log "$@"', 'fixture-log "$@"')
+        # Keep all simulated remote job artifacts under this test's directory.
+        cmd = cmd.replace("/tmp/odin-process-", str(tmp_path / "odin-process-"))
         return await spawn(str(client), cmd, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", local_client)
@@ -162,3 +165,70 @@ async def test_raw_tools_still_include_both_logins_and_diagnostics(box, tool):
     assert result.ok and result.output.count("Welcome") == 2
     assert result.output.count("stty: no terminal") == 2
     assert "Authorized use only." in result.output and "payload" in result.output
+
+
+@pytest.mark.parametrize("raw", [False, True])
+async def test_file_range_and_oversize_error_survive_both_streams(box, tmp_path, raw):
+    target = tmp_path / "notes.txt"
+    target.write_text("alpha\nβeta")
+    args = {"host": "linux", "path": str(target), "raw": raw}
+    result = await box.execute("read_file", args)
+    assert result.ok, result.output
+    if raw:
+        assert result.output.startswith("<<<ODIN_READ_FILE_RAW_V1 ")
+        assert "CONTENT_V1>>>\nalpha\nβeta<<<ODIN_READ_FILE_RAW_END_V1>>>" in result.output
+    else:
+        assert result.output == "1: alpha\n2: βeta\n\n[returned 1-2]"
+    target.write_text("x" * 20000)
+    error = await box.execute("read_file", args)
+    assert not error.ok and error.output.startswith("Error: source line 1 exceeds")
+
+
+async def test_patch_reply_is_not_corrupted_by_late_stderr(box, tmp_path):
+    result = await box.execute("apply_patch", {
+        "host": "linux", "root": str(tmp_path),
+        "patch_text": "*** Begin Patch\n*** Add File: sample\n+content\n*** End Patch\n",
+    })
+    assert (tmp_path / "sample").read_text() == "content\n"
+    assert result.ok and result.output == "Applied patch successfully:\n- sample"
+
+
+async def test_git_replies_not_user_output_are_framed(box, tmp_path):
+    _program(tmp_path / "git", '''case "$*" in
+*'--abbrev-ref HEAD'*) echo topic;;
+rev-parse*) echo origin/topic;;
+rev-list*) echo 3;;
+fetch*) exit 0;;
+esac''')
+    _program(tmp_path / "pytest", "echo '3 failed, 10 passed'; exit 1")
+    result = await box.execute("run_command", {"host": "linux", "command": "pytest -q"})
+    assert "Welcome" in result.output
+    assert "[STALE BRANCH] topic is 3 commit(s) behind origin/topic." in result.output
+
+
+async def test_detached_job_survives_login_and_controller_replies(box):
+    async def job(action, **args):
+        result = await box.execute("manage_process", {"action": action, **args})
+        assert result.ok, result.output
+        return result.output
+
+    # One bounded process; the alarm also protects failed test runs.
+    command = ("exec python3 -u -c 'import signal, sys; signal.alarm(30); "
+               "print(123); print(sys.stdin.readline()); signal.pause()'")
+    try:
+        started = await job("start", host="linux", command=command)
+        pid = int(re.search(r"\(PID (-?\d+)\)", started)[1])
+        first = await job("poll", pid=pid, wait_seconds=0.1)
+        assert "status=running" in first and "123" in first
+        assert "Wrote 5 bytes" in await job("write", pid=pid, input_text="ping\n")
+        assert "ping" in await job("poll", pid=pid, wait_seconds=0.2)
+        assert "killed." in await job("kill", pid=pid)
+        assert "ping" in await job("poll", pid=pid)
+    finally:
+        await box._process_registry.shutdown()
+
+
+async def test_a_login_alone_is_not_a_successful_file_read(box, monkeypatch):
+    monkeypatch.setenv("NO_DISPATCH", "0")
+    result = await box.execute("read_file", {"host": "linux", "path": "/missing"})
+    assert not result.ok and "Authorized use only." in result.output

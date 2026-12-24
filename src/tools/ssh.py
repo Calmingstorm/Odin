@@ -646,7 +646,10 @@ async def run_ssh_command(
                 # No boundary means even a zero exit and plausible text are not
                 # evidence. A real empty reply, though, has a settled exit.
                 if reply is None:
-                    return exit_code, CommandUnavailable(_truncate_output(output))
+                    # Unlike validation, file, job and git callers use the
+                    # status alone to decide whether to parse a successful reply.
+                    code = exit_code if end_with_channel else exit_code or 1
+                    return code, CommandUnavailable(_truncate_output(output))
                 return exit_code, _truncate_output(reply)
 
             if end_with_channel:

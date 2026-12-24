@@ -766,6 +766,7 @@ class ToolExecutor:
             target.ssh_user,
             timeout=timeout,
             target=target,
+            machine_reply=True,
         )
 
     async def _exec_remote_target_once(self, target, command: str, timeout: int):
@@ -782,6 +783,7 @@ class ToolExecutor:
             target=target,
             max_ssh_attempts=1,
             ssh_multiplex=False,
+            machine_reply=True,
         )
 
     def check_permission(self, tool_name: str, user_id: str | None) -> str | None:
@@ -1277,7 +1279,9 @@ class ToolExecutor:
         async def exec_where_tests_run(addr: str, git_command: str, user: str):
             # The user-command context the test ran in: the local workspace, or
             # the remote login directory. Never Odin's own working directory.
-            return await self._exec_command(addr, git_command, user, use_workspace=True)
+            return await self._exec_command(
+                addr, git_command, user, use_workspace=True, machine_reply=True,
+            )
 
         try:
             status = await check_branch_freshness(
@@ -1496,6 +1500,7 @@ class ToolExecutor:
         use_command_shell: bool = False,
         raw_output: bool = False,
         end_with_channel: bool = False,
+        machine_reply: bool = False,
     ) -> str | tuple[str, int]:
         """Run a command on an aliased host.
 
@@ -1515,6 +1520,8 @@ class ToolExecutor:
             return f"Unknown or disallowed host: {alias}"
         record_host(lease)
         channel_kwargs: dict[str, Any] = {"end_with_channel": True} if end_with_channel else {}
+        if machine_reply:
+            channel_kwargs["machine_reply"] = True
         with lease:
             target = lease.target
             code, output = await lease.run(
