@@ -125,3 +125,39 @@ def test_mixed_delete_flow_sibling(tmp_path, remove):
                         (("items",), ["b", "c"])], path=path)
     assert remove not in yaml.safe_load(path.read_text())["values"]
     assert "items: [b, c] # trailer" in path.read_text()
+
+
+def test_nested_indentless_empty_and_delete_only(tmp_path):
+    from src.config.persistence import DELETE_CONFIG_PATH
+
+    path = tmp_path / "config.yml"
+    path.write_text("mcp:\n  servers:\n    files:\n      command: run-it\n      args:\n"
+                    "      - -a\n# keep here\ntools:\n  disabled_tools:\n    - foo\n")
+    patch_config_paths([(("mcp", "servers", "files"), {"command": "other", "args": []})], path=path)
+    assert yaml.safe_load(path.read_text())["mcp"]["servers"]["files"]["args"] == []
+    patch_config_paths([(("mcp", "servers", "files"), DELETE_CONFIG_PATH)], path=path)
+    assert yaml.safe_load(path.read_text())["mcp"]["servers"] == {}
+    assert path.read_text().endswith("# keep here\ntools:\n  disabled_tools:\n    - foo\n")
+
+
+def test_leading_notes_travel_with_survivors_in_lists_and_maps(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_bytes(b"items:\r\n  # first\r\n  - a\r\n  # removed\r\n  - b\r\n"
+                     b"  # third\r\n  - c\r\n  # trailer\r\nmap:\r\n  # key x\r\n  x: 1\r\n"
+                     b"  # key y\r\n  y: 2\r\n")
+    patch_config_paths([(("items",), ["new", "c", "a"]), (("map",), {"y": 3, "x": 4})], path=path)
+    assert path.read_bytes() == (
+        b"items:\r\n  - new\r\n  # removed\r\n  # third\r\n  - c\r\n  # first\r\n  - a\r\n"
+        b"  # trailer\r\nmap:\r\n  # key y\r\n  y: 3\r\n  # key x\r\n  x: 4\r\n"
+    )
+
+
+@pytest.mark.parametrize("source", ["row: {a: foo, b: bar}\n", "row:\n  a: foo\n  b: bar\n"])
+def test_delete_every_entry(tmp_path, source):
+    from src.config.persistence import DELETE_CONFIG_PATH
+
+    path = tmp_path / "config.yml"
+    path.write_text(source + "# trailer\n")
+    patch_config_paths([(("row", name), DELETE_CONFIG_PATH) for name in "ab"], path=path)
+    assert yaml.safe_load(path.read_text()) == {"row": {}}
+    assert path.read_text().endswith("# trailer\n")

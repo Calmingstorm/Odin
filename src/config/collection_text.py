@@ -24,6 +24,7 @@ class CollectionText:
         self.dashes = [t.start_mark for t in _yaml().scan(masked) if isinstance(t, BlockEntryToken)]
         self.edits: list[tuple[int, int, str]] = []
         self.additions: dict[Any, dict] = {}
+        self.removals: dict[Any, set] = {}
 
     def _end(self, node: Any) -> int:
         end = _content_end(node)
@@ -32,7 +33,7 @@ class CollectionText:
         newline = self.text.find("\n", end)
         return len(self.text) if newline < 0 else newline
 
-    def _block(self, node: Any, old: Any, new: Any) -> str:
+    def _block(self, node: Any, old: Any, new: Any, first: int) -> str:
         from .persistence import _same_literal
 
         col = node.start_mark.column
@@ -47,45 +48,69 @@ class CollectionText:
             rows = list(zip(starts, node.value, strict=True))
             keys = list(range(len(old)))
 
-        # Preserve each gap once, including ones left by deleted entries.
-        cursor = node.start_mark.index
+        # Each standalone comment belongs to the entry below it. Keep the
+        # notes of a removed entry with the next surviving original entry.
+        cursor = first
         gaps = []
         for start, child in rows:
             gaps.append(self.text[cursor:start - col] if start > cursor else "")
             cursor = self._end(child) + 1
-        pieces = []
+        pieces: list[str] = []
         remaining = list(enumerate(keys))
-        for pos, key in enumerate(new if mapping else range(len(new))):
+        matches = []
+        for key in new if mapping else range(len(new)):
             value = new[key]
-            if pos < len(gaps):
-                pieces.append(gaps[pos])
             match = next(((i, k) for i, k in remaining if (
                 k == key if mapping else _same_literal(old[k], value)
             )), None)
+            if match is not None:
+                remaining.remove(match)
+            matches.append((key, match))
+        gaps.append("")
+        for i, _ in remaining:
+            gaps[i + 1] = gaps[i] + gaps[i + 1]
+        for key, match in matches:
+            value = new[key]
             if match is None:
                 rendered = _render({key: value} if mapping else [value])
                 offset = 0 if mapping else 2  # _render's root sequence indent
                 line = "\n".join(indent + s[offset:] for s in rendered.split("\n"))
             else:
-                remaining.remove(match)
                 index, old_key = match
+                pieces.append(gaps[index])
                 start, child = rows[index]
                 end = self._end(child)
                 line = indent + self.text[start:end]
                 if not _same_literal(old[old_key], value):
-                    prefix = self.text[start:child.start_mark.index]
-                    line = indent + prefix + self._value(child, old[old_key], value)
+                    begin = self._start(child)
+                    prefix = self.text[start:begin]
+                    line = indent + prefix + self._value(child, old[old_key], value, col)
             pieces.append(line + "\n")
         if not new:
             pieces.append(indent + ("{}" if mapping else "[]") + "\n")
-        pieces.extend(gaps[len(new):])
-        return "".join(pieces)[col:-1]
+        pieces.append(gaps[-1])
+        return "".join(pieces)[:-1]
 
-    def _value(self, node: Any, old: Any, new: Any) -> str:
+    def _start(self, node: Any) -> int:
+        start = node.start_mark.index
+        if isinstance(node, (MappingNode, SequenceNode)) and not node.flow_style:
+            start -= node.start_mark.column
+            while start:
+                previous = self.text.rfind("\n", 0, start - 1) + 1
+                line = self.text[previous:start].strip()
+                if line and not line.startswith("#"):
+                    break
+                start = previous
+        return start
+
+    def _value(self, node: Any, old: Any, new: Any, key_column: int) -> str:
         if ((isinstance(node, MappingNode) and isinstance(new, dict))
                 or (isinstance(node, SequenceNode) and isinstance(new, list))):
             if not node.flow_style:
-                return self._block(node, old, new)
+                value = self._block(node, old, new, self._start(node))
+                if not new and node.start_mark.column == key_column:
+                    value = "  " + value
+                return value
         end = _content_end(node)
         suffix = self.text[end:self._end(node)]
         style = getattr(node, "style", None)
@@ -151,39 +176,43 @@ class CollectionText:
                      else _render(new, flow=True, style=self._style(node, new)))
             self.edits.append((node.start_mark.index, _content_end(node), value))
         else:
-            start = node.start_mark.index
-            replacement = self._value(node, old, new)
-            if (isinstance(node, SequenceNode) and not node.flow_style and not new
-                    and node.start_mark.column == key.start_mark.column):
-                replacement = "  " + replacement
+            start = self._start(node)
+            replacement = self._value(node, old, new, key.start_mark.column)
             self.edits.append((start, self._end(node), replacement))
 
     def delete(self, path: tuple) -> None:
         parent = self.root
         for segment in path[:-1]:
             _, parent = _entry(parent, segment)
-        key, node = _entry(parent, path[-1])
-        if parent.flow_style:
-            index = parent.value.index((key, node))
-            start, end = key.start_mark.index, node.end_mark.index
-            if index + 1 < len(parent.value):
-                end = self.text.index(",", end) + 1
-            elif index:
-                start = self.text.index(",", parent.value[index - 1][1].end_mark.index)
-            self.edits.append((start, end, ""))
-        else:
-            start = key.start_mark.index - key.start_mark.column
-            end = self._end(node) + 1
-            replacement = " " * key.start_mark.column + "{}\n" if len(parent.value) == 1 else ""
-            self.edits.append((start, end, replacement))
+        self.removals.setdefault(parent, set()).add(path[-1])
+
+    def _remove_entries(self, parent: Any, keys: set) -> None:
+        empty = len(keys) == len(parent.value) and parent not in self.additions
+        for index, (key, node) in enumerate(parent.value):
+            if key.value not in keys:
+                continue
+            if parent.flow_style:
+                start, end = key.start_mark.index, node.end_mark.index
+                if index + 1 < len(parent.value):
+                    end = self.text.index(",", end) + 1
+                self.edits.append((start, end, ""))
+            else:
+                start = key.start_mark.index - key.start_mark.column
+                end = self._end(key if _implicit_null(node) else node) + 1
+                replacement = " " * key.start_mark.column + "{}\n" if empty and not index else ""
+                self.edits.append((start, end, replacement))
 
     def result(self) -> str:
         text = self.text
+        for parent, keys in self.removals.items():
+            self._remove_entries(parent, keys)
         for parent, values in self.additions.items():
             if parent.flow_style:
                 at = parent.end_mark.index - 1
                 entry = _render(values, flow=True)[1:-1]
-                self.edits.append((at, at, (", " if parent.value else "") + entry))
+                removed = self.removals.get(parent, set())
+                comma = parent.value and parent.value[-1][0].value not in removed
+                self.edits.append((at, at, (", " if comma else "") + entry))
             else:
                 at = parent.end_mark.index
                 # Insert after the mapping's own trailer, not between the

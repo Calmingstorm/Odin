@@ -1249,6 +1249,7 @@ def _patch_config_paths(
     # An explicit map replaces the entire schema default on load. Seed only
     # an absent map on its first partial edit, never a live/resolved sibling.
     profiles = ("openai_compatible", "model_profiles")
+    seeded_profiles = False
     if any(path[:2] == profiles and len(path) > 2 for path in edited):
         section = document.get("openai_compatible")
         if section is None or (isinstance(section, dict) and "model_profiles" not in section):
@@ -1259,6 +1260,7 @@ def _patch_config_paths(
                 section = document["openai_compatible"] = {}
             _assert_not_shared(section, ("openai_compatible",))
             section["model_profiles"] = OpenAICompatibleConfig().model_dump()["model_profiles"]
+            seeded_profiles = True
             edited.append(profiles)
             changed = True
 
@@ -1353,6 +1355,7 @@ def _patch_config_paths(
         if value is DELETE_CONFIG_PATH:
             for target in present:
                 deletions.append((*segments[:-1], target))
+                collection_edit = True
                 del node[target]
                 changed = True
             continue
@@ -1448,13 +1451,17 @@ def _patch_config_paths(
             from .collection_text import CollectionText
 
             source = CollectionText(old_text)
-            if profiles in edited:
+            if seeded_profiles:
                 replacements[profiles] = None
             for written, old in replacements.items():
-                source.replace(written, old, _lookup(document, written))
+                if not seeded_profiles or written[:2] != profiles or written == profiles:
+                    source.replace(written, old, _lookup(document, written))
             for removed in deletions:
-                source.delete(removed)
+                if not seeded_profiles or removed[:2] != profiles:
+                    source.delete(removed)
             raw_text = source.result()
+            if b"\r\n" in config_path.read_bytes():
+                raw_text = raw_text.replace("\n", "\r\n")
             for marker, spelling in bindings.items():
                 raw_text = raw_text.replace(marker, spelling)
         _dump_atomic(document, config_path, orig_mode, raw_text=raw_text,
