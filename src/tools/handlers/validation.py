@@ -120,6 +120,7 @@ class ValidationTools(HandlerBase):
                     target=target,
                     use_command_shell=use_command_shell,
                     end_with_channel=True,
+                    machine_reply=True,
                 )
             )
 

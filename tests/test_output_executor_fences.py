@@ -55,6 +55,7 @@ async def test_remote_transport_uses_exact_target_without_reresolving_alias(tmp_
     assert await ex._exec_remote_target(target, "read-fixed-evidence", 30) == (0, "fixture")
     ex._exec_command.assert_awaited_once_with(
         target.address, "read-fixed-evidence", target.ssh_user, timeout=30, target=target,
+        machine_reply=True,
     )
 
 
