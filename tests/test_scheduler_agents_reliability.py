@@ -66,7 +66,7 @@ async def test_error_iterations_back_off_and_do_not_skip_wait(monkeypatch):
 
     # Back off before retries, but never sleep after exhausting the cap.
     assert waits == [20, 40]
-    assert info.status == "completed"
+    assert info.status == "error"  # none of its runs succeeded
 
 
 async def test_successful_iteration_waits_plain_interval(monkeypatch):
