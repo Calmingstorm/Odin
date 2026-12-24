@@ -15,10 +15,11 @@ own time zone. No settings change or migration is needed.
   lists the next runs on that clock, and the list shows the zone of every recurring schedule. Existing schedules stay
   on the zone they have, and `POST /api/schedules` still uses UTC when no `cron_timezone` is given (#870).
 - **HTML mail:** `email_read` returns a mail that has no text version as text instead of HTML code, so the length
-  limit is no longer used up by markup. A picture is shown by its description. Where the mail's styles may set two
-  numbers apart, such as "$10" and "20 items", the tags between them stay, so that they do not become one number. The
-  first line says that the mail was converted and how many web, mail and phone links it has; with `links: true` up to
-  100 of them are listed with their addresses instead. A mail without any text still comes as HTML (#910).
+  limit is no longer used up by markup. A picture is shown by its description. Where it is not certain that two
+  numbers belong together, the tag between them stays, as in `$10<b class="line">20 items`, so that they do not become
+  one. The first line says that the mail was converted and how many web, mail and phone links it has; with
+  `links: true` up to 100 of them are listed with their addresses instead. A mail without any text still comes as HTML
+  (#910).
 - **Channels by name:** `read_channel` accepts a channel's mention or its name on the same server, besides its number.
   It looks through the channels Odin can read: first the text channels, then voice channels, stages and threads
   together. When no channel has the name, or several do, it still reads the current channel, but now says so. The

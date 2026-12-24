@@ -86,17 +86,22 @@ class TestHtmlMail:
         ('<div style="display:flex"><b>Hat</b><i>$10</i></div>', "Hat $10"),
         ('A<b style="position:relative;left:9px">B</b><i style="border:1px solid">C</i>', "A B C"),
         ('<a href="#a">Shop</a><a href="#b">Help</a><button>Go</button>', "Shop Help Go"),
-        ('Rated 4<img src="star.png">20 votes', "Rated 4 20 votes"),
-        ("Size 9<input>10<input>11, <select><option>1<option>2</select>", "Size 9 10 11, 1 2"),
-        ('Now <s style="color:#999">$20</s>$10, colo<ins>u</ins>r', "Now $20 $10, colour"),
+        ('Rated<img src="star.png">good', "Rated good"),
+        ("Size<input>S<input>M, <select><option>red<option>blue</select>", "Size S M, red blue"),
         ("Hat<span style='color:#333; /* Its line */ display:block'>$10</span>20 left",
          "Hat\n$10\n20 left"),
         # A mail can leave out tags, and a title is not shown wherever it is.
         ("<html><title>Order #123</title><body><span>20 items</span></body></html>", "20 items"),
-        ("<title>Order</title><p>One<p>Two</p></p><td>3<td>4</div>, five", "One\nTwo\n3 4, five"),
+        ("<title>Order</title><p>One<p>Two</p></p><td>Hat<td>Tie</div>, five",
+         "One\nTwo\nHat Tie, five"),
         ("<template/>Hat<span/>s</b> for <!-- 2 -->you", "Hats for you"),
         ("One<p> <b>Two</b></p>", "One\nTwo"),
-        ("<style>td{padding:4px}</style><td>1</td><td>2</td>", "1 2"),
+        ("<style>td{padding:4px}</style><td>Hat</td><td>Tie</td>", "Hat Tie"),
+        ("Hat<b hidden>Tie</b>", "Hat Tie"),
+        ("<style>b::before{content:'+'}</style>Hat<b>Tie</b>", "Hat Tie"),
+        # Attributes can have no value, or stand on another tag than the one they are for.
+        ("<table align style><td class id>Hat</table><img alt><b alt='x'>Tie</b>", "Hat\nTie"),
+        ("One<p> </p><p> </p><p>Two", "One\n\nTwo"),
     ])
     def test_every_word_stays_and_stays_apart(self, html, text):
         raw = ("Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b\n\n"
@@ -104,107 +109,171 @@ class TestHtmlMail:
         mail = email.message_from_bytes(raw.replace("\n", "\r\n").encode())  # as servers send it
         assert _body(mail) == f"[HTML mail shown as text.]\n{text}"
 
+    @pytest.mark.parametrize("html,text", [
+        # A style can hide a number, raise it, or give it a line of its own.
+        ('Total $10<b\n class="line">20 items</b>', 'Total $10<b class="line">20 items'),
+        ('$10<b style="visibility:hidden">.99</b>', '$10<b style="visibility:hidden">.99'),
+        ("Order #123<b hidden>123</b> shipped", "Order #123<b hidden>123 shipped"),
+        (f'10<b title="{"long " * 9}">20</b>', "10<b>20"),
+        ("$10<sup>99</sup>, 1<sup>st</sup> of 5 m<sup>2</sup>", "$10<sup>99, 1st of 5 m2"),
+        ("$10.<sup>99</sup> or <del>30</del>25", "$10.<sup>99 or 30</del>25"),
+        # So can a rule, whatever it says, and one that nobody can read here.
+        ("<style>b{zoom:2}</style>$1<b>29.00</b>", "$1<b>29.00"),
+        ("<style>* {color:red}</style><b>$1</b>29.00", "$1</b>29.00"),
+        ('<LINK rel="stylesheet" href="a.css">$1<b>29.00</b>', "$1<b>29.00"),
+        ("<style>@import url(a.css);</style>$1<b>29.00</b>", "$1<b>29.00"),
+        ("$1<b>29.00</b><style>b{margin:4px", "$1<b>29.00"),
+        # Side by side in a row, with or without blanks. What is in one of them is one text.
+        ('<div style="display:flex"><img><b>$1</b> <b>29</b></div>', "$1</b><b>29"),
+        ('<div style="display:grid"><p>$1</p><p>29</p><p>30</p></div>', "$1</p><p>29</p><p>30"),
+        ('<p style="--of:grid;display:var(--of)"><b>1</b><b>2</b></p>', "1</b><b>2"),
+        ('<div style="display:grid"><p style="display:contents"><b>1</b><b>2</b></p></div>',
+         "1</b><b>2"),
+        ('<p style="all:inherit"><b>1</b><b>2</b></p>', "1</b><b>2"),
+        # The end of a paragraph can be left out.
+        ('<div style="display:flex"><p><div></div><b>1</b><b>2</b></div>', "1</b><b>2"),
+        # Cells: only the outer ones of all the tags between them, and never only a blank.
+        ("<table><tr>\n <td> 1 </td>\n <td> 234,00 EUR </td>\n</tr></table>",
+         "1</td><td>234,00 EUR"),
+        ("<tr><th><table><td><p>1</p></table></th> <th><table><td><br><p>2</p></table></th>",
+         "1</th><th>2"),
+        ("<td>3<td>4<img src=a.png>20, <input>9, <option>1<option>2",
+         "3<td>4<img>20,<input>9,<option>1<option>2"),
+        ('<table align="LEFT"><td>1</table><table align="right"><td>2</table>',
+         "1</table><table>2"),
+        ('<div style="display:table-cell">1</div><div style="display:table-cell">2</div>',
+         "1</div><div>2"),
+        ('10<b style="display:inline-block"><p>20</p></b>', '10<b style="display:inline-block">20'),
+        ('<b style="float:left"><p>10</p></b>20', "10</b>20"),
+        ('<p>$1<p style="display:inline">29.00', "$1<p>29.00"),
+        ('$1<p style="all:unset">29.00', "$1<p>29.00"),
+        ('<p style="position:absolute">1</p>2', "1</p>2"),
+        # A sign, or something that nobody sees, does not come between two numbers.
+        ('$10<b class="unit">.<sup>99</sup> each</b>', '$10<b class="unit">.<sup>99 each'),
+        ('$10<b class="unit">.99 each</b>', '$10<b class="unit">.99 each'),
+        ('5<b class="x">\N{EN DASH}8</b>', '5<b class="x">\N{EN DASH}8'),
+        ('x<b class="a">.5</b><b class="b">99</b>', 'x.5</b><b class="b">99'),
+        ('10<b class="a">.</b> 5<b class="b">6</b>', '10. 5<b class="b">6'),
+        ('10<b class="x">&#8203;</b>20', '10<b class="x"></b>20'),
+        ('10<b class="x"><template>no </template>20</b>', '10<b class="x">20'),
+        # Tags that cross: the second one is still open.
+        ('<b><em style="color:red">10</b>20', "10</b>20"),
+    ])
+    def test_two_numbers_are_not_run_together(self, html, text):
+        """Neither one amount nor two: whoever reads them sees the tag that decides it."""
+        assert _body(_mail(html=html)).splitlines()[1:] == [text]
+        shown = _body(_mail("See online.", f'<a href="https://a.example">{html}</a>'), links=True)
+        assert shown.endswith(f"\n- {text}: https://a.example")
+
+    @pytest.mark.parametrize("html,text", [
+        ("Total $<b>10</b>.00", "Total $10.00"),
+        ("1<em>2</em><i>3</i><span>4</span><strong>5</strong><u>6</u><wbr>7<b/>8", "12345678"),
+        ("<p>$<!-- 1 -->29<!-- 2 -->.99</i></p>", "$29.99"),
+        ('Your code: <b class="code">123456</b>.<p>9 minutes', "Your code: 123456.\n9 minutes"),
+        # The mail's own blank stays one.
+        ('<b class="a">1</b> <b class="b">2 </b><b class="c">3</b><i class="d"> 4</i>', "1 2 3 4"),
+        # Lines of their own.
+        ('<p align="right">1</p>2<p style="float:none;position:relative">3</p>4', "1\n2\n3\n4"),
+        ('1<br class="a">2<div>3</div>4</p><b class="a">5</b></br>6', "1\n2\n3\n4\n5\n6"),
+        ('1<img><p>2</p>3<div style="float:left"><p></div><p>4', "1\n2\n3\n\n4"),
+        ('10<br>.<b class="a">5</b>', '10\n.<b class="a">5'),
+        ("<h2>1</h3>2<h1>3</h1>4<p style='display:flex'></p>5<b>6</b>", "1\n2\n3\n4\n56"),
+        ('<tr><td>1</td></tr><tr><td style="padding:4px">2</td></tr>', "1\n2"),
+        ('1<b style="display:block">2</b>3', "1\n2\n3"),
+        # A link has its own, and its label is not a part of the text before it.
+        ('Page <a href="#1">1</a><a href="#2">2</a>', "Page 1</a><a>2"),
+    ])
+    def test_a_number_stays_whole_and_lines_stay_lines(self, html, text):
+        assert _body(_mail(html=html)).splitlines()[1:] == text.splitlines()
+
+    @pytest.mark.parametrize("html", [
+        "<style>body{display:grid}</style><b>1</b><b>2</b>",
+        "<style>.x{display:grid}</style><body class=x><b>1</b><b>2",
+        "<html><head><style>body{display:grid}</style></head><b>1</b><b>2</b></html>",
+        "<style>body{display:grid}</style><p><div></div><b>1</b><b>2</b>",
+    ])
+    def test_the_body_itself_can_be_such_a_row(self, html):
+        assert _body(_mail(html=html)).splitlines()[1:] == ["1</b><b>2"]
+
+    @pytest.mark.parametrize("display", [
+        "none", "block", "inline", "inline-block", "list-item", "table", "table-cell"])
+    def test_the_text_in_any_other_element_is_one(self, display):
+        html = f'<p style="display:{display}"><b>1</b><b>2</b></p>'
+        assert _body(_mail(html=html)).splitlines()[1:] == ["12"]
+
     @pytest.mark.parametrize("style", [
         "display:inline-block", "display:none", "float:right", "position:absolute", "right:4px",
         "position:relative;left:9px", "margin:0 4px", "margin-inline:4px", "padding-left:.5em",
         "padding:0 var(--gap)", "border:solid", "border-right:1px dotted red", "border:var(--line)",
-        # Raised, struck, small or hidden digits: another number than those beside them.
-        "vertical-align:super", "vertical-align: 4px", "top:-3px", "text-decoration:line-through",
-        "font-size:60%", "font:bold 9px Arial", "opacity:0", "visibility:hidden",
+        "border-left:0.5rem solid", "-webkit-margin-start:4px", "all:unset", "COLOR:red;Margin:4px",
+        "position:relative;inset:0 4px",
     ])
-    def test_between_numbers_that_a_style_may_set_apart_the_tags_stay(self, style):
-        """Neither one amount nor two: whoever reads them sees what the mail says."""
-        for sheet, tag in ("", f'<b style="{style}">'), (f".x{{{style}}}", "<b class=x>"):
-            shown = _body(_mail(html=f"<style>{sheet}</style>Total $1{tag}29.00</b>"))
-            assert shown.splitlines()[1:] == [f"Total $1{tag}29.00"]
+    def test_words_that_a_style_may_set_apart_get_a_space(self, style):
+        for html in (f'Total<b style="{style}">items</b>',
+                     f"<style>.x{{{style}}}</style>Total<b class=x>items</b>"):
+            assert _body(_mail(html=html)).splitlines()[1:] == ["Total items"]
 
     @pytest.mark.parametrize("style", [
-        "display:inline !important", "display:contents", "float:none", "margin:0 auto",
-        "margin-top:4px", "padding-bottom:4px", "border:0 solid", "border-bottom:1px solid",
-        "position:relative;z-index:2", "vertical-align:baseline", "text-decoration:underline",
-        "color:#123;line-height:20px", "font-family:'a;margin:4px'", "color:red/*;margin:4px*/",
+        "display:inline !important", "float:none", "margin:0 auto", "margin-top:4px",
+        "padding-bottom:4px", "border:0 solid", "border-bottom:1px solid", "position:static",
+        "position:relative;z-index:2", "vertical-align:super", "color:#123;line-height:20px",
+        "font-family:'a;margin:4px'", "color:red/*;margin:4px*/",
+        # As Outlook writes it for text without a border.
+        "border:none windowtext 1.0pt;padding:0in",
     ])
-    def test_a_style_that_sets_nothing_apart_leaves_an_amount_whole(self, style):
-        for html in (f'Total $1<b style="{style}">29.00</b>',
-                     f"<style>.x{{{style}}}</style>Total $1<b class=x>29.00</b>"):
-            assert _body(_mail(html=html)).splitlines()[1:] == ["Total $129.00"]
+    def test_a_style_that_sets_nothing_apart_leaves_a_word_whole(self, style):
+        for html in (f'Hel<b style="{style}">lo</b>',
+                     f"<style>.x{{{style}}}</style>Hel<b class=x>lo</b>"):
+            assert _body(_mail(html=html)).splitlines()[1:] == ["Hello"]
 
-    @pytest.mark.parametrize("html,text", [
-        ("$10<sup>99</sup> or $5<sup>.49</sup>, 1<sup>st</sup> of 5 m<sup>2</sup>",
-         "$10<sup>99 or $5.49, 1st of 5 m2"),
-        ("<del>30</del>25, $5<small>49</small>", "30</del>25, $5<small>49"),
-        ('$10.<b style="margin:4px">99</b>', '$10.<b style="margin:4px">99'),
-        ('$10<b>.</b><b style="margin:4px">99</b>', '$10.</b><b style="margin:4px">99'),
-        ('$10<b style="margin:4px">.99</b>', '$10<b style="margin:4px">.99'),
-        # Blocks and cells that a style can put into one line.
-        ('<p>$1<p style="display:inline">29.00', '$1<p style="display:inline">29.00'),
-        ('<p>$1</p><p style="float:left">29.00', '$1</p><p style="float:left">29.00'),
-        ('<p>$1</p><p style="position:fixed">2', '$1</p><p style="position:fixed">2'),
-        ('<td style="display:inline-block">$1</td><td>29.00', "$1</td><td>29.00"),
-        ('<div style="display:flex"><p>$1</p><p>29</p><p>30</p></div>', "$1</p><p>29</p><p>30"),
-        ('<b style="display:-webkit-box"><i>$1</i><i>29</i><i>3</i></b>', "$1</i><i>29</i><i>3"),
-        ("<style>body{display:grid}</style><b>$10</b><b>20 items</b>", "$10</b><b>20 items"),
-        ("<style>.x{display:grid}</style><body class=x><b>$1</b><b>2", "$1</b><b>2"),
-        ('$1<img align="left" src="x.png">29.00', '$1<img align="left" src="x.png">29.00'),
-        ('Page <a href="#1">1</a><a href="#2">2</a>', 'Page 1</a><a href="#2">2'),
-        ("Order 1</p>29", "Order 1</p>29"),
-        (f'10<b style="margin:4px" title="{"long " * 20}">20</b>', "10<b>20"),
-        # The mail ends inside of its style sheet.
-        ("$1<b class=x>29.00</b><style>.x{margin:4px", "$1<b class=x>29.00"),
-    ])
-    def test_tags_stay_between_these_numbers_too(self, html, text):
-        assert _body(_mail(html=html)).splitlines()[1:] == [text]
+    @staticmethod
+    def _under(rule: str) -> list[str]:
+        """Two words, the second one under this rule, and two numbers in an element under it."""
+        html = "Here's<style>%s</style> <a class=sum href=r>Total<span class=Line id=pay>%s</span>"
+        return [_body(_mail(html=html % (rule.replace("LOOK", look), text))).splitlines()[1][7:]
+                for look, text in (("margin:4px", "items"), ("display:flex", ": <b>1</b><b>2</b>"))]
 
     @pytest.mark.parametrize("rule", [
-        ".line{display:block}", "SPAN{margin:0 4px}", "#pay{padding-left:4px}", "*{float:left}",
-        "<!--\n.a, A.Sum > SPAN.LINE:first-child {\n color:red; Display : Inline-Block\n}\n-->",
-        "/* .no{} */ #pay { /* sum */ float: left }", ".line/**/::after{content:' '}",
-        "@media (max-width: 600px) { .a{color:red} .line{padding:0 4px!important} }",
-        "@import url(a.css?b,c);body a span.line{vertical-align:top}",
-        "*[class=line]{margin:4px}", "[class~='line' i]{margin:4px}", '[id="pay"]{margin:4px}',
-        "[class='a line']{margin:4px}", ".line{margin:4px}.line{display:contents}",
-        ".sum{color:red;.line{margin:4px}}", ".line{@media print{margin:4px}color:red}",
-        ".line{color:red;&:hover{margin:4px}}", ".line{color:red;.x{color:red}margin:4px}",
+        ".line{LOOK}", "SPAN{LOOK}", "#pay{LOOK}", "*{LOOK}", ".line{LOOK}.line{color:red}",
+        "<!--\n.a, A.Sum > SPAN.LINE:first-child {\n color:red; LOOK\n}\n-->",
+        "/* .no{\n */ #pay { /* sum */ LOOK }", ".line/**/{LOOK}", "a\n.line{LOOK}",
+        "@media (max-width: 600px) { .a{color:red} .line{LOOK!important} }",
+        "@import url(a.css?b,c);body a span.line{LOOK}",
+        "*[class=line]{LOOK}", "[ class ~= 'line' ]{LOOK}", '[id="pay"]{LOOK}',
+        ".sum{color:red;.line{LOOK}}", ".line{@media print{LOOK}color:red}",
+        ".line{color:red;&:hover{LOOK}}", ".line{color:red;.x{color:red}LOOK}",
         # Of these it is not worked out which elements they are for: they may be for all.
-        '[class^="li"]{margin:4px}', 'a[href*="receipt"] > *{margin:4px}',
-        "@media (max-width:600px){.sm\\:line{display:block !important}}",
-        ".\\32 xl{margin:4px}", "[class~=\\32 xl\\:block]{margin:4px}",
-        ":is(.a, .line){margin:4px}", "a > :not(.x, .y){margin:4px}",
+        "[class~=line i]{LOOK}", "[id=PAY i]{LOOK}", "[class='a line']{LOOK}",
+        '[class^="li"]{LOOK}', 'a[href*="receipt"] > *{LOOK}', ":is(.a, .line){LOOK}",
+        "@media (max-width:600px){.sm\\:line{LOOK}}", ".\\32 xl{LOOK}", "[class~=\\32 xl]{LOOK}",
+        "a > :not(.x, .y){LOOK}", ".line:not(:is(.x) > b:hover){LOOK}", ".a\xa0b{LOOK}",
         # Signs that would end a rule or a selector, in quotes and in brackets.
-        'a[title="A, b;}"] > .line{margin:4px}', ".x::after{content:'}'}.line{margin:4px}",
-        ".x{background:url(data:image/svg+xml;utf8,{})}.line{margin:4px}",
-        ".x{font-family:\\'}.line{margin:4px}",
+        'a[title="A, b;}"] > .line{LOOK}', ".x::after{content:'}'}.line{LOOK}",
+        ".x{background:url(data:image/svg+xml;utf8,{})}.line{LOOK}",
+        ".x{font-family:\\'}.line{LOOK}", '.x::after{content:"\\"/*"}.line{LOOK}',
+        '.x{font-family:"a\n}.line{LOOK}', ".x{color:red</style><style>.line{LOOK}",
     ])
     def test_the_mails_style_sheet_can_set_text_apart(self, rule):
-        html = ('<a class="sum" href="https://a.example/receipt"><span>Total $10</span><span '
-                f'class="Line" id="pay">20 items</span></a><style>{rule}</style>')
-        text = 'Total $10</span><span class="Line" id="pay">20 items'
-        shown = _body(_mail(html=html), links=True)
-        assert shown.splitlines()[1] == text
-        assert shown.endswith(f"- {text}: https://a.example/receipt")
-        if "vertical-align" not in rule:
-            shown = _body(_mail(html=html.replace("$10", "").replace("20", "")))
-            assert shown.splitlines()[1] == "Total items"
+        assert self._under(rule) == ["Total items", "Total: 1</b><b>2"]
 
     @pytest.mark.parametrize("rule", [
-        ".foot{display:block}", ".line .foot{margin:4px}", ".line p{margin:4px}", "td{padding:4px}",
-        "[class~=foot]{margin:4px}", "[class='a foot']{margin:4px}", "[id='foot' i]{margin:4px}",
-        "#outlook a{padding:4px}",
-        "<!--.foot{margin:4px}-->", ".foot, {margin:4px}", "@page{margin:1in}",
-        "i[title='a line']{margin:4px}", "i:not(.x, .line){margin:4px}",
-        ".line::before{color:red}", ".foot{color:red}}.line{color:red}",
-        "@media print{.line{color:red}.foot{margin:4px}}", ".foot{.line{color:red}margin:4px}",
+        ".foot{LOOK}", ".line .foot {LOOK}", ".line p{LOOK}", "td{LOOK}", "*.foot{LOOK}",
+        "p>.foot, p+.foot, p~.foot{LOOK}", "/* .x{}\n.line{LOOK}",
+        ".line\n.foot{LOOK}", "@keyframes x{50%{LOOK}}",
+        "[class~=foot]{LOOK}", "[class='foot']{LOOK}", "[ id = foot ]{LOOK}", "#outlook p{LOOK}",
+        "<!--.foot{LOOK}-->", ".foot, {LOOK}", "@page{LOOK}", "i[title='a line']{LOOK}",
+        "i:not(.x, .line){LOOK}", ".line{color:red}", ".foot{color:red}}.line{color:red}",
+        "@media print{.line{color:red}.foot{LOOK}}", ".foot{.line{color:red}LOOK}",
     ])
     def test_a_rule_for_something_else_changes_nothing(self, rule):
-        html = f'<style>{rule}</style>Total $1<span class="line">29.00</span>, Hat<b>s</b>'
-        assert _body(_mail(html=html)).splitlines()[1] == "Total $129.00, Hats"
+        assert self._under(rule) == ["Totalitems", "Total: 12"]
 
     def test_of_an_attribute_that_is_there_twice_the_first_one_counts(self):
         """As in a browser: a reader of the mail would open that address."""
-        html = ('$1<b style="color:red" style="padding:4px">0</b> '
+        html = ('Hat<b style="color:red" style="padding:4px">s</b> '
                 '<a href="https://a.example" href="https://b.example">Shop</a>')
         assert _body(_mail(html=html), links=True).splitlines()[1::3] == [
-            "$10 Shop", "- Shop: https://a.example"]
+            "Hats Shop", "- Shop: https://a.example"]
 
     def test_a_mail_made_to_take_long_is_still_read(self):
         """Many names for many rules, and blanks where a rule could end: no hours of work."""
@@ -213,7 +282,6 @@ class TestHtmlMail:
         assert _body(_mail(html=html)) == "[HTML mail shown as text.]\nHi"
 
     @pytest.mark.parametrize("html,text", [
-        ("Total $<b>10</b>.00", "Total $10.00"),
         # Outlook ends a span in the middle of a word when somebody edits it.
         ('<span lang="EN-US" style="font-size:11.0pt">Hel</span>'
          '<span style="margin:0in;padding:0px;display: inline ;vertical-align:baseline">lo</span>',
@@ -221,15 +289,14 @@ class TestHtmlMail:
         ('<style>.a{color:red;margin:0} .b{display:block} #outlook a{padding:0}</style>'
          '<span class="a">Hel</span><span class="c">lo</span>', "Hello"),
         ('(<a style="padding:4px" href="#a">terms</a>)<b style="padding:4px">!</b>', "(terms)!"),
-        # As Outlook writes it for text without a border, and a place where a long word may break.
-        ('Hel<span style="border:none windowtext 1.0pt;padding:0in">lo</span>', "Hello"),
-        ('<b style="border-bottom:1px solid;position:relative">Hel</b>lo<wbr>there', "Hellothere"),
-        ("<style>.cents{font-size:75%;position:relative;top:-4px}</style>"
-         'Total $10.<span class="cents">99</span>', "Total $10.99"),
+        # A place where a long word may break.
+        ('Hello<wbr>there, <b>colo</b><ins>u</ins>r', "Hellothere, colour"),
         ('<style>[class*=" "]{padding:4px}</style><p>Invoice 789 paid.</p>', "Invoice 789 paid."),
-        ('Order <a href="#order">12</a><a name="here">34</a>', "Order 1234"),
+        ('S<a href="#order">end</a><a name="here">ing</a>', "Sending"),
+        ('Un<a href="#a">sub</a>scri<a href="#b">be</a>', "Unsubscribe"),
+        ('<div style="display:flex"><div>Un<b>sub</b>scribe</div></div>', "Unsubscribe"),
     ])
-    def test_a_word_or_an_amount_stays_whole(self, html, text):
+    def test_a_word_stays_whole(self, html, text):
         assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
 
     @pytest.mark.parametrize("text", [None, "View your latest receipt online."])
@@ -251,8 +318,11 @@ class TestHtmlMail:
         ('<base href="https://a.example/shop/"><a href="hat">Hat</a>', ["- Hat: https://a.example/shop/hat"]),
         ('<a href="https://a.example">One<a href="https://b.example">Two',
          ["- One: https://a.example", "- Two: https://b.example"]),
-        ('<a href="https://a.example" title="Our page"><img src="icon.png">&#8203;</a>Hi',
-         ["- Our page: https://a.example"]),
+        ('<a href="https://a.example" title="Our page"><img src="icon.png">&#8203;</a>Hi '
+         '<a href=" https://b.example " aria-label="Shop"></a><a href=" "></a></a>',
+         ["- Our page: https://a.example", "- Shop: https://b.example"]),
+        ('<base href="https://a.example"><base href="https://b.example"><a href="hat">Hat '
+         "<template></a></template>shop</a><a href=' '>Top</a>", ["- Hat shop: https://a.example/hat"]),
         ('<a name="top">Top</a><a href="https://a.example"><img alt="Logo"> Shop</a>',
          ["- Logo Shop: https://a.example"]),
     ])
@@ -284,7 +354,7 @@ class TestHtmlMail:
                         "[truncated at 20 chars, original 249]")
 
     def test_a_mail_without_any_text_shows_its_html(self):
-        html = ('<title>Sale</title><a href="https://a.example">'
+        html = ('<title>Sale</title><a href="https://a.example">&#8203;'
                 '<img src="https://a.example/banner.png"></a>')
         assert _body(_mail(html=html)) == f"[HTML content]\n{html}\n"
 
@@ -300,7 +370,7 @@ class TestHtmlMail:
             "- there: https://a.example")
 
     def test_joined_letters_and_emoji_survive(self):
-        html = "<p>نمی\u200cخواهم 👩\u200d💻 &nbsp;&zwnj;&nbsp;&zwnj; end</p>"
+        html = "<p>نمی\u200cخواهم 👩\u200d💻 &nbsp;&zwnj;&nbsp;&zwnj; en&#8203;&#8203;&#8203;d</p>"
         assert _body(_mail(html=html)).splitlines()[1] == "نمی\u200cخواهم 👩\u200d💻 end"
 
     @pytest.mark.parametrize("asked,listed", [
