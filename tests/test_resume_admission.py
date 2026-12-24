@@ -16,7 +16,7 @@ import pytest
 
 import src.discord.turn_resume as tr
 from src.discord.turn_resume import TurnResumeManager
-from src.llm.errors import LLMCapacityError
+from src.llm.errors import LLMCapacityError, LLMRequestError
 from src.llm.recovery import RecoveryPolicy
 from src.turn_state import OpState, TurnStateStore, TurnStatus
 from tests.fakes import FakeLLM, FakeMessage, make_bot, text_response, tool_call_response
@@ -884,6 +884,72 @@ class TestRecoveryCodecPreLeaseRejection:
             "SELECT COUNT(*) FROM turns WHERE status='ACTIVE'"
         ).fetchone()
         assert active == 0
+
+
+class TestCustomEndpointResume:
+    """#924: a custom endpoint has its own words for reasoning, and a saved turn keeps them."""
+
+    @pytest.mark.parametrize("automatic", [False, True], ids=["resume", "automatic"])
+    @pytest.mark.parametrize("dialect,setting,sent", [
+        ("none", "medium", None),
+        ("openai_reasoning_effort", "medium", "medium"),
+        ("thinking_type", "medium", "adaptive"),
+        ("openrouter_reasoning", "high", "high"),
+    ])
+    async def test_a_turn_whose_context_was_shortened_is_finished(
+        self, tmp_path, monkeypatch, dialect, setting, sent, automatic
+    ):
+        model = "deepseek-v4-flash"
+
+        def too_long():
+            raise LLMRequestError("too long", provider="compat", model=model,
+                                  code="context_length_exceeded")
+
+        h = Harness([too_long], tmp_path)
+        h.fake.model = model
+        h.fake.responses.append(capacity_forever(h.fake))
+        # Shortening counts against the generation's time, so it gets more than FAST_POLICY.
+        h.bot.llm_gateway._recovery_policy_source = lambda: RecoveryPolicy(
+            deadline_seconds=1.2, backoff_base=0.05, backoff_cap=0.1, retry_after_cap=0.1)
+        h.bot.llm_gateway.compatible_client = h.fake
+        endpoint = h.bot.config.openai_compatible
+        endpoint.enabled, endpoint.model = True, model
+        endpoint.reasoning_dialect, endpoint.reasoning_effort = dialect, setting
+        h.bot.config.llm_provider.model = f"compat:{model}"
+
+        original = FakeMessage("do the long thing")
+        h.register(original)
+        history = [{"role": ("user", "assistant")[i % 2], "content": f"{i} " + "y" * 20_000}
+                   for i in range(120)]
+        await h.bot.tool_loop.run(
+            original, [*history, {"role": "user", "content": original.content}])
+        saved = json.loads(h.row("payload")[0])["fields"]["_gen_identity"]
+        assert (h.row("status")[0], saved["provider"], saved["effort"]) == (
+            TurnStatus.SUSPENDED, "compat", sent)
+        for task in list(h.manager._waiters.values()):
+            task.cancel()
+        await asyncio.sleep(0)
+
+        before = len(h.fake.calls)
+        h.fake.responses[:] = [text_response("Finished the long thing.")]
+        breaker = h.bot.llm_gateway.capacity_breaker_for(model, provider="compat")
+        breaker._opened_at = 0.0
+        breaker.attempt_succeeded(breaker.acquire_attempt())
+        if automatic:
+            monkeypatch.setattr(tr, "_AUTO_POLL_SECONDS", 0.02)
+            [row] = h.store.list_suspended_sync("discord")
+            h.manager.on_turn_suspended(
+                tr.TurnKey("discord", row["channel_id"], row["message_id"]), row["generation"])
+            async with asyncio.timeout(10):
+                while not original.replies:
+                    await asyncio.sleep(0.02)
+            assert "Finished the long thing." in original.replies[0]["content"]
+        else:
+            text, _, is_error, *_ = await h.manager.try_explicit_resume(resume_msg(original))
+            assert (text, is_error) == ("Finished the long thing.", False)
+        assert h.row("status")[0] == TurnStatus.TERMINAL_COMPLETED
+        [call] = h.fake.calls[before:]
+        assert call["kwargs"].get("reasoning_effort") == sent
 
 
 class TestExplicitResumeOrdering:

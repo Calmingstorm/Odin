@@ -501,6 +501,18 @@ class TestEvidenceSerialization:
             },
         }
         validate_payload(compatible)
+
+        def endpoint_effort(provider, effort):
+            identity = {**good, "provider": provider, "model": "deepseek-chat", "effort": effort}
+            return {**recovered, "fields": {**recovered["fields"], "_gen_identity": identity}}
+
+        for provider in ("compat", "kimi"):
+            # The endpoint's own words, which are not a list Odin keeps (#924).
+            for effort in ("medium", "none", "adaptive", "a-word-of-its-own"):
+                validate_payload(endpoint_effort(provider, effort))
+            for effort in ("", "  ", 5, ["high"], "x" * 65):
+                with pytest.raises(CheckpointInvalidError, match="null or a short name"):
+                    validate_payload(endpoint_effort(provider, effort))
         incompatible = {
             **recovered,
             "fields": {
