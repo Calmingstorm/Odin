@@ -162,14 +162,13 @@ JOINED = {"id": "18", "user_id": "7", "join_timestamp": "2026-12-01T00:00:00+00:
 async def test_a_private_thread_counts_only_while_odin_is_in_it(server):
     """discord.py's own list is behind: it keeps a thread after Odin's removal from it, and
     after a new connection it does not know which ones he is in. So Discord is asked."""
-    asked, inside = [], True
+    asked, answer = [], JOINED
 
     async def get_thread_member(thread_id, user_id):
         asked.append((thread_id, user_id))
-        if inside:
-            return JOINED
-        raise discord.Forbidden(MagicMock(status=403, reason="Forbidden"),
-                                {"code": 50001, "message": "Missing Access"})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     server.state.http.get_thread_member = get_thread_member
     threads = [_thread(18, "project", 5, kind=12), _thread(19, "Project", 6)]
@@ -182,11 +181,18 @@ async def test_a_private_thread_counts_only_while_odin_is_in_it(server):
         "them, pass its number. This is the current channel, #random.]\n" + HEADER + _said(1))
     assert asked == [(18, 7)]  # nothing is asked about a public one
 
+    # Without an answer nobody knows which channel is meant: none is read.
+    answer = discord.DiscordServerError(MagicMock(status=503, reason="Service Unavailable"), "")
+    failed = await server.read("project")
+    assert isinstance(failed, ToolFailure)
+    assert failed == "Failed to read channel: 503 Service Unavailable (error code: 0)"
+
     server.state.parse_thread_members_update({
         "guild_id": "11", "id": "18", "member_count": 1, "added_members": [JOINED]})
     server.state.parse_thread_members_update({
         "guild_id": "11", "id": "18", "member_count": 0, "removed_member_ids": ["7"]})
-    inside = False
+    answer = discord.Forbidden(MagicMock(status=403, reason="Forbidden"),
+                               {"code": 50001, "message": "Missing Access"})
     assert server.guild.get_thread(18) is thread and thread.me is not None  # it still lists him
     assert await server.read("project") == HEADER + _said(19)
 

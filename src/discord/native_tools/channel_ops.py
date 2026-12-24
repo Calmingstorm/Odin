@@ -61,10 +61,10 @@ async def _can_read(channel) -> bool:
         return False
     if isinstance(channel, discord.Thread) and channel.is_private() and not may.manage_threads:
         # Only its members read it. discord.py also lists threads that Odin was removed
-        # from, so Discord is asked.
+        # from, so Discord is asked. Any other error than these two fails the read.
         try:
             await channel.fetch_member(me.id)
-        except discord.HTTPException:
+        except (discord.Forbidden, discord.NotFound):
             return False
     return True
 
@@ -201,7 +201,6 @@ class ChannelOpsTools:
         except ValueError:
             return ToolFailure("limit must be a whole number.")
 
-        # A name that fits no channel, or several, reads the current one and says so.
         note = ""
         if requested.isdigit():
             channel = self.get_channel(int(requested))
@@ -211,14 +210,15 @@ class ChannelOpsTools:
             channel = current
             if not channel:
                 return ToolFailure("No channel context available.")
-            if requested:
+
+        try:
+            if requested and not requested.isdigit():
+                # A name that fits no channel, or several, reads the current one and says so.
                 named = await _channels_named(channel, requested)
                 if len(named) == 1:
                     channel = named[0]
                 else:
                     note = _current_channel_note(requested, named, channel)
-
-        try:
             messages = []
             async for msg in channel.history(limit=limit):
                 # Timestamp, in UTC whatever zone the value carries. A read
