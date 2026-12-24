@@ -13,7 +13,8 @@ saves that keep your comments in `config.yml`. No settings change or migration i
 - **Mail passwords in the WebUI:** System > Config > Email can save the passwords for reading (IMAP) and sending (SMTP), and
   test the login with the password you typed or the stored one. A test only logs in; no mail is read or sent. A blank field
   keeps the stored password, and a saved one is never shown. Saving replaces a variable such as `${MAIL_PASSWORD}` in
-  `config.yml` with the password itself. The mail tools use it after a restart. The new admin routes are
+  `config.yml` with the password itself, and if other accounts on the machine could read the file, only its owner can
+  afterwards. The mail tools use the password after a restart. The new admin routes are
   `PUT /api/config/email/password` and `POST /api/config/email/test` (#932).
 
 ### Changed
@@ -29,17 +30,20 @@ saves that keep your comments in `config.yml`. No settings change or migration i
 - **Reminders and other schedules made in a web chat** (WebUI Chat or `POST /api/chat`) arrive in that chat, live and in its
   history, also after a restart. Checks, workflows with their files, digests and the message after three failures arrive too.
   They used to be confirmed and then lost, and could not be made at all while Discord was offline. A schedule runs with the
-  tools and hosts its API token had when it was made, minus what the token has lost since, and stops when the token is
-  deleted. Any admin can pause, resume, run and delete it; only the person whose chat it is can change what it does or where
-  it posts. `report_format` needs Discord and is refused in a web chat, and `/api/execute` refuses to schedule posts, since
+  tools and hosts its user had when it was made or last changed, minus what the user has lost since, and stops when that
+  user has no API token left that may schedule. A step without a host stays on the default host of that time. Any admin can
+  pause, resume, run and delete it; only the person whose chat it is can change what it does, when it runs or where it
+  posts. `report_format` needs Discord and is refused in a web chat, and `/api/execute` refuses to schedule posts, since
   nothing can arrive there later. Recurring schedules made in web chats before the update start to arrive; one-time ones
-  whose time has passed are paused with a note (#933).
+  whose time has passed are paused with a note and run again once they get a new time (#933).
 - **Files in web chats:** what a loop or a background task sends after the chat has answered now arrives with its files,
-  such as the full report of a long task, a generated image or `post_file`. Up to 25 MB a file, kept with the chat. They
-  used to be refused or only named. The progress of a background task moves on instead of staying at its first step (#921).
+  such as the full report of a long task, a generated image or `post_file`. Up to 25 MB a file, kept with the chat, for its
+  owner only. They used to be refused or only named, and still are on a server without a login. The progress of a
+  background task moves on instead of staying at its first step (#921).
 - **`list_schedules`** shows the waiting retry of a failed run before the next regular run (#922).
 - **Comments in `config.yml`:** a save that changes, shortens or removes a list, a host, a server or a time limit keeps the
-  comments around it and the way the file is written. The comments after such a list used to disappear (#927).
+  comments around it and the way the file is written. The comments after such a list used to disappear. Files with YAML
+  references (`&name`, `*name`) are saved as before (#927).
 - **Long Discord replies:** a code block inside a numbered step or a quote stays a code block where the reply is split, and
   one-line blocks are no longer repeated or broken (#888).
 - **Checks behind a login banner:** `validate_action` judges only what the check itself prints. On hosts with a login
