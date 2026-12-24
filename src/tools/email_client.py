@@ -1,6 +1,7 @@
 """SMTP/IMAP email client for Odin's email tools.
 
-Sends via SMTP (STARTTLS) and reads via IMAP (SSL).  Designed for Gmail
+Sends via SMTP (STARTTLS, or TLS from the start on port 465) and reads via
+IMAP (SSL).  Designed for Gmail
 with App Passwords but works with any standard provider.  Connections are
 short-lived (created per call, closed after) — no pool, no persistent
 state.  Gmail's X-GM-RAW search extension is auto-detected from the IMAP
@@ -9,6 +10,7 @@ host and used transparently when available.
 
 from __future__ import annotations
 
+import base64
 import email as email_lib
 import email.encoders
 import email.mime.base
@@ -17,17 +19,21 @@ import email.mime.text
 import imaplib
 import mimetypes
 import os
+import re
 import smtplib
 import ssl
 from email.header import decode_header
-from email.utils import formataddr, formatdate, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr
 from pathlib import Path
 
 from ..odin_log import get_logger
+from .page_links import count_links, html_links, link_list
+from .web import _HTMLToText
 
 log = get_logger("email")
 
 _GMAIL_HOST_MARKER = "gmail.com"
+_IMPLICIT_TLS_PORT = 465
 
 
 def _tls_context(verify: bool) -> ssl.SSLContext:
@@ -88,43 +94,85 @@ def _body_parts(msg: email_lib.message.Message):
     yield from walk(msg, False)
 
 
-def _extract_body(msg: email_lib.message.Message, max_chars: int) -> str:
-    if msg.is_multipart():
-        for part in _body_parts(msg):
-            ct = part.get_content_type()
-            if ct == "text/plain":
-                payload = part.get_payload(decode=True)
-                if payload:
-                    charset = part.get_content_charset() or "utf-8"
-                    text = _decode_bytes(payload, charset)  # type: ignore[arg-type]  # get_payload(decode=True) never returns Message
-                    if len(text) > max_chars:
-                        return (
-                            text[:max_chars]
-                            + f"\n\n[truncated at {max_chars} chars, original {len(text)}]"
-                        )
-                    return text
-        for part in _body_parts(msg):
-            ct = part.get_content_type()
-            if ct == "text/html":
-                payload = part.get_payload(decode=True)
-                if payload:
-                    charset = part.get_content_charset() or "utf-8"
-                    text = _decode_bytes(payload, charset)  # type: ignore[arg-type]  # get_payload(decode=True) never returns Message
-                    if len(text) > max_chars:
-                        return (
-                            text[:max_chars]
-                            + f"\n\n[truncated at {max_chars} chars, original {len(text)}]"
-                        )
-                    return f"[HTML content]\n{text}"
-        return "[no text body found]"
-    payload = msg.get_payload(decode=True)
-    if payload:
-        charset = msg.get_content_charset() or "utf-8"
-        text = _decode_bytes(payload, charset)  # type: ignore[arg-type]  # get_payload(decode=True) never returns Message
-        if len(text) > max_chars:
-            return text[:max_chars] + f"\n\n[truncated at {max_chars} chars, original {len(text)}]"
+def _part_text(part: email_lib.message.Message) -> str:
+    payload = part.get_payload(decode=True)
+    if not payload:
+        return ""
+    return _decode_bytes(payload, part.get_content_charset() or "utf-8")  # type: ignore[arg-type]  # get_payload(decode=True) never returns Message
+
+
+def _clip(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
         return text
-    return "[empty message]"
+    return text[:max_chars] + f"\n\n[truncated at {max_chars} chars, original {len(text)}]"
+
+
+# Characters without any width. Newsletters pad the line shown in a mailbox's
+# list with long runs of them; a single one is part of a word or an emoji.
+_NO_WIDTH = "\u00ad\u034f\u200b-\u200f\u2060\ufeff"
+_PADDING = re.compile(rf"(?:[^\S\n]|[{_NO_WIDTH}]){{3,}}")
+_INVISIBLE = re.compile(rf"[\s{_NO_WIDTH}]+")
+
+
+class _MailText(_HTMLToText):
+    """A mail has no menus to leave out, so only code is skipped."""
+
+    _SKIP_TAGS = frozenset({"script", "style"})
+
+
+def _html_mail_text(html: str) -> str:
+    parser = _MailText()
+    parser.feed(html)
+    text = _PADDING.sub(" ", parser.get_text())
+    text = re.sub(r" ?\n ?", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text if _INVISIBLE.sub("", text) else ""
+
+
+def _html_body(html: str, max_chars: int, links: bool) -> str:
+    """An HTML mail as readable text (#910); the HTML itself when it holds no text."""
+    found = html_links(html, "")
+    text = _html_mail_text(html)
+    if not text:
+        body = "[HTML content]\n" + _clip(html, max_chars)
+    else:
+        note = ""
+        count = count_links(found)
+        if count and not links:
+            # The text of a link stays, its address does not.
+            note = (
+                f" It has {count} link{'s' if count != 1 else ''}: "
+                "use links: true for the address" + ("es." if count != 1 else ".")
+            )
+        body = f"[HTML mail shown as text.{note}]\n" + _clip(text, max_chars)
+    return body + "\n\n" + link_list(found, source="mail") if links else body
+
+
+def _extract_body(
+    msg: email_lib.message.Message, max_chars: int, *, links: bool = False,
+) -> str:
+    """The mail's text part, or its HTML part as text when the text part shows nothing.
+
+    ``links`` adds the addresses behind the HTML part's links after the body.
+    """
+    if not msg.is_multipart():
+        text = _part_text(msg)
+        if not text:
+            return "[empty message]"
+        if msg.get_content_type() == "text/html":
+            return _html_body(text, max_chars, links)
+        return _clip(text, max_chars)
+    parts = [(part.get_content_type(), _part_text(part)) for part in _body_parts(msg)]
+    plain = [text for kind, text in parts if kind == "text/plain" and text]
+    html = next((text for kind, text in parts if kind == "text/html" and text), "")
+    readable = next((text for text in plain if _INVISIBLE.sub("", text)), "")
+    if readable:
+        body = _clip(readable, max_chars)
+        return body + "\n\n" + link_list(html_links(html, ""), source="mail") if (
+            links and html) else body
+    if html:
+        return _html_body(html, max_chars, links)
+    return _clip(plain[0], max_chars) if plain else "[no text body found]"
 
 
 def _attachment_metadata(msg: email_lib.message.Message) -> list[dict]:
@@ -154,6 +202,23 @@ def _message_summary(msg: email_lib.message.Message, uid: str = "") -> dict:
         "message_id": msg.get("Message-ID", ""),
         "has_attachments": any(_is_attachment(p) for p in msg.walk()),
     }
+
+
+def _address_header(values: list[str]) -> str:
+    """Addresses for a header: only a name is encoded, never the address (#908).
+
+    An ASCII value stays as given, and so does one that does not read as addresses.
+    """
+    shown = []
+    for value in values:
+        pairs = [] if value.isascii() else getaddresses([value])
+        try:
+            if pairs and all(address for _, address in pairs):
+                value = ", ".join(formataddr(pair) for pair in pairs)
+        except UnicodeEncodeError:  # the address itself is not ASCII
+            pass
+        shown.append(value)
+    return ", ".join(shown)
 
 
 def send_email(
@@ -186,11 +251,11 @@ def send_email(
 
     msg = email_lib.mime.multipart.MIMEMultipart()
     msg["From"] = formataddr(parseaddr(from_address))
-    msg["To"] = ", ".join(to)
+    msg["To"] = _address_header(to)
     if cc:
-        msg["Cc"] = ", ".join(cc)
+        msg["Cc"] = _address_header(cc)
     if reply_to:
-        msg["Reply-To"] = reply_to
+        msg["Reply-To"] = _address_header([reply_to])
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid()
@@ -230,8 +295,18 @@ def send_email(
     refused_map = None
     cleanup_warning = ""
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=timeout) as server:
-            server.starttls(context=_tls_context(tls_verify))
+        context = _tls_context(tls_verify)
+        connection: smtplib.SMTP
+        if smtp_port == _IMPLICIT_TLS_PORT:
+            # This port speaks TLS from the first byte. A plain connection waits
+            # there for a greeting that never comes (#911).
+            connection = smtplib.SMTP_SSL(
+                smtp_host, smtp_port, timeout=timeout, context=context)
+        else:
+            connection = smtplib.SMTP(smtp_host, smtp_port, timeout=timeout)
+        with connection as server:
+            if smtp_port != _IMPLICIT_TLS_PORT:
+                server.starttls(context=context)
             server.login(username, password)
             refused_map = server.sendmail(from_address, all_recipients, msg.as_string())
     except Exception as e:
@@ -306,6 +381,21 @@ def _format_refusals(refusals: list[dict]) -> str:
     )
 
 
+def _mailbox_name(folder: str) -> str:
+    """A folder name as IMAP writes it: modified UTF-7 (RFC 3501, 5.1.3).
+
+    An ASCII name may already be in that form, so an "&" that starts an encoded
+    run there (``Entw&APw-rfe``) stays.
+    """
+    plain_ampersand = r"&(?![A-Za-z0-9+,]*-)" if folder.isascii() else "&"
+
+    def encoded(match: re.Match) -> str:
+        data = base64.b64encode(match.group().encode("utf-16-be")).decode("ascii")
+        return "&" + data.rstrip("=").replace("/", ",") + "-"
+
+    return re.sub(r"[^\x20-\x7e]+", encoded, re.sub(plain_ampersand, "&-", folder))
+
+
 def _select_folder(conn, folder: str, password: str | None) -> None:
     """SELECT a mailbox read-only, quoted for IMAP, and refuse what the server refuses.
 
@@ -314,7 +404,8 @@ def _select_folder(conn, folder: str, password: str | None) -> None:
     """
     if any(ch in folder for ch in "\r\n\0"):
         raise RuntimeError("IMAP folder name must not contain line breaks")
-    quoted = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    name = _mailbox_name(folder)
+    quoted = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
     status, data = conn.select(quoted, readonly=True)
     if status != "OK":
         detail = " ".join(
@@ -324,6 +415,79 @@ def _select_folder(conn, folder: str, password: str | None) -> None:
         # Redact before clipping, as for every other IMAP error the tools report.
         detail = _safe_error(RuntimeError(detail), password)
         raise RuntimeError(f"IMAP could not open folder '{folder}': {detail[:200] or status}")
+
+
+# A quoted string, or a run without spaces, quotes or parentheses.
+_SEARCH_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[^\s"()]+', re.ASCII)
+
+
+class _Literals:
+    """Hands imaplib the rest of a command, one piece per "go ahead" of the server."""
+
+    def __init__(self, pieces: list[bytes]) -> None:
+        self._pieces = iter(pieces)
+
+    def send(self, _continuation: bytes) -> bytes:
+        return next(self._pieces, b"")
+
+
+def _search(conn, *criteria: str):
+    """UID SEARCH, in UTF-8 when the criteria are not ASCII (#908).
+
+    IMAP allows only ASCII in a quoted string, so each string with other letters
+    goes out as a literal: its length first, then its bytes.
+    """
+    query = " ".join(criteria)
+    if query.isascii():
+        return conn.uid("SEARCH", None, *criteria)
+    pieces = [b""]
+    done = 0
+    for token in _SEARCH_TOKEN.finditer(query):
+        text = token.group()
+        if text.isascii():
+            continue
+        if text.startswith('"'):
+            text = re.sub(r"\\(.)", r"\1", text[1:-1])
+        data = text.encode("utf-8")
+        pieces[-1] += query[done:token.start()].encode("ascii") + b"{%d}" % len(data)
+        pieces.append(data)
+        done = token.end()
+    pieces[-1] += query[done:].encode("ascii")
+    conn.literal = _Literals(pieces[1:]).send
+    return conn.uid("SEARCH", "CHARSET", "UTF-8", pieces[0])
+
+
+def _fetch_summary(conn, uid: bytes, items: str) -> tuple[dict, str] | None:
+    """One listed message's summary, and what the reply says besides its header.
+
+    The header alone never shows an attachment, so the server is asked for the
+    message's structure as well (#909). A server that cannot give it for a
+    damaged message still lists that message.
+    """
+    try:
+        status, reply = conn.uid("FETCH", uid, f"({items} BODYSTRUCTURE)")
+    except imaplib.IMAP4.abort:
+        raise
+    except imaplib.IMAP4.error:
+        status, reply = "BAD", None
+    if status != "OK":
+        status, reply = conn.uid("FETCH", uid, f"({items})")
+    literals = [item for item in reply or [] if isinstance(item, tuple)]
+    if status != "OK" or not literals:
+        return None
+    # The structure can hold literals too, before or after the header.
+    header = next(
+        (data for said, data in literals if re.search(rb"RFC822\.HEADER \{\d+\}$", said, re.I)),
+        literals[0][1],
+    )
+    said = b" ".join(item[0] if isinstance(item, tuple) else item for item in reply if item)
+    summary = _message_summary(
+        email_lib.message_from_bytes(header), uid.decode() if isinstance(uid, bytes) else str(uid))
+    # A disposition is a list of its own: ("attachment" ("filename" "a.pdf")).
+    if re.search(rb'\("attachment"', said, re.I):
+        summary["has_attachments"] = True
+    # Without quoted strings: a file name can hold any text.
+    return summary, re.sub(rb'"(?:\\.|[^"\\])*"', b'""', said).decode("ascii", "replace")
 
 
 def search_email(
@@ -350,9 +514,9 @@ def search_email(
 
         if _GMAIL_HOST_MARKER in imap_host.lower():
             escaped = query.replace("\\", "\\\\").replace('"', '\\"')
-            status, data = conn.uid("SEARCH", None, "X-GM-RAW", f'"{escaped}"')  # type: ignore[arg-type]  # stdlib None-charset idiom; IMAP4._command skips None
+            status, data = _search(conn, "X-GM-RAW", f'"{escaped}"')
         else:
-            status, data = conn.uid("SEARCH", None, query)  # type: ignore[arg-type]  # stdlib None-charset idiom; IMAP4._command skips None
+            status, data = _search(conn, query)
 
         if status != "OK":
             raise RuntimeError(f"IMAP search failed: SEARCH returned {status}")
@@ -363,15 +527,9 @@ def search_email(
 
         results = []
         for uid in uids:
-            status, msg_data = conn.uid("FETCH", uid, "(RFC822.HEADER)")
-            if status != "OK" or not msg_data or not msg_data[0]:
-                continue
-            raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
-            if isinstance(raw, bytes):
-                msg = email_lib.message_from_bytes(raw)
-                results.append(
-                    _message_summary(msg, uid.decode() if isinstance(uid, bytes) else str(uid))
-                )
+            fetched = _fetch_summary(conn, uid, "RFC822.HEADER")
+            if fetched is not None:
+                results.append(fetched[0])
 
         return results
     except RuntimeError:
@@ -396,6 +554,7 @@ def read_email(
     max_body_chars: int = 50_000,
     timeout: int = 30,
     tls_verify: bool = True,
+    links: bool = False,
 ) -> dict:
     try:
         conn = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=timeout,
@@ -415,7 +574,7 @@ def read_email(
         msg = email_lib.message_from_bytes(raw)
 
         summary = _message_summary(msg, uid)
-        summary["body"] = _extract_body(msg, max_body_chars)
+        summary["body"] = _extract_body(msg, max_body_chars, links=links)
         summary["attachments"] = _attachment_metadata(msg)
         return summary
     except (RuntimeError, ValueError):
@@ -462,31 +621,16 @@ def list_recent(
 
         results = []
         for uid in uids:
-            status, msg_data = conn.uid("FETCH", uid, "(RFC822.HEADER FLAGS RFC822.SIZE)")
-            if status != "OK" or not msg_data or not msg_data[0]:
+            fetched = _fetch_summary(conn, uid, "RFC822.HEADER FLAGS RFC822.SIZE")
+            if fetched is None:
                 continue
-            raw_tuple = msg_data[0]
-            if isinstance(raw_tuple, tuple):
-                raw = raw_tuple[1]
-                meta_line = (
-                    raw_tuple[0].decode() if isinstance(raw_tuple[0], bytes) else str(raw_tuple[0])
-                )
-            else:
-                continue
-            msg = email_lib.message_from_bytes(raw)
-            summary = _message_summary(msg, uid.decode() if isinstance(uid, bytes) else str(uid))
-            if "RFC822.SIZE" in meta_line:
-                import re
-
-                m = re.search(r"RFC822\.SIZE\s+(\d+)", meta_line)
-                if m:
-                    summary["size_bytes"] = int(m.group(1))
-            if "FLAGS" in meta_line:
-                import re
-
-                m = re.search(r"FLAGS\s*\(([^)]*)\)", meta_line)
-                if m:
-                    summary["flags"] = m.group(1).split()
+            summary, said = fetched
+            m = re.search(r"RFC822\.SIZE\s+(\d+)", said)
+            if m:
+                summary["size_bytes"] = int(m.group(1))
+            m = re.search(r"FLAGS\s*\(([^)]*)\)", said)
+            if m:
+                summary["flags"] = m.group(1).split()
             results.append(summary)
 
         return results

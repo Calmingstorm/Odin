@@ -274,8 +274,8 @@ TOOLS_SECTION: list[dict] = [
     {
         "name": "email_read",
         "description": (
-            "Read a specific email by UID. Returns full headers, plain-text body "
-            "(truncated to configured limit), and attachment metadata. "
+            "Read a specific email by UID. Returns full headers, the body as text "
+            "(HTML mail is converted; truncated to configured limit), and attachment metadata. "
             "Use email_search or email_list_recent to find UIDs first."
         ),
         "input_schema": {
@@ -283,6 +283,13 @@ TOOLS_SECTION: list[dict] = [
             "properties": {
                 "uid": {"type": "string", "description": "Message UID from search/list results"},
                 "folder": {"type": "string", "description": "Mailbox folder (default: INBOX)"},
+                "links": {
+                    "anyOf": [{"type": "boolean"}, {"type": "string", "pattern": r"^\s*$"}],
+                    "description": (
+                        "true adds a list of an HTML mail's links after the text: link text and "
+                        "address, at most 100 (default false)"
+                    ),
+                },
             },
             "required": ["uid"],
         },
