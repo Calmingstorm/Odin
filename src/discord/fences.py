@@ -82,9 +82,10 @@ def _after(
         # Keep structural indentation, not "Run this:" or the list bullet.
         prefix, bullet, space = match.groups("")
         prefix += " " * len(bullet) + space
-        # Never replay part of an overlong line as a language name.
+        # Prose is not a language name, even at column zero. It must not
+        # be repeated on continuations or dropped for a long first line.
         tag = line[end:].strip() if not continued else ""
-        if (start and not re.fullmatch(r"[\w.+#-]*", tag)) or "```" in tag:
+        if not re.fullmatch(r"[\w.+#-]*", tag):
             tag = ""
         fence = _Fence(prefix, tag)
     return fence
@@ -99,19 +100,25 @@ def close_open_fence(text: str, *, anchored: bool = False) -> str:
 
 
 def _cut(line: str, limit: int) -> int:
-    """Do not cut a long line partway through a Discord token."""
+    """Keep tokens together when they fit, without stranding a line prefix."""
     if len(line) <= limit:
         return len(line)
-    for start, end, _ in _spans(line):
+    for start, end, triple in _spans(line):
         if start < limit < end:
+            # A quote or indent alone can be dropped as a blank chunk, or
+            # leave the code outside the quote. Keep it with the first part.
+            if not triple and line[start] == "`" and not line[:start].strip(" \t>"):
+                return limit
             return start or limit
     return limit
 
 
 def truncated_copy(text: str, limit: int = 1950, *, suffix: str = "") -> str:
     """Leave room for the notice and the loop's optional stop marker."""
-    notice = "\n... (truncated)"
+    ending = "\n... (truncated)" + suffix
     anchored = _unpaired(text)
+    # Count original text, not synthetic closers, even on a retry for space.
+    minimum = (limit + 1) // 2
     while True:
         cut = min(len(text), limit)
         # A cut in a language name would display the partial tag as code.
@@ -119,17 +126,21 @@ def truncated_copy(text: str, limit: int = 1950, *, suffix: str = "") -> str:
         start = text.rfind("\n", 0, cut) + 1
         header = text[start:].partition("\n")[0]
         for left, right, triple in _spans(header):
-            if not triple and start + left < cut < start + right:
+            if not triple and minimum <= start + left < cut < start + right:
                 cut = start + left
         match = re.search(r"```[\w.+#-]+$", header)
         if match and start + match.end() >= cut >= start + match.start() + 3:
-            if _after(header, None, anchored):
+            if start + match.start() >= minimum and _after(header, None, anchored):
                 cut = start + match.start()
-        result = close_open_fence(text[:cut], anchored=anchored) + notice + suffix
+        result = close_open_fence(text[:cut], anchored=anchored) + ending
         excess = len(result) - DISCORD_MAX_LEN
         if excess <= 0:
             return result
-        limit = max(0, limit - excess)
+        if cut - excess < minimum:
+            # As in split_reply, drop an oversized synthetic indent, not text.
+            tail = "\n```" + ending
+            return text[:min(cut, DISCORD_MAX_LEN - len(tail))] + tail
+        limit = cut - excess
 
 
 def split_reply(text: str) -> Iterator[str]:
