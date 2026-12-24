@@ -5,11 +5,14 @@ with a faked bot.scheduler. croniter is real (validate-cron is pure + fast).
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from src.scheduler.scheduler import Scheduler
 from src.web.api.schedules_api import register_schedules
 
 
@@ -199,6 +202,51 @@ class TestCronPreviewClock:
         # Both anchor on "now", so allow a small window for clock movement
         # between the calls; the offset bug produced hours of skew.
         assert abs((preview_first - scheduler_next).total_seconds()) < 120
+
+
+class TestCronPreviewZone:
+    """The preview and the schedule run on the same clock, whatever the zone (#870)."""
+
+    @staticmethod
+    async def _validate(**body):
+        async with TestClient(TestServer(_app())) as c:
+            response = await c.post("/api/schedules/validate-cron", json=body)
+            assert response.status == 200
+            return await response.json()
+
+    async def test_the_runs_are_on_the_clock_of_the_given_zone(self):
+        from zoneinfo import ZoneInfo
+
+        body = await self._validate(expression="0 9 * * *", cron_timezone="America/New_York")
+        assert body["valid"] is True and len(body["next_runs"]) == 5
+        for value in body["next_runs"]:
+            run = datetime.fromisoformat(value)
+            assert run.utcoffset() == timedelta(0)
+            assert run.astimezone(ZoneInfo("America/New_York")).strftime("%H:%M") == "09:00"
+
+    @pytest.mark.parametrize("zone", [{}, {"cron_timezone": None}, {"cron_timezone": "UTC"}])
+    async def test_without_a_zone_the_clock_is_utc(self, zone):
+        body = await self._validate(expression="0 9 * * *", **zone)
+        assert [value[11:] for value in body["next_runs"]] == ["09:00:00+00:00"] * 5
+
+    @pytest.mark.parametrize("zone", ["Mars/Olympus", "", "../../etc/hostname", 5, ["UTC"]])
+    async def test_a_zone_that_create_refuses_is_refused_here_in_the_same_words(self, zone):
+        body = await self._validate(expression="0 9 * * *", cron_timezone=zone)
+        with pytest.raises(ValueError) as refused:
+            Scheduler._validate_timezone(zone)
+        assert body == {"valid": False, "error": str(refused.value)}
+
+    @pytest.mark.parametrize("zone", [{}, {"cron_timezone": "America/New_York"}])
+    @pytest.mark.parametrize("expression", ["0 0 30 2 *", "0 0 31 4,6 *", "0 0 1 1 * 0 2020"])
+    async def test_an_expression_that_never_runs_is_said_so(self, expression, zone):
+        body = await self._validate(expression=expression, **zone)
+        assert body == {"valid": False, "error": "This cron expression never runs"}
+
+    async def test_an_expression_that_ends_lists_what_is_left(self):
+        year = datetime.now(UTC).year + 1
+        body = await self._validate(expression=f"0 0 1 1 * 0 {year},{year + 1}")
+        assert body == {"valid": True, "next_runs": [
+            f"{year}-01-01T00:00:00+00:00", f"{year + 1}-01-01T00:00:00+00:00"]}
 
 
 class TestCronTimezoneApiParity:

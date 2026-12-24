@@ -94,7 +94,9 @@ if (process.env.SCHEDULE_TIME_WORKER !== '1') {
 }
 
 // Worker: one zone, taken from TZ.
-const { analyzeLocalDateTime, enforceExclusiveTiming, localWallClock } = await import('../ui/js/schedule-time.js');
+const {
+  analyzeLocalDateTime, browserTimeZone, enforceExclusiveTiming, formatInZone, localWallClock, timeZoneNames,
+} = await import('../ui/js/schedule-time.js');
 const storage = { getItem: () => null, removeItem: () => {} };
 globalThis.localStorage = storage;
 globalThis.sessionStorage = storage;
@@ -193,6 +195,27 @@ if (repeat) {
     analyzeLocalDateTime('2026-06-15T09:00:ab').state);
 }
 
+// The zone a cron expression starts with, and the clock its preview is read on.
+{
+  check('the field starts with this zone', browserTimeZone() === process.env.TZ, browserTimeZone());
+  const clock = zone => formatInZone('2026-06-15T09:00:00+00:00', zone);
+  check('a preview shows the clock of the chosen zone', /6:00:00 PM|18:00:00/.test(clock('Asia/Tokyo')), clock('Asia/Tokyo'));
+  check('a zone this browser lacks is shown on UTC, and says so',
+    /0?9:00:00.* UTC$/.test(clock('Mars/Olympus')), clock('Mars/Olympus'));
+
+  const intl = Intl.DateTimeFormat, names = Intl.supportedValuesOf;
+  const reported = name => {
+    Intl.DateTimeFormat = () => ({ resolvedOptions: () => ({ timeZone: name }) });
+    try { return browserTimeZone(); } finally { Intl.DateTimeFormat = intl; }
+  };
+  check('an old zone name becomes the one a server knows', reported('Asia/Calcutta') === 'Asia/Kolkata');
+  for (const unnamed of [undefined, '', '+05:30', 'Etc/Unknown']) {
+    check('a browser that cannot name its zone leaves the field empty', reported(unnamed) === '', String(unnamed));
+  }
+  Intl.supportedValuesOf = undefined;
+  try { check('without a zone list UTC is still offered', timeZoneNames().join() === 'UTC', timeZoneNames().join()); }
+  finally { Intl.supportedValuesOf = names; }
+}
 
 // The form must never submit both modes. Exercise the same helper its input
 // handlers call, rather than merely searching source text for a disabled attr.

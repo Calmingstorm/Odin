@@ -48,7 +48,7 @@ const fixtures = {
   '/api/agents/example': agent,
   '/api/loops': [loop],
   '/api/loops/example-loop': loop,
-  '/api/schedules': [{ id: 'sample', action: 'check', description: longToken, last_error: longToken }],
+  '/api/schedules': [{ id: 'sample', action: 'check', description: longToken, last_error: longToken, cron: '0 9 * * *', timezone: 'America/Argentina/Buenos_Aires' }],
   '/api/schedules/status': { available: true },
   '/api/schedules/sample/history': [],
   '/api/audit': [{ tool_name: 'sample', input: longToken, error: longToken }],

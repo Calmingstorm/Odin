@@ -17,7 +17,7 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
-from croniter import croniter
+from croniter import CroniterBadDateError, croniter
 
 from ..odin_log import get_logger
 from .history import ScheduleHistory
@@ -92,40 +92,64 @@ def _end_of_repeat(candidate: datetime) -> datetime:
     raise RuntimeError(f"no end to the repeated local time after {candidate.isoformat()}")
 
 
+def _cron_run_after(cron_expr: str, base: datetime) -> datetime:
+    """The first run after *base*, on the wall clock of *base*'s own zone.
+
+    A fixed-time job fires once when clocks fall back, as in cron(8): the
+    second copy of a repeated local time is skipped once the first has passed,
+    so a fixed-time job created between the two copies next runs on the
+    following matching day.
+    """
+    candidate = croniter(cron_expr, base).get_next(datetime)
+    if _is_fixed_time_cron(cron_expr):
+        for _ in range(_MAX_REPEAT_JUMPS):
+            if not _is_repeated_wall_time(candidate, base):
+                break
+            # A first copy still ahead of base would have come first, so every
+            # later candidate in this repeated hour is a second copy of a
+            # passed time too: resume where the hour ends.
+            resume = (_end_of_repeat(candidate) - timedelta(seconds=1)).astimezone(
+                candidate.tzinfo
+            )
+            candidate = croniter(cron_expr, resume).get_next(datetime)
+        else:
+            raise RuntimeError(f"no eligible next run for {cron_expr!r} in {base.tzinfo}")
+    return candidate
+
+
 def _cron_next_run(cron_expr: str, tz_name: str | None = None) -> str:
     """Next cron occurrence as a UTC ISO string.
 
     When *tz_name* is set the schedule fires on that timezone's wall clock
     (so "0 9 * * *" means 9am local across DST), computed locally then stored
-    as UTC. A fixed-time job fires once when clocks fall back, as in cron(8):
-    the second copy of a repeated local time is skipped once the first has
-    passed, so a fixed-time job created between the two copies next runs on
-    the following matching day. Without a timezone, cron is evaluated in UTC
-    as before.
+    as UTC. Without a timezone, cron is evaluated in UTC as before.
     """
     if tz_name:
         try:
-            base = datetime.now(ZoneInfo(tz_name))
-            cr = croniter(cron_expr, base)
-            candidate = cr.get_next(datetime)
-            if _is_fixed_time_cron(cron_expr):
-                for _ in range(_MAX_REPEAT_JUMPS):
-                    if not _is_repeated_wall_time(candidate, base):
-                        break
-                    # A first copy still ahead of now would have come first, so
-                    # every later candidate in this repeated hour is a second
-                    # copy of a passed time too: resume where the hour ends.
-                    resume = (_end_of_repeat(candidate) - timedelta(seconds=1)).astimezone(
-                        candidate.tzinfo
-                    )
-                    candidate = croniter(cron_expr, resume).get_next(datetime)
-                else:
-                    raise RuntimeError(f"no eligible next run for {cron_expr!r} in {tz_name}")
-            return _utc_iso(candidate)
+            return _utc_iso(_cron_run_after(cron_expr, datetime.now(ZoneInfo(tz_name))))
         except (ZoneInfoNotFoundError, ValueError):
             log.warning("Unknown schedule timezone %r; evaluating cron in UTC", tz_name)
-    cr = croniter(cron_expr, datetime.now(UTC))
-    return _utc_iso(cr.get_next(datetime))
+    return _utc_iso(_cron_run_after(cron_expr, datetime.now(UTC)))
+
+
+def preview_cron(cron_expr: str, tz_name: str | None = None, count: int = 5) -> list[str]:
+    """The next runs as a schedule with this cron and zone would make them (UTC ISO).
+
+    Raises ``ValueError`` for an unknown zone and for an expression that never
+    runs, such as 30 February. One that ends (a year field) lists what is left.
+    """
+    if tz_name is not None:
+        Scheduler._validate_timezone(tz_name)
+    base = datetime.now(ZoneInfo(tz_name) if tz_name else UTC)
+    runs: list[str] = []
+    try:
+        for _ in range(count):
+            base = _cron_run_after(cron_expr, base)
+            runs.append(_utc_iso(base))
+    except CroniterBadDateError:
+        if not runs:
+            raise ValueError("This cron expression never runs") from None
+    return runs
 
 
 # Tools that can be scheduled for "check" actions

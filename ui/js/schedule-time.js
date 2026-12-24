@@ -15,6 +15,57 @@
 const PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
 
 
+// Chrome and Safari still report these zones under the names the tz database has
+// replaced. A plain Debian or Ubuntu server has only the new names.
+const RENAMED_ZONES = {
+  'Africa/Asmera': 'Africa/Asmara',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Catamarca': 'America/Argentina/Catamarca',
+  'America/Cordoba': 'America/Argentina/Cordoba',
+  'America/Godthab': 'America/Nuuk',
+  'America/Indianapolis': 'America/Indiana/Indianapolis',
+  'America/Jujuy': 'America/Argentina/Jujuy',
+  'America/Louisville': 'America/Kentucky/Louisville',
+  'America/Mendoza': 'America/Argentina/Mendoza',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'Pacific/Enderbury': 'Pacific/Kanton',
+  'Pacific/Ponape': 'Pacific/Pohnpei',
+  'Pacific/Truk': 'Pacific/Chuuk',
+};
+const currentZoneName = (name) => RENAMED_ZONES[name] || name;
+
+/** The zone this browser is in, or '' (a cron without a zone runs on UTC) when it can't tell. */
+export function browserTimeZone() {
+  const name = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  // An offset ("+05:30") or "Etc/Unknown" stands for a zone the browser could not name.
+  return /^[A-Z]/.test(name) && name !== 'Etc/Unknown' ? currentZoneName(name) : '';
+}
+
+/** Zone names to suggest while typing: UTC, then every zone the browser knows. */
+export function timeZoneNames() {
+  const known = typeof Intl.supportedValuesOf === 'function'
+    ? Intl.supportedValuesOf('timeZone').map(currentZoneName).sort() : [];
+  return [...new Set(['UTC', ...known])];
+}
+
+/** An instant as the clock of `zone` shows it; on UTC, and marked so, if the browser lacks the zone. */
+export function formatInZone(value, zone) {
+  const show = (timeZone) => new Date(value).toLocaleString(undefined, {
+    weekday: 'short', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone,
+  });
+  try {
+    return show(zone);
+  } catch {
+    return `${show('UTC')} UTC`;
+  }
+}
+
 /** Keep the create form on exactly one timing mode. */
 export function enforceExclusiveTiming(form, activeMode) {
   if (activeMode === 'cron' && String(form.cron || '').trim()) {
