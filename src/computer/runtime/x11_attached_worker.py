@@ -82,7 +82,7 @@ def run(request, capture=None):
         finally:
             native.close()
     if request["operation"] in {"input_capabilities", "verify_shared_identity"}:
-        from src.computer.runtime.x11_owned_device import ExistingXTest
+        from src.computer.runtime.x11_owned_device import ExistingXTest, load_xkb_x11
 
         # Removing even an idle master can crash existing GTK clients.
         native = ExistingXTest(config["display_name"])
@@ -94,7 +94,13 @@ def run(request, capture=None):
                 for row in native._topology()
             ):
                 raise ValueError("other_odin_masters_present")
+            # Advisory only. A missing keyboard library never disables the pointer.
+            warning = {}
+            with contextlib.suppress(OSError):
+                if request["operation"] == "input_capabilities" and load_xkb_x11() is None:
+                    warning["keyboard_blocker"] = "libxkbcommon_x11_missing"
             return {
+                **warning,
                 "ok": True,
                 "released": not any(native.owned_release_state().values()),
                 "device_identity": native.identity(),

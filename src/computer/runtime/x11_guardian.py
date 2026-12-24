@@ -78,6 +78,7 @@ def safe_reason(reason):
         "unsupported_key",
         "unsupported_character",
         "injected_keyboard_mapping_unavailable",
+        "libxkbcommon_x11_missing",
         "input_guardian_unavailable",
         "accessible_target_unavailable",
         "accessible_target_changed",

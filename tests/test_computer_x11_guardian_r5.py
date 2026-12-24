@@ -5,7 +5,7 @@ import base64
 import copy
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -275,7 +275,7 @@ def backend(**kwargs):
     )
 
 
-async def observed(monkeypatch):
+async def observed(monkeypatch, *, device_extra=None):
     b = backend(input_enabled=True)
     state = {
         "binding": {
@@ -307,6 +307,7 @@ async def observed(monkeypatch):
                 "persistent_input_devices": False,
                 "owned_devices": "not_created",
                 "device_identity": [11, 12],
+                **(device_extra or {}),
             }
         return {
             "ok": True,
@@ -325,6 +326,33 @@ async def observed(monkeypatch):
     monkeypatch.setattr(b, "_start_topology", AsyncMock())
     await b.start("guardian-stub")
     return b, state, await b.observe()
+
+
+async def test_session_reports_missing_keyboard_library_without_disabling_clicks(monkeypatch):
+    from src.computer.runtime import x11_attached_worker as worker
+    from src.computer.runtime import x11_owned_device as device
+
+    probe = SimpleNamespace(_topology=lambda: [], owned_release_state=lambda: {},
+                            identity=lambda: [11, 12], close=lambda: None)
+    monkeypatch.setattr(device, "ExistingXTest", lambda name: probe)
+
+    def cdll(name):
+        assert name == "libxkbcommon-x11.so.0"
+        raise OSError()
+
+    monkeypatch.setattr(device.C, "CDLL", cdll)
+    request = dict(operation="input_capabilities", display_name=":177",
+                   xauthority="", monitor_names=["fixture"])
+    caps = worker.run(request)
+    b, _, frame = await observed(monkeypatch, device_extra=caps)
+    assert b.input_supported and frame.focused
+    assert b.input_limits["text"] == "unavailable"
+    assert b.input_limits["keyboard_blocker"] == "libxkbcommon_x11_missing"
+    assert "keyboard_blocker" not in attached.X11AttachedBackend.input_limits
+    monkeypatch.setattr(device.C, "CDLL", lambda name: object())
+    assert "keyboard_blocker" not in worker.run(request)
+    monkeypatch.setattr(device.C, "CDLL", Mock(side_effect=OSError("bad ELF")))
+    assert "keyboard_blocker" not in worker.run(request)
 
 
 def click(frame):

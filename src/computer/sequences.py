@@ -715,6 +715,8 @@ async def _execute_sequence(controller, context, inp, state):
                     review_required = True
                     break
                 if result["status"] != "verified" and not (stroke_completed or key_noop):
+                    if result.get("reason") == "libxkbcommon_x11_missing":
+                        raise ComputerError("libxkbcommon_x11_missing")
                     raise ComputerError("sequence_step_not_verified")
                 completed_steps += 1
                 review_required |= stroke_completed or key_noop
@@ -837,7 +839,10 @@ async def _execute_sequence(controller, context, inp, state):
                         next_action="inspect_final_marks_before_new_input",
                     )
                 if reason is not None:
-                    verification["next_action"] = "inspect_interruption_then_plan_new_action_ids"
+                    verification["next_action"] = (
+                        "install_keyboard_library" if reason == "libxkbcommon_x11_missing"
+                        else "inspect_interruption_then_plan_new_action_ids"
+                    )
                     if live.task_context is not None:
                         live.task_context.invalidate(reason)
                 result = {

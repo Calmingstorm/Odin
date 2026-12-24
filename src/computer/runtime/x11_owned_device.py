@@ -32,6 +32,21 @@ class HierarchyAddUnavailableError(X11DeviceError):
     """Add rejected and a post-error census proved no retained endpoints."""
 
 
+def load_xkb_x11():
+    """Return None only for the missing X11 adapter, not a broken dependency."""
+    soname = "libxkbcommon-x11.so.0"
+    try:
+        return C.CDLL(soname)
+    except OSError as exc:
+        # ctypes normally reports dlerror text without errno. The X11 workers
+        # run in C.UTF-8. Do not surface that text (it can contain local paths).
+        if not exc.args or str(exc) in {
+            soname, f"{soname}: cannot open shared object file: No such file or directory"
+        }:
+            return None
+        raise
+
+
 def _endpoint_keymap(display, device_id):
     """Read the complete XKB map, including types/actions, for an exact endpoint.
 
@@ -43,7 +58,9 @@ def _endpoint_keymap(display, device_id):
     try:
         bridge = C.CDLL("libX11-xcb.so.1")
         common = C.CDLL("libxkbcommon.so.0")
-        x11 = C.CDLL("libxkbcommon-x11.so.0")
+        x11 = load_xkb_x11()
+        if x11 is None:
+            raise X11DeviceError("libxkbcommon_x11_missing")
         libc = C.CDLL(None)
         specs = [
             (bridge, "XGetXCBConnection", [C.c_void_p], C.c_void_p),

@@ -323,7 +323,9 @@ def visual_receipt(raw, observation):
             "execution": {"injected": False, "released": True},
         }
         reason = raw.get("reason")
-        if isinstance(reason, str) and reason in {"unsupported_character", "unsupported_key"}:
+        if isinstance(reason, str) and reason in {
+            "unsupported_character", "unsupported_key", "libxkbcommon_x11_missing"
+        }:
             refused["reason"] = reason
         if reason == "unsupported_character":
             characters = raw.get("unsupported_characters", raw.get("characters"))
