@@ -101,40 +101,36 @@ async def test_a_last_run_that_could_not_start_is_still_due(clock, make):
     assert scheduler.ran == ["Happy new year"]
 
 
-TOKYO, PARIS, LONDON = "Asia/Tokyo", "Europe/Paris", "Europe/London"
+TOKYO, PARIS = "Asia/Tokyo", "Europe/Paris"
 
 
-@pytest.mark.parametrize("cron,zone,created,last_run,next_run,loaded,runs", [
-    # As 4.41.1 wrote it after the last run in Tokyo: 09:00 again, but on UTC's clock.
-    ("0 9 * * * 0 2026", TOKYO, "12-30 23:30", "12-31 00:00", "12-31 09:00", "12-31 04:00", 0),
-    # The same for one that was made after the last date in Tokyo.
-    ("0 9 * * * 0 2026", TOKYO, "12-31 02:00", None, "12-31 09:00", "12-31 04:00", 0),
-    # The same time is right when the zone has a run then.
-    ("0 9,18 * * * 0 2026", TOKYO, "12-30 23:30", "12-31 00:00", "12-31 09:00", "12-31 04:00", 1),
+@pytest.mark.parametrize("cron,zone,last_run,next_run,loaded", [
+    ("0 9,18 * * * 0 2026", TOKYO, "12-31 00:00", "12-31 09:00", "12-31 04:00"),
     # A last run in the hour that the clocks skip, loaded within the hour before it.
-    ("0 2 * 3 SUN 0 2026", PARIS, "03-20 12:00", "03-22 01:00", "03-29 01:00", "03-29 00:15", 1),
-    ("30 1 28,29 3 * 0 2026", LONDON, "03-20 12:00", "03-28 01:30", "03-29 01:00",
-     "03-29 00:45", 1),
+    ("0 2 * 3 SUN 0 2026", PARIS, "03-22 01:00", "03-29 01:00", "03-29 00:15"),
+    # The same after another run in that hour, or a retry.
+    ("0 0,2 29 3 * 0 2026", PARIS, "03-29 00:00", "03-29 01:00", "03-29 00:15"),
     # A random minute is not drawn again.
-    ("R 9 * * * 0 2026", None, "12-24 08:00", None, "12-24 09:28", "12-24 09:10", 1),
+    ("R 9 * * * 0 2026", None, "12-23 09:41", "12-24 09:28", "12-24 09:10"),
+    ("R 9 * * * 0 2026", TOKYO, "12-30 00:41", "12-31 00:28", "12-31 00:20"),
 ])
-async def test_only_a_run_planned_after_the_last_one_is_dropped_at_the_start(
-    clock, make, tmp_path, cron, zone, created, last_run, next_run, loaded, runs,
+async def test_a_start_keeps_a_planned_run_that_is_still_to_come(
+    clock, make, tmp_path, cron, zone, last_run, next_run, loaded,
 ):
     def at(text):
-        return text and f"2026-{text.replace(' ', 'T')}:00+00:00"
+        return f"2026-{text.replace(' ', 'T')}:00+00:00"
 
     (tmp_path / "schedules.json").write_text(json.dumps([{
         "id": "a1", "description": "standup", "action": "reminder", "channel_id": "1",
-        "requester_id": "", "created_at": at(created), "one_time": False, "cron": cron,
+        "requester_id": "", "created_at": at("03-01 12:00"), "one_time": False, "cron": cron,
         "timezone": zone, "message": "standup", "last_run": at(last_run),
         "next_run": at(next_run)}]))
     clock.now_utc = datetime.fromisoformat(at(loaded))
     scheduler = make()
-    assert scheduler.list_all()[0].get("next_run") == (at(next_run) if runs else None)
+    assert scheduler.list_all()[0]["next_run"] == at(next_run)
     clock.now_utc = datetime.fromisoformat(at(next_run)) + timedelta(seconds=1)
     await scheduler._tick()
-    assert scheduler.ran == ["standup"] * runs
+    assert scheduler.ran == ["standup"]
 
 
 async def test_a_last_run_missed_while_odin_was_off_is_skipped_like_any_other(clock, make):
