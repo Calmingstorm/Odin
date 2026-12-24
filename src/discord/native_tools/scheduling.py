@@ -222,7 +222,9 @@ class SchedulingTools:
             else:
                 stype = "one-time"
             next_run = s.get("next_run", "on trigger" if s.get("trigger") else "N/A")
-            if s.get("cron") and not s.get("trigger"):
+            if s.get("retry_at") and not s.get("paused") and not self.scheduler.is_running(s["id"]):
+                next_run = _when_it_runs(s).removeprefix("Next run: ")
+            elif s.get("cron") and not s.get("trigger"):
                 local = _local_time(next_run, s.get("timezone"))
                 if local:
                     next_run = f"{next_run} ({local})"
