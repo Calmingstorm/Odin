@@ -1,0 +1,193 @@
+"""Render changed config collections without reassigning YAML comment tokens.
+
+Standalone lines belong to gaps, inline comments to their entries. The last
+entry's line, not the YAML collection end mark, ends a block replacement.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ruamel.yaml.nodes import MappingNode, SequenceNode
+from ruamel.yaml.tokens import BlockEntryToken
+
+from .schema import _ENV_PLACEHOLDER
+from .webhook_text import _content_end, _entry, _implicit_null, _render, _yaml
+
+
+class CollectionText:
+    def __init__(self, text: str):
+        self.text = text
+        masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
+        self.root = _yaml().compose(masked)
+        self.dashes = [t.start_mark for t in _yaml().scan(masked) if isinstance(t, BlockEntryToken)]
+        self.edits: list[tuple[int, int, str]] = []
+        self.additions: dict[Any, dict] = {}
+
+    def _end(self, node: Any) -> int:
+        end = _content_end(node)
+        if self.text[end - 1:end] == "\n":
+            return end - 1
+        newline = self.text.find("\n", end)
+        return len(self.text) if newline < 0 else newline
+
+    def _block(self, node: Any, old: Any, new: Any) -> str:
+        from .persistence import _same_literal
+
+        col = node.start_mark.column
+        indent = " " * col
+        mapping = isinstance(node, MappingNode)
+        if mapping:
+            rows = [(k.start_mark.index, v) for k, v in node.value]
+            keys = list(old)
+        else:
+            starts = [m.index for m in self.dashes if m.column == col
+                      and node.start_mark.index <= m.index < node.end_mark.index]
+            rows = list(zip(starts, node.value, strict=True))
+            keys = list(range(len(old)))
+
+        # Preserve each gap once, including ones left by deleted entries.
+        cursor = node.start_mark.index
+        gaps = []
+        for start, child in rows:
+            gaps.append(self.text[cursor:start - col] if start > cursor else "")
+            cursor = self._end(child) + 1
+        pieces = []
+        remaining = list(enumerate(keys))
+        for pos, key in enumerate(new if mapping else range(len(new))):
+            value = new[key]
+            if pos < len(gaps):
+                pieces.append(gaps[pos])
+            match = next(((i, k) for i, k in remaining if (
+                k == key if mapping else _same_literal(old[k], value)
+            )), None)
+            if match is None:
+                rendered = _render({key: value} if mapping else [value])
+                offset = 0 if mapping else 2  # _render's root sequence indent
+                line = "\n".join(indent + s[offset:] for s in rendered.split("\n"))
+            else:
+                remaining.remove(match)
+                index, old_key = match
+                start, child = rows[index]
+                end = self._end(child)
+                line = indent + self.text[start:end]
+                if not _same_literal(old[old_key], value):
+                    prefix = self.text[start:child.start_mark.index]
+                    line = indent + prefix + self._value(child, old[old_key], value)
+            pieces.append(line + "\n")
+        if not new:
+            pieces.append(indent + ("{}" if mapping else "[]") + "\n")
+        pieces.extend(gaps[len(new):])
+        return "".join(pieces)[col:-1]
+
+    def _value(self, node: Any, old: Any, new: Any) -> str:
+        if ((isinstance(node, MappingNode) and isinstance(new, dict))
+                or (isinstance(node, SequenceNode) and isinstance(new, list))):
+            if not node.flow_style:
+                return self._block(node, old, new)
+        end = _content_end(node)
+        suffix = self.text[end:self._end(node)]
+        style = getattr(node, "style", None)
+        if style in ("|", ">"):
+            header = self.text[node.start_mark.index:end].split("\n", 1)[0]
+            suffix = " #" + header.split("#", 1)[1] if "#" in header else ""
+            new = str(new) if isinstance(new, str) else new
+        if getattr(node, "flow_style", False) and node.start_mark.line != node.end_mark.line:
+            return self._flow(node, old, new) + suffix
+        return _render(new, flow=True, style=style) + suffix
+
+    def _flow(self, node: Any, old: Any, new: Any) -> str:
+        from .persistence import _same_literal
+
+        mapping = isinstance(node, MappingNode)
+        rows = node.value if mapping else [(item, item) for item in node.value]
+        keys = list(old) if mapping else list(range(len(old)))
+        gaps = [self.text[v.end_mark.index:next_start].lstrip(",")
+                for (_, v), next_start in zip(rows, [k.start_mark.index for k, _ in rows[1:]]
+                                               + [node.end_mark.index - 1])]
+        start = node.start_mark.index
+        result = self.text[start:rows[0][0].start_mark.index if rows else node.end_mark.index - 1]
+        remaining = list(enumerate(keys))
+        for pos, key in enumerate(new if mapping else range(len(new))):
+            match = next(((i, k) for i, k in remaining if (
+                k == key if mapping else _same_literal(old[k], new[key])
+            )), None)
+            fragment = _render({key: new[key]} if mapping else [new[key]], flow=True)[1:-1]
+            gap = ""
+            if match is not None:
+                remaining.remove(match)
+                i, k = match
+                if _same_literal(old[k], new[key]):
+                    fragment = self.text[rows[i][0].start_mark.index:rows[i][1].end_mark.index]
+                gap = gaps[i]
+            result += fragment + ("," if pos + 1 < len(new) else "")
+            result += gap if "#" in gap else (" " if pos + 1 < len(new) else "")
+        result += "".join(gaps[i] for i, _ in remaining if "#" in gaps[i])
+        return result + ("}" if mapping else "]")
+
+    def replace(self, path: tuple, old: Any, new: Any) -> None:
+        parent = self.root
+        for index, segment in enumerate(path):
+            key, node = _entry(parent, segment)
+            if node is None:
+                values = self.additions.setdefault(parent, {})
+                for part in path[index:-1]:
+                    values = values.setdefault(part, {})
+                values[path[-1]] = new
+                return
+            if index < len(path) - 1:
+                parent = node
+        if _implicit_null(node):
+            at = self.text.index(":", key.end_mark.index) + 1
+            self.edits.append((at, at, " " + _render(new, flow=True)))
+        elif parent.flow_style:
+            value = (self._flow(node, old, new) if getattr(node, "flow_style", False)
+                     and node.start_mark.line != node.end_mark.line
+                     else _render(new, flow=True, style=getattr(node, "style", None)))
+            self.edits.append((node.start_mark.index, _content_end(node), value))
+        else:
+            start = node.start_mark.index
+            replacement = self._value(node, old, new)
+            if (isinstance(node, SequenceNode) and not node.flow_style and not new
+                    and node.start_mark.column == key.start_mark.column):
+                replacement = "  " + replacement
+            self.edits.append((start, self._end(node), replacement))
+
+    def delete(self, path: tuple) -> None:
+        parent = self.root
+        for segment in path[:-1]:
+            _, parent = _entry(parent, segment)
+        key, node = _entry(parent, path[-1])
+        if parent.flow_style:
+            index = parent.value.index((key, node))
+            start, end = key.start_mark.index, node.end_mark.index
+            if index + 1 < len(parent.value):
+                end = self.text.index(",", end) + 1
+            elif index:
+                start = self.text.index(",", parent.value[index - 1][1].end_mark.index)
+            self.edits.append((start, end, ""))
+        else:
+            start = key.start_mark.index - key.start_mark.column
+            end = self._end(node) + 1
+            replacement = " " * key.start_mark.column + "{}\n" if len(parent.value) == 1 else ""
+            self.edits.append((start, end, replacement))
+
+    def result(self) -> str:
+        text = self.text
+        for parent, values in self.additions.items():
+            if parent.flow_style:
+                at = parent.end_mark.index - 1
+                entry = _render(values, flow=True)[1:-1]
+                self.edits.append((at, at, (", " if parent.value else "") + entry))
+            else:
+                at = parent.end_mark.index
+                # Insert after the mapping's own trailer, not between the
+                # old collection and its comments. Stay before the next key.
+                at -= parent.end_mark.column
+                lines = _render(values).split("\n")
+                prefix = "" if not at or text[at - 1] == "\n" else "\n"
+                self.edits.append((at, at, prefix + "".join(" " * parent.start_mark.column + s
+                                                           + "\n" for s in lines)))
+        for start, end, replacement in sorted(self.edits, reverse=True):
+            text = text[:start] + replacement + text[end:]
+        return text

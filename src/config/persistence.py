@@ -1232,6 +1232,9 @@ def _patch_config_paths(
     # model that only restates its default, is deliberately left as it is).
     expected: list[tuple[tuple, Any]] = []
     changed = False
+    replacements: dict[tuple, Any] = {}
+    deletions = []
+    collection_edit = False
 
     # An explicit map replaces the entire schema default on load. Seed only
     # an absent map on its first partial edit, never a live/resolved sibling.
@@ -1338,6 +1341,7 @@ def _patch_config_paths(
                 _assert_not_shared(node[target], tuple(segments))
         if value is DELETE_CONFIG_PATH:
             for target in present:
+                deletions.append((*segments[:-1], target))
                 del node[target]
                 changed = True
             continue
@@ -1406,14 +1410,32 @@ def _patch_config_paths(
                     and isinstance(value, str) and _has_placeholder(value)
                     and value == node.get("timeout")
                 )
-                node[target] = value if migrating else _yaml11_safe(value)
                 written = (*segments[:-1], str(target))
+                old = node.get(target)
+                replacements[written] = old
+                collection_edit |= isinstance(old, (list, dict)) or getattr(
+                    old, "style", None
+                ) in ("|", ">")
+                node[target] = value if migrating else _yaml11_safe(value)
                 for sub, leaf_value in _flatten(value):
                     expected.append((((*written, *sub),), leaf_value))
             changed = True
 
     if changed:
-        _dump_atomic(document, config_path, orig_mode, guard=(old_text, edited, expected),
+        raw_text = None
+        if collection_edit:
+            from .collection_text import CollectionText
+
+            source = CollectionText(old_text)
+            if profiles in edited:
+                replacements[profiles] = None
+            for written, old in replacements.items():
+                source.replace(written, old, _lookup(document, written))
+            for removed in deletions:
+                source.delete(removed)
+            raw_text = source.result()
+        _dump_atomic(document, config_path, orig_mode, raw_text=raw_text,
+                     guard=(old_text, edited, expected),
                      staged_env=staged_env, offline=offline)
     elif expected or edited:
         # Nothing was written, so nothing claimed may be false: a removal the
