@@ -181,11 +181,16 @@ async def test_a_private_thread_counts_only_while_odin_is_in_it(server):
         "them, pass its number. This is the current channel, #random.]\n" + HEADER + _said(1))
     assert asked == [(18, 7)]  # nothing is asked about a public one
 
-    # Without an answer nobody knows which channel is meant: none is read.
-    answer = discord.DiscordServerError(MagicMock(status=503, reason="Service Unavailable"), "")
-    failed = await server.read("project")
-    assert isinstance(failed, ToolFailure)
-    assert failed == "Failed to read channel: 503 Service Unavailable (error code: 0)"
+    # Without an answer nobody knows which channel is meant: none is read, and the thread
+    # is not given away.
+    for answer in (
+        discord.DiscordServerError(MagicMock(status=503, reason="Service Unavailable"), ""),
+        TimeoutError("Connection timeout to host https://discord.com/api/v10/channels/18/thread"),
+    ):
+        failed = await server.read("project")
+        assert isinstance(failed, ToolFailure)
+        assert failed == ("Could not look up the channel by its name, so none was read. "
+                          "Try again, or pass its number.")
 
     server.state.parse_thread_members_update({
         "guild_id": "11", "id": "18", "member_count": 1, "added_members": [JOINED]})

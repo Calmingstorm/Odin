@@ -61,7 +61,7 @@ async def _can_read(channel) -> bool:
         return False
     if isinstance(channel, discord.Thread) and channel.is_private() and not may.manage_threads:
         # Only its members read it. discord.py also lists threads that Odin was removed
-        # from, so Discord is asked. Any other error than these two fails the read.
+        # from, so Discord is asked. Any other error than these two is no answer.
         try:
             await channel.fetch_member(me.id)
         except (discord.Forbidden, discord.NotFound):
@@ -210,15 +210,23 @@ class ChannelOpsTools:
             channel = current
             if not channel:
                 return ToolFailure("No channel context available.")
-
-        try:
-            if requested and not requested.isdigit():
+            if requested:
+                try:
+                    named = await _channels_named(channel, requested)
+                except Exception:
+                    # The error can name a private thread that Odin is not in.
+                    log.warning("Could not look up a channel by its name", exc_info=True)
+                    return ToolFailure(
+                        "Could not look up the channel by its name, so none was read. "
+                        "Try again, or pass its number."
+                    )
                 # A name that fits no channel, or several, reads the current one and says so.
-                named = await _channels_named(channel, requested)
                 if len(named) == 1:
                     channel = named[0]
                 else:
                     note = _current_channel_note(requested, named, channel)
+
+        try:
             messages = []
             async for msg in channel.history(limit=limit):
                 # Timestamp, in UTC whatever zone the value carries. A read
