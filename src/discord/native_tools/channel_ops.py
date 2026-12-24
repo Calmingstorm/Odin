@@ -48,18 +48,38 @@ def _requested_channel(value) -> str:
     return mention.group(1) if mention else requested
 
 
-def _channels_named(guild, name: str) -> list:
-    """The server's readable channels with this name, upper and lower case alike.
+def _can_read(channel) -> bool:
+    """Whether Odin may read this channel's messages. discord.py lists hidden ones too."""
+    try:
+        may = channel.permissions_for(channel.guild.me)
+    except discord.ClientException:  # a thread whose channel is gone
+        return False
+    if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) and not may.connect:
+        return False
+    if isinstance(channel, discord.Thread) and channel.is_private():
+        if channel.me is None and not may.manage_threads:
+            return False
+    return may.view_channel and may.read_message_history
 
-    Text channels go first: a new server has a text channel "general" and a
-    voice channel "General".
+
+def _channels_named(current, name: str) -> list:
+    """The channels with this name that Odin can read on the current one's server.
+
+    Upper and lower case are alike. Text channels go first: a new server has a
+    text channel "general" and a voice channel "General". The current channel
+    counts too if it has the name, so that no other is read in its place.
     """
     wanted = name.removeprefix("#").strip().casefold()
+    guild = getattr(current, "guild", None)
+    named: list = []
     for kind in ("text_channels", "voice_channels", "stage_channels", "threads"):
-        named = [ch for ch in getattr(guild, kind, ()) if ch.name.casefold() == wanted]
+        named = [ch for ch in getattr(guild, kind, ())
+                 if ch.name.casefold() == wanted and _can_read(ch)]
         if named:
-            return named
-    return []
+            break
+    if current not in named and (getattr(current, "name", None) or "").casefold() == wanted:
+        named.append(current)
+    return named
 
 
 def _current_channel_note(requested: str, named: list, current) -> str:
@@ -185,10 +205,10 @@ class ChannelOpsTools:
             if not channel:
                 return ToolFailure("No channel context available.")
             if requested:
-                named = _channels_named(getattr(channel, "guild", None), requested)
+                named = _channels_named(channel, requested)
                 if len(named) == 1:
                     channel = named[0]
-                elif channel not in named:
+                else:
                     note = _current_channel_note(requested, named, channel)
 
         try:
@@ -311,11 +331,14 @@ class ChannelOpsTools:
         # Scrub secrets from poll content before sending to Discord
         question = scrub_response_secrets(str(question))
         options = [scrub_response_secrets(str(opt)) for opt in options]
+        hours = inp.get("duration_hours")
         try:
+            if isinstance(hours, float) and not hours.is_integer():
+                raise ValueError
             # Models fill an optional field with 0 as well as with nothing.
-            duration_hours = int_or_default(inp.get("duration_hours"), 24) or 24
+            duration_hours = int_or_default(hours, 24) or 24
         except ValueError:
-            return ToolFailure("duration_hours must be a whole number.")
+            return ToolFailure("duration_hours must be a whole number. No poll was posted.")
         if not 1 <= duration_hours <= _MAX_POLL_HOURS:
             return ToolFailure(
                 f"duration_hours must be from 1 to {_MAX_POLL_HOURS} (32 days). No poll was posted."

@@ -23,6 +23,8 @@ HEADER = (
     "Respond with your own summary, analysis, or action.]\n"
 )
 SAM = {"id": "9", "username": "sam", "discriminator": "0", "avatar": None, "global_name": "sam"}
+ODIN = {"id": "7", "username": "odin", "discriminator": "0", "avatar": None, "global_name": None}
+MAY = discord.Permissions(view_channel=True, read_message_history=True, connect=True)
 # discord.py reads a message's time from its id.
 MESSAGE_ID = discord.utils.time_snowflake(datetime(2026, 12, 23, 20, 0, tzinfo=UTC))
 
@@ -33,11 +35,11 @@ def _channel(cid, name, kind=0, parent=None):
             "bitrate": 64000, "user_limit": 0}
 
 
-def _thread(cid, name, parent):
-    return {"id": str(cid), "type": 11, "name": name, "parent_id": str(parent), "owner_id": "9",
+def _thread(cid, name, parent, kind=11, **more):
+    return {"id": str(cid), "type": kind, "name": name, "parent_id": str(parent), "owner_id": "9",
             "message_count": 1, "member_count": 1, "thread_metadata": {
                 "archived": False, "auto_archive_duration": 60, "locked": False,
-                "archive_timestamp": "2026-12-01T00:00:00+00:00"}}
+                "archive_timestamp": "2026-12-01T00:00:00+00:00"}, **more}
 
 
 def _said(cid):
@@ -49,8 +51,13 @@ def server(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     bot = make_bot(fake_llm=FakeLLM([]))
     state = bot._connection
+    state.user = discord.ClientUser(state=state, data=ODIN)
+    everyone = {"id": "11", "name": "@everyone", "permissions": str(MAY.value), "position": 0,
+                "color": 0, "hoist": False, "managed": False, "mentionable": False}
     guild = discord.Guild(state=state, data={
-        "id": "11", "name": "home", "member_count": 2,
+        "id": "11", "name": "home", "member_count": 2, "roles": [everyone],
+        "members": [{"user": ODIN, "roles": [], "joined_at": "2026-01-01T00:00:00+00:00",
+                     "deaf": False, "mute": False, "flags": 0}],
         "channels": [
             _channel(20, "Sales", 4), _channel(21, "Support", 4),
             _channel(1, "random"), _channel(2, "announcements", 5),
@@ -80,7 +87,12 @@ def server(tmp_path, monkeypatch):
         inp = {} if channel_id is ... else {"channel_id": channel_id}
         return await tools._handle_read_channel(SimpleNamespace(channel=current), inp)
 
-    return SimpleNamespace(bot=bot, state=state, guild=guild, read=read)
+    def deny(channel_id, **rights):
+        bot.get_channel(channel_id)._fill_overwrites({"permission_overwrites": [
+            {"id": "11", "type": 0, "allow": "0",
+             "deny": str(discord.Permissions(**rights).value)}]})
+
+    return SimpleNamespace(bot=bot, state=state, guild=guild, read=read, deny=deny)
 
 
 @pytest.mark.parametrize("channel_id", [..., None, "", "  "])
@@ -116,12 +128,40 @@ async def test_a_name_of_another_server_is_not_searched(server):
     assert await server.read("30") == HEADER + _said(30)  # its number still works
 
 
-async def test_a_name_that_fits_several_channels_lists_them(server):
-    assert await server.read("help") == (
+@pytest.mark.parametrize("at,called", [(1, "#random"), (6, "#help")])
+async def test_a_name_that_fits_several_channels_lists_them(server, at, called):
+    assert await server.read("help", at=at) == (
         "[2 channels here are named 'help': <#5> in Sales, <#6> in Support. To read one of "
-        "them, pass its number. This is the current channel, #random.]\n" + HEADER + _said(1))
-    # Asked from one of them, that one is meant.
-    assert await server.read("help", at=6) == HEADER + _said(6)
+        f"them, pass its number. This is the current channel, {called}.]\n" + HEADER + _said(at))
+
+
+async def test_the_current_channels_own_name_never_reads_another_one(server):
+    # The text channel "general" goes first, but this was asked in the voice channel "General".
+    assert await server.read("General", at=4) == (
+        "[2 channels here are named 'General': <#3> in Sales, <#4>. To read one of them, pass "
+        "its number. This is the current channel, #General.]\n" + HEADER + _said(4))
+    assert await server.read("random") == HEADER + _said(1)
+
+
+@pytest.mark.parametrize("rights", [{"view_channel": True}, {"read_message_history": True}])
+async def test_a_channel_that_odin_cannot_read_does_not_count_and_is_not_named(server, rights):
+    """discord.py lists the hidden channels of a server too."""
+    server.deny(6, **rights)
+    assert await server.read("help") == HEADER + _said(5)
+    server.deny(5, **rights)
+    assert await server.read("help") == (
+        "[No readable channel here is named 'help', so this is the current channel, #random.]\n"
+        + HEADER + _said(1))
+    server.deny(7, connect=True)  # Discord gives a voice channel's text only to who may join it
+    assert (await server.read("lounge")).startswith("[No readable channel here is named 'lounge'")
+
+
+@pytest.mark.parametrize("more,read", [
+    ({}, 1), ({"member": {"join_timestamp": "2026-12-01T00:00:00+00:00", "flags": 0}}, 9)])
+async def test_a_private_thread_counts_when_odin_is_in_it(server, more, read):
+    thread = _thread(9, "plans for sam", 5, kind=12, **more)
+    server.guild._add_thread(discord.Thread(guild=server.guild, state=server.state, data=thread))
+    assert (await server.read("plans for sam")).endswith(HEADER + _said(read))
 
 
 @pytest.mark.parametrize("channel_id", ["999", "<#999>"])
