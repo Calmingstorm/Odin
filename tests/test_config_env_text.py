@@ -36,6 +36,32 @@ def test_text_in_every_position(tmp_path, monkeypatch, quote, value):
     assert cfg.personality.custom_identity == f"name: {value}"
 
 
+@pytest.mark.parametrize("binding", ["run_command,", " run_command , ", '"run_command",'])
+def test_trailing_flow_separator_keeps_tool_disabled(tmp_path, monkeypatch, binding):
+    from src.tools.builtin_policy import BuiltinToolPolicy
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DISABLED", binding)
+    path = tmp_path / "config.yml"
+    # Finish the first-start migrations before loading an existing install's flow splice.
+    path.write_text('discord: {token: ""}\n')
+    load_config(path)
+    path.write_text('discord: {token: ""}\ntools:\n  disabled_tools: [${DISABLED}]\n')
+    cfg = load_config(path)
+    assert cfg.tools.disabled_tools == ["run_command"]
+    assert BuiltinToolPolicy(lambda: cfg).is_disabled("run_command")
+
+
+def test_trailing_flow_separator_is_not_part_of_the_text():
+    data = _startup_view('discord: {channels: [first, ${V}], ignore_bot_ids: ["${V}"]}\n'
+                         'tools:\n  disabled_tools:\n    - ${V}\n', {"V": "run_command,"})
+    assert data["discord"]["channels"] == ["first", "run_command"]
+    assert data["discord"]["ignore_bot_ids"] == data["tools"]["disabled_tools"] == ["run_command,"]
+    for raw, expected in [('"a,b",', "a,b"), ('"a,b,"', "a,b,"), ("123,", "123")]:
+        data = _startup_view("discord: {channels: [${V}, last]}", {"V": raw})
+        assert data["discord"]["channels"] == [expected, "last"]
+
+
 def test_structural_values_and_text_in_one_document():
     data = _startup_view("""
 discord: {token: abc, allowed_users: [${IDS}], channels: ${LIST}, respond_to_bots: ${YES}}
