@@ -76,6 +76,12 @@ class TestHtmlMail:
          "[image: Tracking: AB12345]\nThank you"),
         ('<p>Hi<img src="https://a.example/open.gif" alt="">!</p>', "Hi!"),
         ("<ul><li>one<li>two</ul>three<hr>four", "one\ntwo\nthree\nfour"),
+        # A link or a span can be a line of its own by its style, as buttons are.
+        ('<a style="display:block">Track it</a><span>Order 12</span>', "Track it\nOrder 12"),
+        ('Paid<span style="color:red;DISPLAY : Block">$<span>10</span>.00</span>20 items',
+         "Paid\n$10.00\n20 items"),
+        ('Hat<img alt="Logo" style="display:block">Shop', "Hat\n[image: Logo]\nShop"),
+        ('A <b style="display:inline-block;color:block">b</b>ig sale', "A big sale"),
     ])
     def test_every_word_stays_and_stays_apart(self, html, text):
         raw = ("Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b\n\n"

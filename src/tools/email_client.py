@@ -112,6 +112,7 @@ def _clip(text: str, max_chars: int) -> str:
 _NO_WIDTH = "\u00ad\u034f\u200b-\u200f\u2060\ufeff"
 _PADDING = re.compile(rf"(?:[^\S\n]|[{_NO_WIDTH}]){{3,}}")
 _INVISIBLE = re.compile(rf"[\s{_NO_WIDTH}]+")
+_BLOCK_STYLE = re.compile(r"(?:^|;)\s*display\s*:\s*(?:block|flex|grid|table|list-item)\b", re.I)
 
 
 class _MailText(_HTMLToText):
@@ -128,16 +129,33 @@ class _MailText(_HTMLToText):
         "legend", "main", "nav", "ol", "pre", "section", "summary", "table", "ul",
     }
 
+    def __init__(self) -> None:
+        super().__init__()
+        # For each tag, whether its open elements are blocks by their own style.
+        self._styled: dict[str, list[bool]] = {}
+
+    def _end_line(self) -> None:
+        if not self._skipping:
+            self._pending_gap = "\n"
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_starttag(tag, attrs)
-        alt = " ".join((dict(attrs).get("alt") or "").split()) if tag == "img" else ""
+        values = dict(attrs)
+        block = bool(_BLOCK_STYLE.search(values.get("style") or ""))
+        self._styled.setdefault(tag, []).append(block)
+        if block:
+            self._end_line()
+        alt = " ".join((values.get("alt") or "").split()) if tag == "img" else ""
         if alt:
             self.handle_data(f"[image: {alt}]")
+            if block:
+                self._end_line()
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
-        if tag in self._BLOCK_TAGS and tag != "br" and not self._skipping:
-            self._pending_gap = "\n"
+        styled = self._styled.get(tag)
+        if (styled and styled.pop()) or (tag in self._BLOCK_TAGS and tag != "br"):
+            self._end_line()
 
 
 def _html_mail_text(html: str) -> str:
