@@ -342,8 +342,8 @@ class StateTools(HandlerBase):
                 if not visible:
                     return "No lists exist yet. Add items to create one."
                 lines = ["**Your Lists**\n"]
-                for (name, owner_label), key in sorted(visible.items()):
-                    lst = lists[key]
+                for (name, owner_label), storage_key in sorted(visible.items()):
+                    lst = lists[storage_key]
                     count = len(lst.get("items", []))
                     done = sum(1 for i in lst.get("items", []) if i.get("done"))
                     if done:
