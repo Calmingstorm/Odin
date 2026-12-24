@@ -385,19 +385,39 @@ def _format_refusals(refusals: list[dict]) -> str:
     )
 
 
-def _mailbox_name(folder: str) -> str:
-    """A folder name as IMAP writes it: modified UTF-7 (RFC 3501, 5.1.3).
+def _utf7_encoded(name: str) -> str:
+    """A folder name in IMAP's modified UTF-7 (RFC 3501, 5.1.3)."""
 
-    An ASCII name may already be in that form, so an "&" that starts an encoded
-    run there (``Entw&APw-rfe``) stays.
-    """
-    plain_ampersand = r"&(?![A-Za-z0-9+,]*-)" if folder.isascii() else "&"
-
-    def encoded(match: re.Match) -> str:
+    def run(match: re.Match) -> str:
         data = base64.b64encode(match.group().encode("utf-16-be")).decode("ascii")
         return "&" + data.rstrip("=").replace("/", ",") + "-"
 
-    return re.sub(r"[^\x20-\x7e]+", encoded, re.sub(plain_ampersand, "&-", folder))
+    return re.sub(r"[^\x20-\x7e]+", run, name.replace("&", "&-"))
+
+
+def _utf7_decoded(name: str) -> str:
+    """The reverse. ValueError when a run holds no text."""
+
+    def run(match: re.Match) -> str:
+        data = match.group(1).replace(",", "/")
+        return base64.b64decode(data + "=" * (-len(data) % 4)).decode("utf-16-be") or "&"
+
+    return re.sub(r"&([^-]*)-", run, name)
+
+
+def _mailbox_name(folder: str) -> str:
+    """A folder name as IMAP writes it.
+
+    An ASCII name may already be in that form (``Entw&APw-rfe``) and then stays.
+    ``R&D-2026`` only looks like it: what it decodes to is not written that way.
+    """
+    if folder.isascii():
+        try:
+            if _utf7_encoded(_utf7_decoded(folder)) == folder:
+                return folder
+        except ValueError:
+            pass
+    return _utf7_encoded(folder)
 
 
 def _select_folder(conn, folder: str, password: str | None) -> None:

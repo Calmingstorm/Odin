@@ -224,6 +224,8 @@ class TestSearch:
     @pytest.mark.parametrize("folder,sent", [
         ("INBOX", b'"INBOX"'), ("Entwürfe", b'"Entw&APw-rfe"'), ("Entw&APw-rfe", b'"Entw&APw-rfe"'),
         ("R&D", b'"R&-D"'), ("R&-D", b'"R&-D"'), ("Ärger & Co", b'"&AMQ-rger &- Co"'),
+        ("R&D-2026", b'"R&-D-2026"'), ("Rock&Roll-Bar", b'"Rock&-Roll-Bar"'),
+        ("Research&Dev-old", b'"Research&-Dev-old"'), ("&2D3eBA-", b'"&2D3eBA-"'),
         ("送信済み 📁", b'"&kAFP4W4IMH8- &2D3cwQ-"'), ('a "b" \\c', b'"a \\"b\\" \\\\c"'),
     ])
     def test_a_folder_is_named_as_imap_writes_it(self, mailbox, folder, sent):
