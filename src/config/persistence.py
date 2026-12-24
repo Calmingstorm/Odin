@@ -419,14 +419,17 @@ def _dump_atomic(
                          staged_env=staged_env, offline=offline)
     else:
         _assert_startup_reader_loads(buf.getvalue())
+    _publish_config(config_path, buf.getvalue(), orig_mode, private)
 
+
+def _publish_config(config_path: Path, text: str, orig_mode: int, private: bool) -> None:
     # copystat briefly restores the old public permissions, including ACLs.
     # Keep the new password inaccessible until chmod and the atomic rename.
     if private:
         with tempfile.TemporaryDirectory(dir=config_path.parent, ignore_cleanup_errors=True) as tmp:
-            _replace_config(config_path, buf.getvalue(), 0o600, tmp)
+            _replace_config(config_path, text, 0o600, tmp)
     else:
-        _replace_config(config_path, buf.getvalue(), orig_mode, str(config_path.parent))
+        _replace_config(config_path, text, orig_mode, str(config_path.parent))
 
 
 def _replace_config(config_path: Path, text: str, mode: int, staging: str) -> None:
@@ -1212,6 +1215,7 @@ def _patch_config_paths(
     if not config_path.exists():
         raise ConfigPersistError("config file does not exist")
     document, orig_mode = _load_document(config_path, for_dump=True)
+    bindings = getattr(document, "_odin_bindings", {})
     old_text = config_path.read_text()
     old_view: list = []
 
@@ -1289,7 +1293,6 @@ def _patch_config_paths(
             )
         present_leaf = isinstance(existing_node, dict) and segments[-1] in existing_node
         previous = existing_node.get(segments[-1]) if present_leaf else None
-        bindings = getattr(document, "_odin_bindings", {})
         if isinstance(previous, str):
             previous = bindings.get(previous, previous)
         is_image_model = (
@@ -1454,6 +1457,7 @@ def _patch_config_paths(
                     dollar = f"odin-literal-{uuid.uuid4().hex}"
                     node[target] = DoubleQuotedScalarString(value.replace("${", dollar + "{"))
                     bindings[dollar] = r"\x24"
+                    document._odin_bindings = bindings  # also restore in the round-trip fallback
                 else:
                     node[target] = value if migrating else _yaml11_safe(value)
                 for sub, leaf_value in _flatten(value):
@@ -1461,25 +1465,35 @@ def _patch_config_paths(
             changed = True
 
     if changed:
-        raw_text = None
         if collection_edit:
             from .collection_text import CollectionText
 
-            source = CollectionText(old_text)
-            if seeded_profiles:
-                replacements[profiles] = None
-            for written, old in replacements.items():
-                if not seeded_profiles or written[:2] != profiles or written == profiles:
-                    source.replace(written, old, _lookup(document, written))
-            for removed in deletions:
-                if not seeded_profiles or removed[:2] != profiles:
-                    source.delete(removed)
-            raw_text = source.result()
-            if b"\r\n" in config_path.read_bytes():
-                raw_text = raw_text.replace("\n", "\r\n")
-            for marker, spelling in bindings.items():
-                raw_text = raw_text.replace(marker, spelling)
-        _dump_atomic(document, config_path, orig_mode, private=private, raw_text=raw_text,
+            crlf = b"\r\n" in config_path.read_bytes()
+            try:
+                source = CollectionText(old_text)
+                if seeded_profiles:
+                    replacements[profiles] = None
+                for written, old in replacements.items():
+                    if not seeded_profiles or written[:2] != profiles or written == profiles:
+                        source.replace(written, old, _lookup(document, written))
+                for removed in deletions:
+                    if not seeded_profiles or removed[:2] != profiles:
+                        source.delete(removed)
+                raw_text = source.result()
+                if crlf:
+                    raw_text = raw_text.replace("\n", "\r\n")
+                for marker, spelling in bindings.items():
+                    raw_text = raw_text.replace(marker, spelling)
+                _assert_lossless(old_text, raw_text, edited, expected,
+                                 staged_env=staged_env, offline=offline)
+            except Exception:
+                # Source spans can be misleading (aliases, tags). Fall back to
+                # the independently checked round-trip dump, never retry I/O.
+                pass
+            else:
+                _publish_config(config_path, raw_text, orig_mode, private)
+                return
+        _dump_atomic(document, config_path, orig_mode, private=private,
                      guard=(old_text, edited, expected),
                      staged_env=staged_env, offline=offline)
     elif expected or edited:

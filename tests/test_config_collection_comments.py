@@ -171,3 +171,79 @@ def test_flow_delete_does_not_mistake_a_comma_inside_a_comment(tmp_path):
     patch_config_paths([(("row", "a"), DELETE_CONFIG_PATH), (("row", "c"), 3)], path=path)
     assert "# note, not syntax" in path.read_text()
     assert yaml.safe_load(path.read_text()) == {"row": {"b": 2, "c": 3}}
+
+
+@pytest.mark.parametrize("source", ['&ids ["1", "2"]', '&ids\n    - "1"\n    - "2"'])
+@pytest.mark.parametrize("key", ["allowed_users", "ignore_bot_ids"])
+@pytest.mark.parametrize("new", [[], ["3"]])
+def test_replacing_a_shared_list_detaches_only_the_edited_key(tmp_path, source, key, new):
+    path = tmp_path / "config.yml"
+    path.write_text(f"discord:\n  allowed_users: {source}\n"
+                    "  ignore_bot_ids: *ids\n  channels: *ids")
+    expected = dict.fromkeys(("allowed_users", "ignore_bot_ids", "channels"), ["1", "2"])
+    for target, value in [(key, new), ("channels", ["9"])]:
+        patch_config_paths([(("discord", target), value)], path=path)
+        expected[target] = value
+        assert yaml.safe_load(path.read_text()) == {"discord": expected}
+
+
+def test_replacing_a_map_alias_keeps_merged_values(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_text("mcp:\n  servers:\n    main: &srv {command: a, args: [x]}\n"
+                    "    backup: *srv\n    third: {<<: *srv, command: c}\n")
+    patch_config_paths([(("mcp", "servers", "backup"), {"command": "b"})], path=path)
+    assert yaml.safe_load(path.read_text())["mcp"]["servers"] == {
+        "main": {"command": "a", "args": ["x"]}, "backup": {"command": "b"},
+        "third": {"command": "c", "args": ["x"]}}
+
+
+def test_tagged_block_list_and_sibling_in_one_save(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_text('discord:\n  channels: !!seq\n    - "10"\n    - "20"\n'
+                    '  require_mention: true\n')
+    patch_config_paths([(("discord", "channels"), ["20"]),
+                        (("discord", "require_mention"), False)], path=path)
+    assert yaml.safe_load(path.read_text())["discord"] == {
+        "channels": ["20"], "require_mention": False}
+
+
+def test_fallback_preserves_literal_password_and_staged_splice(tmp_path):
+    from src.config.persistence import LiteralPassword, _startup_view
+
+    path = tmp_path / "config.yml"
+    path.write_text("discord:\n  channels: !!seq\n    - old\n")
+    patch_config_paths([(("email", "imap", "password"), LiteralPassword("${LITERAL}")),
+                        (("discord", "channels"), ["new"])], path=path)
+    with path.open("a") as config:
+        config.write("tools: {disabled_tools: [${DISABLED}]}\nshared: &ids [first]\nother: *ids\n")
+    env = {"DISABLED": "run_command,", "LITERAL": "not-the-password"}
+    patch_config_paths([(("other",), ["second"])], path=path, staged_env=env)
+    text = path.read_text()
+    assert "${DISABLED}" in text
+    assert _startup_view(text, env) == {
+        "email": {"imap": {"password": "${LITERAL}"}}, "discord": {"channels": ["new"]},
+        "tools": {"disabled_tools": ["run_command"]}, "shared": ["first"], "other": ["second"]}
+
+
+def test_fallback_refuses_a_lossy_rewrite_without_touching_file(tmp_path):
+    from src.config.persistence import ConfigPersistError
+
+    path = tmp_path / "config.yml"
+    original = "untouched: -08\nitems: !!seq\n  - old\n"
+    path.write_text(original)
+    with pytest.raises(ConfigPersistError, match="untouched"):
+        patch_config_paths([(("items",), ["new"])], path=path)
+    assert path.read_text() == original
+
+
+def test_fallback_rechecks_submitted_placeholders_with_staged_env(tmp_path, monkeypatch):
+    from src.config.persistence import ConfigPersistError
+
+    path = tmp_path / "config.yml"
+    original = "discord:\n  channels: !!seq\n    - old\n"
+    path.write_text(original)
+    monkeypatch.delenv("NEW_CHANNEL", raising=False)
+    with pytest.raises(ConfigPersistError, match="lossy placeholder"):
+        patch_config_paths([(("discord", "channels"), ["${NEW_CHANNEL}"])], path=path,
+                           staged_env={"NEW_CHANNEL": "  padded  "})
+    assert path.read_text() == original
