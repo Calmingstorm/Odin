@@ -103,15 +103,16 @@ async def test_a_name_finds_text_channels_first_then_the_others(server, name, re
     assert await server.read(name) == HEADER + _said(read)
 
 
-async def test_a_name_that_fits_nothing_reads_the_current_channel_and_says_so(server):
-    assert await server.read("anouncements") == (
-        "[No channel here is named 'anouncements', so this is the current channel, #random.]\n"
-        + HEADER + _said(1))
+@pytest.mark.parametrize("name", ["anouncements", "Sales"])  # "Sales" is a category
+async def test_a_name_that_fits_nothing_reads_the_current_channel_and_says_so(server, name):
+    assert await server.read(name) == (
+        f"[No readable channel here is named '{name}', so this is the current channel, "
+        "#random.]\n" + HEADER + _said(1))
 
 
 async def test_a_name_of_another_server_is_not_searched(server):
     out = await server.read("plans")
-    assert out.startswith("[No channel here is named 'plans'") and _said(1) in out
+    assert out.startswith("[No readable channel here is named 'plans'") and _said(1) in out
     assert await server.read("30") == HEADER + _said(30)  # its number still works
 
 
@@ -134,7 +135,7 @@ async def test_a_direct_message_has_no_channels_to_name(server):
     dm = discord.DMChannel(me=server.state.user or MagicMock(), state=server.state, data={
         "id": "55", "type": 1, "recipients": [SAM]})
     assert await server.read("random", at=dm) == (
-        "[No channel here is named 'random', so this is the current channel.]\n"
+        "[No readable channel here is named 'random', so this is the current channel.]\n"
         + HEADER + _said(55))
     assert await server.read("<#2>", at=dm) == HEADER + _said(2)
 
@@ -142,8 +143,8 @@ async def test_a_direct_message_has_no_channels_to_name(server):
 async def test_an_empty_current_channel_still_says_which_one_was_read(server):
     server.state.http.logs_from = AsyncMock(return_value=[])
     assert await server.read("nowhere") == (
-        "[No channel here is named 'nowhere', so this is the current channel, #random.]\n"
-        "No messages found in channel.")
+        "[No readable channel here is named 'nowhere', so this is the current channel, "
+        "#random.]\nNo messages found in channel.")
     assert await server.read(...) == "No messages found in channel."
 
 

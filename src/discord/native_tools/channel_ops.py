@@ -67,7 +67,8 @@ def _current_channel_note(requested: str, named: list, current) -> str:
     name = getattr(current, "name", None)
     here = "the current channel" + (f", #{name}" if name else "")
     if not named:
-        return f"[No channel here is named '{requested}', so this is {here}.]\n"
+        # A forum or a category can have the name, but holds no messages itself.
+        return f"[No readable channel here is named '{requested}', so this is {here}.]\n"
     places = []
     for ch in named[:10]:
         parent = ch.parent if isinstance(ch, discord.Thread) else getattr(ch, "category", None)
