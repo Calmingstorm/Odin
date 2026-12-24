@@ -27,8 +27,8 @@ from email.utils import formataddr, formatdate, getaddresses, make_msgid, parsea
 from pathlib import Path
 
 from ..odin_log import get_logger
-from .page_links import count_links, html_links, link_list
-from .web import _HTMLToText
+from .mail_html import INVISIBLE, read_html
+from .page_links import count_links, link_list
 
 log = get_logger("email")
 
@@ -107,71 +107,9 @@ def _clip(text: str, max_chars: int) -> str:
     return text[:max_chars] + f"\n\n[truncated at {max_chars} chars, original {len(text)}]"
 
 
-# Characters without any width. Newsletters pad the line shown in a mailbox's
-# list with long runs of them; a single one is part of a word or an emoji.
-_NO_WIDTH = "\u00ad\u034f\u200b-\u200f\u2060\ufeff"
-_PADDING = re.compile(rf"(?:[^\S\n]|[{_NO_WIDTH}]){{3,}}")
-_INVISIBLE = re.compile(rf"[\s{_NO_WIDTH}]+")
-_BLOCK_STYLE = re.compile(r"(?:^|;)\s*display\s*:\s*(?:block|flex|grid|table|list-item)\b", re.I)
-
-
-class _MailText(_HTMLToText):
-    """A mail has no menus to leave out, so only code is skipped.
-
-    Its text can be all there is of a receipt or an order: words of two blocks stay
-    apart, and a picture's own text stands in its place.
-    """
-
-    _SKIP_TAGS = frozenset({"script", "style"})
-    _BLOCK_TAGS = _HTMLToText._BLOCK_TAGS | {
-        "address", "article", "aside", "blockquote", "caption", "center", "dd", "details", "dl",
-        "dt", "fieldset", "figcaption", "figure", "footer", "form", "h5", "h6", "header", "hr",
-        "legend", "main", "nav", "ol", "pre", "section", "summary", "table", "ul",
-    }
-
-    def __init__(self) -> None:
-        super().__init__()
-        # For each tag, whether its open elements are blocks by their own style.
-        self._styled: dict[str, list[bool]] = {}
-
-    def _end_line(self) -> None:
-        if not self._skipping:
-            self._pending_gap = "\n"
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        super().handle_starttag(tag, attrs)
-        values = dict(attrs)
-        block = bool(_BLOCK_STYLE.search(values.get("style") or ""))
-        self._styled.setdefault(tag, []).append(block)
-        if block:
-            self._end_line()
-        alt = " ".join((values.get("alt") or "").split()) if tag == "img" else ""
-        if alt:
-            self.handle_data(f"[image: {alt}]")
-            if block:
-                self._end_line()
-
-    def handle_endtag(self, tag: str) -> None:
-        super().handle_endtag(tag)
-        styled = self._styled.get(tag)
-        if (styled and styled.pop()) or (tag in self._BLOCK_TAGS and tag != "br"):
-            self._end_line()
-
-
-def _html_mail_text(html: str) -> str:
-    parser = _MailText()
-    parser.feed(html)
-    parser.close()  # it holds back a last text with an "&"
-    text = _PADDING.sub(" ", parser.get_text())
-    text = re.sub(r" ?\n ?", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return text if _INVISIBLE.sub("", text) else ""
-
-
 def _html_body(html: str, max_chars: int, links: bool) -> str:
     """An HTML mail as readable text (#910); the HTML itself when it holds no text."""
-    found = html_links(html, "")
-    text = _html_mail_text(html)
+    text, found = read_html(html)
     if not text:
         body = "[HTML content]\n" + _clip(html, max_chars)
     else:
@@ -208,10 +146,10 @@ def _extract_body(
     ]
     plain = [text for kind, text in parts if kind == "plain" and text]
     html = next((text for kind, text in parts if kind == "html" and text), "")
-    readable = next((text for text in plain if _INVISIBLE.sub("", text)), "")
+    readable = next((text for text in plain if INVISIBLE.sub("", text)), "")
     if readable:
         body = _clip(readable, max_chars)
-        return body + "\n\n" + link_list(html_links(html, ""), source="mail") if (
+        return body + "\n\n" + link_list(read_html(html)[1], source="mail") if (
             links and html) else body
     if html:
         return _html_body(html, max_chars, links)

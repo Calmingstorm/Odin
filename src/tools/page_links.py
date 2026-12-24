@@ -162,14 +162,21 @@ def _absolute(base: str, href: str) -> str:
         return ""
 
 
+def absolute_links(
+    links: Iterable[tuple[str, str]], base: str, url: str = "",
+) -> list[tuple[str, str]]:
+    """The links with the addresses that a page at *url* with this base address gives them."""
+    base = _absolute(url, base) or url
+    return [(label, _absolute(base, href)) for label, href in links]
+
+
 def html_links(html: str, url: str) -> list[tuple[str, str]]:
     """(label, absolute address) of each link of the page at *url*, in page order."""
     collector = _LinkCollector()
     collector.feed(html)
     collector.close()
     collector.end_link()
-    base = _absolute(url, collector.base) or url
-    return [(label, _absolute(base, href)) for label, href in collector.links]
+    return absolute_links(collector.links, collector.base, url)
 
 
 def _addresses(links: Iterable[tuple[str, str]], source: str) -> dict[str, str]:

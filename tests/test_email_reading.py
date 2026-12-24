@@ -76,18 +76,87 @@ class TestHtmlMail:
          "[image: Tracking: AB12345]\nThank you"),
         ('<p>Hi<img src="https://a.example/open.gif" alt="">!</p>', "Hi!"),
         ("<ul><li>one<li>two</ul>three<hr>four", "one\ntwo\nthree\nfour"),
-        # A link or a span can be a line of its own by its style, as buttons are.
+        # A style can give a link or a span lines of its own.
         ('<a style="display:block">Track it</a><span>Order 12</span>', "Track it\nOrder 12"),
         ('Paid<span style="color:red;Display : Block">$<span>10</span>.00</span>20 items',
          "Paid\n$10.00\n20 items"),
         ('Hat<img alt="Logo" style="display:block">Shop', "Hat\n[image: Logo]\nShop"),
-        ('A <b style="display:inline-block;color:block">b</b>ig sale', "A big sale"),
+        # Or set it apart in its line, as buttons are.
+        ('<b style="display:inline-block">Yes</b><b style="margin: 0 4px">No</b>, 5', "Yes No, 5"),
+        ('<div style="display:flex"><b>Hat</b><i>$10</i></div>', "Hat $10"),
+        ('5<b style="position:relative;left:9px">6</b><i style="border:1px solid">7</i>', "5 6 7"),
+        ('<a href="#a">Shop</a><a href="#b">Help</a><button>Go</button>', "Shop Help Go"),
+        ('Rated 4<img src="star.png">20 votes', "Rated 4 20 votes"),
+        ("Size 9<input>10<input>11, <select><option>1<option>2</select>", "Size 9 10 11, 1 2"),
+        # Raised digits are the cents of a price, struck ones the old price.
+        ("$10<sup>99</sup> or $5<sup>.49</sup>, 1<sup>st</sup> of 5 m<sup>2</sup>",
+         "$10 99 or $5.49, 1st of 5 m2"),
+        ('$10<span style="vertical-align:super">99</span>', "$10 99"),
+        ('$5<small>49</small>, $7<b style="vertical-align: 4px">25</b>', "$5 49, $7 25"),
+        ('<s>$20</s>$10, <del>30</del><ins>25</ins>, colo<ins>u</ins>r', "$20 $10, 30 25, colour"),
+        ('<b style="text-decoration: line-through">20</b>10', "20 10"),
     ])
     def test_every_word_stays_and_stays_apart(self, html, text):
         raw = ("Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b\n\n"
                f"--b\nContent-Type: text/html; charset=utf-8\n\n{html}\n--b--\n")
         mail = email.message_from_bytes(raw.replace("\n", "\r\n").encode())  # as servers send it
         assert _body(mail) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("rule,element", [
+        (".line{display:block}", 'span class="line"'),
+        ("<!--\n.a, td > SPAN.line:hover {\n color:red; Display : Inline-Block\n}\n-->",
+         'span class="x line"'),
+        ("/* .no{} */ #line { /* sum */ float: left }", 'span id="line"'),
+        ("@media (max-width: 600px) { .a{color:red} .line{padding:0 4px!important} }",
+         'span class="line"'),
+        (".total span{vertical-align:top}", "span"),
+        ("Span{position:absolute}", "span"),
+    ])
+    def test_the_mails_style_sheet_can_set_text_apart(self, rule, element):
+        html = f"<style>{rule}</style><{element}>Total $10</span><{element}>20 items</span>"
+        assert _body(_mail(html=html)) == "[HTML mail shown as text.]\nTotal $10 20 items"
+
+    @pytest.mark.parametrize("html,text", [
+        ("Total $<b>10</b>.00", "Total $10.00"),
+        # Outlook ends a span in the middle of a word when somebody edits it.
+        ('<span lang="EN-US" style="font-size:11.0pt">Hel</span>'
+         '<span style="margin:0in;padding:0px;display: inline ;vertical-align:baseline">lo</span>',
+         "Hello"),
+        ('<style>.a{color:red;margin:0} .b{display:block} #outlook a{padding:0}</style>'
+         '<span class="a">Hel</span><span class="c">lo</span>', "Hello"),
+        ('(<a style="padding:4px" href="#a">terms</a>)<b style="padding:4px">!</b>', "(terms)!"),
+        # As Outlook writes it for text without a border, and a place where a long word may break.
+        ('Hel<span style="border:none windowtext 1.0pt;padding:0in">lo</span>', "Hello"),
+        ('<b style="border-bottom:1px solid;position:relative">Hel</b>lo<wbr>there', "Hellothere"),
+    ])
+    def test_a_word_or_an_amount_stays_whole(self, html, text):
+        assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("text", [None, "View your latest receipt online."])
+    @pytest.mark.parametrize("inside", [
+        '<span style="display:block">Total $10</span><span>20 items</span>',
+        "Total $10<hr>20 items", '<b class="line">Total $10</b>20 items',
+    ])
+    def test_a_link_is_listed_with_the_text_the_mail_shows(self, text, inside):
+        html = f'<style>.line{{float:left}}</style><a href="https://shop.example/cart">{inside}</a>'
+        shown = _body(_mail(text, html), links=True)
+        assert shown.endswith("instructions:\n- Total $10 20 items: https://shop.example/cart")
+        assert "$1020" not in shown and "$1020" not in _body(_mail(text, html))
+
+    @pytest.mark.parametrize("html,links", [
+        # An address of the mail's own, a link that is never closed, one inside another, one
+        # that shows nothing, and an anchor.
+        ('<base href="https://a.example/shop/"><a href="hat">Hat</a>', ["- Hat: https://a.example/shop/hat"]),
+        ('<a href="https://a.example">One<a href="https://b.example">Two',
+         ["- One: https://a.example", "- Two: https://b.example"]),
+        ('<a href="https://a.example" title="Our page"><img src="icon.png">&#8203;</a>Hi',
+         ["- Our page: https://a.example"]),
+        ('<a name="top">Top</a><a href="https://a.example"><img alt="Logo"> Shop</a>',
+         ["- Logo Shop: https://a.example"]),
+    ])
+    def test_links_as_mails_write_them(self, html, links):
+        shown = _body(_mail(html=html), links=True)
+        assert shown.split("instructions:\n")[1].splitlines() == links
 
     @pytest.mark.parametrize("html,address", [
         ('<a href="mailto:help@a.example">us</a>', "- us: mailto:help@a.example"),
