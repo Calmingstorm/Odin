@@ -20,9 +20,9 @@ own time zone. No settings change or migration is needed.
   first line says that the mail was converted and how many web, mail and phone links it has; with `links: true` up to
   100 of them are listed with their addresses instead. A mail without any text still comes as HTML (#910).
 - **Channels by name:** `read_channel` accepts a channel's mention or its name on the same server, besides its number.
-  It looks through the channels Odin can read, text channels first, then voice channels and threads. When no channel
-  has the name, or several do, it still reads the current channel, but now says so. The current channel is never passed
-  over for another one with its name (#892).
+  It looks through the channels Odin can read: first the text channels, then voice channels, stages and threads
+  together. When no channel has the name, or several do, it still reads the current channel, but now says so. The
+  current channel is never passed over for another one with its name (#892).
 - **Polls** can stay open for up to 32 days, which is Discord's limit. More than 7 days used to be cut to 7 without a
   word. More than 32 days, or a part of an hour, is now refused. The answer says when the poll closes (#899).
 - **MCP servers that Odin starts himself (stdio)** get 60 seconds to start instead of 20, so one that Docker, `uvx` or

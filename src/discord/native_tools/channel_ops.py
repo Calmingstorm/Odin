@@ -72,19 +72,23 @@ async def _can_read(channel) -> bool:
 async def _channels_named(current, name: str) -> list:
     """The channels with this name that Odin can read on the current one's server.
 
-    Upper and lower case are alike. Text channels go first: a new server has a
-    text channel "general" and a voice channel "General". The current channel
-    counts too if it has the name, so that no other is read in its place.
+    Upper and lower case are alike, and "#general" is also a way to write "general". A text
+    channel goes before all others: a new server has a text channel "general" and a voice
+    channel "General". The current channel counts too if it has the name, so that no other
+    is read in its place.
     """
-    wanted = name.removeprefix("#").strip().casefold()
+    literal = name.strip().casefold()
+    wanted = {literal, literal.removeprefix("#").strip()}
     guild = getattr(current, "guild", None)
-    named: list = []
-    for kind in ("text_channels", "voice_channels", "stage_channels", "threads"):
-        named = [ch for ch in getattr(guild, kind, ())
-                 if ch.name.casefold() == wanted and await _can_read(ch)]
-        if named:
-            break
-    if current not in named and (getattr(current, "name", None) or "").casefold() == wanted:
+
+    async def readable(*kinds: str) -> list:
+        return [ch for kind in kinds for ch in getattr(guild, kind, ())
+                if ch.name.casefold() in wanted and await _can_read(ch)]
+
+    named = (await readable("text_channels")
+             or await readable("voice_channels", "stage_channels", "threads"))
+    own_name = getattr(current, "name", None)
+    if own_name and own_name.casefold() in wanted and current not in named:
         named.append(current)
     return named
 

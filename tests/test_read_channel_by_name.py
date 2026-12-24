@@ -143,6 +143,40 @@ async def test_the_current_channels_own_name_never_reads_another_one(server):
     assert await server.read("random") == HEADER + _said(1)
 
 
+async def test_a_title_that_begins_with_a_number_sign(server):
+    """"#general" is the text channel "general", and here also the title of a thread."""
+    server.state.parse_thread_list_sync({"guild_id": "11", "members": [], "threads": [
+        _thread(23, "#general", 5), _thread(24, "#931 Release", 5), _thread(25, "931 release", 6)]})
+    assert await server.read("#general") == HEADER + _said(3)
+    assert await server.read("#general", at=23) == (
+        "[2 channels here are named '#general': <#3> in Sales, <#23> in help. To read one of "
+        "them, pass its number. This is the current channel, ##general.]\n" + HEADER + _said(23))
+    for at, called in ((24, "##931 Release"), (1, "#random")):
+        assert await server.read("#931 Release", at=at) == (
+            "[2 channels here are named '#931 Release': <#24> in help, <#25> in help. To read one "
+            f"of them, pass its number. This is the current channel, {called}.]\n"
+            + HEADER + _said(at))
+    assert await server.read("931 Release") == HEADER + _said(25)
+
+
+async def test_two_channels_that_are_no_text_channels_are_both_listed(server):
+    """Only a text channel goes first. Of the others none is read in place of another."""
+    server.guild._add_channel(discord.StageChannel(
+        guild=server.guild, state=server.state, data=_channel(31, "Lounge", 13)))
+    server.guild._add_thread(discord.Thread(
+        guild=server.guild, state=server.state, data=_thread(32, "lounge", 5, kind=12)))
+    server.state.http.get_thread_member = AsyncMock(return_value=JOINED)
+    for places in ("<#7>, <#31>, <#32> in help", "<#7>, <#31>"):
+        assert await server.read("Lounge") == (
+            f"[{places.count('<')} channels here are named 'Lounge': {places}. To read one of "
+            "them, pass its number. This is the current channel, #random.]\n"
+            + HEADER + _said(1))
+        server.state.http.get_thread_member.side_effect = discord.Forbidden(
+            MagicMock(status=403, reason="Forbidden"), "Missing Access")
+    server.deny(31, connect=True)
+    assert await server.read("Lounge") == HEADER + _said(7)
+
+
 @pytest.mark.parametrize("rights", [{"view_channel": True}, {"read_message_history": True}])
 async def test_a_channel_that_odin_cannot_read_does_not_count_and_is_not_named(server, rights):
     """discord.py lists the hidden channels of a server too."""
@@ -233,6 +267,7 @@ async def test_a_direct_message_has_no_channels_to_name(server):
     assert await server.read("random", at=dm) == (
         "[No readable channel here is named 'random', so this is the current channel.]\n"
         + HEADER + _said(55))
+    assert (await server.read("#", at=dm)).startswith("[No readable channel here is named '#'")
     assert await server.read("<#2>", at=dm) == HEADER + _said(2)
 
 
