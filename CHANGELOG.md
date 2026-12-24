@@ -48,8 +48,9 @@ own time zone. No settings change or migration is needed.
   setting. They were refused, and their work was lost. Turns already paused by an older version resume too (#924).
 - **Cron preview:** an expression that never runs, such as 30 February, is answered as not valid instead of with
   HTTP 500. `POST /api/schedules/validate-cron` accepts `cron_timezone` (#870).
-- **Cron expressions that end,** with years in the seventh field, also run on their last date. That run never started,
-  and the log got an error about every second (#870).
+- **Cron expressions that end,** with years in the seventh field, also run on their last date and then stop. In UTC and
+  in time zones behind it, that run never started. In zones ahead of it, one more was planned at a wrong hour. Both
+  wrote an error to the log about every second (#870).
 
 ## [4.41.1] - 2026-12-23
 

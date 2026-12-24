@@ -497,9 +497,11 @@ class Scheduler:
                 next_run = datetime.fromisoformat(next_run_str)
                 if next_run.tzinfo is not None:
                     next_run = next_run.replace(tzinfo=None)
-                if next_run < now:
+                # An expression with a year, its seventh field, has a last run. Up to 4.41.1
+                # one more on UTC's clock could be planned after it: that is dropped here.
+                if next_run < now or len(cron_expr.split()) == 7:
                     self._advance_cron(schedule)
-                    advanced += 1
+                    advanced += schedule.get("next_run") != next_run_str
             except Exception:
                 continue
         if advanced:

@@ -101,6 +101,29 @@ async def test_a_last_run_that_could_not_start_is_still_due(clock, make):
     assert scheduler.ran == ["Happy new year"]
 
 
+@pytest.mark.parametrize("cron,left", [
+    # As 4.41.1 wrote it after the last run in Tokyo: 09:00 again, but on UTC's clock.
+    ("0 9 * * * 0 2026", None),
+    # The same slot is right when the zone has a run then.
+    ("0 9,18 * * * 0 2026", "2026-12-31T09:00:00+00:00"),
+])
+async def test_a_run_that_an_older_version_planned_after_the_last_one_is_dropped(
+    clock, make, tmp_path, cron, left,
+):
+    (tmp_path / "schedules.json").write_text(json.dumps([{
+        "id": "a1", "description": "standup", "action": "reminder", "channel_id": "1",
+        "requester_id": "", "created_at": "2026-12-30T23:30:00+00:00", "one_time": False,
+        "cron": cron, "timezone": "Asia/Tokyo", "message": "standup",
+        "last_run": "2026-12-31T00:00:01+00:00", "next_run": "2026-12-31T09:00:00+00:00"}]))
+    clock.now_utc = datetime(2026, 12, 31, 4, tzinfo=UTC)
+    scheduler = make()
+    assert scheduler.list_all()[0].get("next_run") == left
+    clock.now_utc = datetime(2026, 12, 31, 9, 0, 1, tzinfo=UTC)
+    await scheduler._tick()
+    assert scheduler.ran == (["standup"] if left else [])
+    assert "next_run" not in scheduler.list_all()[0]
+
+
 async def test_a_last_run_missed_while_odin_was_off_is_skipped_like_any_other(clock, make):
     await _add(make(), "2027")
     clock.now_utc = FIRST + timedelta(days=3)
