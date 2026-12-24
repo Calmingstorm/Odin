@@ -25,11 +25,15 @@ chat where you scheduled them. No Discord connection is needed. `/api/execute`
 refuses chat schedules because it cannot receive later posts. Web chats reject
 `report_format` because it requires Discord reactions.
 
-Each run can use only tools and hosts the creator's API key allowed at creation
-and still allows now. The original default host stays in use while permitted.
-Rotating the key keeps the schedule working. Removing it or revoking admin or
-`schedule_task` access blocks runs, including reminders. Schedules made locally
-without a login stop when you enable authentication.
+Each run can use only tools and hosts allowed both when you scheduled the work
+and now. That includes inherited host policy. A command without a host uses the
+saved default or stops; it never switches to a new default. Editing the work or
+timing refreshes these permissions. Pausing or moving delivery does not.
+
+Rotating a key keeps the schedule working. For static keys sharing a `user_id`,
+only admin keys that allow `schedule_task` count, and their limits intersect.
+Losing the last eligible key blocks runs, including reminders. Schedules made
+locally without a login stop when you enable authentication.
 
 Only the owner can edit the work, timing or destination. You can move delivery
 to Discord and back to a chat you own. The same limits apply, but Discord
@@ -37,10 +41,11 @@ delivery needs a connection. Other admins can pause, resume, run or delete the
 schedule and reset its failure count.
 
 On upgrade to 4.43.0, Odin matches older chat schedules to their owner's
-current credentials. If exactly one matches, its limits at upgrade apply and
+current scheduling credentials. If exactly one matches, its limits at upgrade apply and
 checks that requested Discord formatting now post plain text. If none or
 several match, Odin pauses the schedule. Recreate it in chat. Odin also pauses
-overdue one-time runs. Set a new time instead of just resuming them.
+overdue one-time runs and those that ran out of retries. Set a new time on the
+Schedules page to re-arm them. A pending future retry keeps its time.
 
 ## When due schedules run
 

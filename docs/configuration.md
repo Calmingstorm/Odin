@@ -389,6 +389,8 @@ require an authenticated admin identity; those checks do not protect the rest of
 a tokenless installation. Restrict `web.host` to loopback unless deliberately
 exposing it behind TLS and access controls.
 
+Give each `web.api_tokens` key its own `user_id` if you want separate chats, files and schedules.
+
 ```yaml
 web:
   enabled: true

@@ -1214,6 +1214,13 @@ class Scheduler:
                 destination = original.get("channel_id", "") if channel_id is None else channel_id
                 fmt = report_format if report_format is not None else original.get("report_format")
                 validate_destination(target, destination, fmt)
+                # Re-authorize the work the owner just supplied, not a pause,
+                # rename or delivery move that leaves the job unchanged.
+                if ("_web_grant" in original or original.get("web_chat")) and any(
+                    v is not None for v in (message, tool_name, tool_input, steps, cron, run_at,
+                                            trigger, cron_timezone)
+                ):
+                    target["_web_grant"] = current_grant.get()
             # Certify only replaced nested data, not unrelated legacy steps.
             if nested_payload_validated and (
                 (target["action"] == "check" and tool_input is not None)
