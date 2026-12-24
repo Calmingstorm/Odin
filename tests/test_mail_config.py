@@ -1,6 +1,9 @@
 """Admin-only mail rotation; calls use stand-ins, never real mail servers."""
 
 import asyncio
+import os
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,6 +15,7 @@ from src.config import persistence, schema
 from src.health.server import _make_web_audit_middleware
 from src.tools import email_client
 from src.web.api import config_admin
+from tests.fakes.stdlib import patch_module
 
 SAVE = "/api/config/email/password"
 TEST = "/api/config/email/test"
@@ -73,6 +77,41 @@ async def test_only_password_changes_and_stays_literal(mail, protocol, value, ca
     assert value not in caplog.text and value not in repr(audit.log_web_action.call_args_list)
     persistence.patch_config_paths([(("logging", "level"), "DEBUG")])
     assert getattr(schema.load_config(path).email, protocol).password == value
+
+
+@pytest.mark.parametrize("protocol,mode,expected", [
+    ("imap", 0o644, 0o600), ("smtp", 0o664, 0o600), ("smtp", 0o601, 0o600),
+    ("imap", 0o640, 0o640), ("smtp", 0o660, 0o660), ("imap", 0o600, 0o600),
+])
+async def test_mail_password_mode_at_publication(mail, monkeypatch, protocol, mode, expected):
+    client, _, path, _ = mail
+    path.chmod(mode)
+    persistence.patch_config_paths([(("logging", "level"), "DEBUG")])
+    original = path.read_bytes()
+    assert path.stat().st_mode & 0o777 == mode
+    published = []
+    exposed = []
+
+    def copystat(src, dst, **kwargs):
+        shutil.copystat(src, dst, **kwargs)
+        # The old mode must never expose the staged password, even briefly.
+        parent = Path(dst).parent
+        if parent == path.parent or parent.stat().st_mode & 0o077:
+            exposed.append(Path(dst).stat().st_mode & 0o007)
+
+    def replace(src, dst):
+        assert Path(dst) == path and path.read_bytes() == original
+        assert path.stat().st_mode & 0o777 == mode
+        published.append(Path(src).stat().st_mode & 0o777)
+        os.replace(src, dst)
+
+    patch_module(monkeypatch, persistence, "shutil", copystat=copystat)
+    patch_module(monkeypatch, persistence, "os", replace=replace)
+    body = {"protocol": protocol, "password": "fixture-new"}
+    assert (await client.put(SAVE, json=body)).status == 200
+    assert published == [expected] and path.stat().st_mode & 0o777 == expected
+    assert not any(exposed)
+    assert getattr(schema.load_config(path).email, protocol).password == body["password"]
 
 
 @pytest.mark.parametrize("protocol,port", [("smtp", 465), ("smtp", 587), ("imap", 993)])

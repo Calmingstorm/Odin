@@ -33,17 +33,23 @@ def _field(model: Any, key: str) -> Any:
     return None
 
 
-def _splice(value: str) -> bool:
-    """An unquoted flow item may supply zero or several list entries."""
+def _flow_text(value: str) -> str | None:
+    """Return a single item, or leave a zero/multi-item splice to YAML."""
     if not value.strip():
-        return True
+        return None
     if "," in value:
         try:
             items = yaml.compose(f"[{value}]", Loader=yaml.SafeLoader)
         except yaml.YAMLError:
-            return False
-        return isinstance(items, SequenceNode) and len(items.value) > 1
-    return False
+            return value
+        if isinstance(items, SequenceNode):
+            if len(items.value) > 1:
+                return None
+            # Drop only a YAML separator, not a comma inside quoted text.
+            # The surrounding list may already supply the next separator.
+            if items.value and isinstance(items.value[0], ScalarNode):
+                return value.rstrip(" \t\r\n").removesuffix(",")
+    return value
 
 
 def quote_text(text: str, model: Any, bindings: dict[str, str]) -> str:
@@ -98,9 +104,10 @@ def quote_text(text: str, model: Any, bindings: dict[str, str]) -> str:
               and node.tag == "tag:yaml.org,2002:str" and pattern.search(node.value)):
             value = pattern.sub(lambda m: bindings[m[0]].rstrip("\r\n"), node.value)
             if not node.style and node.value in bindings:
-                if flow_item and _splice(value):
+                item = _flow_text(value) if flow_item else value
+                if item is None:
                     return
-                value = bare_text(value)
+                value = bare_text(item)
             elif not node.style:
                 value = value.strip(" \t")
             replacements[node.end_mark.index] = yaml.safe_dump(
