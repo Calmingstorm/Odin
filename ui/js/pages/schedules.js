@@ -477,7 +477,7 @@ export default {
                     <div v-else><span class="sched-detail-label">Report</span><span>plain text</span></div>
                     <div><span class="sched-detail-label">Next run</span>
                       <span v-if="s.next_run">{{ formatFuture(s.next_run) }}</span>
-                      <span v-else>on trigger</span>
+                      <span v-else>{{ s.cron || s.one_time ? 'none' : 'on trigger' }}</span>
                     </div>
                     <div v-if="s.cron" class="phone-wrap"><span class="sched-detail-label">Time zone</span><span>{{ s.timezone || 'UTC' }}</span></div>
                     <div><span class="sched-detail-label">Created</span><span>{{ formatTs(s.created_at) }}</span></div>

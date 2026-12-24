@@ -127,6 +127,8 @@ def _cron_next_run(cron_expr: str, tz_name: str | None = None) -> str:
     if tz_name:
         try:
             return _utc_iso(_cron_run_after(cron_expr, datetime.now(ZoneInfo(tz_name))))
+        except CroniterBadDateError:  # no run is left; the zone is fine
+            raise
         except (ZoneInfoNotFoundError, ValueError):
             log.warning("Unknown schedule timezone %r; evaluating cron in UTC", tz_name)
     return _utc_iso(_cron_run_after(cron_expr, datetime.now(UTC)))
@@ -468,6 +470,14 @@ class Scheduler:
                 schedule.get("id"), source,
             )
 
+    @staticmethod
+    def _advance_cron(schedule: dict) -> None:
+        """Set a cron schedule's next run. An expression can end (a year field): then none."""
+        try:
+            schedule["next_run"] = _cron_next_run(schedule["cron"], schedule.get("timezone"))
+        except CroniterBadDateError:
+            schedule.pop("next_run", None)
+
     def _advance_stale_cron(self) -> None:
         """Advance cron schedules whose next_run is in the past.
 
@@ -488,7 +498,7 @@ class Scheduler:
                 if next_run.tzinfo is not None:
                     next_run = next_run.replace(tzinfo=None)
                 if next_run < now:
-                    schedule["next_run"] = _cron_next_run(cron_expr, schedule.get("timezone"))
+                    self._advance_cron(schedule)
                     advanced += 1
             except Exception:
                 continue
@@ -1989,9 +1999,7 @@ class Scheduler:
                         schedule["last_run"] = now.isoformat()
 
                         if schedule.get("cron"):
-                            schedule["next_run"] = _cron_next_run(
-                                schedule["cron"], schedule.get("timezone"),
-                            )
+                            self._advance_cron(schedule)
                         self._capture_reservation_after_mutation(reservation, schedule)
                         # If this slot overlaps an already-running manual or
                         # trigger invocation, discard the slot without rewinding

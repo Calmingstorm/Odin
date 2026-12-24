@@ -32,6 +32,7 @@ const schedules = [
   row('plain', { cron: '30 6 * * 1', next_run: '2027-01-04T06:30:00+00:00' }),
   row('once', { one_time: true, run_at: '2027-01-01T07:00:00+00:00', next_run: '2027-01-01T07:00:00+00:00' }),
   row('hook', { trigger: { source: 'github' } }),
+  row('ended', { cron: '0 0 1 1 * 0 2026', last_run: '2026-01-01T00:00:01+00:00' }),
 ];
 let browser;
 try {
@@ -149,7 +150,7 @@ try {
   // The list and the details name the zone of a cron schedule, and only of those.
   const cells = await page.locator('tbody tr td:nth-child(4)').allInnerTexts();
   assert.deepEqual(cells.slice(0, 2).map(text => text.split(/\s*\n\s*/)), [['0 9 * * *', 'Europe/Kyiv'], ['30 6 * * 1', 'UTC']]);
-  assert.ok(cells.slice(2).every(text => !/UTC|\//.test(text)), JSON.stringify(cells));
+  assert.ok(cells.slice(2, 4).every(text => !/UTC|\//.test(text)), JSON.stringify(cells));
   const details = async id => {
     await page.getByRole('button', { name: `Expand ${id}` }).click();
     const text = await page.locator('.sched-detail-grid').innerText();
@@ -159,6 +160,8 @@ try {
   assert.match(await details('zoned'), /Time zone ?Europe\/Kyiv/);
   assert.match(await details('plain'), /Time zone ?UTC/);
   assert.doesNotMatch(await details('once'), /Time zone/);
+  assert.match(await details('ended'), /Next run ?none/);
+  assert.match(await details('hook'), /Next run ?on trigger/);
 
   assert.deepEqual(errors, []);
   console.log('schedule-zone: field, preview clock, create, list and details passed');
