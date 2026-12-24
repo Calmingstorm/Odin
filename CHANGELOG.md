@@ -4,6 +4,53 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.43.0] - 2026-12-24
+
+Twelve issues: reminders that arrive in web chats, files and live progress there, mail passwords on the Config page, and
+saves that keep your comments in `config.yml`. No settings change or migration is needed.
+
+### Added
+- **Mail passwords in the WebUI:** System > Config > Email can save the passwords for reading (IMAP) and sending (SMTP), and
+  test the login with the password you typed or the stored one. A test only logs in; no mail is read or sent. A blank field
+  keeps the stored password, and a saved one is never shown. Saving replaces a variable such as `${MAIL_PASSWORD}` in
+  `config.yml` with the password itself. The mail tools use it after a restart. The new admin routes are
+  `PUT /api/config/email/password` and `POST /api/config/email/test` (#932).
+
+### Changed
+- **Variables in `config.yml`:** a text setting now gets exactly the text of its variable. A password such as `@home2024`,
+  `123456` or `a: b` no longer stops Odin from starting, and `one #two` or `a\b` no longer arrives as something else.
+  Text such as `0123` or `yes` stays as it is written. The line break at the end of a value is left out, as is a pair of
+  quotes around an unquoted one. Numbers, switches and lists from variables work as before (#928).
+- **Lists:** everybody can have a private list next to a shared one with the same name. A name means your own list first and
+  then the shared one, and the owner `shared_only` means the shared one. One person's private list used to block its name
+  for everyone else (#903).
+
+### Fixed
+- **Reminders and other schedules made in a web chat** (WebUI Chat or `POST /api/chat`) arrive in that chat, live and in its
+  history, also after a restart. Checks, workflows with their files, digests and the message after three failures arrive too.
+  They used to be confirmed and then lost, and could not be made at all while Discord was offline. A schedule runs with the
+  tools and hosts its API token had when it was made, minus what the token has lost since, and stops when the token is
+  deleted. Any admin can pause, resume, run and delete it; only the person whose chat it is can change what it does or where
+  it posts. `report_format` needs Discord and is refused in a web chat, and `/api/execute` refuses to schedule posts, since
+  nothing can arrive there later. Recurring schedules made in web chats before the update start to arrive; one-time ones
+  whose time has passed are paused with a note (#933).
+- **Files in web chats:** what a loop or a background task sends after the chat has answered now arrives with its files,
+  such as the full report of a long task, a generated image or `post_file`. Up to 25 MB a file, kept with the chat. They
+  used to be refused or only named. The progress of a background task moves on instead of staying at its first step (#921).
+- **`list_schedules`** shows the waiting retry of a failed run before the next regular run (#922).
+- **Comments in `config.yml`:** a save that changes, shortens or removes a list, a host, a server or a time limit keeps the
+  comments around it and the way the file is written. The comments after such a list used to disappear (#927).
+- **Long Discord replies:** a code block inside a numbered step or a quote stays a code block where the reply is split, and
+  one-line blocks are no longer repeated or broken (#888).
+- **Checks behind a login banner:** `validate_action` judges only what the check itself prints. On hosts with a login
+  banner or a login text, healthy checks could fail, and `log_present` could pass without a match (#919).
+- **Background processes** start on hosts whose login banner has no line break at its end, and file reads, `apply_patch`
+  and the warning about a stale branch are no longer disturbed by login texts (#920).
+- **Computer use on X11:** Odin can list and switch windows and open apps when no window has the keyboard, for example
+  before the first window opens or after the last one closes. Minimized windows are still not listed (#926).
+- **Computer use on X11:** when the keyboard library is missing, Odin is told which package to install instead of only
+  `backend_refused`. He can still look and click (#929).
+
 ## [4.42.0] - 2026-12-24
 
 Twelve issues: HTML mail as text, mail in every language, port 465, channels by name, and recurring schedules in your
