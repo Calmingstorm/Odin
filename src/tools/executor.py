@@ -1390,6 +1390,7 @@ class ToolExecutor:
         max_ssh_attempts: int | None = None,
         ssh_multiplex: bool = True,
         end_with_channel: bool = False,
+        machine_reply: bool = False,
     ) -> tuple[int, str]:
         """Execute a command locally or via SSH depending on host address.
 
@@ -1473,6 +1474,8 @@ class ToolExecutor:
         )
         if end_with_channel:
             ssh_kwargs["end_with_channel"] = True
+        if machine_reply:
+            ssh_kwargs["machine_reply"] = True
         bh = self.bulkheads.get("ssh")
         if bh:
             try:

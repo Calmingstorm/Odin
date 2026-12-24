@@ -514,6 +514,10 @@ def _evaluate(check: Check, exit_code: int, output: str, host_os: str = "linux")
     compare = check.compare or _default_compare_for(check.type)
     out_stripped = output.strip()
 
+    # Unlike a command with a settled exit, these probes need an actual value.
+    if check.type in ("http", "service") and not out_stripped:
+        return "error", f"{check.type} check produced no result (exit {exit_code})"
+
     if check.type == "http":
         # curl's stderr may precede or follow the marker, and a status code
         # may precede a failure after headers (404FAILED_28).
