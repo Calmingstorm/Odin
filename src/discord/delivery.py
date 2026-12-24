@@ -23,7 +23,8 @@ import aiohttp
 import discord
 
 from ..odin_log import get_logger
-from .fences import DISCORD_MAX_LEN, close_open_fence, discord_len, split_reply
+from .fences import DISCORD_MAX_LEN, split_reply
+from .fences import close_open_fence as close_open_fence
 
 log = get_logger("discord")
 
@@ -486,13 +487,11 @@ class ResponseDelivery:
         first_files = discord_files[:DISCORD_MAX_FILES]
         further_files = discord_files[DISCORD_MAX_FILES:]
 
-        if discord_len(text) <= DISCORD_MAX_LEN and discord_len(
-            closed := close_open_fence(text)
-        ) <= DISCORD_MAX_LEN:
+        if len(text) <= DISCORD_MAX_LEN:
             if first_files:
-                await self.send_with_retry(message, closed, files=first_files)
+                await self.send_with_retry(message, text, files=first_files)
             else:
-                await self.send_with_retry(message, closed)
+                await self.send_with_retry(message, text)
             await self._send_further_files(message, further_files)
             return
 

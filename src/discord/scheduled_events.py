@@ -28,7 +28,7 @@ from ..tools.nested_payload import validate_nested_payload
 from ..tools.output_delivery import DeliveredOutput
 from ..tools.runtime_delivery import complete_output_text
 from .background_task import _check_condition, _is_error_output
-from .fences import discord_len, truncated_copy
+from .fences import truncated_copy
 from .mcp_dispatch import uncertain_outcome as mcp_uncertain_outcome
 from .response_guards import scrub_response_secrets
 from .tool_loop import _LoopMessageProxy
@@ -411,10 +411,10 @@ class ScheduledEventHandlers:
 
         def _summary(urgent: str = "") -> str:
             text = f"**Workflow: {desc}**\n" + "\n".join(results)
-            if discord_len(text) > 1900:
+            if len(text) > 1900:
                 # What must be read survives the cut: it goes first.
                 for line in (condition_error, urgent):
-                    if line and line not in truncated_copy(text, 1900):
+                    if line and line not in text[:1900]:
                         text = f"{line}\n{text}"
                 text = truncated_copy(text, 1900)
             return text

@@ -28,7 +28,7 @@ async def split(text, delivery=Capture):
 
 def check_chunks(chunks):
     for chunk in chunks:
-        assert chunk.strip() and len(chunk.encode("utf-16-le")) <= 4000
+        assert chunk.strip() and len(chunk) <= 2000
         assert chunk.count("```") % 2 == 0, (chunk[:50], chunk[-50:])
 
 
@@ -37,12 +37,13 @@ def check_chunks(chunks):
     ("Run this: ", ""), ("> Run this: ", "> "), ("   - ", "     "),
 ])
 async def test_continuation_keeps_only_structure_and_language(lead, prefix):
-    first = f"1. Check\n{lead}```bash\n" + "x" * 1800 + "\n"
-    last = "y" * 300 + f"\n{prefix}```\n2. Done\n"
+    first = f"1. Check\n{lead}```bash\n{prefix}" + "x" * 1800 + "\n"
+    last = prefix + "y" * 300 + f"\n{prefix}```\n2. Done\n"
+    close = ("" if ">" in prefix else "\n") + prefix + "```"
     assert await split(first + last.rstrip()) == [
-        first + f"\n{prefix}```", f"{prefix}```bash\n" + last,
+        first + close, f"{prefix}```bash\n" + last,
     ]
-    assert close_open_fence(first) == first + f"\n{prefix}```"
+    assert close_open_fence(first) == first + close
 
 
 async def test_close_and_reopen_in_one_line_changes_the_continuation():
@@ -83,12 +84,60 @@ async def test_moved_opener_and_oversize_tag_are_not_discarded():
         assert "".join(chunks).count("z") == 4050
 
 
-async def test_unfinished_last_block_is_closed_even_at_the_limit():
-    for size in (10, 1990, 4900):
-        chunks = await split("> ```sh\n" + "x" * size)
-        check_chunks(chunks)
-        assert chunks[-1].endswith("\n> ```")
-        assert "".join(chunks).count("x") == size
+async def test_only_a_cut_gets_a_synthetic_closer():
+    literal = "Type ``` on a new line to open a block."
+    assert await split(literal) == [literal]
+    assert await split("```sh\n" + "x" * 1994) == ["```sh\n" + "x" * 1994]
+    start = "```sh\n" + "x" * 1900 + "\n"
+    end = "y" * 300
+    assert await split(start + end) == [start + "\n```", "```sh\n" + end + "\n"]
+    assert await split(literal + "\n" + start + end + "\n```") == [
+        literal + "\n" + start + "\n```", "```sh\n" + end + "\n```\n",
+    ]
+    emoji = "\U0001f680" * 1900
+    assert await split(emoji + "\n" + end) == [emoji + "\n", end + "\n"]
+
+
+def test_shortened_copies_count_real_fences_in_the_whole_reply():
+    from src.discord.fences import truncated_copy
+
+    literal = "Type ``` on a new line.\n```uptime```\n"
+    quoted = "> ```sh\n> " + "x" * 2100 + "\n> ```"
+    for limit in (1900, 1950):
+        text = literal + quoted
+        assert truncated_copy(text, limit) == text[:limit] + "\n> ```\n... (truncated)"
+        text = literal + "y" * 2100
+        assert truncated_copy(text, limit) == text[:limit] + "\n... (truncated)"
+
+
+async def test_closing_line_with_prose_does_not_start_an_empty_block():
+    start = "```\n" + "x" * 1975 + "\n"
+    tail = " back to explaining the result"
+    assert await split(start + "```" + tail) == [start + "```\n", tail + "\n"]
+
+
+async def test_move_leading_blank_lines_with_their_opener():
+    intro = "x" * 1950 + "\n"
+    for prefix in ("", "> "):
+        block = f"{prefix}```python\n{prefix}\n{prefix}" + "y" * 100 + f"\n{prefix}```"
+        assert await split(intro + block) == [intro, block + "\n"]
+
+
+def test_shortened_copy_does_not_display_a_partial_language_name():
+    from src.discord.fences import truncated_copy
+
+    intro = "x" * 1885 + "\nRun: "
+    text = intro + "```objective-c\ncmd\n```"
+    assert truncated_copy(text, 1900) == intro + "\n... (truncated)"
+    text = intro + "`` a ``` example `` and more"
+    assert truncated_copy(text, 1900) == intro + "\n... (truncated)"
+
+
+async def test_wrap_inside_a_quoted_line_keeps_quoting_the_body():
+    chunks = await split("> ```py\n> " + "z" * 4600 + "\n> ```")
+    check_chunks(chunks)
+    assert all(line.startswith("> ") for chunk in chunks for line in chunk.splitlines())
+    assert "".join(chunks).count("z") == 4600
 
 
 @pytest.mark.parametrize("text", [
