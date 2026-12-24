@@ -1006,6 +1006,8 @@ class WebSocketManager:
             # A tokenless development chat runs as "web-user" (no identity).
             if getattr(identity, "user_id", "web-user") != owner_id:
                 continue
+            if identity is None and payload.get("type") == "chat_post" and payload.get("files"):
+                continue
             if len(self._event_fanouts) >= self.MAX_PENDING_EVENT_FANOUTS:
                 self._dropped_events += 1
                 return

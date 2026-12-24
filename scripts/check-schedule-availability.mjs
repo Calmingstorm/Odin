@@ -38,6 +38,8 @@ assert.deepEqual(normalizeScheduleAvailability(undefined), {
 assert.equal(scheduleActionRequiresConnection('reminder'), true);
 assert.equal(scheduleActionRequiresConnection('webhook'), false);
 assert.equal(scheduleActionAvailable({ available: false }, 'reminder'), false);
+assert.equal(scheduleActionAvailable({ available: false }, { action: 'reminder', web_chat: true }), true);
+assert.equal(scheduleActionAvailable({ available: false }, { action: 'reminder' }), false);
 assert.equal(scheduleActionAvailable({ available: false }, 'webhook'), true);
 assert.equal(scheduleActionAvailable({ available: true }, 'reminder'), true);
 
@@ -50,7 +52,7 @@ const uiAssertions = [
   ['webhook body is editable', source.includes('v-model="form.webhook_body"')],
   ['webhook config reaches API payload', source.includes('payload.webhook_config = webhookConfig')],
   ['run-now receives action context', source.includes('@click="doRunNow(s)"')],
-  ['resume gates by action', source.includes('(s.paused && !actionAvailable(s.action))')],
+  ['resume gates by destination', source.includes('(s.paused && !actionAvailable(s))')],
 ];
 for (const [name, passed] of uiAssertions) {
   assert.equal(passed, true, name);

@@ -8,6 +8,8 @@ parity contract pins.
 
 from __future__ import annotations
 
+from functools import wraps
+
 from aiohttp import web
 from croniter import croniter
 
@@ -19,6 +21,7 @@ from ..api_common import (
     _sanitize_error,
     _validate_string,
 )
+from ..schedule_delivery import credential_grant, current_grant
 
 log = get_logger("web.api")
 
@@ -34,6 +37,22 @@ def register_schedules(routes: web.RouteTableDef, bot) -> None:
             {"error": "scheduling unavailable", "connection": exc.snapshot}, status=503
         )
 
+    def management(handler):
+        @wraps(handler)
+        async def scoped(request):
+            # Check who may edit or start a chat schedule, without lending
+            # the dashboard caller's tool/output scopes to a Discord run.
+            source = ("development" if getattr(request, "_auth_required", None) is False
+                      else getattr(request, "_auth_source", None))
+            grant = current_grant.set(credential_grant(
+                bot, source, getattr(request, "_api_identity", None)))
+            try:
+                return await handler(request)
+            finally:
+                current_grant.reset(grant)
+
+        return scoped
+
     @routes.get("/api/schedules/status")
     async def schedules_status(_request: web.Request) -> web.Response:
         return web.json_response(bot.scheduler.connection_status())
@@ -48,6 +67,9 @@ def register_schedules(routes: web.RouteTableDef, bot) -> None:
         description = data.get("description", "").strip()
         action = data.get("action", "reminder")
         channel_id = data.get("channel_id", "").strip()
+        if channel_id and not channel_id.isdecimal() and action != "webhook":
+            return web.json_response(
+                {"error": "Use a Discord channel ID or schedule in chat."}, status=400)
         if not description or (action != "webhook" and not channel_id):
             return web.json_response(
                 {
@@ -95,6 +117,7 @@ def register_schedules(routes: web.RouteTableDef, bot) -> None:
             return web.json_response({"error": _sanitize_error(e)}, status=400)
 
     @routes.put("/api/schedules/{schedule_id}")
+    @management
     async def update_schedule(request: web.Request) -> web.Response:
         sid = request.match_info["schedule_id"]
         try:

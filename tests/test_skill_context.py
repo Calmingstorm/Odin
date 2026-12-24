@@ -8,11 +8,13 @@ determinism (no DNS).
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.scheduler.scheduler import Scheduler
 from src.tools.skill_context import (
     MAX_SKILL_HTTP_REQUESTS,
     MAX_SKILL_MESSAGES,
@@ -380,6 +382,30 @@ class TestDelegations:
         assert c.list_schedules()[0]["id"] == "S1"
         assert (await c.update_schedule("S1", cron="* * * * *"))["id"] == "S1"
         assert await c.delete_schedule("S1") is True
+
+    async def test_add_webhook_with_web_chat_id(self, tmp_path):
+        scheduler = Scheduler(str(tmp_path / "schedules.json"))
+        ctx = _ctx(scheduler=scheduler, requester_id="alice")
+        row = await ctx.schedule_task(
+            "ping", "webhook", "web:alice:session:k", cron="0 5 * * *",
+            webhook_config={"url": "https://example.invalid/hook"},
+        )
+        assert row["channel_id"] == "web:alice:session:k"
+        assert not row.get("web_chat")
+
+    async def test_edit_existing_webhook_with_web_chat_id(self, tmp_path):
+        path = tmp_path / "schedules.json"
+        path.write_text(json.dumps([{
+            "id": "S1", "description": "ping", "action": "webhook", "cron": "0 5 * * *",
+            "requester_id": "alice", "channel_id": "web:alice:session:k",
+            "webhook_config": {"url": "https://example.invalid/hook"},
+        }]))
+        ctx = _ctx(scheduler=Scheduler(str(path)), requester_id="alice")
+        await ctx.update_schedule("S1", cron="0 6 * * *")
+        row, = Scheduler(str(path)).list_all()
+        assert row["cron"] == "0 6 * * *"
+        assert row["channel_id"] == "web:alice:session:k"
+        assert not row.get("web_chat")
 
     async def test_execute_tool(self):
         c = _ctx()

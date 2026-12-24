@@ -95,15 +95,17 @@ async def test_during_the_turn_sends_are_still_the_turns_own_output(tmp_path):
     assert channel.captured_messages == ["progress while answering"]
 
 
-async def test_a_later_attachment_is_named_not_lost_silently(tmp_path):
+async def test_a_later_attachment_is_refused_by_a_text_only_sink():
     import io
+
+    from src.web.chat import WebChannelSendError
 
     sink = MagicMock()
     channel = _WebChannel("c1", owner_id="u1")
     channel.detach(sink)
-    await channel.send("report", file=SimpleNamespace(fp=io.BytesIO(b"x"), filename="r.txt"))
-    sink.assert_called_once()
-    assert sink.call_args.args[0] == "report\n[attachment not delivered to this chat: r.txt]"
+    with pytest.raises(WebChannelSendError, match="Nothing was posted"):
+        await channel.send("report", file=SimpleNamespace(fp=io.BytesIO(b"x"), filename="r.txt"))
+    sink.assert_not_called()
 
 
 async def test_session_api_and_read_channel_show_later_posts(tmp_path):
@@ -331,6 +333,8 @@ async def test_a_loop_posts_while_its_starting_turn_still_runs(tmp_path):
 async def test_a_file_sent_while_the_starting_turn_runs_goes_with_its_reply(tmp_path):
     import io
 
+    from src.web.chat import WebChannelSendError
+
     sink = MagicMock()
     channel = _WebChannel("c1", owner_id="u1")
     channel.bind_later_posts(sink)
@@ -341,8 +345,9 @@ async def test_a_file_sent_while_the_starting_turn_runs_goes_with_its_reply(tmp_
     assert [f["filename"] for f in channel.captured_files] == ["chart.png"]  # the reply has it
     assert channel.captured_messages == []
     channel.detach(sink)
-    await view.send("later chart", file=SimpleNamespace(fp=io.BytesIO(b"y"), filename="b.png"))
-    assert sink.call_args.args[0] == "later chart\n[attachment not delivered to this chat: b.png]"
+    with pytest.raises(WebChannelSendError, match="Nothing was posted"):
+        await view.send("later chart", file=SimpleNamespace(fp=io.BytesIO(b"y"), filename="b.png"))
+    sink.assert_called_once_with("chart ready")
 
 
 async def test_a_web_channel_without_a_later_post_sink_is_its_own_view():

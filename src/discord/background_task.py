@@ -847,17 +847,30 @@ async def _send_progress(
             import io
 
             short = "\n".join(lines[:3])  # header + progress bar + counts
-            short += f"\n\nFull report attached ({len(task.results)} steps)."
+            note = f"\n\nFull report attached ({len(task.results)} steps)."
             file_bytes = text.encode("utf-8")
             discord_file = discord.File(
                 io.BytesIO(file_bytes),
                 filename=f"task_{task.task_id}_report.txt",
             )
+            if getattr(task.channel, "reads_stored_session", False) is True:
+                from ..web.chat import WebChannelSendError
+
+                try:
+                    await task.channel.send(content=None if existing_msg else short + note,
+                                            file=discord_file)
+                except WebChannelSendError:
+                    note = "\n\nThe full report could not be attached to this chat."
+                    if not existing_msg:
+                        return await task.channel.send(short + note)
+                if existing_msg:
+                    await existing_msg.edit(content=short + note)
+                return existing_msg
             if existing_msg:
-                await existing_msg.edit(content=short)
+                await existing_msg.edit(content=short + note)
                 await task.channel.send(file=discord_file)
             else:
-                await task.channel.send(content=short, file=discord_file)
+                await task.channel.send(content=short + note, file=discord_file)
             return existing_msg
         elif len(text) > 1900:
             text = text[:1900] + "\n..."
@@ -922,7 +935,18 @@ async def _send_summary(task: BackgroundTask, status_override: str | None = None
                 io.BytesIO(file_bytes),
                 filename=f"task_{task.task_id}_summary.txt",
             )
-            await task.channel.send(content=short, file=discord_file)
+            if getattr(task.channel, "reads_stored_session", False) is True:
+                from ..web.chat import WebChannelSendError
+
+                try:
+                    await task.channel.send(content=short, file=discord_file)
+                except WebChannelSendError:
+                    await task.channel.send(
+                        "\n".join(short_lines)
+                        + "\n\nThe full summary could not be attached to this chat."
+                    )
+            else:
+                await task.channel.send(content=short, file=discord_file)
         else:
             await task.channel.send(text)
     except Exception as e:

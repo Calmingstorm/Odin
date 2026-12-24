@@ -415,6 +415,16 @@ class SkillContext:
             return None
         if self._requester_id and "requester_id" not in kwargs:
             kwargs["requester_id"] = self._requester_id
+        from ..sessions.reply_files import owns_reply_channel
+        from ..web.schedule_delivery import current_grant
+        from .output_authorization import request_delivery_channel, tool_scope_allows
+
+        if (current_grant.get() and action != "webhook"
+                and owns_reply_channel(self._requester_id, channel_id)):
+            if (request_delivery_channel.get() == "api-execute"
+                    or not tool_scope_allows("schedule_task")):
+                raise ValueError("This request cannot schedule posts into a web chat.")
+            kwargs["web_chat"] = True
         return await self._scheduler.add(description, action, channel_id, **kwargs)
 
     def list_schedules(self) -> list[dict]:

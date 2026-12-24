@@ -1,4 +1,4 @@
-"""Private sidecar for web replies. No file or descriptor lives in a Session.
+"""Private sidecar for web replies and later posts. No file or descriptor lives in a Session.
 
 Only the session manager publishes and clears files. A chat's opaque reply id
 survives save, archive and restore; readers must still match a current reply.
@@ -74,13 +74,14 @@ class ReplyFiles:
                 break
 
     def save(self, owner: str, channel: str, reply: str, files: list[dict],
-             is_current: Callable[[], bool]) -> None:
+             is_current: Callable[[], bool]) -> list[dict]:
         if not files:
-            return
+            return []
         try:
-            if len(files) > MAX_REPLY_FILES:
+            if len(files) > min(MAX_REPLY_FILES, MAX_TOTAL_FILES):
                 raise ValueError("too many reply files")
             total = 0
+            descriptors = []
             with self._db(create=True) as db:
                 for file in files:
                     encoded = file["data"]
@@ -88,21 +89,30 @@ class ReplyFiles:
                         raise ValueError("file too large")
                     data = base64.b64decode(encoded, validate=True)
                     total += len(data)
-                    if len(data) > MAX_FILE_BYTES or total > MAX_REPLY_BYTES:
+                    if len(data) > MAX_FILE_BYTES or total > min(
+                        MAX_REPLY_BYTES, MAX_OWNER_BYTES, MAX_TOTAL_BYTES,
+                    ):
                         raise ValueError("reply too large")
+                    file_id = secrets.token_hex(16)
+                    filename = file["filename"][:255]
+                    mime = file["content_type"][:128]
                     db.execute("INSERT INTO files VALUES (?,?,?,?,?,?,?,?)", (
-                        secrets.token_hex(16), owner, channel, reply, file["filename"][:255],
-                        file["content_type"][:128], len(data), data,
+                        file_id, owner, channel, reply, filename, mime, len(data), data,
                     ))
+                    descriptors.append({"file_id": file_id, "filename": filename,
+                                        "content_type": mime, "size": len(data)})
                 self._trim(db, owner, MAX_OWNER_BYTES)
                 self._trim(db, None, MAX_TOTAL_BYTES)
                 # A reset or compaction during the insert invalidates the whole
                 # transaction, including any quota evictions of other replies.
                 if not is_current():
                     db.rollback()
+                    return []
+            return descriptors
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
             # Limits or unavailable storage never spoil the live inline reply.
             log.warning("Could not retain web reply files: %s", type(exc).__name__)
+            return []
 
     def clear(self, channels: set[str] | None = None) -> None:
         try:
@@ -116,6 +126,14 @@ class ReplyFiles:
         except (OSError, sqlite3.Error) as exc:
             # The durable session reset still fences reads of these replies.
             log.warning("Could not clear web reply files: %s", type(exc).__name__)
+
+    def clear_posts(self, posts: set[tuple[str, str]]) -> None:
+        try:
+            if self.path.exists():
+                with self._db() as db:
+                    db.executemany("DELETE FROM files WHERE channel=? AND reply=?", posts)
+        except (OSError, sqlite3.Error) as exc:
+            log.warning("Could not clear old web post files: %s", type(exc).__name__)
 
     def descriptors(self, owner: str, channel: str) -> dict[str, list[dict]]:
         result: dict[str, list[dict]] = {}
