@@ -204,10 +204,11 @@ TOOLS_SECTION: list[dict] = [
                 },
                 "owner": {
                     "type": "string",
-                    "enum": ["personal", "shared"],
+                    "enum": ["personal", "shared", "shared_only"],
                     "description": (
-                        "'personal' = this user only, 'shared' = everyone (default). "
-                        "Only applies on first add (list creation)."
+                        "Omit or 'shared': own first, then shared; add creates shared. "
+                        "'personal': own only. 'shared_only': shared list only. "
+                        "Ignored by list_all."
                     ),
                 },
             },

@@ -763,7 +763,7 @@ Source: [`src/tools/defs/channel_process_loops.py`](https://github.com/Calmingst
 | <code>action</code> | string | Yes | &#x27;list&#95;all&#x27; shows all lists. Other actions operate on a specific list&#95;name.<br>Constraints: <code>&#123;&quot;enum&quot;:&#91;&quot;add&quot;,&quot;remove&quot;,&quot;show&quot;,&quot;clear&quot;,&quot;delete&quot;,&quot;mark&#95;done&quot;,&quot;mark&#95;undone&quot;,&quot;list&#95;all&quot;&#93;&#125;</code> |
 | <code>list&#95;name</code> | string | No | List name (e.g. &#x27;grocery&#x27;, &#x27;todo&#x27;, &#x27;hardware store&#x27;). Required for all actions except list&#95;all. |
 | <code>items</code> | array&lt;string&gt; | No | Item(s) to add, remove, or mark. |
-| <code>owner</code> | string | No | &#x27;personal&#x27; = this user only, &#x27;shared&#x27; = everyone (default). Only applies on first add (list creation).<br>Constraints: <code>&#123;&quot;enum&quot;:&#91;&quot;personal&quot;,&quot;shared&quot;&#93;&#125;</code> |
+| <code>owner</code> | string | No | Omit or &#x27;shared&#x27;: own first, then shared; add creates shared. &#x27;personal&#x27;: own only. &#x27;shared&#95;only&#x27;: shared list only. Ignored by list&#95;all.<br>Constraints: <code>&#123;&quot;enum&quot;:&#91;&quot;personal&quot;,&quot;shared&quot;,&quot;shared&#95;only&quot;&#93;&#125;</code> |
 
 ### analyze_image
 

@@ -43,7 +43,7 @@ async def test_delete_personal_list_requires_ownership(tmp_path):
         user_id="owner",
     )
     before = (tmp_path / "lists.json").read_bytes()
-    assert "don't have access" in await tools._handle_manage_list(
+    assert "doesn't exist" in await tools._handle_manage_list(
         {"action": "delete", "list_name": "secret"}, user_id="intruder"
     )
     assert (tmp_path / "lists.json").read_bytes() == before
