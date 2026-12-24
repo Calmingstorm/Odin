@@ -13,8 +13,8 @@ saves that keep your comments in `config.yml`. No settings change or migration i
 - **Mail passwords in the WebUI:** System > Config > Email can save the passwords for reading (IMAP) and sending (SMTP), and
   test the login with the password you typed or the stored one. A test only logs in; no mail is read or sent. A blank field
   keeps the stored password, and a saved one is never shown. Saving replaces a variable such as `${MAIL_PASSWORD}` in
-  `config.yml` with the password itself, and if other accounts on the machine could read the file, only its owner can
-  afterwards. The mail tools use the password after a restart. The new admin routes are
+  `config.yml` with the password itself, and if the file was open to every account on the machine, only its owner can read
+  it afterwards. The mail tools use the password after a restart. The new admin routes are
   `PUT /api/config/email/password` and `POST /api/config/email/test` (#932).
 
 ### Changed
