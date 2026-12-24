@@ -133,6 +133,74 @@ def test_shortened_copy_does_not_display_a_partial_language_name():
     assert truncated_copy(text, 1900) == intro + "\n... (truncated)"
 
 
+@pytest.mark.parametrize("limit", [1900, 1950, 1951])
+@pytest.mark.parametrize("ticks", ["`", "``"])
+def test_inline_preview_keeps_at_least_half_the_original_limit(limit, ticks):
+    from src.discord.fences import truncated_copy
+
+    half = (limit + 1) // 2
+    for start in (0, half - 1, half, half + 1):
+        intro = ("a" * (start - 1) + "\n") if start else ""
+        text = intro + ticks + "x y " * 650 + ticks
+        expected = intro if start >= half else text[:limit]
+        assert truncated_copy(text, limit) == expected + "\n... (truncated)"
+
+
+def test_preview_floor_also_applies_to_long_language_names():
+    from src.discord.fences import truncated_copy
+
+    text = "```" + "z" * 2100 + "\nbody\n```"
+    assert truncated_copy(text) == text[:1950] + "\n```\n... (truncated)"
+
+
+@pytest.mark.parametrize("width", [60, 1050])
+def test_preview_floor_survives_reserving_space_for_the_closer(width):
+    from src.discord.fences import truncated_copy
+
+    prefix = " " * width
+    text = (prefix + "```txt\n").ljust(960, "a") + "`" + "x" * 2200 + "`\n```"
+    result = truncated_copy(text, suffix="\nLOOP_STOP")
+    assert result.startswith(text[:975]) and result.endswith("```\n... (truncated)\nLOOP_STOP")
+    assert len(result) <= 2000
+
+
+async def test_long_inline_json_survives_both_loop_display_cuts():
+    runner = object.__new__(ToolLoopRunner)
+    runner._turn_recorder = N(_maybe_loop_reflect=lambda **kw: None)
+    channel = N(send=AsyncMock())
+    report = '`{"result":"' + "x" * 2639 + '"}`'
+    result = await runner._finalize_loop(N(
+        final_text=report + "\n" + LOOP_STOP_SENTINEL, completed_naturally=True,
+        _trajectory=None, _loop_details=[], _loop_id="t", prompt="p", user_id="1",
+    ))
+    expected = report[:1950] + "\n... (truncated)"
+    assert result == expected + "\n" + LOOP_STOP_SENTINEL
+    await LoopManager()._post_response(N(mode="notify"), channel, report)
+    channel.send.assert_awaited_once_with(expected)
+
+
+async def test_wrapping_a_long_span_keeps_its_indent():
+    span = "`" + "abc " * 650 + "`"
+    indent = " " * 16
+    assert "".join(await split(indent + span)).replace("\n", "") == indent + span
+
+
+async def test_wrapping_a_long_span_keeps_its_quote():
+    span = "`" + "abc " * 650 + "`"
+    chunks = await split(f"> ```json\n> {span}\n> ```")
+    check_chunks(chunks)
+    lines = [line for chunk in chunks for line in chunk.splitlines()]
+    assert all(line.startswith("> ") for line in lines)
+    assert "".join(line[2:] for line in lines if not line.startswith("> ```")) == span
+
+
+async def test_wrapping_a_long_span_cannot_discard_prose_on_the_opener():
+    text = "```Output from worker 42:\n`" + "x" * 1980 + "`\n```"
+    chunks = await split(text)
+    check_chunks(chunks)
+    assert "".join(chunks).replace("```", "").replace("\n", "") == text[3:-3].replace("\n", "")
+
+
 async def test_wrap_inside_a_quoted_line_keeps_quoting_the_body():
     chunks = await split("> ```py\n> " + "z" * 4600 + "\n> ```")
     check_chunks(chunks)
