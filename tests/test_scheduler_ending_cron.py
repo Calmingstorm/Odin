@@ -106,6 +106,9 @@ TOKYO, PARIS = "Asia/Tokyo", "Europe/Paris"
 
 @pytest.mark.parametrize("cron,zone,last_run,next_run,loaded", [
     ("0 9,18 * * * 0 2026", TOKYO, "12-31 00:00", "12-31 09:00", "12-31 04:00"),
+    # 4.41.1 planned this one after the last date, at a wrong hour. It cannot be told from a
+    # run like the one above, so it still happens, once: CHANGELOG 4.42.0 says so.
+    ("0 9 * * * 0 2026", TOKYO, "12-31 00:00", "12-31 09:00", "12-31 04:00"),
     # A last run in the hour that the clocks skip, loaded within the hour before it.
     ("0 2 * 3 SUN 0 2026", PARIS, "03-22 01:00", "03-29 01:00", "03-29 00:15"),
     # The same after another run in that hour, or a retry.
@@ -130,7 +133,14 @@ async def test_a_start_keeps_a_planned_run_that_is_still_to_come(
     assert scheduler.list_all()[0]["next_run"] == at(next_run)
     clock.now_utc = datetime.fromisoformat(at(next_run)) + timedelta(seconds=1)
     await scheduler._tick()
+    await scheduler._tick()
     assert scheduler.ran == ["standup"]
+    # No year after 2026 has one.
+    clock.now_utc = datetime(2027, 1, 2, tzinfo=UTC)
+    await scheduler._tick()
+    again = make()
+    await again._tick()
+    assert "next_run" not in again.list_all()[0] and again.ran == []
 
 
 async def test_a_last_run_missed_while_odin_was_off_is_skipped_like_any_other(clock, make):
