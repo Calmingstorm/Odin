@@ -14,11 +14,11 @@ from typing import Any, NamedTuple
 from ..config.schema import ToolsConfig
 from ..odin_log import get_logger
 from ..permissions.host_access import (
-    SCHEDULED_DEFAULT_DENIED,
     HostAccessManager,
     ScheduledHostScope,
     needs_default_host,
     resolve_default_host,
+    scheduled_default_host,
 )
 from ..permissions.manager import PermissionManager
 from ..runtime_paths import runtime_install_root
@@ -862,13 +862,15 @@ class ToolExecutor:
             return disabled_rejection(tool_name)
         scheduled = ScheduledHostScope.current()
         if scheduled and needs_default_host(tool_name, prepared):
-            if scheduled.default not in scheduled.allowed():
-                return ToolResult(output=SCHEDULED_DEFAULT_DENIED, ok=False,
-                                  error="host_denied", tool_name=tool_name)
             # Bind before yielding to the handler. A later revocation must
             # deny this alias, not send a validation bundle to localhost.
             field = "default_host" if tool_name == "validate_action" else "host"
-            prepared[field] = scheduled.default
+            allowed = scheduled.allowed()
+            try:
+                prepared[field] = scheduled_default_host(tool_name, scheduled.default, allowed)
+            except ValueError as exc:
+                return ToolResult(output=str(exc), ok=False,
+                                  error="host_denied", tool_name=tool_name)
         elif tool_name in {"run_command", "run_script"} and not prepared.get("host"):
             default = self._resolve_default_host(user_id)
             if default:

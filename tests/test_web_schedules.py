@@ -581,8 +581,64 @@ async def test_omitted_host_never_follows_a_later_default(bot, default_source):
         assert run["status"] == "success" and seen == ["a"]
         await access.set_user("123", ["b"], "b")
         run = await bot.scheduler.run_now(sid)
-    assert run["status"] == "failure" and "scheduled default host" in run["error"]
+    reason = "no default host" if default_source == "none" else "scheduled default host"
+    assert run["status"] == "failure" and reason in run["error"]
     assert "b" not in seen
+
+
+@pytest.fixture
+def no_default_bot(tmp_path, monkeypatch):
+    from tests.fakes import make_bot
+
+    monkeypatch.chdir(tmp_path)
+    bot = make_bot(config_overrides={
+        "web": {"api_tokens": [ApiTokenIdentity(user_id="123", token="fixture")]},
+        "tools": {"hosts": {h: {"address": "127.0.0.1"} for h in ("a", "localhost")}},
+    })
+    bot.scheduler._callback = bot.scheduled_events._on_scheduled_task
+    bot.tool_executor._exec_command = AsyncMock(return_value=(0, "ok"))
+    return bot
+
+
+@pytest.mark.parametrize("saved,live,denial", [
+    ("", None, None),
+    ("", ["a"], "disallowed host: localhost"),
+    ("a", ["localhost"], "scheduled default host is no longer allowed"),
+])
+async def test_scheduled_validation_without_host(no_default_bot, saved, live, denial):
+    bot = no_default_bot
+    who = bot.config.web.api_tokens[0]
+    who.default_host = saved
+    probe = {"checks": [{"type": "port", "target": "80"}]}
+    step = dict(tool_name="validate_action", tool_input=probe)
+    sid = await create(bot, dict(action="workflow", steps=[step], **CRON))
+    who.allowed_hosts = live
+    run = await bot.scheduler.run_now(sid)
+    execute = bot.tool_executor._exec_command
+    if denial:
+        assert run["status"] == "failure" and denial in run["error"]
+        execute.assert_not_awaited()
+    else:
+        assert run["status"] == "success", run
+        execute.assert_awaited_once()
+        assert execute.await_args.kwargs["target"].alias == "localhost"
+
+
+@pytest.mark.parametrize("name,payload", [
+    ("run_command", {"command": "true"}), ("run_script", {"script": "true"}),
+])
+async def test_missing_scheduled_default_is_not_a_revocation(no_default_bot, name, payload):
+    bot = no_default_bot
+    step = dict(tool_name=name, tool_input=payload)
+    sid = await create(bot, dict(action="workflow", steps=[step], **CRON))
+    run = await bot.scheduler.run_now(sid)
+    assert run["status"] == "failure" and "no default host" in run["error"]
+    # A child dispatched after the workflow preflight must give the same reason.
+    await create(bot, TEA)
+    with bot.scheduled_events._destination(bot.scheduler._schedules[-1]):
+        result = await bot.tool_executor.execute(name, payload, user_id="123")
+        assert not result.ok and "no default host" in result.output
+    bot.tool_executor._exec_command.assert_not_awaited()
 
 
 @pytest.mark.parametrize("limits", [{"tier": "user"}, {"allowed_tools": ["run_command"]}, {}])

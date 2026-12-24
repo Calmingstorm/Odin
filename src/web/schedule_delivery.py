@@ -9,10 +9,10 @@ from datetime import UTC, datetime
 from ..config.schema import ApiTokenIdentity
 from ..permissions import HostAccessManager, PermissionManager
 from ..permissions.host_access import (
-    SCHEDULED_DEFAULT_DENIED,
     ScheduledHostScope,
     needs_default_host,
     resolve_default_host,
+    scheduled_default_host,
 )
 from ..sessions.reply_files import owns_reply_channel
 from .api_common import _SESSION_ID_RE
@@ -192,8 +192,9 @@ class WebScheduleDelivery:
         default = saved["default"]
         if not default or default not in hosts:
             for step in schedule.get("steps") or [schedule]:
-                if needs_default_host(step.get("tool_name", ""), step.get("tool_input") or {}):
-                    raise ValueError(SCHEDULED_DEFAULT_DENIED)
+                name = step.get("tool_name", "")
+                if needs_default_host(name, step.get("tool_input") or {}):
+                    scheduled_default_host(name, default, hosts)
         effective = dict(saved, tools=tools, hosts=hosts, default=default)
 
         # In-flight workflows and the children they spawn cannot carry stale

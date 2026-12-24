@@ -13,17 +13,27 @@ from .persistence import write_private_atomic
 
 log = get_logger("host_access")
 
-SCHEDULED_DEFAULT_DENIED = "The scheduled default host is no longer allowed."
-
 
 def needs_default_host(tool_name: str, payload: dict) -> bool:
     if tool_name == "validate_action":
-        # Otherwise the validation bundle falls back to localhost.
         return not str(payload.get("default_host") or "").strip() and any(
             isinstance(check, dict) and not str(check.get("host") or "").strip()
             for check in payload.get("checks") or []
         )
     return tool_name in {"run_command", "run_script"} and not payload.get("host")
+
+
+def scheduled_default_host(tool_name: str, default: str, allowed: list[str]) -> str:
+    """Match chat validation's localhost fallback only when no host was pinned."""
+    if default:
+        if default not in allowed:
+            raise ValueError("The scheduled default host is no longer allowed.")
+        return default
+    if tool_name != "validate_action":
+        raise ValueError("This schedule has no default host. Specify a host explicitly.")
+    if "localhost" not in allowed:
+        raise ValueError("Unknown or disallowed host: localhost")
+    return "localhost"
 
 
 @dataclass(frozen=True)
