@@ -134,6 +134,24 @@ def _cron_next_run(cron_expr: str, tz_name: str | None = None) -> str:
     return _utc_iso(_cron_run_after(cron_expr, datetime.now(UTC)))
 
 
+def _planned_after_the_last(schedule: dict) -> bool:
+    """Whether a schedule's zone had no run left when its next one was planned.
+
+    Up to 4.41.1 an expression that ends, with years in its seventh field, then
+    got one more run, on UTC's clock. The time of planning counts, not the present
+    one: shortly before the clocks go forward croniter can miss a run that is due.
+    """
+    zone, planned = schedule.get("timezone"), schedule.get("last_run") or schedule["created_at"]
+    if not zone or len(schedule["cron"].split()) != 7:
+        return False
+    try:
+        at = datetime.fromisoformat(planned).replace(tzinfo=UTC)
+        _cron_run_after(schedule["cron"], at.astimezone(ZoneInfo(zone)))
+    except CroniterBadDateError:
+        return True
+    return False
+
+
 def preview_cron(cron_expr: str, tz_name: str | None = None, count: int = 5) -> list[str]:
     """The next runs as a schedule with this cron and zone would make them (UTC ISO).
 
@@ -497,11 +515,12 @@ class Scheduler:
                 next_run = datetime.fromisoformat(next_run_str)
                 if next_run.tzinfo is not None:
                     next_run = next_run.replace(tzinfo=None)
-                # An expression with a year, its seventh field, has a last run. Up to 4.41.1
-                # one more on UTC's clock could be planned after it: that is dropped here.
-                if next_run < now or len(cron_expr.split()) == 7:
+                if next_run < now:
                     self._advance_cron(schedule)
-                    advanced += schedule.get("next_run") != next_run_str
+                    advanced += 1
+                elif _planned_after_the_last(schedule):
+                    del schedule["next_run"]
+                    advanced += 1
             except Exception:
                 continue
         if advanced:
