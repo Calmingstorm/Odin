@@ -114,6 +114,8 @@ class TestHtmlMail:
         # Attributes can have no value, or stand on another tag than the one they are for.
         ("<table align style><td class id>Hat</table><img alt><b alt='x'>Tie</b>", "Hat\nTie"),
         ("One<p> </p><p> </p><p>Two", "One\n\nTwo"),
+        ("<p>One</p>\n\n<div>\n  <p>Two\n</p>\n</div>\n<pre>Rent  900 \nPay  2000</pre>",
+         "One\n\nTwo\n\nRent  900\nPay  2000"),
     ])
     def test_every_word_stays_and_stays_apart(self, html, text):
         raw = ("Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b\n\n"
@@ -367,14 +369,101 @@ class TestHtmlMail:
         for around, one in (("dl", "dd"), ("ol", "li"), ("ul", "li"), ("table", "td")):
             shown = _body(_mail(html=f"<{around}><{one} hidden>Hat<{around}><{one}>Tie</{around}>"
                                      f"Cap<{one}>Shoe</{around}>"))  # but not one in another list
-            assert shown.split()[-4:] == ["<hidden?>Hat", "Tie", "Cap</hidden?>", "Shoe"], around
+            words = re.sub("</?(?:ol|li)>", "", shown).split()[-4:]
+            assert words == ["<hidden?>Hat", "Tie", "Cap</hidden?>", "Shoe"], around
+
+    @pytest.mark.parametrize("html,text", [
+        # Without its empty cell a credit would be a debit. The end of a cell can be left out.
+        ("<table><tr><th>Day</th><th>Debit</th><th>Credit</th></tr>"
+         "<tr><td>12/24</td><td></td><td>$42.00</td></tr>"
+         "<tr><td>12/25</td><td>$7.00</td><td>&nbsp;</td></tr></table>",
+         "Day Debit Credit\n12/24 <td></td> $42.00\n12/25 $7.00\xa0<td></td>"),
+        ("<table><tr><td>Day<td>Debit<td>Credit<tr><td>12/24<td><td>42<tr><td>12/25<td>7<td></table>",
+         "Day Debit Credit\n12/24 <td></td> 42\n12/25<td>7 <td></td>"),
+        ("<table><tr><td>Rent<td>7<td>9<tr><td><td><td>9<tr><td>Food<td><td></table>5 left",
+         "Rent 7<td>9\n<td></td> <td></td> 9\nFood <td></td> <td></td>\n5 left"),
+        # It does not matter which row has the text of the column.
+        ("<table><tr><th><th>Basic<th>Pro<tr><td> <td> <td><tr><td><td>Now<td><tr><td>SMS<td>"
+         "<td>$5</table>", "<td></td> Basic Pro\n\n<td></td> Now <td></td>\nSMS <td></td> $5"),
+        ("<table><tr><td>Hat<br>Red<td><td>7<td><td>9<tr><td>Tie<td>L<td>1 pc<td>x<td>y</table>",
+         "Hat\nRed\n<td></td> 7<td> <td></td> 9\nTie L 1 pc x y"),
+        # A row or a column without any text is only a gap.
+        ("<table><td>Hat<td> <td>$10<tr><td> <td> <td>$7<tr><td> <td> <td> <tr><td>Tie<td> <td>$5"
+         "</table>", "Hat $10\n<td></td> $7\n\nTie $5"),
+        # A picture without a description is not nothing, a field without a value is.
+        ("<table><tr><td>Plan<td>Basic<td>Pro<tr><td>SMS<td><img src='yes.png'><td>$5"
+         "<tr><td><img><td>Hat<td><img alt='No'><tr><td><img><td> <td><img>"
+         "<tr><td>Name<td><input><td>x</table>",
+         "Plan Basic Pro\nSMS [image] $5\n[image] Hat [image: No]\n\nName <td></td> x"),
+        # A cell can be as wide as more of them.
+        ("<table><tr><th colspan=2>Name<th colspan=0>Debit<th colspan=x>Credit"
+         f"<th colspan={'9' * 5000}>Of<tr><td>Ann<td>Lee<td><td>$5<td><td></table>",
+         "Name Debit Credit Of\nAnn Lee <td></td> $5 <td></td>"),
+        # Each table has its own columns, and a cell can stand in none.
+        ("<table><tr><td>Hat<td>1<tr><td><table><tr><td>Red<td>2<tr><td><td>3</table><td><tr><td>"
+         "<td>4</table><td>Tie<td><td>5",
+         "Hat 1\n\nRed 2\n<td></td> 3\n<td></td>\n<td></td> 4\nTie 5"),
+        ("<table><tr><td>Hat<td>1<tr><td><template><td>x<td></template><td>2</table>",
+         "Hat 1\n<td></td> 2"),
+        ("<table><tr><td>Hat<td>Red<td>L</td></tr><tr><td>Tie</td><td hidden></td><th hidden></th>"
+         "</tr></table>",
+         "Hat Red L\nTie <hidden?><td></td></hidden?> <hidden?><td></td></hidden?>"),
+        # Of the tags around the cells some can be left out.
+        ("<table><td>Hat<td>1</tr><tr><td><td>2</tr><tr><td>Tie<td></tr></table>5 left",
+         "Hat 1\n<td></td> 2\nTie <td></td>\n5 left"),
+        ("<table><tr><td>Hat<td>1<tr><td><td></table>Tie", "Hat 1\n\nTie"),
+        ("<table><td>Hat<td>Red</tr><td>Tie<td></table>", "Hat Red Tie <td></td>"),
+        # The last line of a cell is not beside the first one of the next: this total is $11.
+        ("<table><tr><td>Hat<br>Tax<br>Total</td><td>$10<br>$1<br>$11</td></tr></table>",
+         "Hat\nTax\nTotal\n$10\n$1\n$11"),
+        ("<table><tr><td>To:</td><td>Ann<p>Bonn</p></td><td>Mr<br></td><td>Bo <br> </td>"
+         "<td>No\n 5</td><td>x</td></tr></table>",
+         "To: Ann\nBonn\nMr\nBo\nNo\n5 x"),
+        ("<table><tr><td>Hat<td><br>Red <b>L</b><td>$5</table>", "Hat\nRed L $5"),
+    ])
+    def test_a_table_keeps_its_columns(self, html, text):
+        assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("html,text", [
+        ("Reply with a number:<ol><li>Yes<li>No</ol>Thanks",
+         "Reply with a number:\n\n<ol><li>Yes</li>\n<li>No</li></ol>\nThanks"),
+        ("<ol start=3 type=a><li>One<ul><li>x<li>y</ul><li value=7>Two</ol><ul><li>z</ul>",
+         "<ol start=3 type=a><li>One\n\nx\ny</li>\n<li value=7>Two</li></ol>\n\nz"),
+        ('<ul><li>x<ol reversed class="a" start="12345678901"><li><p>One</p></ol></ul>',
+         "x\n\n<ol reversed start=123456789><li>One</li></ol>"),
+        ('<ol style="text-decoration:line-through"><li>One<li hidden>Two</ol>',
+         "<s><li>One</li>\n<hidden?>Two</hidden?></s>"),
+    ])
+    def test_a_numbered_list_can_be_counted(self, html, text):
+        assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    @pytest.mark.parametrize("html,text", [
+        ("<p>All   in  one</p><pre>\nRent       <b>900.00</b>  \nPay  \t        2000.00\n   Sum\n"
+         "</pre>of <pre>  </pre>  a  day",
+         "All in one\n\nRent       900.00\nPay  \t        2000.00\n   Sum\nof\n\na day"),
+        ("Rent" + "&nbsp;" * 79 + "900<br>Pay" + "&nbsp; " * 9 + "2000<br>a" + "&nbsp;" * 80 + "b",
+         "Rent" + "\xa0" * 79 + "900\nPay" + "\xa0 " * 9 + "2000\na b"),
+        ("<pre>Rent <s>800   900</s>  </pre>", "Rent <s>800   900</s>"),
+        ('<b style="white-space:pre-wrap">Rent   <i>900</i></b>   <b class=a>Pay   70</b>'
+         '<b class=b>   Sum   970</b><style>.a{white-space:pre}.b{white-space:pre-line}'
+         '*{white-space:pre}</style><b style="white-space:break-spaces">a   b</b>',
+         "Rent   900 Pay   70 Sum 970a   b"),
+    ])
+    def test_blanks_that_put_words_below_each_other_stay(self, html, text):
+        assert _body(_mail(html=html)) == f"[HTML mail shown as text.]\n{text}"
+
+    def test_the_label_of_a_link_has_single_blanks(self):
+        html = '<pre>  See   <a href="https://a.example">our   page</a>\n</pre>'
+        assert _body(_mail(html=html), links=True).splitlines()[1:] == [
+            "  See   our   page", "", *ADDRESSES.splitlines()[:1], "- our page: https://a.example"]
 
     @pytest.mark.parametrize("style,mark", [
         ("display:none", "hidden?"), ("Display : NONE!important", "hidden?"),
         ("visibility:hidden", "hidden?"), ("visibility:collapse", "hidden?"),
         ("opacity:0", "hidden?"), ("opacity:0.00", "hidden?"), ("opacity:.0", "hidden?"),
         ("opacity:0%", "hidden?"), ("max-height:0;overflow:hidden", "hidden?"),
-        ("max-height:0px", "hidden?"), ("text-decoration:line-through", "struck?"),
+        ("max-height:0px", "hidden?"), ("color:transparent", "hidden?"),
+        ("text-decoration:line-through", "struck?"),
         ("text-decoration:red line-through", "struck?"),
         ("text-decoration-line:underline line-through", "struck?"),
     ])
@@ -393,6 +482,7 @@ class TestHtmlMail:
     def test_text_that_the_mail_shows_is_not_marked(self):
         for style in ("opacity:.5", "opacity:0.01", "max-height:0.5em", "max-height:90px",
                       "visibility:visible", "display:inline", "text-decoration:none",
+                      "color:#fff", "background-color:transparent",
                       # Some mails have this on every cell, and a size on what is in it.
                       "font-size:0"):
             html = f'Hat<b style="{style}">Tie</b>'
@@ -446,6 +536,11 @@ class TestHtmlMail:
           "- <hidden?>Three</hidden?>: https://c.example", "- Four: https://d.example"]),
         ('Hi<div hidden><a href="https://a.example"><img src="a.png"></a></div>',
          ["- https://a.example"]),
+        # The parts of a picture.
+        ('<img src="a.png" alt="Sale" usemap="#m"><map name="m"><area href="https://a.example" '
+         'alt="Buy now"><area alt="Rest" nohref><area href="https://b.example" title="Help">'
+         '<area href="https://c.example"></map>Thanks',
+         ["- Buy now: https://a.example", "- Help: https://b.example", "- https://c.example"]),
         ('<s> <a href="https://a.example"> <i>One</i></a>, <a href="https://b.example">Two</a></s>',
          ["- One: https://a.example", "- Two: https://b.example"]),
         ('<s><q><a href="https://a.example"><b hidden>One</b> Two</a></q></s>',

@@ -5,7 +5,9 @@ and it can hide either of them. What the styles of a mail do in the end is not w
 So between two numbers the tag that decides it stays, as in "Total $10<b class="line">20 items",
 unless they certainly are one number or stand on two lines. Words that a style may set apart
 get a space. Text with a style that usually hides it is marked, as in "<hidden?>-</hidden?>$42",
-and so is text that is struck out or quoted: "<s>$20</s> $10".
+and so is text that is struck out, quoted or in a numbered list: "<s>$20</s> $10". An empty cell
+stays, as "<td></td>", where the columns of a table would shift without it, and one with only a
+picture as "[image]".
 """
 
 from __future__ import annotations
@@ -44,8 +46,10 @@ _AS_A_ROW = re.compile(
     r"all:|display:(?!(?:none|block|inline|inline-block|list-item|table[\w-]*)$)")
 _AS_A_BLOCK = re.compile(r"display:(?:block|table|list-item|flex|grid)$")
 _NOT_SHOWN = re.compile(
-    r"display:none|visibility:(?:hidden|collapse)|max-height:0[a-z%]*$|opacity:[0.]+%?$")
+    r"display:none|visibility:(?:hidden|collapse)|max-height:0[a-z%]*$|opacity:[0.]+%?$"
+    r"|color:transparent")
 _STRUCK_OUT = re.compile(r"text-decoration(?:-line)?:.*line-through")
+_ALIGNED = re.compile(r"white-space:(?:pre|pre-wrap|break-spaces)$")
 
 # In CSS: comments, quotes, addresses, and the escapes that can be in front of one.
 _ASIDE = re.compile(
@@ -68,6 +72,10 @@ _ONLY_A_SIGN = re.compile(_SIGN)
 _OPENING = "([{\"'‘“«"
 _CLOSING = ".,;:!?)]}\"'’”»%…"
 _IMAGE = re.compile(r"\[image: ([^\]]*)\]")
+# In <pre> every blank is shown. There these two stand for them until the text is done.
+_KEPT = str.maketrans(" \t", "\ufdd0\ufdd1")
+_BLANKS = str.maketrans("\ufdd0\ufdd1", " \t")
+_AT_THE_END = re.compile("(?<![\ufdd0\ufdd1])[\ufdd0\ufdd1]++(?=\n|\\Z)")
 
 
 class _Look(NamedTuple):
@@ -79,6 +87,7 @@ class _Look(NamedTuple):
     block: bool = False  # give it a line of its own
     hidden: bool = False  # not show it
     struck: bool = False  # strike it out
+    aligned: bool = False  # show every blank in it
 
 
 class _Open(NamedTuple):
@@ -89,6 +98,22 @@ class _Open(NamedTuple):
     depth: int = 0
     row: bool = False
     around: bool = False  # the element around it is such a row
+    aligned: bool = False
+
+
+class _Table:
+    """An open table, and the row that is open in it."""
+
+    def __init__(self) -> None:
+        self.filled: set[int] = set()  # the columns that have text
+        self.column = 0  # of the next cell
+        # The open cell: its column, where its text begins, and how many pictures were before it.
+        self.cell: tuple[int, int, int] | None = None
+        self.text = False  # whether the row has any
+        # Empty cells that are left out so far, as (their column, their place in the text, what
+        # stands for them): those of the row, and by column those of the rows before.
+        self.row: list[tuple[int, int, str]] = []
+        self.empty: defaultdict[int, list[tuple[int, str]]] = defaultdict(list)
 
 
 class _Mark(NamedTuple):
@@ -115,7 +140,7 @@ def _look(css: str) -> _Look:
              for name, _, value in pairs]
     return _Look(*(any(pattern.match(text) for text in texts)
                    for pattern in (_SETS_APART, _IN_A_LINE, _AS_A_ROW, _AS_A_BLOCK,
-                                   _NOT_SHOWN, _STRUCK_OUT)))
+                                   _NOT_SHOWN, _STRUCK_OUT, _ALIGNED)))
 
 
 def _name(selector: str) -> str:
@@ -179,7 +204,8 @@ class _Sheets(PageParser):
             # A rule may be for another place or a small screen: it gives no line of its own.
             look = _look(";".join(styles))._replace(block=False)
             for name, hides in names.items():
-                one_look = look if hides else look._replace(hidden=False, struck=False)
+                one_look = look if hides else look._replace(
+                    hidden=False, struck=False, aligned=False)
                 self.looks[name] = _together(one_look, self.looks.get(name, one_look))
 
 
@@ -211,12 +237,13 @@ class _MailText(_HTMLToText):
     # What these say about their text stays, as a mark.
     _MARKS = {"blockquote": "blockquote", "del": "s", "q": "q", "s": "s", "strike": "s"}
     # A mail can leave out the end of these. Then one of those ends it, unless that one is in
-    # another list or table.
+    # another list or table (an <ol> has a mark of its own).
     _ENDED_BY = {
         "dd": {"dd", "dt"}, "dt": {"dd", "dt"}, "li": {"li"}, "option": {"option"},
         "p": _BLOCK_TAGS - {"br"} | {"td", "th"}, "td": {"td", "th", "tr"},
         "th": {"td", "th", "tr"}, "tr": {"tr"},
     }
+    _NUMBERING = ("reversed", "start", "type", "value")  # of a list
     # These fields do not show their value.
     _OTHER_FIELDS = frozenset({"color", "file", "hidden", "password", "range"})
     # The end of a heading of any size ends the open one.
@@ -236,10 +263,15 @@ class _MailText(_HTMLToText):
         # A mail can leave out the tag of its body.
         self._row = self._styled("body", {}).row
         self._rows = int(self._row)  # how many such rows are open
+        self._tables: list[_Table] = []
+        self._pictures = 0  # how many there were
+        self._aligned = 0  # how many elements are open that show every blank
+        self._kept: list[int] = []  # the parts of the text that are in one
         self._marks: list[_Mark] = []
         self._begun = 0  # how many of them have text in them, and so their mark in the text
         # The text before: its last characters, where it ends, and whether a blank follows it.
         self._last, self._end, self._blank = "", 0, False
+        self._broken = 0  # where the last line break is that has text before and after it
         # The tags since then: as shown, the element, and 1 for its start or -1 for its end.
         self._between: list[tuple[str, _Open, int]] = []
         # If the text before is only a sign: where the one before it ends, and the tags there.
@@ -250,6 +282,10 @@ class _MailText(_HTMLToText):
         names = ["", tag, "#" + values.get("id", "")]
         names += ["." + name for name in values.get("class", "").split()]
         return _together(*(self._looks.get(name.casefold(), _Look()) for name in names))
+
+    def _last_open(self, *tags: str) -> int:
+        """How deep the innermost open one of these is."""
+        return max(self._open[tag][-1].depth if self._open[tag] else -1 for tag in tags)
 
     def _add(self, written: str, one: _Open, step: int = 0) -> None:
         self._between.append((written, one, step))
@@ -272,16 +308,17 @@ class _MailText(_HTMLToText):
         return place, tags
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # Of an attribute that is there twice the first one counts.
+        values = {name: value or "" for name, value in reversed(attrs)}
+        if tag in ("td", "th", "tr"):
+            self._next_cell(tag, values.get("colspan", ""))
         while self._marks and not self._skipping and (
-                tag in self._ENDED_BY.get(self._marks[-1].tag, ())) and all(
-                one.depth < self._marks[-1].depth
-                for name in ("dl", "ol", "table", "ul") for one in self._open[name][-1:]):
+                tag in self._ENDED_BY.get(self._marks[-1].tag, ())) and (
+                self._last_open("dl", "table", "ul") < self._marks[-1].depth):
             self._end_marks(self._marks[-1].depth)
         super().handle_starttag(tag, attrs)
         if self._skipping:
             return
-        # Of an attribute that is there twice the first one counts.
-        values = {name: value or "" for name, value in reversed(attrs)}
         own = _look(_clean(values.get("style", "")) + ";display:none" * ("hidden" in values))
         look = _together(own, self._styled(tag, values))
         hidden = bool(self._marks) and self._marks[-1].hidden
@@ -290,6 +327,10 @@ class _MailText(_HTMLToText):
             mark = "hidden?"
         elif look.struck and mark != "s":
             mark = "struck?"
+        elif not mark and (tag == "ol" or (
+                tag == "li" and self._last_open("ol") > self._last_open("ul"))):
+            mark = " ".join([tag, *(f"{name}={values[name][:9]}".rstrip("=")
+                                    for name in self._NUMBERING if name in values)])
         block, cell = tag in self._BLOCK_TAGS, tag in self._BOX_TAGS
         own_line = block or look.block
         box = cell or self._row or (
@@ -300,15 +341,21 @@ class _MailText(_HTMLToText):
         place = (_BESIDE if box or look.in_line else _BELOW if own_line
                  else _JOINED if plain else _UNSURE)
         gap = "\n" if own_line else " " if box or look.apart else ""
-        if tag == "a":
+        if tag in ("a", "area"):
             self.end_link()  # a link cannot hold another one
             address = values.get("href", "").strip()
-            label = values.get("aria-label") or values.get("title") or ""
+            label = values.get("alt") or values.get("aria-label") or values.get("title") or ""
             self._link = (address, label, len(self._text), len(self._marks), hidden)
             gap = gap or (" " if address and self._after_link else "")
+            if tag == "area":  # a part of a picture
+                self.end_link()
         elif tag == "base":
             self.base = self.base or values.get("href", "")
-        one = _Open(place, gap, self._depth, look.row, self._row)
+        elif tag == "table":
+            self._tables.append(_Table())
+        elif tag == "img":
+            self._pictures += 1
+        one = _Open(place, gap, self._depth, look.row, self._row, look.aligned or tag == "pre")
         empty = tag in self._EMPTY_TAGS
         written = " ".join((self.get_starttag_text() or "").split())
         if block or cell or tag == "a" or len(written) > 40:
@@ -328,6 +375,7 @@ class _MailText(_HTMLToText):
             self._depth += 1
             self._row = one.row
             self._rows += one.row
+            self._aligned += one.aligned
 
     def _in_words(self, tag: str, values: dict[str, str]) -> str:
         """What a picture or a field of a form shows."""
@@ -342,13 +390,47 @@ class _MailText(_HTMLToText):
         shown = tag == "input" and kind not in self._OTHER_FIELDS
         return " ".join(values.get("value", "").split()) if shown else ""
 
+    def _next_cell(self, tag: str, span: str = "") -> None:
+        """This tag ends the open cell. An empty one stays if its row and its column have text."""
+        if self._skipping or not self._tables:
+            return
+        table = self._tables[-1]
+        if table.cell:
+            column, start, pictures = table.cell
+            table.cell = None
+            shown = "<td></td>" if pictures == self._pictures else "[image]"
+            if self._end > start:
+                table.filled.add(column)
+                table.text = True
+                for at, cell in table.empty.pop(column, ()):
+                    self._text[at] = f" {cell} "
+                if self._broken > start:  # its last line is not beside the next cell's first
+                    self._pending_gap = "\n"
+            elif table.text and column in table.filled:
+                self.handle_data(shown)
+            else:  # that is not known yet
+                if self._pending_gap == "\n":
+                    self.handle_data("\n")
+                table.row.append((column, len(self._text), shown))
+                self._text.append("")
+        if tag in ("td", "th"):
+            table.cell = (table.column, len(self._text), self._pictures)
+            table.column += max(1, int(span)) if re.fullmatch(r"\d{1,3}", span) else 1
+        elif tag in ("tr", "/tr", "/table"):
+            for column, at, cell in table.row if table.text else ():
+                if column in table.filled:
+                    self._text[at] = f" {cell} "
+                else:
+                    table.empty[column].append((at, cell))
+            table.column, table.text, table.row = 0, False, []
+
     def _end_marks(self, depth: int) -> None:
         """The elements from this depth on have ended."""
         while self._marks and self._marks[-1].depth >= depth:
             mark = self._marks.pop()
             if self._begun > len(self._marks):
                 self._begun -= 1
-                self._text.append(f"</{mark.text}>")
+                self._text.append(f"</{mark.text.split()[0]}>")
                 self._last = ""
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -359,14 +441,19 @@ class _MailText(_HTMLToText):
 
     def handle_endtag(self, tag: str) -> None:
         skipped = bool(self._skipping)
+        if tag in ("td", "th", "tr", "table"):
+            self._next_cell("/" + tag)
         super().handle_endtag(tag)
         if skipped:
             return
         if ends := self._open[self._SAME.get(tag, tag)]:
             one = ends.pop()
+            if tag == "table":
+                self._tables.pop()
             self._end_marks(one.depth)
             self._row = one.around
             self._rows -= one.row
+            self._aligned -= one.aligned
             self._depth -= 1
             if one.depth != self._depth:  # what was opened in it stays open
                 one = one._replace(place=max(one.place, _UNSURE))
@@ -377,6 +464,12 @@ class _MailText(_HTMLToText):
             self.end_link()
 
     def handle_data(self, data: str) -> None:
+        start = len(self._text)
+        self._put(data)
+        if self._aligned:
+            self._kept += range(start, len(self._text))
+
+    def _put(self, data: str) -> None:
         seen = _UNSEEN.sub("", data)
         text = seen.strip()
         if self._skipping or not text:
@@ -387,6 +480,8 @@ class _MailText(_HTMLToText):
         if marks:  # they set the text apart from the one before
             self._last = ""
         place, tags = self._boundary()
+        if place == _BELOW:
+            self._broken = self._end
         # A blank beside a box is not always shown.
         touch = place == _BESIDE or (
             place != _BELOW and not self._blank and seen[0] == text[0])
@@ -431,9 +526,22 @@ class _MailText(_HTMLToText):
             self._after_link = True
         self._link = ("", "", 0, 0, False)
 
+    def get_text(self) -> str:
+        for at in self._kept:
+            self._text[at] = self._text[at].translate(_KEPT)
+        return super().get_text()
+
+
+def _short(run: re.Match[str]) -> str:
+    """Padding becomes one blank. But blanks alone can put words below each other."""
+    if run[0].isspace() and len(run[0]) < 80:
+        return run[0]
+    return " " if re.search(r"\s", run[0]) else ""
+
 
 def read_html(html: str) -> tuple[str, list[tuple[str, str]]]:
     """The mail's text ("" when it shows none), and each link as (label, address)."""
+    html = html.replace("\r\n", "\n")  # as servers send it
     sheets = _Sheets()
     sheets.feed(html + "</style>")
     if re.search(r"<link\b|@import\b", html, re.I):  # a style sheet that is not in the mail
@@ -442,7 +550,7 @@ def read_html(html: str) -> tuple[str, list[tuple[str, str]]]:
     parser.feed(html)
     parser.close()  # it holds back a last text with an "&"
     parser.end_link()
-    text = _PADDING.sub(lambda run: " " if re.search(r"\s", run[0]) else "", parser.get_text())
-    text = re.sub(r" ?\n ?", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    text = _PADDING.sub(_short, parser.get_text())
+    text = re.sub(r" ?\n ?", "\n", _AT_THE_END.sub("", text))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip().translate(_BLANKS)
     return text if INVISIBLE.sub("", text) else "", absolute_links(parser.links, parser.base)
