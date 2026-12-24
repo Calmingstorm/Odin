@@ -8,14 +8,13 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from html import unescape
-from html.parser import HTMLParser
 from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
 
 import aiohttp
 
 from ..odin_log import get_logger
-from .page_links import html_links, link_list
+from .page_links import PageParser, html_links, link_list
 from .result_capture import capture_active
 from .text_content import has_pdf_header, is_binary, media_type
 
@@ -36,7 +35,7 @@ USER_AGENT = (
 PLAIN_USER_AGENT = "Mozilla/5.0"
 
 
-class _HTMLToText(HTMLParser):
+class _HTMLToText(PageParser):
     """Minimal HTML to text converter — strips tags, keeps structure."""
 
     _BLOCK_TAGS = frozenset({"br", "p", "div", "h1", "h2", "h3", "h4", "li", "tr"})

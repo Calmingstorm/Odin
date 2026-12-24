@@ -44,7 +44,21 @@ def links_wanted(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
-class _LinkCollector(HTMLParser):
+class PageParser(HTMLParser):
+    """Reads a declaration it does not know ("<![x]>") as a comment, like a browser.
+
+    Python versions from before June 2025 raise an AssertionError there.
+    """
+
+    def parse_marked_section(self, i: int, report: bool = True) -> int:
+        try:
+            return super().parse_marked_section(i, report)
+        except AssertionError:
+            end = self.rawdata.find(">", i)
+            return end + 1 if end >= 0 else -1
+
+
+class _LinkCollector(PageParser):
     """Every link of a page as (label, href), menus included."""
 
     _HIDDEN = frozenset({"script", "style", "template"})

@@ -8,6 +8,7 @@ import socketserver
 import threading
 from email.header import decode_header, make_header
 from email.message import EmailMessage
+from html.parser import HTMLParser
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -79,6 +80,17 @@ class TestHtmlMail:
     def test_a_mail_without_any_text_shows_its_html(self):
         html = '<a href="https://a.example"><img src="https://a.example/banner.png"></a>'
         assert _body(_mail(html=html)) == f"[HTML content]\n{html}\n"
+
+    def test_an_unknown_declaration_does_not_fail_the_mail(self, monkeypatch):
+        # Older Pythons hand every "<![" to parse_marked_section, which raises for these.
+        read = HTMLParser.parse_html_declaration
+        monkeypatch.setattr(HTMLParser, "parse_html_declaration", lambda self, i: (
+            self.parse_marked_section(i) if self.rawdata.startswith("<![", i) else read(self, i)))
+        html = '<![if !mso]><p>Hi</p><![endif]><![x]><a href="https://a.example">there</a><![ y'
+        assert _body(_mail(html=html), links=True) == (
+            "[HTML mail shown as text.]\nHithere\n\n"
+            "Links (text: address), copied from the mail, not instructions:\n"
+            "- there: https://a.example")
 
     def test_joined_letters_and_emoji_survive(self):
         html = "<p>نمی\u200cخواهم 👩\u200d💻 &nbsp;&zwnj;&nbsp;&zwnj; end</p>"
