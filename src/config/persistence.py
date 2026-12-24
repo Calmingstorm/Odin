@@ -18,8 +18,9 @@ This module generalizes the correct one:
   unrelated rows or allowing shared anchors;
 * only the leaves a caller actually changed are patched — an untouched
   placeholder is never rewritten, because it is never visited;
-* the commit is atomic: temp file in the same directory, original mode restored,
-  fsync, ``os.replace``, then a best-effort directory fsync;
+* the commit is atomic: stage on the same filesystem, preserve mode (tighten
+  public files on mail password writes), fsync, ``os.replace``, then a
+  best-effort directory fsync;
 * failure raises ``ConfigPersistError`` so a mutation endpoint fails loudly
   rather than claiming a phantom save.
 
@@ -385,13 +386,14 @@ def _dump_atomic(
     config_path: Path,
     orig_mode: int,
     *,
+    private: bool = False,
     raw_text: str | None = None,
     sequence_indent: int | None = None,
     guard: tuple[str, list[tuple], list[tuple[tuple, Any]]] | None = None,
     staged_env: Mapping[str, str] | None = None,
     offline: bool = False,
 ) -> None:
-    """Serialize *document* over *config_path* atomically, preserving mode.
+    """Serialize *document* over *config_path* atomically, preserving mode unless private.
 
     *guard* is ``(old_text, edited_paths, expected)`` for ``_assert_lossless``:
     the write is refused unless the file loads at startup as the save
@@ -418,11 +420,20 @@ def _dump_atomic(
     else:
         _assert_startup_reader_loads(buf.getvalue())
 
-    parent = str(config_path.parent or ".")
-    fd, tmp = tempfile.mkstemp(dir=parent, suffix=".yml.tmp")
+    # copystat briefly restores the old public permissions, including ACLs.
+    # Keep the new password inaccessible until chmod and the atomic rename.
+    if private:
+        with tempfile.TemporaryDirectory(dir=config_path.parent, ignore_cleanup_errors=True) as tmp:
+            _replace_config(config_path, buf.getvalue(), 0o600, tmp)
+    else:
+        _replace_config(config_path, buf.getvalue(), orig_mode, str(config_path.parent))
+
+
+def _replace_config(config_path: Path, text: str, mode: int, staging: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=staging, suffix=".yml.tmp")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(buf.getvalue())
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         # Atomic replacement creates a new inode. Preserve security-relevant
@@ -442,7 +453,7 @@ def _dump_atomic(
                     "cannot preserve config file ownership during atomic write"
                 ) from None
         shutil.copystat(config_path, tmp, follow_symlinks=False)
-        os.chmod(tmp, orig_mode)
+        os.chmod(tmp, mode)
         # This is a new config revision; watchers must see a fresh mtime.
         os.utime(tmp, None, follow_symlinks=False)
         os.replace(tmp, config_path)
@@ -454,7 +465,7 @@ def _dump_atomic(
     # The directory fsync is a durability nicety only; letting its failure raise
     # would make callers roll back runtime state that disk already reflects.
     with contextlib.suppress(OSError):
-        dir_fd = os.open(parent, os.O_RDONLY)
+        dir_fd = os.open(config_path.parent, os.O_RDONLY)
         try:
             os.fsync(dir_fd)
         finally:
@@ -1246,6 +1257,7 @@ def _patch_config_paths(
     replacements: dict[tuple, Any] = {}
     deletions = []
     collection_edit = False
+    private = False
 
     # An explicit map replaces the entire schema default on load. Seed only
     # an absent map on its first partial edit, never a live/resolved sibling.
@@ -1427,6 +1439,8 @@ def _patch_config_paths(
                     and value == node.get("timeout")
                 )
                 written = (*segments[:-1], str(target))
+                if written in (("email", "imap", "password"), ("email", "smtp", "password")):
+                    private = bool(orig_mode & 0o007)
                 old = node.get(target)
                 replacements[written] = old
                 collection_edit |= isinstance(old, (list, dict)) or getattr(
@@ -1465,7 +1479,7 @@ def _patch_config_paths(
                 raw_text = raw_text.replace("\n", "\r\n")
             for marker, spelling in bindings.items():
                 raw_text = raw_text.replace(marker, spelling)
-        _dump_atomic(document, config_path, orig_mode, raw_text=raw_text,
+        _dump_atomic(document, config_path, orig_mode, private=private, raw_text=raw_text,
                      guard=(old_text, edited, expected),
                      staged_env=staged_env, offline=offline)
     elif expected or edited:
