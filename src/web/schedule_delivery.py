@@ -166,7 +166,7 @@ class WebScheduleDelivery:
         return live
 
     @contextmanager
-    def open(self, schedule, get_channel):
+    def open(self, schedule, get_channel, *, failure_alert: bool = False):
         from ..tools.output_authorization import (
             request_host_authorizer,
             request_scope_authorizer,
@@ -190,7 +190,8 @@ class WebScheduleDelivery:
         # An omitted host must never silently redirect a command to some
         # other machine (including the installation default) after an edit.
         default = saved["default"]
-        if not default or default not in hosts:
+        # Reporting a refused run doesn't execute its commands.
+        if not failure_alert and (not default or default not in hosts):
             for step in schedule.get("steps") or [schedule]:
                 name = step.get("tool_name", "")
                 if needs_default_host(name, step.get("tool_input") or {}):

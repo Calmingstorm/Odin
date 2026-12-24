@@ -603,11 +603,11 @@ class ScheduledEventHandlers:
             )
         return workflow_ok
 
-    def _destination(self, schedule: dict):
+    def _destination(self, schedule: dict, *, failure_alert: bool = False):
         if schedule.get("web_chat") or "_web_grant" in schedule:
             if self._web_chat is None:
                 raise RuntimeError("Web chat delivery unavailable")
-            return self._web_chat.open(schedule, self._get_channel)
+            return self._web_chat.open(schedule, self._get_channel, failure_alert=failure_alert)
         channel_id = schedule.get("channel_id")
         return nullcontext(self._get_channel(int(channel_id)) if channel_id else None)
 
@@ -622,7 +622,7 @@ class ScheduledEventHandlers:
             f"```\n{str(last_error)[:1000]}\n```"
         )
         try:
-            with self._destination(schedule) as channel:
+            with self._destination(schedule, failure_alert=True) as channel:
                 if channel:
                     await channel.send(scrub_response_secrets(text))
                     return
