@@ -102,19 +102,55 @@ class TestHtmlMail:
         mail = email.message_from_bytes(raw.replace("\n", "\r\n").encode())  # as servers send it
         assert _body(mail) == f"[HTML mail shown as text.]\n{text}"
 
-    @pytest.mark.parametrize("rule,element", [
-        (".line{display:block}", 'span class="line"'),
-        ("<!--\n.a, td > SPAN.line:hover {\n color:red; Display : Inline-Block\n}\n-->",
-         'span class="x line"'),
-        ("/* .no{} */ #line { /* sum */ float: left }", 'span id="line"'),
-        ("@media (max-width: 600px) { .a{color:red} .line{padding:0 4px!important} }",
-         'span class="line"'),
-        (".total span{vertical-align:top}", "span"),
-        ("Span{position:absolute}", "span"),
+    @pytest.mark.parametrize("links", [False, True])
+    @pytest.mark.parametrize("rule", [
+        ".line{display:block}",
+        "<!--\n.a, A.Sum > SPAN.line:first-child {\n color:red; Display : Inline-Block\n}\n-->",
+        "/* .no{} */ #pay span { /* sum */ float: left }",
+        "@media (max-width: 600px) { .a{color:red} .line{padding:0 4px!important} }",
+        "@import url(a.css?b,c);body a span{vertical-align:top}",
+        ".sum > *{position:absolute}",
+        "*[class=line]{margin:4px}", "[class~='line']{margin:4px}", '[class^="li"]{margin:4px}',
+        '[class*="in"]{margin:4px}', '.sum [class$="ne" i]{margin:4px}',
+        "[class~='sm:sum'] > *{margin:4px}",
+        "a[href] > b + span{margin:4px}", "div .sum{display:inline-flex}",
     ])
-    def test_the_mails_style_sheet_can_set_text_apart(self, rule, element):
-        html = f"<style>{rule}</style><{element}>Total $10</span><{element}>20 items</span>"
-        assert _body(_mail(html=html)) == "[HTML mail shown as text.]\nTotal $10 20 items"
+    def test_the_mails_style_sheet_can_set_text_apart(self, rule, links):
+        html = (f'<style>{rule}</style><div><a class="Sm:sum sum" id="pay" '
+                'href="https://a.example"><span class="line">Total $10</span>'
+                '<span class="line">20 items</span></a></div>')
+        shown = _body(_mail(html=html), links=links)
+        assert "\nTotal $10 20 items" in shown and "$1020" not in shown
+        assert ("- Total $10 20 items: https://a.example" in shown) is links
+
+    @pytest.mark.parametrize("links", [False, True])
+    @pytest.mark.parametrize("rule", [
+        ".footer span{display:block}", ".footer > *{display:block}", "p > span{display:block}",
+        ".sum .foot span, .sum > i > span{display:block}", "[class=line]{display:block}",
+        '[class$="extra"]{display:block}', ".cents:hover{padding:4px}",
+        ".sum span::before{display:block}", ".footer{display:flex}",
+        "[data-ogsc] .line{display:block}", "[class] > [style]{display:block}",
+        ".a, {display:block}", ":root{padding:1em}", "@page :first{margin:1in}",
+    ])
+    def test_a_rule_counts_only_where_it_fits(self, rule, links):
+        html = (f'<style>{rule}</style><p class="footer"><span>Hat</span></p><a class="sum" '
+                'href="https://a.example"><b>Total $1<span class="line cents">29.00</span></b></a>')
+        shown = _body(_mail(html=html), links=links)
+        assert "\nTotal $129.00" in shown
+        assert ("- Total $129.00: https://a.example" in shown) is links
+
+    def test_of_an_attribute_that_is_there_twice_the_first_one_counts(self):
+        """As in a browser: a reader of the mail would open that address."""
+        html = ('$1<b style="color:red" style="padding:4px">0</b> '
+                '<a href="https://a.example" href="https://b.example">Shop</a>')
+        assert _body(_mail(html=html), links=True).splitlines()[1::3] == [
+            "$10 Shop", "- Shop: https://a.example"]
+
+    def test_a_mail_made_to_take_long_is_still_read(self):
+        """Its rules count no more after far more work than a real mail needs."""
+        html = f"<style>{'i ' * 200}b{{padding:4px}}</style>{'<i>' * 4000}{'<b>x</b>' * 4000}"
+        assert _body(_mail(html=html)) == (
+            "[HTML mail shown as text.]\n" + "x" * 4000)
 
     @pytest.mark.parametrize("html,text", [
         ("Total $<b>10</b>.00", "Total $10.00"),
