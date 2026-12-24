@@ -117,7 +117,8 @@ class CollectionText:
         if style in ("|", ">"):
             header = self.text[node.start_mark.index:end].split("\n", 1)[0]
             suffix = " #" + header.split("#", 1)[1] if "#" in header else ""
-            new = str(new) if isinstance(new, str) else new
+            if isinstance(new, str) and not isinstance(new, DoubleQuotedScalarString):
+                new = str(new)
         if getattr(node, "flow_style", False) and node.start_mark.line != node.end_mark.line:
             return self._flow(node, old, new) + suffix
         return _render(new, flow=True, style=self._style(node, new)) + suffix
@@ -165,6 +166,10 @@ class CollectionText:
                     values = values.setdefault(part, {})
                 values[path[-1]] = new
                 return
+            if index < len(path) - 1 and not isinstance(node, MappingNode):
+                for part in reversed(path[index + 1:]):
+                    new = {part: new}
+                break
             if index < len(path) - 1:
                 parent = node
         if _implicit_null(node):

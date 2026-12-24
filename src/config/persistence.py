@@ -327,7 +327,7 @@ def _assert_not_shared(node: Any, path: tuple[str, ...]) -> None:
         )
 
 
-def _load_document(config_path: Path) -> tuple[Any, int]:
+def _load_document(config_path: Path, *, for_dump: bool = False) -> tuple[Any, int]:
     """Round-trip load the config file. Returns (document, original mode)."""
     from ruamel.yaml import YAML
 
@@ -338,7 +338,8 @@ def _load_document(config_path: Path) -> tuple[Any, int]:
         # Preserve YAML-escaped dollars through later round-trip dumps. A
         # literal password must never turn into a live environment binding.
         dollar = f"odin-dollar-{uuid.uuid4().hex}"
-        text = re.sub(r"(?<!\\)((?:\\\\)*)\\x24(?=\{)", lambda m: m[1] + dollar, text)
+        if for_dump:
+            text = re.sub(r"(?<!\\)((?:\\\\)*)\\x24(?=\{)", lambda m: m[1] + dollar, text)
         restore = {dollar: r"\x24"} if dollar in text else {}
         try:
             existing = ry.load(text)
@@ -1199,7 +1200,7 @@ def _patch_config_paths(
     config_path = _resolve_path(path).resolve()
     if not config_path.exists():
         raise ConfigPersistError("config file does not exist")
-    document, orig_mode = _load_document(config_path)
+    document, orig_mode = _load_document(config_path, for_dump=True)
     old_text = config_path.read_text()
     old_view: list = []
 

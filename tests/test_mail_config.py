@@ -161,3 +161,16 @@ async def test_first_setup_and_no_stored_password(mail):
     assert (await client.post(TEST, json={"protocol": "imap"})).status == 400
     assert (await client.put(SAVE, json={"protocol": "imap", "password": "off"})).status == 200
     assert schema.load_config(path).email.imap.password == "off"
+
+
+@pytest.mark.parametrize("section", [
+    "  smtp: # not set\n", "  smtp:\n    password: |- # note\n      old\n",
+])
+async def test_literal_survives_an_empty_section_block_and_webhook_save(mail, section):
+    client, bot, path, _ = mail
+    path.write_text("discord: {token: ''}\nemail:\n" + section)
+    body = {"protocol": "smtp", "password": "abc${OLD}"}
+    assert (await client.put(SAVE, json=body)).status == 200
+    persistence.patch_webhook_targets([{"id": "first", "url": "https://fixture.invalid"}],
+                                      changed_fields={"first": {"url"}}, path=path)
+    assert schema.load_config(path).email.smtp.password == body["password"]
