@@ -38,6 +38,18 @@ a manual or trigger run of the same schedule is going is dropped; a slot still
 waiting for its lane runs once the lane frees, even if a manual run happened
 meanwhile.
 
+## Time zones of recurring schedules
+
+A cron expression runs on the wall clock of the schedule's time zone, and on
+UTC if it has none. The Schedules page fills in your browser's zone; clear the
+field to use UTC. **Validate** lists the next five runs on that clock. The list
+and the details of a schedule name its zone. In the REST API the field is
+`cron_timezone`, an IANA name such as `Europe/Paris`, both when a schedule is
+saved and for `POST /api/schedules/validate-cron`, which always answers in UTC.
+
+A job at a fixed time runs once when clocks go back, and not again in the
+repeated hour. One-time runs have no zone: they are a single moment.
+
 ## Interrupted one-time runs
 
 A side-effecting one-time `check`, `workflow` or `webhook` run is marked as

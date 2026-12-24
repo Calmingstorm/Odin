@@ -1,23 +1,27 @@
 """A fixed-time cron job fires once when clocks fall back (cron(8) semantics)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import pytest
 
 import src.scheduler.scheduler as scheduler
-from src.scheduler.scheduler import _cron_next_run, _is_fixed_time_cron
+from src.scheduler.scheduler import _cron_next_run, _is_fixed_time_cron, preview_cron
 
 
-def _next_at(now_utc: datetime, expr: str, tz: str | None) -> str:
+def _at(now_utc: datetime, function, *args):
     class FrozenDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
             return now_utc.astimezone(tz) if tz else now_utc.replace(tzinfo=None)
 
     with mock.patch.object(scheduler, "datetime", FrozenDatetime):
-        return _cron_next_run(expr, tz)
+        return function(*args)
+
+
+def _next_at(now_utc: datetime, expr: str, tz: str | None) -> str:
+    return _at(now_utc, _cron_next_run, expr, tz)
 
 
 def _utc(*args) -> datetime:
@@ -85,6 +89,22 @@ def test_fires_through_the_fall_back_night_strictly_increase(expr):
         nxt = datetime.fromisoformat(_next_at(now, expr, NEW_YORK))
         assert nxt > now
         now = nxt
+
+
+@pytest.mark.parametrize("late", [0, 7])  # how long after its time the scheduler sees a run
+@pytest.mark.parametrize("tz,night", [
+    (NEW_YORK, _utc(2026, 11, 1, 3, 0)), ("Europe/London", _utc(2026, 10, 24, 22, 0)),
+    ("Australia/Lord_Howe", _utc(2027, 4, 3, 12, 0)), (NEW_YORK, _utc(2027, 3, 14, 5, 0)),
+    (None, _utc(2026, 11, 1, 3, 0)),
+])
+@pytest.mark.parametrize("expr", ["30 1 * * *", "0,30 1 * * *", "*/20 1 * * *", "30 * * * *",
+                                  "0 */2 * * *", "@daily"])
+def test_a_preview_lists_the_runs_the_scheduler_then_makes(expr, tz, night, late):
+    runs, now = [], night
+    for _ in range(5):
+        runs.append(_next_at(now, expr, tz))
+        now = datetime.fromisoformat(runs[-1]) + timedelta(seconds=late)
+    assert _at(night, preview_cron, expr, tz) == runs
 
 
 @pytest.mark.parametrize(

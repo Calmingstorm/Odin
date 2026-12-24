@@ -106,9 +106,9 @@ EXPECTED_TOOL_HASHES = {
     "set_permission": "c12a0a66bb423d59",
     "analyze_pdf": "80c80987452ee709",
     # Battery fixes 2026-10-21: in a web or API chat it reads the stored conversation.
-    "read_channel": "1ce1156d7d685e83",
+    "read_channel": "1721a317c2a2f00b",  # #892: a mention or a name works as well
     "add_reaction": "f466eef6573b0166",
-    "create_poll": "6fb64482c930284b",
+    "create_poll": "744c62b6b6145a4e",  # #899: Discord's limit of 32 days
     # Updated 2026-09-06: zero offset selects status; generation:0 starts paging.
     # Bounded-wait campaign: streaming/pipefail invocation guidance only.
     "manage_process": "a66115ac6abcd907",
@@ -135,7 +135,7 @@ EXPECTED_TOOL_HASHES = {
     "validate_action": "30730425312ab5f3",  # #655: describe launchd targets/states
     "email_send": "1282279440e34e6f",
     "email_search": "3a7584b725d1c134",
-    "email_read": "c88d947b915f9cf0",
+    "email_read": "dca9d08fd2c418b6",  # #910: HTML mail as text, optional links
     "email_list_recent": "f673907aa8906746",
     # MCP attachment pages: byte offsets/base64 reconstruction, unchanged input schema.
     # 4.19.1: retention is "up to 24 hours"; the oldest go earlier under quota pressure.

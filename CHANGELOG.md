@@ -4,6 +4,59 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.42.0] - 2026-12-24
+
+Twelve issues: HTML mail as text, mail in every language, port 465, channels by name, and recurring schedules in your
+own time zone. No settings change or migration is needed.
+
+### Changed
+- **Time zones on the Schedules page:** a new recurring schedule now runs on your browser's time zone unless you
+  choose another one. The page used to create them on UTC without saying so. Clear the new field to keep UTC. Validate
+  lists the next runs on that clock, and the list shows the zone of every recurring schedule. Existing schedules stay
+  on the zone they have, and `POST /api/schedules` still uses UTC when no `cron_timezone` is given (#870).
+- **HTML mail:** When a message has no readable plain-text version, `email_read` converts the HTML to text before
+  applying the length limit. Pictures with descriptions show those descriptions, text inputs show their values and
+  checkboxes show whether they are checked. Some tags stay to keep numbers apart, preserve numbered choices and show
+  where table cells are empty or span several columns. Quotes and crossed-out text are marked, as in `<s>$20</s> $10`.
+  Text that a style may hide stays in the message, marked like `<hidden?>-</hidden?>$42`. The first line reports the
+  conversion and counts web, email and phone links. With `links: true`, Odin lists up to 100 addresses instead and
+  prefers a label that isn't hidden or crossed out when an address repeats. If there is no text to show, Odin returns
+  the HTML (#910).
+- **Channels by name:** `read_channel` accepts a channel's mention or its name on the same server, besides its number.
+  It looks through the channels Odin can read: first the text channels, then voice channels, stages and threads
+  together. When no channel has the name, or several do, it still reads the current channel, but now says so. The
+  current channel is never passed over for another one with its name (#892).
+- **Polls** can stay open for up to 32 days, which is Discord's limit. More than 7 days used to be cut to 7 without a
+  word. More than 32 days, or a part of an hour, is now refused. The answer says when the poll closes (#899).
+- **MCP servers that Odin starts himself (stdio)** get 60 seconds to start instead of 20, so one that Docker, `uvx` or
+  `npx` downloads first can connect at the first attempt. A server that never answers is reported after 60 seconds.
+  Servers over HTTP keep 20 seconds (#913).
+- **API tokens and MCP tools:** each call of an MCP tool is checked against the tools the token allows at that moment,
+  as for other tools. Agents could use MCP tools that were not on the list, and running work kept them after the token
+  was changed or deleted. Agents and loops started in the WebUI therefore lose their MCP tools when that login ends,
+  as they already lost the others. Work started in Discord has no token and is not affected (#930).
+- **Loops that end in failure** say so. After its last run a loop posts that all its runs, or the last one, failed,
+  with the reason, and has the status `error` if none succeeded. It used to post "completed". An answer that was cut
+  off stays out of that message, and out of the one after five failures in a row, which used to post it (#925).
+- **Silent loops** no longer post that they run less often after three equal results. They still post when they end
+  (#869).
+
+### Fixed
+- **Mail in every language:** `email_search` finds words with letters such as "ü" or "é", and folders with such
+  letters or an "&" in their name can be opened. In mail that Odin sends, a recipient's name with such letters no
+  longer hides the address from the receiver's mail program (#908).
+- **Attachments:** `email_search` and `email_list_recent` mark the mails that have attachments. The mark was missing on
+  nearly all of them (#909).
+- **Mail servers on port 465** work. Sending waited there until the time limit and then failed (#911).
+- **Paused turns on custom endpoints** resume when their context had been shortened and the endpoint uses a reasoning
+  setting. They were refused, and their work was lost. Turns already paused by an older version resume too (#924).
+- **Cron preview:** an expression that never runs, such as 30 February, is answered as not valid instead of with
+  HTTP 500. `POST /api/schedules/validate-cron` accepts `cron_timezone` (#870).
+- **Cron expressions that end,** with years in the seventh field, also run on their last date and then stop. In UTC and
+  in time zones behind it, that run never started. In zones ahead of it, one more was planned at a wrong hour. Both
+  wrote an error to the log about every second. If that wrong run is already planned when you update, it still
+  happens, once (#870).
+
 ## [4.41.1] - 2026-12-23
 
 Three fixes, and background tasks now keep to the tools an API token allows. No settings change or migration is needed.

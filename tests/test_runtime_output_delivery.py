@@ -214,8 +214,9 @@ async def test_autonomous_mcp_dispatch_retains_before_model_cap(tmp_path):
             text=text, server="fixture", tool="echo", generation=1,
             negotiated_version="test", status="ok")),
     )
-    result = await runner.dispatch_loop_tool_inner(
-        "mcp_fixture_echo", {}, state().message, "reader")
+    message = state().message
+    message.allowed_tools = [*message.allowed_tools, "mcp_fixture_echo"]
+    result = await runner.dispatch_loop_tool_inner("mcp_fixture_echo", {}, message, "reader")
     assert result.ok
     assert len(result.output) <= 12000
     assert reconstruct(runner._tool_executor, result.output) == text

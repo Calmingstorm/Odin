@@ -32,7 +32,9 @@ class TestPureHelpers:
         single = email_lib.message_from_string(
             "Content-Type: text/plain; charset=x-obsolete-encoding\r\n\r\nplain ascii body")
         assert ec._extract_body(single, 5000) == "plain ascii body"
-        for subtype, expected in (("plain", "part body"), ("html", "[HTML content]\npart body")):
+        for subtype, expected in (
+            ("plain", "part body"), ("html", "[HTML mail shown as text.]\npart body")
+        ):
             multi = email_lib.message_from_string(
                 "Content-Type: multipart/alternative; boundary=b\r\n\r\n"
                 f"--b\r\nContent-Type: text/{subtype}; charset=unknown-8bit\r\n\r\n"
@@ -49,8 +51,7 @@ class TestPureHelpers:
         msg = email_lib.message_from_string(
             "Content-Type: multipart/alternative; boundary=b\r\n\r\n"
             "--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>hi</p>\r\n--b--\r\n")
-        out = ec._extract_body(msg, 5000)
-        assert out.startswith("[HTML content]") and "<p>hi</p>" in out
+        assert ec._extract_body(msg, 5000) == "[HTML mail shown as text.]\nhi"
 
     def test_extract_body_multipart_none(self):
         msg = email_lib.message_from_string(
@@ -78,13 +79,13 @@ class TestPureHelpers:
         msg.attach(email_lib.mime.text.MIMEText("REAL BODY", "plain"))
         assert ec._extract_body(msg, 1000) == "REAL BODY"
 
-    def test_html_only_body_with_text_attachment_returns_html(self):
+    def test_html_only_body_with_text_attachment_returns_the_html_part(self):
         msg = email_lib.mime.multipart.MIMEMultipart()
         msg.attach(email_lib.mime.text.MIMEText("<p>REAL HTML</p>", "html"))
         attachment = email_lib.mime.text.MIMEText("ATTACHMENT TEXT", "plain")
         attachment.add_header("Content-Disposition", "attachment", filename="notes.txt")
         msg.attach(attachment)
-        assert ec._extract_body(msg, 1000) == "[HTML content]\n<p>REAL HTML</p>"
+        assert ec._extract_body(msg, 1000) == "[HTML mail shown as text.]\nREAL HTML"
 
     def test_forwarded_message_attachment_is_not_the_body(self):
         msg = email_lib.mime.multipart.MIMEMultipart()

@@ -8,7 +8,9 @@ import { confirmDialog } from '../confirm.js';
 import { formatTs, formatAge, formatDuration } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
-import { analyzeLocalDateTime, enforceExclusiveTiming } from '../schedule-time.js';
+import {
+  analyzeLocalDateTime, browserTimeZone, enforceExclusiveTiming, formatInZone, timeZoneNames,
+} from '../schedule-time.js';
 
 const AVAILABILITY_POLL_MS = 5000;
 
@@ -40,6 +42,27 @@ export function scheduleActionRequiresConnection(action) {
 
 export function scheduleActionAvailable(status, action) {
   return !scheduleActionRequiresConnection(action) || status?.available === true;
+}
+
+function blankForm() {
+  return {
+    description: '',
+    action: 'reminder',
+    channel_id: '',
+    cron: '',
+    cron_timezone: browserTimeZone(),
+    run_at: '',
+    message: '',
+    tool_name: '',
+    tool_input_str: '',
+    steps_str: '',
+    report_format: '',
+    webhook_url: '',
+    webhook_method: 'POST',
+    webhook_headers_str: '',
+    webhook_body: '',
+    webhook_expected_status_str: '',
+  };
 }
 
 export function resolveScheduleRearmInstant(analysis, occurrence = null) {
@@ -126,9 +149,9 @@ export default {
             <!-- Cron helper -->
             <div v-if="cronResult" class="mt-2 text-xs">
               <div v-if="cronResult.valid" class="text-green-400">
-                Valid. Next runs:
+                Valid. Next runs on the {{ cronResult.zone }} clock:
                 <div v-for="(run, i) in cronResult.next_runs" :key="i" class="text-gray-400 ml-2">
-                  {{ formatTs(run) }} ({{ formatFuture(run) }})
+                  {{ formatInZone(run, cronResult.zone) }} ({{ formatFuture(run) }})
                 </div>
               </div>
               <div v-else class="text-red-400">{{ cronResult.error }}</div>
@@ -141,6 +164,17 @@ export default {
                 {{ p.label }}
               </button>
             </div>
+            <label class="text-gray-400 text-xs block mt-2">Time zone of the cron expression
+            <input v-model="form.cron_timezone" type="text" class="hm-input" placeholder="UTC"
+                   list="schedule-time-zones" autocomplete="off" spellcheck="false"
+                   @input="onZoneInput($event.target.value)" />
+            </label>
+            <datalist id="schedule-time-zones">
+              <option v-for="zone in timeZones" :key="zone" :value="zone"></option>
+            </datalist>
+            <p class="text-xs text-gray-500 mt-1">
+              {{ form.cron_timezone.trim() ? 'Clear it to use UTC.' : 'Empty: the expression runs on the UTC clock.' }}
+            </p>
           </div>
           <div>
             <label class="text-gray-400 text-xs block mb-1">One-Time (your local time)
@@ -338,7 +372,7 @@ export default {
                 <span v-else class="badge badge-success">cron</span>
               </td>
               <td class="text-sm text-gray-400 font-mono mobile-hide">
-                <span v-if="s.cron">{{ s.cron }}</span>
+                <template v-if="s.cron">{{ s.cron }}<div class="text-xs text-gray-500">{{ s.timezone || 'UTC' }}</div></template>
                 <span v-else-if="s.run_at">{{ formatTs(s.run_at) }}</span>
                 <span v-else-if="s.trigger">{{ s.trigger.source || 'webhook' }}</span>
                 <span v-else>-</span>
@@ -443,8 +477,9 @@ export default {
                     <div v-else><span class="sched-detail-label">Report</span><span>plain text</span></div>
                     <div><span class="sched-detail-label">Next run</span>
                       <span v-if="s.next_run">{{ formatFuture(s.next_run) }}</span>
-                      <span v-else>on trigger</span>
+                      <span v-else>{{ s.cron || s.one_time ? 'none' : 'on trigger' }}</span>
                     </div>
+                    <div v-if="s.cron" class="phone-wrap"><span class="sched-detail-label">Time zone</span><span>{{ s.timezone || 'UTC' }}</span></div>
                     <div><span class="sched-detail-label">Created</span><span>{{ formatTs(s.created_at) }}</span></div>
                   </div>
 
@@ -500,23 +535,8 @@ export default {
 
     // Create form
     const showCreate = ref(false);
-    const form = ref({
-      description: '',
-      action: 'reminder',
-      channel_id: '',
-      cron: '',
-      run_at: '',
-      message: '',
-      tool_name: '',
-      tool_input_str: '',
-      steps_str: '',
-      report_format: '',
-      webhook_url: '',
-      webhook_method: 'POST',
-      webhook_headers_str: '',
-      webhook_body: '',
-      webhook_expected_status_str: '',
-    });
+    const form = ref(blankForm());
+    const timeZones = timeZoneNames();
     const creating = ref(false);
     const createError = ref(null);
     const selectedActionAvailable = computed(
@@ -554,6 +574,14 @@ export default {
     // Cron validation
     const cronResult = ref(null);
     const validatingCron = ref(false);
+    // A preview belongs to the expression and the zone it was asked for: once
+    // either changes, the one on screen goes and a late answer is not shown.
+    let cronCheck = 0;
+    function clearCronResult() {
+      cronCheck += 1;
+      cronResult.value = null;
+      validatingCron.value = false;
+    }
     const cronPresets = [
       { label: 'Every hour', expr: '0 * * * *' },
       { label: 'Every 6h', expr: '0 */6 * * *' },
@@ -616,13 +644,18 @@ export default {
       // value explicitly so exclusivity never depends on listener ordering.
       form.value.cron = value;
       enforceExclusiveTiming(form.value, 'cron');
-      cronResult.value = null;
+      clearCronResult();
+    }
+
+    function onZoneInput(value = form.value.cron_timezone) {
+      form.value.cron_timezone = value;
+      clearCronResult();
     }
 
     function onRunAtInput(value = form.value.run_at) {
       form.value.run_at = value;
       enforceExclusiveTiming(form.value, 'run_at');
-      cronResult.value = null;
+      clearCronResult();
     }
 
     function rearmAnalysis(schedule) {
@@ -672,14 +705,20 @@ export default {
     }
 
     async function validateCron() {
-      const expr = form.value.cron.trim();
-      if (!expr) return;
+      const expression = form.value.cron.trim();
+      if (!expression) return;
+      const zone = form.value.cron_timezone.trim();
+      const check = ++cronCheck;
       validatingCron.value = true;
+      let result;
       try {
-        cronResult.value = await api.post('/api/schedules/validate-cron', { expression: expr });
+        result = await api.post('/api/schedules/validate-cron',
+          zone ? { expression, cron_timezone: zone } : { expression });
       } catch (e) {
-        cronResult.value = { valid: false, error: e.message };
+        result = { valid: false, error: e.message };
       }
+      if (check !== cronCheck) return;
+      cronResult.value = { ...result, zone: zone || 'UTC' };
       validatingCron.value = false;
     }
 
@@ -763,7 +802,11 @@ export default {
         action: f.action,
         channel_id: f.channel_id.trim(),
       };
-      if (f.cron.trim()) payload.cron = f.cron.trim();
+      if (f.cron.trim()) {
+        payload.cron = f.cron.trim();
+        // Without a zone the server runs the expression on UTC.
+        if (f.cron_timezone.trim()) payload.cron_timezone = f.cron_timezone.trim();
+      }
       if (f.run_at.trim()) {
         // The field is datetime-local, i.e. the operator's WALL CLOCK. Send an
         // explicit instant: a naive string was stamped UTC server-side, so
@@ -855,14 +898,8 @@ export default {
       try {
         await api.post('/api/schedules', payload);
         toast.success('Schedule created');
-        form.value = {
-          description: '', action: 'reminder', channel_id: '',
-          cron: '', run_at: '', message: '', tool_name: '', tool_input_str: '', steps_str: '',
-          report_format: '',
-          webhook_url: '', webhook_method: 'POST', webhook_headers_str: '',
-          webhook_body: '', webhook_expected_status_str: '',
-        };
-        cronResult.value = null;
+        form.value = blankForm();
+        clearCronResult();
         showCreate.value = false;
         await fetchSchedules();
       } catch (e) {
@@ -1018,13 +1055,13 @@ export default {
       selectedActionAvailable, actionAvailable,
       showCreate, form, creating, createError, runAtUtcPreview,
       runAtAnalysis, runAtOccurrence,
-      cronResult, validatingCron, cronPresets,
+      cronResult, validatingCron, cronPresets, timeZones,
       runningId, deletingId, togglingId, resettingId, reportUpdatingId, flushReportFormatTimers,
       rearmingId, rearmRunAt, rearmOccurrences, rearmAnalysis,
       expandedId, history, historyLoading, historyError,
       cronCount, oneTimeCount, webhookCount, pausedCount, failingCount,
-      formatTs, formatAge, formatFuture, formatMs, formatDuration,
-      onCronInput, onRunAtInput, validateCron, toggleExpand,
+      formatTs, formatInZone, formatAge, formatFuture, formatMs, formatDuration,
+      onCronInput, onZoneInput, onRunAtInput, validateCron, toggleExpand,
       fetchSchedules, fetchSchedulingAvailability, doCreate, doRunNow, doTogglePause, doUpdateReportFormat, doResetFailures, doDelete,
       setRearmRunAt, setRearmOccurrence, doRearmSchedule,
     };

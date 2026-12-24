@@ -712,8 +712,15 @@ def validate_payload(payload: Any) -> None:
                 _fail("_gen_identity", "codex effort must be resolved")
             if model_rejects_effort(model, effort):
                 _fail("_gen_identity", "codex model/effort pair is incompatible")
-        elif effort is not None:
-            _fail("_gen_identity", "non-codex provider cannot carry codex effort")
+        elif provider == "ollama":
+            if effort is not None:
+                _fail("_gen_identity", "ollama has no effort")
+        elif effort is not None and (
+            not isinstance(effort, str) or not effort.strip() or len(effort) > 64
+        ):
+            # A custom endpoint's effort is its own word for it ("adaptive",
+            # "high"), so there is no list of them to check against (#924).
+            _fail("_gen_identity", "effort must be null or a short name")
         ladder = gen_identity.get("ladder")
         if (
             not isinstance(ladder, list)

@@ -135,6 +135,7 @@ class CommsTools(HandlerBase):
 
     async def _handle_email_read(self, inp: dict) -> str:
         from ..email_client import read_email
+        from ..page_links import links_wanted
 
         cfg = self._email_cfg()
         if cfg is None:
@@ -154,6 +155,7 @@ class CommsTools(HandlerBase):
                 max_body_chars=cfg.max_body_chars,
                 timeout=cfg.connect_timeout_seconds,
                 tls_verify=cfg.tls_verify,
+                links=links_wanted(inp.get("links")),
             )
             lines = [
                 f"From: {result['from']}",

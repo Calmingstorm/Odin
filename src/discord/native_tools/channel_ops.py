@@ -8,8 +8,9 @@ internally).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import discord
 
@@ -34,6 +35,79 @@ _CONTEXT_ONLY = (
     " This is context for YOU — do not paste or echo these messages. "
     "Respond with your own summary, analysis, or action."
 )
+# A channel as Discord writes it inside a message.
+_CHANNEL_MENTION = re.compile(r"<#(\d+)>")
+# Discord keeps a poll open for at most 32 days.
+_MAX_POLL_HOURS = 32 * 24
+
+
+def _requested_channel(value) -> str:
+    """The channel a call names, as a number or a name; "" for the current one."""
+    requested = str(default_if_empty(value, "")).strip()
+    mention = _CHANNEL_MENTION.fullmatch(requested)
+    return mention.group(1) if mention else requested
+
+
+async def _can_read(channel) -> bool:
+    """Whether Odin may read this channel's messages. discord.py lists hidden ones too."""
+    me = channel.guild.me
+    try:
+        may = channel.permissions_for(me)
+    except discord.ClientException:  # a thread whose channel is gone
+        return False
+    if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) and not may.connect:
+        return False
+    if not (may.view_channel and may.read_message_history):
+        return False
+    if isinstance(channel, discord.Thread) and channel.is_private() and not may.manage_threads:
+        # Only its members read it. discord.py also lists threads that Odin was removed
+        # from, so Discord is asked. Any other error than these two is no answer.
+        try:
+            await channel.fetch_member(me.id)
+        except (discord.Forbidden, discord.NotFound):
+            return False
+    return True
+
+
+async def _channels_named(current, name: str) -> list:
+    """The channels with this name that Odin can read on the current one's server.
+
+    Upper and lower case are alike, and "#general" is also a way to write "general". A text
+    channel goes before all others: a new server has a text channel "general" and a voice
+    channel "General". The current channel counts too if it has the name, so that no other
+    is read in its place.
+    """
+    literal = name.strip().casefold()
+    wanted = {literal, literal.removeprefix("#").strip()}
+    guild = getattr(current, "guild", None)
+
+    async def readable(*kinds: str) -> list:
+        return [ch for kind in kinds for ch in getattr(guild, kind, ())
+                if ch.name.casefold() in wanted and await _can_read(ch)]
+
+    named = (await readable("text_channels")
+             or await readable("voice_channels", "stage_channels", "threads"))
+    own_name = getattr(current, "name", None)
+    if own_name and own_name.casefold() in wanted and current not in named:
+        named.append(current)
+    return named
+
+
+def _current_channel_note(requested: str, named: list, current) -> str:
+    """Says that a read is of the current channel, not of the one that was named (#892)."""
+    name = getattr(current, "name", None)
+    here = "the current channel" + (f", #{name}" if name else "")
+    if not named:
+        # A forum or a category can have the name, but holds no messages itself.
+        return f"[No readable channel here is named '{requested}', so this is {here}.]\n"
+    places = []
+    for ch in named[:10]:
+        parent = ch.parent if isinstance(ch, discord.Thread) else getattr(ch, "category", None)
+        places.append(ch.mention + (f" in {parent}" if parent else ""))
+    return (
+        f"[{len(named)} channels here are named '{requested}': {', '.join(places)}. To read one "
+        f"of them, pass its number. This is {here}.]\n"
+    )
 
 
 def _stored_record_line(record) -> str:
@@ -110,18 +184,18 @@ class ChannelOpsTools:
         """Read recent messages from a Discord channel.
 
         Returns formatted channel history including messages from all users
-        and bots — not just the bot's own session history. A web or API chat
-        has no Discord history: there, omitting ``channel_id`` (or naming
-        this chat) reads this chat's stored session instead, and nothing
-        else ever reads a stored session.
+        and bots — not just the bot's own session history. ``channel_id`` is
+        a channel's number, its mention or its name on this server. A web or
+        API chat has no Discord history: there, omitting ``channel_id`` (or
+        naming this chat) reads this chat's stored session instead, and
+        nothing else ever reads a stored session.
         """
-        channel_id = inp.get("channel_id")
+        requested = _requested_channel(inp.get("channel_id"))
         current = getattr(message, "channel", None)
         if current is not None and getattr(current, "reads_stored_session", False) is True:
-            requested = default_if_empty(channel_id)
-            if requested is None or str(requested) == str(current.id):
+            if not requested or requested == str(current.id):
                 return self._read_stored_session(current, inp.get("limit"))
-            if not str(requested).isdigit():
+            if not requested.isdigit():
                 return ToolFailure(
                     f"Channel {requested} not found. In this chat, omit channel_id to read "
                     "this conversation, or pass a Discord channel's numeric ID."
@@ -131,15 +205,30 @@ class ChannelOpsTools:
         except ValueError:
             return ToolFailure("limit must be a whole number.")
 
-        # Resolve channel — fall back to current if channel_id is missing or non-numeric
-        if channel_id and channel_id.isdigit():
-            channel = self.get_channel(int(channel_id))
+        note = ""
+        if requested.isdigit():
+            channel = self.get_channel(int(requested))
             if not channel:
-                return ToolFailure(f"Channel {channel_id} not found or not accessible.")
+                return ToolFailure(f"Channel {requested} not found or not accessible.")
         else:
-            channel = getattr(message, "channel", None)
+            channel = current
             if not channel:
                 return ToolFailure("No channel context available.")
+            if requested:
+                try:
+                    named = await _channels_named(channel, requested)
+                except Exception:
+                    # The error can name a private thread that Odin is not in.
+                    log.warning("Could not look up a channel by its name", exc_info=True)
+                    return ToolFailure(
+                        "Could not look up the channel by its name, so none was read. "
+                        "Try again, or pass its number."
+                    )
+                # A name that fits no channel, or several, reads the current one and says so.
+                if len(named) == 1:
+                    channel = named[0]
+                else:
+                    note = _current_channel_note(requested, named, channel)
 
         try:
             messages = []
@@ -165,7 +254,7 @@ class ChannelOpsTools:
                 messages.append(f"[{ts}] {author}{bot_tag}: {body}")
 
             if not messages:
-                return "No messages found in channel."
+                return note + "No messages found in channel."
 
             # Reverse so oldest is first (channel.history returns newest first)
             messages.reverse()
@@ -176,7 +265,7 @@ class ChannelOpsTools:
 
             # Prefix with instruction — these messages are context, not output
             return (
-                f"[Channel history: {len(messages)} messages read. "
+                f"{note}[Channel history: {len(messages)} messages read. "
                 "Oldest first, times in UTC. "
                 "This is context for YOU — do not paste or echo these messages. "
                 "Respond with your own summary, analysis, or action.]\n" + result
@@ -252,8 +341,6 @@ class ChannelOpsTools:
 
     async def _handle_create_poll(self, message, inp: dict) -> str:
         """Create a Discord native poll in the current channel."""
-        from datetime import timedelta
-
         question = inp.get("question")
         options = inp.get("options", [])
         if not question or not options:
@@ -263,10 +350,18 @@ class ChannelOpsTools:
         # Scrub secrets from poll content before sending to Discord
         question = scrub_response_secrets(str(question))
         options = [scrub_response_secrets(str(opt)) for opt in options]
+        hours = inp.get("duration_hours")
         try:
-            duration_hours = min(int_or_default(inp.get("duration_hours"), 24), 168)
+            if isinstance(hours, float) and not hours.is_integer():
+                raise ValueError
+            # Models fill an optional field with 0 as well as with nothing.
+            duration_hours = int_or_default(hours, 24) or 24
         except ValueError:
-            return ToolFailure("duration_hours must be a whole number.")
+            return ToolFailure("duration_hours must be a whole number. No poll was posted.")
+        if not 1 <= duration_hours <= _MAX_POLL_HOURS:
+            return ToolFailure(
+                f"duration_hours must be from 1 to {_MAX_POLL_HOURS} (32 days). No poll was posted."
+            )
         multiple = inp.get("multiple", False)
         try:
             poll = discord.Poll(
@@ -277,7 +372,8 @@ class ChannelOpsTools:
             for opt in options:
                 poll.add_answer(text=opt)
             await message.channel.send(poll=poll)
-            return "Poll created."
+            closes = datetime.now(UTC) + timedelta(hours=duration_hours)
+            return f"Poll created. It closes {closes:%Y-%m-%d %H:%M} UTC."
         except Exception as e:
             return ToolFailure(f"Failed to create poll: {e}")
 

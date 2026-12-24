@@ -151,7 +151,7 @@ async def test_create_poll_blank_duration_uses_default(blank):
     message.channel.send = AsyncMock()
     out = await _channel_ops()._handle_create_poll(
         message, {"question": "Lunch?", "options": ["a", "b"], "duration_hours": blank})
-    assert out == "Poll created."
+    assert out.startswith("Poll created. It closes ")
     poll = message.channel.send.await_args.kwargs["poll"]
     assert poll.duration.total_seconds() == 24 * 3600
 

@@ -11,8 +11,11 @@ from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 import discord
 from src.discord.native_tools.channel_ops import ChannelOpsTools
+from src.tools.execution_outcome import ToolFailure
 
 
 def _forbidden():
@@ -217,13 +220,43 @@ class TestCreatePoll:
         assert "maximum of 10" in await t._handle_create_poll(
             _message(), {"question": "q", "options": [str(i) for i in range(11)]})
 
-    async def test_success(self):
+    @pytest.mark.parametrize("asked,hours", [
+        (5, 5), (168, 168), (336, 336), (768, 768),
+        (0, 24),  # a placeholder for "not given", as null and "" are
+        (24.0, 24),
+    ])
+    async def test_stays_open_as_long_as_asked_and_says_when_it_closes(self, asked, hours):
+        """#899: anything over 7 days was cut to 7 and reported as created."""
         t = _tools()
         msg = _message()
+        before = datetime.now(UTC)
         out = await t._handle_create_poll(
-            msg, {"question": "Pick", "options": ["a", "b"], "duration_hours": 5})
-        assert out == "Poll created."
-        msg.channel.send.assert_awaited_once()
+            msg, {"question": "Pick", "options": ["a", "b"], "duration_hours": asked})
+        after = datetime.now(UTC)
+        poll = msg.channel.send.await_args.kwargs["poll"]
+        assert poll._to_dict()["duration"] == hours  # what Discord is sent
+        closes = datetime.strptime(out, "Poll created. It closes %Y-%m-%d %H:%M UTC.")
+        closes = closes.replace(tzinfo=UTC)
+        length = timedelta(hours=hours)
+        assert before + length - timedelta(minutes=1) < closes <= after + length
+
+    @pytest.mark.parametrize("asked", [768.5, 0.5, 1.9])
+    async def test_a_part_of_an_hour_is_refused_not_cut_off(self, asked):
+        msg = _message()
+        out = await _tools()._handle_create_poll(
+            msg, {"question": "Pick", "options": ["a", "b"], "duration_hours": asked})
+        assert isinstance(out, ToolFailure)
+        assert out == "duration_hours must be a whole number. No poll was posted."
+        msg.channel.send.assert_not_awaited()
+
+    @pytest.mark.parametrize("asked", [769, 100_000, -3])
+    async def test_a_length_discord_does_not_allow_is_refused_with_the_limit(self, asked):
+        msg = _message()
+        out = await _tools()._handle_create_poll(
+            msg, {"question": "Pick", "options": ["a", "b"], "duration_hours": asked})
+        assert isinstance(out, ToolFailure)
+        assert out == "duration_hours must be from 1 to 768 (32 days). No poll was posted."
+        msg.channel.send.assert_not_awaited()
 
     async def test_send_error(self):
         t = _tools()

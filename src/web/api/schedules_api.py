@@ -8,13 +8,11 @@ parity contract pins.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from aiohttp import web
 from croniter import croniter
 
 from ...odin_log import get_logger
-from ...scheduler.scheduler import ScheduleConnectionUnavailableError
+from ...scheduler.scheduler import ScheduleConnectionUnavailableError, preview_cron
 from ..api_common import (
     _MAX_DESCRIPTION_LEN,
     _safe_int_param,
@@ -203,6 +201,7 @@ def register_schedules(routes: web.RouteTableDef, bot) -> None:
 
     @routes.post("/api/schedules/validate-cron")
     async def validate_cron(request: web.Request) -> web.Response:
+        """Check a cron expression and list its next runs, on ``cron_timezone``'s clock if given."""
         try:
             data = await request.json()
         except Exception:
@@ -212,17 +211,14 @@ def register_schedules(routes: web.RouteTableDef, bot) -> None:
             return web.json_response({"error": "expression is required"}, status=400)
         if not croniter.is_valid(expr):
             return web.json_response({"valid": False, "error": "Invalid cron expression"})
-        # Return next 5 run times, on the SAME clock the scheduler fires on.
-        # This used to build them from a naive datetime.now() — server-local —
-        # and serialize without an offset, while the real next_run comes from
-        # _cron_next_run in UTC. The browser then parsed the offset-less string
-        # as local time, so the preview an operator trusts before clicking
-        # Create was wrong by the server/browser offset.
-        from ...scheduler.scheduler import _utc_iso
-
-        now = datetime.now(UTC)
-        cr = croniter(expr, now)
-        next_runs = [_utc_iso(cr.get_next(datetime)) for _ in range(5)]
+        # The next 5 runs, found with the scheduler's own rules and on the clock
+        # the schedule would have: cron_timezone's, or UTC without one, as in
+        # POST /api/schedules. Every time carries its UTC offset, so the browser
+        # can't take it for a local one.
+        try:
+            next_runs = preview_cron(expr, data.get("cron_timezone"))
+        except ValueError as e:
+            return web.json_response({"valid": False, "error": _sanitize_error(e)})
         return web.json_response({"valid": True, "next_runs": next_runs})
 
 
