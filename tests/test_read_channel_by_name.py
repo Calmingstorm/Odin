@@ -156,12 +156,57 @@ async def test_a_channel_that_odin_cannot_read_does_not_count_and_is_not_named(s
     assert (await server.read("lounge")).startswith("[No readable channel here is named 'lounge'")
 
 
-@pytest.mark.parametrize("more,read", [
-    ({}, 1), ({"member": {"join_timestamp": "2026-12-01T00:00:00+00:00", "flags": 0}}, 9)])
-async def test_a_private_thread_counts_when_odin_is_in_it(server, more, read):
-    thread = _thread(9, "plans for sam", 5, kind=12, **more)
-    server.guild._add_thread(discord.Thread(guild=server.guild, state=server.state, data=thread))
-    assert (await server.read("plans for sam")).endswith(HEADER + _said(read))
+JOINED = {"id": "18", "user_id": "7", "join_timestamp": "2026-12-01T00:00:00+00:00", "flags": 0}
+
+
+async def test_a_private_thread_counts_only_while_odin_is_in_it(server):
+    """discord.py's own list is behind: it keeps a thread after Odin's removal from it, and
+    after a new connection it does not know which ones he is in. So Discord is asked."""
+    asked, inside = [], True
+
+    async def get_thread_member(thread_id, user_id):
+        asked.append((thread_id, user_id))
+        if inside:
+            return JOINED
+        raise discord.Forbidden(MagicMock(status=403, reason="Forbidden"),
+                                {"code": 50001, "message": "Missing Access"})
+
+    server.state.http.get_thread_member = get_thread_member
+    threads = [_thread(18, "project", 5, kind=12), _thread(19, "Project", 6)]
+    server.state.parse_thread_list_sync({
+        "guild_id": "11", "threads": threads, "members": [JOINED]})
+    thread = server.guild.get_thread(18)
+    assert thread.me is None  # though the sync says that he is a member
+    assert await server.read("project") == (
+        "[2 channels here are named 'project': <#18> in help, <#19> in help. To read one of "
+        "them, pass its number. This is the current channel, #random.]\n" + HEADER + _said(1))
+    assert asked == [(18, 7)]  # nothing is asked about a public one
+
+    server.state.parse_thread_members_update({
+        "guild_id": "11", "id": "18", "member_count": 1, "added_members": [JOINED]})
+    server.state.parse_thread_members_update({
+        "guild_id": "11", "id": "18", "member_count": 0, "removed_member_ids": ["7"]})
+    inside = False
+    assert server.guild.get_thread(18) is thread and thread.me is not None  # it still lists him
+    assert await server.read("project") == HEADER + _said(19)
+
+    server.state.parse_thread_delete({"guild_id": "11", "id": "19", "parent_id": "6", "type": 11})
+    assert (await server.read("project")).startswith("[No readable channel here is named 'project'")
+
+
+async def test_a_thread_whose_channel_is_gone_does_not_count(server):
+    server.guild._add_thread(discord.Thread(
+        guild=server.guild, state=server.state, data=_thread(18, "project", 99)))
+    assert (await server.read("project")).startswith("[No readable channel here is named 'project'")
+
+
+async def test_who_may_manage_threads_reads_private_ones_without_being_in_them(server):
+    rights = discord.Permissions(MAY.value, manage_threads=True)
+    server.guild.default_role._permissions = rights.value
+    server.state.http.get_thread_member = AsyncMock(side_effect=AssertionError("not needed"))
+    server.guild._add_thread(discord.Thread(
+        guild=server.guild, state=server.state, data=_thread(18, "project", 5, kind=12)))
+    assert await server.read("project") == HEADER + _said(18)
 
 
 @pytest.mark.parametrize("channel_id", ["999", "<#999>"])

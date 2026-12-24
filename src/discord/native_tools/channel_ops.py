@@ -48,21 +48,28 @@ def _requested_channel(value) -> str:
     return mention.group(1) if mention else requested
 
 
-def _can_read(channel) -> bool:
+async def _can_read(channel) -> bool:
     """Whether Odin may read this channel's messages. discord.py lists hidden ones too."""
+    me = channel.guild.me
     try:
-        may = channel.permissions_for(channel.guild.me)
+        may = channel.permissions_for(me)
     except discord.ClientException:  # a thread whose channel is gone
         return False
     if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) and not may.connect:
         return False
-    if isinstance(channel, discord.Thread) and channel.is_private():
-        if channel.me is None and not may.manage_threads:
+    if not (may.view_channel and may.read_message_history):
+        return False
+    if isinstance(channel, discord.Thread) and channel.is_private() and not may.manage_threads:
+        # Only its members read it. discord.py also lists threads that Odin was removed
+        # from, so Discord is asked.
+        try:
+            await channel.fetch_member(me.id)
+        except discord.HTTPException:
             return False
-    return may.view_channel and may.read_message_history
+    return True
 
 
-def _channels_named(current, name: str) -> list:
+async def _channels_named(current, name: str) -> list:
     """The channels with this name that Odin can read on the current one's server.
 
     Upper and lower case are alike. Text channels go first: a new server has a
@@ -74,7 +81,7 @@ def _channels_named(current, name: str) -> list:
     named: list = []
     for kind in ("text_channels", "voice_channels", "stage_channels", "threads"):
         named = [ch for ch in getattr(guild, kind, ())
-                 if ch.name.casefold() == wanted and _can_read(ch)]
+                 if ch.name.casefold() == wanted and await _can_read(ch)]
         if named:
             break
     if current not in named and (getattr(current, "name", None) or "").casefold() == wanted:
@@ -205,7 +212,7 @@ class ChannelOpsTools:
             if not channel:
                 return ToolFailure("No channel context available.")
             if requested:
-                named = _channels_named(channel, requested)
+                named = await _channels_named(channel, requested)
                 if len(named) == 1:
                     channel = named[0]
                 else:
