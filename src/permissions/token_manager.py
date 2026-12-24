@@ -35,12 +35,14 @@ def _hash_token(raw: str) -> str:
 
 
 class _StoredToken:
-    __slots__ = ("token_hash", "token_prefix", "identity")
+    __slots__ = ("token_hash", "token_prefix", "identity", "generation")
 
-    def __init__(self, token_hash: str, token_prefix: str, identity: ApiTokenIdentity) -> None:
+    def __init__(self, token_hash: str, token_prefix: str, identity: ApiTokenIdentity,
+                 generation: str = "") -> None:
         self.token_hash = token_hash
         self.token_prefix = token_prefix
         self.identity = identity
+        self.generation = generation
 
 
 class _IdentityIssuer:
@@ -132,6 +134,13 @@ class TokenAuthSnapshot:
             return None
         entry = next(e for e in self._entries if e.identity.user_id == identity.user_id)
         return self._fingerprint(entry)
+
+    def schedule_generation(self, identity: ApiTokenIdentity) -> str | None:
+        """A new account gets a new generation. Regenerating its key does not."""
+        if not self.identity_is_current(identity):
+            return None
+        entry = next(e for e in self._entries if e.identity.user_id == identity.user_id)
+        return entry.generation
 
     def restore_identity(self, user_id: str, fingerprint: str) -> ApiTokenIdentity | None:
         if self.credential_store_auth_required:
@@ -281,7 +290,8 @@ class ApiTokenManager:
                             "user_id": user_id,
                         }
                     )
-                parsed[user_id] = _StoredToken(token_hash, token_prefix, identity)
+                parsed[user_id] = _StoredToken(token_hash, token_prefix, identity,
+                                               entry.get("account_generation", ""))
                 positions.setdefault(user_id, []).append(index)
                 reason = ""
             except Exception:
@@ -349,6 +359,7 @@ class ApiTokenManager:
                 previous is not None
                 and previous.token_hash == entry.token_hash
                 and previous.token_prefix == entry.token_prefix
+                and previous.generation == entry.generation
                 and previous.identity == entry.identity
             ):
                 parsed[user_id] = previous
@@ -396,6 +407,8 @@ class ApiTokenManager:
             del d["token"]
             d["token_hash"] = st.token_hash
             d["token_prefix"] = st.token_prefix
+            if st.generation:
+                d["account_generation"] = st.generation
             if (
                 user_id in self._valid_positions
                 and self._valid_positions[user_id][-1] not in removed
@@ -578,6 +591,7 @@ class ApiTokenManager:
                 token_hash=_hash_token(raw_token),
                 token_prefix=raw_token[:8],
                 identity=ApiTokenIdentity(**{**identity.model_dump(), "token": ""}),
+                generation=secrets.token_hex(16),
             )
             self._save(candidate)
             log.info("Created API token for user_id=%s label=%s tier=%s", user_id, label, tier)
@@ -613,7 +627,8 @@ class ApiTokenManager:
                              "send default_host too (empty clears it)")
             identity = ApiTokenIdentity.model_validate(fields)
             candidate = dict(self._tokens)
-            candidate[user_id] = _StoredToken(st.token_hash, st.token_prefix, identity)
+            candidate[user_id] = _StoredToken(
+                st.token_hash, st.token_prefix, identity, st.generation)
             self._save(candidate)
             log.info("Updated API token for user_id=%s fields=%s", user_id, list(kwargs.keys()))
             return identity
@@ -631,6 +646,7 @@ class ApiTokenManager:
                 _hash_token(raw_token),
                 raw_token[:8],
                 st.identity.model_copy(deep=True),
+                st.generation,
             )
             self._save(candidate)
             log.info("Regenerated API token for user_id=%s", user_id)

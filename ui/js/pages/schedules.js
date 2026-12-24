@@ -37,7 +37,7 @@ export function availabilityFromApiError(error) {
 }
 
 export function scheduleActionRequiresConnection(action) {
-  return action !== 'webhook';
+  return !action?.web_chat && (action?.action ?? action) !== 'webhook';
 }
 
 export function scheduleActionAvailable(status, action) {
@@ -389,12 +389,12 @@ export default {
               <td class="whitespace-nowrap">
                 <div class="flex gap-1">
                   <button @click="doTogglePause(s)" class="btn btn-ghost text-xs"
-                          :disabled="togglingId === s.id || (s.paused && !actionAvailable(s.action))"
+                          :disabled="togglingId === s.id || (s.paused && !actionAvailable(s))"
                           :title="s.paused ? 'Resume this schedule' : 'Pause this schedule'">
                     {{ togglingId === s.id ? '...' : (s.paused ? 'Resume' : 'Pause') }}
                   </button>
                   <button @click="doRunNow(s)" class="btn btn-ghost text-xs"
-                          :disabled="runningId === s.id || !actionAvailable(s.action)"
+                          :disabled="runningId === s.id || !actionAvailable(s)"
                           title="Trigger this schedule immediately">
                     {{ runningId === s.id ? '...' : 'Run' }}
                   </button>
@@ -910,7 +910,7 @@ export default {
     }
 
     async function doRunNow(schedule) {
-      if (!actionAvailable(schedule.action)) {
+      if (!actionAvailable(schedule)) {
         toast.error(scheduleAvailabilityMessage(schedulingAvailability.value));
         return;
       }
@@ -933,7 +933,7 @@ export default {
     }
 
     async function doTogglePause(schedule) {
-      if (schedule.paused && !actionAvailable(schedule.action)) {
+      if (schedule.paused && !actionAvailable(schedule)) {
         toast.error(scheduleAvailabilityMessage(schedulingAvailability.value));
         return;
       }

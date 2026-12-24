@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from ..web.schedule_delivery import credential_grant, current_grant
+
 request_tool_scope: ContextVar[Any] = ContextVar("request_tool_scope", default=None)
 request_scope_authorizer: ContextVar[Any] = ContextVar("request_scope_authorizer", default=None)
 request_scope_id = ContextVar("request_scope_id", default="")
@@ -57,6 +59,13 @@ def tool_scope_allows(tool):
 @contextmanager
 def web_output_scope(bot, request):
     """Keep a live resolver, not a snapshot of a token's initial grants."""
+    if getattr(request, "_auth_required", None) is False:
+        grant = current_grant.set(credential_grant(bot, "development", None))
+        try:
+            yield
+        finally:
+            current_grant.reset(grant)
+        return
     header = request.headers.get("Authorization", "")
     raw = header[7:] if header.startswith("Bearer ") else ""
     if not raw:
@@ -107,6 +116,8 @@ def web_output_scope(bot, request):
         return current is not None and (
             current.allowed_hosts is None or alias in current.allowed_hosts)
 
+    grant = current_grant.set(credential_grant(
+        bot, source, getattr(request, "_api_identity", None)))
     scope_token = request_scope_id.set(hashlib.sha256(raw.encode()).hexdigest())
     tools_token = request_scope_authorizer.set(tools)
     hosts_token = request_host_authorizer.set(hosts)
@@ -115,6 +126,7 @@ def web_output_scope(bot, request):
     try:
         yield
     finally:
+        current_grant.reset(grant)
         request_delivery_channel.reset(channel_token)
         request_host_authorizer.reset(hosts_token)
         request_scope_authorizer.reset(tools_token)
@@ -143,12 +155,16 @@ def websocket_output_scope(manager, ws):
         return manager._policy_authorized(ws) and (
             allowed_hosts is None or alias in allowed_hosts)
 
+    grant = current_grant.set(credential_grant(
+        getattr(manager, "_bot", None), getattr(credential, "source", None),
+        getattr(credential, "issued_identity", None) or identity, bearer))
     scope_token = request_scope_id.set(scope)
     tools_token = request_scope_authorizer.set(tools)
     hosts_token = request_host_authorizer.set(hosts)
     try:
         yield
     finally:
+        current_grant.reset(grant)
         request_host_authorizer.reset(hosts_token)
         request_scope_authorizer.reset(tools_token)
         request_scope_id.reset(scope_token)

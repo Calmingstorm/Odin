@@ -20,6 +20,8 @@ import aiohttp
 from croniter import CroniterBadDateError, croniter
 
 from ..odin_log import get_logger
+from ..sessions.reply_files import owns_reply_channel
+from ..web.schedule_delivery import current_grant, public_schedule, validate_destination
 from .history import ScheduleHistory
 
 log = get_logger("scheduler")
@@ -588,7 +590,7 @@ class Scheduler:
     @staticmethod
     def _requires_connection(schedule: dict) -> bool:
         """Whether this action needs the Discord-owned delivery connection."""
-        return schedule.get("action") != "webhook"
+        return schedule.get("action") != "webhook" and not schedule.get("web_chat")
 
     def _admitted_epoch(self, schedule: dict) -> int | None:
         """Admit one effect, returning its Discord generation when required."""
@@ -733,7 +735,14 @@ class Scheduler:
         cron_timezone: str | None = None,
         report_format: str | None = None,
         nested_payload_validated: bool = False,
+        web_chat: bool = False,
     ) -> dict:
+        destination: dict[str, Any] = {"requester_id": requester_id}
+        if web_chat:
+            destination.update(web_chat=True, _web_grant=current_grant.get() or {})
+        elif isinstance(channel_id, str) and owns_reply_channel(requester_id, channel_id):
+            destination["web_chat"] = False  # never infer a web origin on reload
+        validate_destination(destination, channel_id, report_format, creating=True)
         self._validate_report_format(report_format, action)
         if action == "digest":
             # Digest is a predefined action, no tool validation needed
@@ -772,7 +781,7 @@ class Scheduler:
             "description": description,
             "action": action,
             "channel_id": channel_id,
-            "requester_id": requester_id,
+            **destination,
             "_nested_payload_validated": bool(nested_payload_validated),
             "created_at": datetime.now(UTC).isoformat(),
             "last_run": None,
@@ -840,7 +849,7 @@ class Scheduler:
         self._wake.set()
         log_next = schedule.get("next_run", "on trigger")
         log.info("Added schedule %s: %s (next: %s)", schedule["id"], description, log_next)
-        return schedule
+        return public_schedule(schedule)
 
     @staticmethod
     def _validate_timezone(tz_name: str) -> None:
@@ -1089,7 +1098,7 @@ class Scheduler:
                     continue
                 if self._requires_connection(schedule) and not availability.available:
                     continue
-                if self._requires_connection(schedule) and not self._callback:
+                if schedule.get("action") != "webhook" and not self._callback:
                     continue
 
                 log.info(
@@ -1115,7 +1124,7 @@ class Scheduler:
         return executed
 
     def list_all(self) -> list[dict]:
-        return list(self._schedules)
+        return [public_schedule(s) for s in self._schedules]
 
     def is_running(self, schedule_id: str) -> bool:
         """Include replay-safe actions and retries, which have no durable start marker."""
@@ -1142,7 +1151,7 @@ class Scheduler:
                     s["_execution_revision"] = s.get("_execution_revision", 0) + 1
                     await self._publish(candidate)
                     log.info("Reset failure state for schedule %s", schedule_id)
-                    return dict(s)
+                    return public_schedule(s)
         return None
 
     async def update(
@@ -1193,6 +1202,16 @@ class Scheduler:
             # persist them. Commit only after every supplied field is valid.
             original = self._schedules[target_index]
             target = copy.deepcopy(original)
+            # Any administrator may operate an existing schedule. Only its
+            # owner may change the payload, timing or destination of a web job.
+            if any(v is not None for v in (
+                description, cron, run_at, message, tool_name, tool_input, steps, trigger,
+                channel_id, max_retries, retry_backoff_seconds, webhook_config, cron_timezone,
+                report_format,
+            )):
+                destination = original.get("channel_id", "") if channel_id is None else channel_id
+                fmt = report_format if report_format is not None else original.get("report_format")
+                validate_destination(target, destination, fmt)
             # Certify only replaced nested data, not unrelated legacy steps.
             if nested_payload_validated and (
                 (target["action"] == "check" and tool_input is not None)
@@ -1210,6 +1229,9 @@ class Scheduler:
                 target["message"] = message
             if channel_id is not None:
                 target["channel_id"] = channel_id
+                if ("_web_grant" not in original and isinstance(channel_id, str)
+                        and owns_reply_channel(original.get("requester_id"), channel_id)):
+                    target["web_chat"] = False
             if paused is not None:
                 if (
                     paused is False
@@ -1362,7 +1384,7 @@ class Scheduler:
             await self._publish(candidate)
             self._wake.set()
             log.info("Updated schedule %s", schedule_id)
-            return dict(target)
+            return public_schedule(target)
 
     def _skipped_run_result(self, schedule: dict) -> dict:
         """Result shape for a manual run that never started."""
@@ -1396,7 +1418,7 @@ class Scheduler:
                 raise ValueError(f"Schedule '{schedule_id}' not found")
             if schedule.get("inert_reason"):
                 raise ValueError(schedule["inert_reason"])
-            if self._requires_connection(schedule) and not self._callback:
+            if schedule.get("action") != "webhook" and not self._callback:
                 raise ValueError("Scheduler callback not configured")
             # Admission precedes mutation. The overlapping-run guard lives in
             # _execute_and_record, but publishing last_run first made a skipped
@@ -1822,7 +1844,7 @@ class Scheduler:
             else:
                 log.error("Schedule %s callback failed: %s", schedule["id"], error)
 
-        # Failure alerts are Discord-delivered even when the failed action is
+        # Except for web chats, alerts go to Discord even when the failed action is
         # not. Admit that secondary effect against the current connection
         # generation so an offline webhook keeps its failure/retry state
         # without probing a stale Discord channel. Rechecking the epoch also
@@ -1833,7 +1855,9 @@ class Scheduler:
         if self._failure_callback and consecutive >= threshold and consecutive % threshold == 0:
             admitted = self._connection_availability()
             current = self._connection_availability()
-            if admitted.available and current.available and current.epoch == admitted.epoch:
+            if schedule.get("web_chat") or (
+                admitted.available and current.available and current.epoch == admitted.epoch
+            ):
                 try:
                     await self._failure_callback(schedule, consecutive)
                 except Exception as alert_err:
