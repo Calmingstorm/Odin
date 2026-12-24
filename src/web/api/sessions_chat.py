@@ -751,7 +751,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
 
     @routes.get("/api/sessions/{channel_id}")
     async def get_session(request: web.Request) -> web.Response:
-        """Read a session, including file descriptors on the owner's web replies."""
+        """Read a session, including file descriptors on the owner's web replies and posts."""
         cid = request.match_info["channel_id"]
         denied = _check_session_access(request, cid)
         if denied:
@@ -761,10 +761,15 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
             return web.json_response({"error": "session not found"}, status=404)
         owner = _file_owner(request, cid)
         files = {}
+        posts = list(getattr(session, "posts", []))
         if owner and getattr(session, "source", None) == "web":
             files = await asyncio.to_thread(bot.sessions.reply_files.descriptors, owner, cid)
             if bot.sessions.get(cid) is not session:
                 return web.json_response({"error": "session not found"}, status=404)
+            # Exclude a post created after the sidecar lookup started (it
+            # arrives live), and one that rolled off while we were reading.
+            active_ids = {id(post) for post in session.posts}
+            posts = [post for post in posts if id(post) in active_ids]
         messages = [
             {
                 "role": m.role,
@@ -783,8 +788,11 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
             "messages": messages,
             # Later posts (a loop's, a background task's), outside the history.
             "posts": [
-                {"content": p.content, "timestamp": p.timestamp}
-                for p in getattr(session, "posts", [])
+                {"content": p.content, "timestamp": p.timestamp,
+                 **({"post_id": p.message_id} if p.message_id else {}),
+                 **({"revision": p.revision} if getattr(p, "revision", 0) else {}),
+                 **({"files": files[p.message_id]} if p.message_id in files else {})}
+                for p in posts
             ],
             "summary": SessionManager._render_context_summary(session),
             "created_at": session.created_at,
@@ -795,7 +803,7 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
 
     @routes.get("/api/sessions/{channel_id}/files/{file_id}")
     async def get_reply_file(request: web.Request) -> web.Response:
-        """Download a stored web reply file by file_id (chat owner only, including admins)."""
+        """Download a stored web reply or post file (chat owner only, including admins)."""
         cid = request.match_info["channel_id"]
         owner = _file_owner(request, cid)
         if not owner:
@@ -804,10 +812,11 @@ def register_sessions(routes: web.RouteTableDef, bot) -> None:
         if session and getattr(session, "source", None) == "web":
             row = await asyncio.to_thread(bot.sessions.reply_files.read, owner, cid,
                                           request.match_info["file_id"])
-            # A reset, pruning or compaction can remove a reply during the read.
+            # A reset, rollover, pruning or compaction can remove the parent during the read.
             if row and bot.sessions.get(cid) is session:
                 reply, filename, data = row
-                if any(m.role == "assistant" and m.message_id == reply for m in session.messages):
+                if (any(m.role == "assistant" and m.message_id == reply for m in session.messages)
+                        or any(p.message_id == reply for p in getattr(session, "posts", []))):
                     return web.Response(body=data, headers={
                         "Content-Type": "application/octet-stream",
                         "Content-Disposition": f'attachment; filename="{_safe_filename(filename)}"',

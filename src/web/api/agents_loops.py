@@ -250,7 +250,10 @@ def register_loops(routes: web.RouteTableDef, bot) -> None:
                 # A web/API chat's loop: its posts go to that chat again.
                 from ..chat import detached_web_channel
 
-                channel = detached_web_channel(bot, channel_id, web_owner)
+                channel = detached_web_channel(
+                    bot, channel_id, web_owner,
+                    authenticated=getattr(info, "web_files_authenticated", None),
+                )
             else:
                 try:
                     channel = bot.get_channel(int(channel_id))

@@ -114,6 +114,7 @@ class LoopInfo:
     status: str = "running"  # running, stopped, completed, error
     # The owning identity when the loop posts into a web/API chat.
     web_owner: str | None = None
+    web_files_authenticated: bool | None = None
     _task: asyncio.Task | None = field(default=None, repr=False)
     _cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     _stop_requested: bool = field(default=False, repr=False)
@@ -193,6 +194,9 @@ class LoopManager:
                 if getattr(channel, "reads_stored_session", False) is True
                 and getattr(channel, "ephemeral", False) is not True
                 else None
+            ),
+            web_files_authenticated=(
+                channel.keeps_later_files if hasattr(type(channel), "keeps_later_files") else None
             ),
         )
         self._loops[loop_id] = info

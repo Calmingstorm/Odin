@@ -293,6 +293,11 @@ class Message:
     message_id: str | None = None
 
 
+@dataclass(slots=True)
+class Post(Message):
+    revision: int = 0
+
+
 # Per-message token overhead — role tag + structural/JSON framing the raw
 # content-length estimate ignores. Without it the estimator undercounts and
 # the always-kept recent window can overshoot the send budget on dense
@@ -340,7 +345,7 @@ class Session:
     # background task's posts; role "post"). Shown in the chat and read by
     # read_channel, as Discord channel posts are, but never part of the
     # model's conversation history, prompt or compaction.
-    posts: list[Message] = field(default_factory=list)
+    posts: list[Post] = field(default_factory=list)
 
     @property
     def estimated_tokens(self) -> int:
@@ -380,6 +385,7 @@ class SessionManager:
         # _state_lock; None means clear everything, including orphaned rows.
         self._reply_writer = threading.Lock()
         self._pending_reply_clears: set[str] | None = set()
+        self._pending_post_clears: set[tuple[str, str]] = set()
         self._reply_cleanups: set[asyncio.Future] = set()
         self.token_budget = token_budget
         self.adaptive_compaction = adaptive_compaction
@@ -528,20 +534,42 @@ class SessionManager:
         return self._mutation_revisions.get(channel_id, 0)
 
     @_owned
-    def add_post(self, channel_id: str, content: str) -> float:
+    def add_post(self, channel_id: str, content: str, *, post_id: str | None = None) -> float:
         """Store a message posted into a web/API chat after its turn ended.
 
         Returns the stored post's timestamp, so a live copy can be matched
         with the stored one.
         """
         session = self.get_or_create(channel_id)
-        post = Message(role="post", content=content)
+        return self._append_post(session, content, post_id).timestamp
+
+    def _append_post(self, session: Session, content: str, post_id: str | None) -> Post:
+        channel_id = session.channel_id
+        post = Post(role="post", content=content, message_id=post_id)
         session.posts.append(post)
         if len(session.posts) > MAX_SESSION_POSTS:
+            self._pending_post_clears.update(
+                (channel_id, p.message_id) for p in session.posts[:-MAX_SESSION_POSTS]
+                if p.message_id is not None
+            )
             del session.posts[:-MAX_SESSION_POSTS]
         self._dirty.add(channel_id)
         self._bump_mutation_revision(channel_id)
-        return post.timestamp
+        return post
+
+    @_owned
+    def edit_post(self, channel_id: str, post_id: str, content: str) -> tuple[float, int] | None:
+        session = self.get(channel_id)
+        if session is None or channel_id in self._pending_reset_epochs:
+            return None
+        for post in session.posts:
+            if post.message_id == post_id:
+                post.content = content
+                post.revision += 1
+                self._dirty.add(channel_id)
+                self._bump_mutation_revision(channel_id)
+                return post.timestamp, post.revision
+        return None
 
     @_owned
     def is_dirty(self, channel_id: str) -> bool:
@@ -1305,6 +1333,64 @@ class SessionManager:
                 self._drain_reply_clears()
                 self.reply_files.save(owner, channel, reply, files, is_current)
 
+    @_owned
+    def post_reset_epoch(self, channel: str) -> float:
+        return self._reset_epochs.get(channel, 0.0)
+
+    def add_post_with_files(self, owner: str, channel: str, reset_epoch: float,
+                            post_id: str, content: str,
+                            files: list[dict]) -> tuple[Post, list[dict]] | None:
+        """Worker only. Publish the post only after its whole attachment set commits."""
+        if not owns_reply_channel(owner, channel):
+            return None
+        with self._state_lock:
+            if (self.post_reset_epoch(channel) != reset_epoch
+                    or channel in self._ephemeral_channels
+                    or channel in self._pending_reset_epochs):
+                return None
+            session = self.get_or_create(channel)
+
+        def is_current() -> bool:
+            return (self.get(channel) is session and session.source in {None, "web"}
+                    and channel not in self._ephemeral_channels
+                    and channel not in self._pending_reset_epochs)
+
+        def recheck() -> bool:
+            with self._state_lock:
+                return is_current()
+
+        with self._reply_writer:
+            if not recheck():
+                return None
+            self._drain_reply_clears()
+            descriptors = self.reply_files.save(owner, channel, post_id, files, recheck)
+            if not descriptors:
+                return None
+            with self._state_lock:
+                if is_current():
+                    session.source = "web"
+                    post = self._append_post(session, content, post_id)
+                else:
+                    post = None
+            if post is None:
+                self.reply_files.clear_posts({(channel, post_id)})
+                return None
+        # Make the post reopenable on restart before telling the sender it arrived.
+        self._save_sessions(all_sessions=False, only_channel=channel)
+        self.flush_post_files()
+        return post, descriptors
+
+    def flush_post_files(self) -> None:
+        """Reclaim attachment sets removed by the post cap, off the event loop."""
+        with self._state_lock:
+            if not self._pending_post_clears:
+                return
+        with self._reply_writer:
+            with self._state_lock:
+                pending, self._pending_post_clears = self._pending_post_clears, set()
+            if pending:
+                self.reply_files.clear_posts(pending)
+
     def _drain_reply_clears(self) -> None:
         """Called with only the sidecar writer lock held."""
         with self._state_lock:
@@ -1443,7 +1529,9 @@ class SessionManager:
     def _archive_session(self, channel_id: str) -> None:
         """Save a session to the archive before pruning."""
         session = self._sessions.get(channel_id)
-        if not session or not (session.messages or session.summary or session.summary_segments):
+        if not session or not (
+            session.messages or session.posts or session.summary or session.summary_segments
+        ):
             return
         if channel_id in self._ephemeral_channels:
             return
@@ -1944,12 +2032,14 @@ class SessionManager:
         """Persist every session (used during shutdown)."""
         self._save_sessions(all_sessions=True)
 
-    def _save_sessions(self, *, all_sessions: bool) -> None:
+    def _save_sessions(self, *, all_sessions: bool, only_channel: str | None = None) -> None:
         # Serialize entire publications (including reset); mutations may proceed
         # during I/O, but cannot be acknowledged by an older snapshot.
         with self._publication_lock:
             with self._state_lock:
                 channels = list(self._sessions if all_sessions else self._dirty)
+                if only_channel is not None:
+                    channels = [cid for cid in channels if cid == only_channel]
             for cid in channels:
                 with self._state_lock:
                     if cid in self._ephemeral_channels:
@@ -1995,7 +2085,7 @@ class SessionManager:
             channel_name=data.get("channel_name"),
             is_dm=data.get("is_dm"),
             source=data.get("source"),
-            posts=[Message(**m) for m in data.get("posts", [])],
+            posts=[Post(**m) for m in data.get("posts", [])],
         )
 
     @_publication_owned
