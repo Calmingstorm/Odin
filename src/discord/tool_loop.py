@@ -4115,6 +4115,7 @@ class ToolLoopRunner:
         is_error: bool = False,
         failure_class: str = "",
         error_text: str = "",
+        reason: str = "",
     ) -> str:
         """Persist the loop turn and run gated reflection at every exit.
         (The old `_finish` closure.)"""
@@ -4142,7 +4143,8 @@ class ToolLoopRunner:
         )
         from ..tools.autonomous_loop import LoopIterationResult
 
-        return LoopIterationResult(outcome_text, is_error=is_error, failure_class=failure_class)
+        return LoopIterationResult(
+            outcome_text, is_error=is_error, failure_class=failure_class, reason=reason)
 
     def _maybe_compress_loop(self, st: _LoopTurn, serving, config, *, budget_snapshot=None) -> None:
         """Loop pre-send compaction (campaign phase 4 — loops previously had
@@ -4726,6 +4728,7 @@ class ToolLoopRunner:
                 st, st.final_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE,
                 is_error=True, failure_class="llm_incomplete",
                 error_text=st.final_text + "\n\n" + INCOMPLETE_RESPONSE_NOTE,
+                reason=INCOMPLETE_RESPONSE_NOTE.strip("[]"),
             )
         # Only treat final_text as a clean success when the loop ended NATURALLY
         # (a tool-free response). If we fell out by exhausting the cap, any
@@ -4774,15 +4777,19 @@ class ToolLoopRunner:
                 _partial = "\n\nLast partial output before the cap:\n" + scrub_output_secrets(
                     st.final_text[:1000],
                 )
-            return await self._finish_loop(
-                st,
+            reason = (
                 f"Iteration hit the loop tool-iteration cap ({st.loop_cap}) "
                 f"after {st.tool_calls_made} tool calls without a final summary. "
                 f"Raise `tools.max_tool_iterations_loop` in config (or via the "
-                f"web UI) if this happens repeatedly." + _partial,
+                f"web UI) if this happens repeatedly."
+            )
+            return await self._finish_loop(
+                st,
+                reason + _partial,
                 is_error=True,
                 failure_class="iteration_cap",
                 error_text=f"loop iteration cap {st.loop_cap} reached",
+                reason=reason,
             )
 
         return await self._finish_loop(st, "(no response)")

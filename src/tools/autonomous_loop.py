@@ -30,24 +30,29 @@ class LoopIterationResult(str):
 
     A str subclass preserves existing callback consumers and legacy callbacks.
     Failures must not be inferred from model text (which can quote errors).
+    ``reason`` is the failure alone, when the text also holds an unfinished answer.
     """
 
     is_error: bool
     failure_class: str
+    reason: str
 
-    def __new__(cls, text: str, *, is_error: bool = False, failure_class: str = ""):
+    def __new__(cls, text: str, *, is_error: bool = False, failure_class: str = "",
+                reason: str = ""):
         result = super().__new__(cls, text)
         result.is_error = is_error
         result.failure_class = failure_class
+        result.reason = reason
         return result
 
 
 class _IterationError(Exception):
     """Internal carrier for an already formatted tool-loop failure."""
 
-    def __init__(self, text: str, failure_class: str = "") -> None:
+    def __init__(self, text: str, failure_class: str = "", reason: str = "") -> None:
         super().__init__(text)
         self.failure_class = failure_class
+        self.reason = reason
 
 
 # Type for the LLM iteration callback:
@@ -69,16 +74,6 @@ MAX_BACKOFF_SECONDS = 300  # Cap exponential backoff at 5 minutes
 RUNAWAY_THRESHOLD = 3  # Identical outputs before interval increase
 
 LOOP_STOP_SENTINEL = "LOOP_STOP"
-
-
-def _short_error(text: str) -> str:
-    """A run's error with room for the sentence around it in one Discord message.
-
-    A run the provider cut off has its whole text here, and the reason at its end.
-    """
-    if len(text) <= 1500:
-        return text
-    return text[:1000] + "\n... (shortened) ...\n" + text[-400:]
 
 
 def _end_notice(loop_id: str, runs: int, failed_in_a_row: int, last_error: str) -> str:
@@ -421,7 +416,8 @@ class LoopManager:
                     if info._cancel_event.is_set():
                         break
                     if isinstance(response, LoopIterationResult) and response.is_error:
-                        raise _IterationError(str(response), response.failure_class)
+                        raise _IterationError(
+                            str(response), response.failure_class, response.reason)
                     response = scrub_output_secrets(response.strip()) if response else ""
                     consecutive_errors = 0  # Reset on success
                 except Exception as e:
@@ -450,7 +446,9 @@ class LoopManager:
                     # exception text (which can carry upstream HTML pages).
                     err_msg = (scrub_output_secrets(str(e)) if isinstance(e, _IterationError)
                                else user_facing_llm_failure(e))
-                    last_error = _short_error(err_msg)
+                    # What the model had written so far is not for the channel: a silent
+                    # loop posts only what it marks.
+                    last_error = (e.reason if isinstance(e, _IterationError) else "") or err_msg
                     info._iteration_history.append(
                         f"Iteration {info.iteration_count}: ERROR - {err_msg}"
                     )
