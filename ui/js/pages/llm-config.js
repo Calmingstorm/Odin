@@ -306,7 +306,7 @@ export default {
             "Off" runs those jobs on the primary model.
           </p>
           <div v-if="auxData.unavailable_reason"
-               class="text-sm text-yellow-400 bg-yellow-900/20 rounded p-2 border border-yellow-800 mt-3">
+               class="text-sm text-yellow-400 bg-yellow-900/20 rounded p-2 border border-yellow-800 mt-3 text-break">
             {{ auxData.unavailable_reason }}
           </div>
           <details class="llm-advanced" :open="advancedOpen.codex" @toggle="advancedOpen.codex = $event.target.open">
@@ -585,7 +585,7 @@ export default {
               <div v-else-if="deviceState === 'pending'" class="p-3 bg-gray-800 rounded border border-gray-700">
                 <div class="text-sm text-gray-300 mb-2">
                   <p class="mb-1">1. Open: <a :href="deviceInfo.verify_url" target="_blank"
-                       class="text-indigo-400 hover:text-indigo-300 underline">{{ deviceInfo.verify_url }}</a></p>
+                       class="text-indigo-400 hover:text-indigo-300 underline text-break">{{ deviceInfo.verify_url }}</a></p>
                   <p>2. Enter code: <code class="bg-gray-900 px-2 py-1 rounded text-lg font-bold text-white">{{ deviceInfo.user_code }}</code></p>
                 </div>
                 <div class="flex items-center gap-3">

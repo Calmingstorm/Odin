@@ -168,7 +168,7 @@ export default {
               <div v-else class="space-y-1.5">
                 <div v-for="g in status.guilds" :key="g.id" class="dash-guild-item">
                   <span class="status-dot online" style="width:6px;height:6px;"></span>
-                  <span>{{ g.name }}</span>
+                  <span class="text-break">{{ g.name }}</span>
                   <span v-if="g.member_count" class="dash-guild-count">{{ g.member_count }}</span>
                 </div>
               </div>

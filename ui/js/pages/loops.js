@@ -156,7 +156,7 @@ export default {
               </div>
             </div>
 
-            <div v-if="loop.stop_condition" class="mt-2 text-xs text-gray-500">
+            <div v-if="loop.stop_condition" class="mt-2 text-xs text-gray-500 text-break">
               <span class="text-gray-600">Stop when:</span> {{ loop.stop_condition }}
             </div>
 

@@ -302,7 +302,7 @@ export default {
           <span>{{ step[1] }}</span>
         </li>
       </ol>
-      <p v-if="progressMessage" class="text-sm text-gray-300 phone-wrap">{{ progressMessage }}</p>
+      <p v-if="progressMessage" class="text-sm text-gray-300 text-break">{{ progressMessage }}</p>
       <p v-if="finishedOk" class="text-sm text-green-400 mt-2">This page reloads into the new version.</p>
       <p v-if="unreachable && !gaveUp && !statusUnknown" class="text-sm text-gray-400 mt-2">Odin is restarting. This page keeps checking and continues when he is back.</p>
       <p v-if="gaveUp" class="text-sm text-red-400 mt-2">Odin has not answered for 20 minutes. Check the machine, or update by hand with the commands below.</p>
@@ -328,7 +328,7 @@ export default {
         <span v-if="applying" class="spinner" style="width:14px;height:14px;border-width:2px;"></span>
         {{ applying ? 'Starting...' : 'Update & Restart' }}
       </button>
-      <p v-else-if="applyBlocker" class="text-sm text-gray-400 phone-wrap">{{ applyBlocker }}</p>
+      <p v-else-if="applyBlocker" class="text-sm text-gray-400 text-break">{{ applyBlocker }}</p>
     </div>
 
     <!-- Manual steps -->
@@ -348,7 +348,7 @@ export default {
 
     <!-- Error -->
     <div v-if="error" class="hm-card border-red-500/30">
-      <p class="text-red-400 text-sm phone-wrap">{{ error }}</p>
+      <p class="text-red-400 text-sm text-break">{{ error }}</p>
     </div>
   </div>
   `,

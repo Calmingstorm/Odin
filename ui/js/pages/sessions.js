@@ -207,7 +207,7 @@ export default {
               </div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-mono text-sm font-medium">{{ s.channel_id }}</span>
+                  <span class="font-mono text-sm font-medium text-break">{{ s.channel_id }}</span>
                   <span class="badge badge-info">{{ s.message_count }} msg</span>
                   <span v-if="s.has_summary" class="badge badge-warning" title="Session has compacted summary">compacted</span>
                 </div>

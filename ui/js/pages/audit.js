@@ -29,12 +29,12 @@ export default {
            rendered honestly — disabled signing and the permanent
            pre-enablement unsigned prefix are facts, not alarms. -->
       <div v-if="verifyError" class="hm-card mb-4 border-red-900">
-        <p class="text-red-400 text-sm">Verification failed: {{ verifyError }}</p>
+        <p class="text-red-400 text-sm text-break">Verification failed: {{ verifyError }}</p>
       </div>
       <div v-else-if="verifyResult && verifyResult.not_enabled" class="hm-card mb-4">
         <p class="text-xs text-gray-400">Tamper-evidence is not enabled — no signing key is configured, so the chain cannot be verified.</p>
       </div>
-      <div v-else-if="verifyResult" class="hm-card mb-4" :class="verifyResult.valid ? 'audit-verify-ok' : 'border-red-900'">
+      <div v-else-if="verifyResult" class="hm-card mb-4 text-break" :class="verifyResult.valid ? 'audit-verify-ok' : 'border-red-900'">
         <p v-if="verifyResult.valid" class="text-sm audit-verify-valid">
           Chain valid — {{ verifyResult.verified }} signed entr{{ verifyResult.verified === 1 ? 'y' : 'ies' }} verified across {{ (verifyResult.segments || []).length }} retained file{{ (verifyResult.segments || []).length === 1 ? '' : 's' }}.
         </p>

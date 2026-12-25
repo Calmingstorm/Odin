@@ -114,7 +114,7 @@ export default {
                       :class="useRegex ? 'btn-primary' : 'btn-ghost'"
                       title="Toggle regex filtering">.*</button>
             </div>
-            <div v-if="regexError" class="text-red-400 text-xs mt-0.5 phone-wrap">{{ regexError }}</div>
+            <div v-if="regexError" class="text-red-400 text-xs mt-0.5 text-break">{{ regexError }}</div>
             <div v-if="useRegex" class="text-gray-500 text-xs mt-0.5">Linear-time RE2 syntax. Lookaround and backreferences are not supported.</div>
           </div>
 
@@ -324,7 +324,7 @@ export default {
         </div>
 
         <!-- Search error -->
-        <div v-if="searchError" class="bg-red-900/30 border border-red-800 rounded p-3 mb-3 text-sm text-red-300 phone-wrap">
+        <div v-if="searchError" class="bg-red-900/30 border border-red-800 rounded p-3 mb-3 text-sm text-red-300 text-break">
           {{ searchError }}
         </div>
 

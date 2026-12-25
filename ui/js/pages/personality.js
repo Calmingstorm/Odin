@@ -163,19 +163,19 @@ export default {
       <!-- Custom fields -->
       <div v-if="isCustom" class="hm-card space-y-4">
         <div>
-          <label class="block text-sm font-medium mb-1">Name
+          <label class="flex flex-col gap-1 text-sm font-medium mb-1">Name
           <input v-model="customName" class="hm-input w-full max-w-xs" placeholder="e.g. Muninn, Heimdall, Loki..." />
           </label>
           <p class="text-gray-500 text-xs mt-1">The bot's name as used in prompts and responses.</p>
         </div>
         <div>
-          <label class="block text-sm font-medium mb-1">Identity
+          <label class="flex flex-col gap-1 text-sm font-medium mb-1">Identity
           <textarea v-model="customIdentity" class="hm-input w-full" rows="4"
             placeholder="Describe who the bot is — background, role, perspective..."></textarea>
           </label>
         </div>
         <div>
-          <label class="block text-sm font-medium mb-1">Voice
+          <label class="flex flex-col gap-1 text-sm font-medium mb-1">Voice
           <textarea v-model="customVoice" class="hm-input w-full" rows="6"
             placeholder="Define communication style — tone, formatting, constraints. Use one rule per line starting with -"></textarea>
           </label>
@@ -185,7 +185,7 @@ export default {
       <!-- Preview -->
       <div class="hm-card">
         <h3 class="text-sm font-medium mb-2">Preview</h3>
-        <div class="bg-gray-900 rounded-lg p-4 text-sm space-y-3">
+        <div class="bg-gray-900 rounded-lg p-4 text-sm space-y-3 text-break">
           <div>
             <span class="text-gray-500 text-xs uppercase tracking-wide">Name</span>
             <p class="text-gray-300 mt-1 font-semibold">{{ previewName }}</p>
@@ -211,7 +211,7 @@ export default {
           {{ showSavePreset ? 'Cancel' : 'Save as preset...' }}
         </button>
         <span v-if="saved" class="text-green-400 text-sm">Applied successfully</span>
-        <span v-if="error" class="text-red-400 text-sm phone-wrap">{{ error }}</span>
+        <span v-if="error" class="text-red-400 text-sm text-break">{{ error }}</span>
       </div>
 
       <!-- Save as preset form -->

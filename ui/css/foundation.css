@@ -268,7 +268,12 @@ kbd { padding: 2px 5px; color: #818b99; background: #090c11; border: 1px solid #
 .detail-grid dt, .field-label { color: var(--hm-text-dim); font-size: .65rem; font-weight: 600; letter-spacing: .035em; }
 .detail-grid dd { margin-top: 3px; color: #d7dce4; font-size: .77rem; }
 .detail-stack { display: grid; gap: 7px; }
-.text-break { overflow-wrap: anywhere; }
+/* Long identifiers and failure messages must also wrap during intrinsic sizing.
+   Keep the rule off general-purpose cards, especially their controls and counts. */
+.text-break, [role="alert"], .error-state, .modal-content > p, .login-panel a,
+.ag-card-goal, .ag-result-text, .ag-detail-title, .loop-card-goal, .sess-summary-banner,
+.mcp-tool-error, .health-card-detail, .ts-turn-head .font-mono { overflow-wrap: anywhere; }
+.error-state > p { max-width: 100%; }
 .btn-touch { min-height: 44px; }
 .form-panel { position: relative; overflow: hidden; border-color: rgba(197,139,50,.22); background: linear-gradient(145deg, rgba(197,139,50,.045), rgba(13,17,24,.98) 35%); }
 .form-panel::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 2px; background: linear-gradient(180deg, var(--hm-accent), transparent 75%); }
@@ -390,7 +395,7 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
      during flex/grid sizing too, not just after the card has been sized. */
   .hm-card, .ag-card, .sk-card, .sk-editor-panel, .tl-tool-card,
   .kb-tree-node, .mem-tree-node, .modal-content, .host-access-modal,
-  .login-panel, [role="alert"], .phone-wrap { overflow-wrap: anywhere; }
+  .login-panel { overflow-wrap: anywhere; }
   /* Keep button labels and columns in local scrollers at their natural widths. */
   .table-responsive, .overflow-x-auto, .btn { overflow-wrap: normal; }
 

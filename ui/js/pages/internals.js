@@ -55,7 +55,7 @@ export default {
                 <odin-icon :name="d.passed ? 'success' : 'error'" :size="17" />
               </span>
               <span class="text-sm" style="flex:1;">{{ d.name }}</span>
-              <span class="text-xs text-gray-500" style="max-width:50%;text-align:right;">{{ d.detail || '' }}</span>
+              <span class="text-xs text-gray-500 text-break" style="max-width:50%;text-align:right;">{{ d.detail || '' }}</span>
             </div>
           </div>
           <p v-else class="text-sm text-gray-500">No diagnostics available</p>
@@ -127,7 +127,7 @@ export default {
             <div v-if="governorStats.recent_blocks && governorStats.recent_blocks.length" class="mt-2">
               <div class="text-xs text-gray-500 mb-1">Recent blocks:</div>
               <div v-for="(b, i) in governorStats.recent_blocks" :key="i"
-                   class="text-xs text-red-400" style="padding:0.15rem 0;">
+                   class="text-xs text-red-400 text-break" style="padding:0.15rem 0;">
                 [{{ b.risk }}] {{ b.reason }} &mdash; <code class="text-gray-500">{{ b.command }}</code>
               </div>
             </div>

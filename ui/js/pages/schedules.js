@@ -357,7 +357,7 @@ export default {
                   <odin-icon :name="expandedId === s.id ? 'chevronUp' : 'chevronDown'" :size="15" />
                 </button>
               </td>
-              <td class="text-sm">
+              <td class="text-sm text-break">
                 {{ s.description }}
                 <span v-if="s.consecutive_failures > 0" class="ml-1 text-red-400 text-xs font-mono">
                   ({{ s.consecutive_failures }} fail{{ s.consecutive_failures > 1 ? 's' : '' }})
@@ -418,7 +418,7 @@ export default {
                   <!-- Failure detail -->
                   <div v-if="s.inert_reason" class="mb-3 p-2 rounded" style="background: rgba(245,158,11,0.1);">
                     <div class="text-xs text-yellow-400 font-medium mb-1">Schedule is inert</div>
-                    <div class="text-xs text-yellow-200">{{ s.inert_reason }}</div>
+                    <div class="text-xs text-yellow-200 text-break">{{ s.inert_reason }}</div>
                     <div v-if="s.one_time" class="mt-3 p-2 rounded" style="background: rgba(0,0,0,0.15);">
                       <label class="text-xs text-gray-300 block mb-1">New one-time run time (your local time)
                         <input type="datetime-local" step="1" class="hm-input mt-1"
@@ -448,7 +448,7 @@ export default {
                   </div>
                   <div v-if="s.last_error" class="mb-3 p-2 rounded" style="background: rgba(239,68,68,0.1);">
                     <div class="text-xs text-red-400 font-medium mb-1">Last Error</div>
-                    <div class="text-xs text-red-300 font-mono">{{ s.last_error }}</div>
+                    <div class="text-xs text-red-300 font-mono text-break">{{ s.last_error }}</div>
                     <div class="text-xs text-gray-500 mt-1">
                       {{ s.last_error_at ? formatAge(s.last_error_at) : '' }}
                       <span v-if="s.retry_at"> · Next retry: {{ formatFuture(s.retry_at) }}</span>
@@ -479,7 +479,7 @@ export default {
                       <span v-if="s.next_run">{{ formatFuture(s.next_run) }}</span>
                       <span v-else>{{ s.cron || s.one_time ? 'none' : 'on trigger' }}</span>
                     </div>
-                    <div v-if="s.cron" class="phone-wrap"><span class="sched-detail-label">Time zone</span><span>{{ s.timezone || 'UTC' }}</span></div>
+                    <div v-if="s.cron" class="text-break"><span class="sched-detail-label">Time zone</span><span>{{ s.timezone || 'UTC' }}</span></div>
                     <div><span class="sched-detail-label">Created</span><span>{{ formatTs(s.created_at) }}</span></div>
                   </div>
 
@@ -505,7 +505,7 @@ export default {
                           <span v-else class="text-red-400">failure</span>
                         </td>
                         <td class="font-mono">{{ formatMs(h.duration_ms) }}</td>
-                        <td class="text-red-300 font-mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;">
+                        <td class="text-red-300 font-mono text-break" style="max-width:300px;">
                           {{ h.error || '-' }}
                         </td>
                       </tr>
