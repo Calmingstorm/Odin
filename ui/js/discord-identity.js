@@ -56,11 +56,11 @@ export const DiscordIdentity = {
         <span v-else class="w-5 h-5 rounded-full flex-none bg-gray-700 inline-flex items-center justify-center text-xs text-gray-400">
           {{ (identity.display_name || identity.username || '?').charAt(0) }}
         </span>
-        <span class="text-gray-200 text-break">{{ identity.display_name || identity.username }}</span>
-        <span v-if="identity.username && identity.username !== identity.display_name" class="text-gray-500 text-xs text-break">{{ identity.username }}</span>
+        <span class="text-gray-200 min-w-0 break-words">{{ identity.display_name || identity.username }}</span>
+        <span v-if="identity.username && identity.username !== identity.display_name" class="text-gray-500 text-xs min-w-0 break-words">{{ identity.username }}</span>
         <span v-if="identity.bot" class="text-xs px-1 rounded bg-indigo-900 text-indigo-300">BOT</span>
       </template>
-      <span v-else class="text-gray-200 text-break">{{ displayFallback }}</span>
+      <span v-else class="text-gray-200 min-w-0 break-words">{{ displayFallback }}</span>
       <span v-if="showId && identity" class="text-gray-500 text-xs font-mono whitespace-nowrap">{{ userId }}</span>
     </span>
   `,

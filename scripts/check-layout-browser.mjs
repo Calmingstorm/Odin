@@ -14,7 +14,8 @@ const loop = { id: 'example-loop', status: 'completed', goal: longToken, mode: '
   stop_condition: longToken, iteration_history: [longToken], iterations: [], context_history: [longToken] };
 const agent = { id: 'example', label: 'Sample', status: 'running', goal: longToken, iteration_count: 1 };
 const prose = 'A sample line of text. '.repeat(12);
-const trace = { message_id: 'sample', user_content: longToken, final_response: longToken,
+// Discord no longer knows this user, so the pages show the bare ID.
+const trace = { message_id: 'sample', user_id: '200000000000000002', user_content: longToken, final_response: longToken,
   iterations: [{ iteration: 0, tool_calls: [{ id: 'a', name: longToken, input: longToken }], tool_results: [{ tool_use_id: 'a', content: prose }] }] };
 const fixtures = {
   '/api/config': { discord: {}, logging: { level: 'INFO', sample: longToken } },
