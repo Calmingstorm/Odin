@@ -482,6 +482,7 @@ textarea.hm-input {
   margin-bottom: var(--hm-space-4);
   opacity: 0.8;
 }
+.chat-welcome-icon > svg { margin-inline: auto; }
 .chat-welcome-title {
   font-size: 1.25rem;
   font-weight: 700;
@@ -591,7 +592,7 @@ textarea.hm-input {
   word-break: break-word;
 }
 .chat-bubble-user {
-  background: linear-gradient(135deg, var(--hm-accent), #b45309);
+  background: linear-gradient(135deg, #92621d, #b45309);
   color: white;
   border-bottom-right-radius: var(--hm-radius-sm);
   box-shadow: var(--hm-shadow-sm);
@@ -656,6 +657,8 @@ textarea.hm-input {
 .chat-attach-list {
   display: flex;
   flex-wrap: wrap;
+  max-height: 25dvh;
+  overflow-y: auto;
   gap: var(--hm-space-2);
   width: 100%;
   max-width: var(--chat-work-lane);
@@ -676,7 +679,10 @@ textarea.hm-input {
 .chat-attach-uploading { opacity: 0.7; }
 .chat-attach-failed { border-color: var(--hm-danger); color: var(--hm-danger); }
 .chat-attach-thumb { width: 20px; height: 20px; object-fit: cover; border-radius: var(--hm-radius-sm); }
-.chat-attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
+.chat-attach-name { min-width: 0; max-width: 16rem; overflow-wrap: anywhere; }
+.chat-attach-meta { max-width: 50%; overflow-wrap: anywhere; }
+.chat-attach-ready .chat-attach-meta { white-space: nowrap; }
+.chat-attach-thumb, .chat-attach-remove { flex: none; }
 .chat-attach-remove {
   background: none;
   border: 0;
