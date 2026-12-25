@@ -133,7 +133,7 @@ EXPECTED_TOOL_HASHES = {
     "http_probe": "96d48f83a43142a8",  # B1: wire header records, not arbitrary-key object
     "generate_image": "e9347378f7e4ccbb",
     # OpenAI Sound. The texts were chosen in live runs: did the model pick the tool?
-    "generate_audio": "0378a2a1a14ccfa8",
+    "generate_audio": "08ea70a841eb99bf",
     "audio_library": "bd1e4ac8e23a7cfb",
     "validate_action": "30730425312ab5f3",  # #655: describe launchd targets/states
     "email_send": "1282279440e34e6f",

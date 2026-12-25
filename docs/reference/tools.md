@@ -967,14 +967,14 @@ Source: [`src/tools/defs/integrations_email.py`](https://github.com/Calmingstorm
 
 **Core:** No
 
-<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Generates original music, ambience, sound effects and speech with OpenAI Sound and posts the audio file to the chat. This is the Sound plugin&#x27;s own generator (audiogen:generate-audio), available here as a tool: use it for new music without singing, effects and speech. It can&#x27;t sing and takes no lyrics. Its speech can&#x27;t be matched to a speaking mouth in a video. For speech give script and voice; voices come from audio_library. To make an earlier clip longer give continue_clip. Parts for a mix or a video: make each one separately with post false, then combine the files. At most 180 seconds, including the clip being continued. No MIDI or editable notes.</pre>
+<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Generates original music, ambience, sound effects and speech with OpenAI Sound and posts the audio file to the chat. This is the Sound plugin&#x27;s own generator (audiogen:generate-audio), available here as a tool: use it for new music without singing, effects and speech. It can&#x27;t sing and takes no lyrics. Its speech can&#x27;t be matched to a speaking mouth in a video. For speech give script and voice; voices come from audio_library. To make an earlier clip longer give continue_clip. Parts for a mix or a video: make each one separately with post false, then combine the files. To check a clip by ear, give analyze_audio (if available) its saved host and path, not its ID. At most 180 seconds, including the clip being continued. No MIDI or editable notes.</pre>
 
 <p v-pre><small>[affordances: cost=high risk=low latency=seconds] (requires: Codex provider active; usable credentials)</small></p>
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | <code>description</code> | string | Yes | What to hear: sources or instruments, mood, tempo, how it starts and ends. For speech: the delivery, not who speaks. |
-| <code>seconds</code> | number | Yes | Length of the new audio in seconds, 0.1 to 180. |
+| <code>seconds</code> | number | Yes | Length in seconds, 0.1 to 180 in steps of 0.1. With continue&#95;clip only the added part: 5 makes the clip 5 seconds longer. |
 | <code>script</code> | string | No | Exact words to speak, directions in &#91;brackets&#93;. About 2.5 words per second. |
 | <code>voice</code> | string | No | Voice ID from audio&#95;library. Needed with script, except to continue a clip. |
 | <code>continue&#95;clip</code> | string | No | Clip ID to continue. The result is the whole longer clip. A clip that speaks needs a script for the new part. |

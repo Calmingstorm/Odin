@@ -109,8 +109,9 @@ TOOLS_SECTION: list[dict] = [
             "be matched to a speaking mouth in a video. For speech give script and voice; "
             "voices come from audio_library. To make an earlier clip longer give continue_clip. "
             "Parts for a mix or a video: make each one separately with post false, then combine "
-            "the files. At most 180 seconds, including the clip being continued. No MIDI or "
-            "editable notes."
+            "the files. To check a clip by ear, give analyze_audio (if available) its saved host "
+            "and path, not its ID. At most 180 seconds, including the clip being continued. No "
+            "MIDI or editable notes."
         ),
         "input_schema": {
             "type": "object",
@@ -122,7 +123,8 @@ TOOLS_SECTION: list[dict] = [
                 },
                 "seconds": {
                     "type": "number",
-                    "description": "Length of the new audio in seconds, 0.1 to 180.",
+                    "description": "Length in seconds, 0.1 to 180 in steps of 0.1. With "
+                    "continue_clip only the added part: 5 makes the clip 5 seconds longer.",
                 },
                 "script": {
                     "type": "string",

@@ -4,7 +4,7 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
-## [4.44.0] - 2026-12-24
+## [4.44.0] - 2026-12-25
 
 Odin can make sound: music, ambience, effects and speech, with the ChatGPT login he already uses. No migration is needed.
 
