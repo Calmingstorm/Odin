@@ -23,12 +23,13 @@ from src.tools.executor import ToolExecutor, _user_id_ctx
 from .test_tool_parity import EXPECTED_TOOL_ORDER
 
 # --- The dispatch partition on master @ 7263c03 -----------------------------
-# 34 tools registered in the native table (src/discord/native_tools/registry.py,
+# 36 tools registered in the native table (src/discord/native_tools/registry.py,
 # register_native_handlers), dispatched Discord-side:
 NATIVE_REGISTERED = frozenset({
-    "add_reaction", "analyze_image", "browser_screenshot", "bulk_ingest_knowledge",
+    "add_reaction", "analyze_image", "audio_library", "browser_screenshot",
+    "bulk_ingest_knowledge",
     "cancel_task", "create_poll", "delegate_task",
-    "delete_knowledge", "delete_schedule", "generate_file", "generate_image",
+    "delete_knowledge", "delete_schedule", "generate_audio", "generate_file", "generate_image",
     "get_agent_results", "ingest_document", "kill_agent", "list_agents",
     "list_knowledge", "list_loops", "list_schedules", "list_tasks",
     "parse_time", "post_file", "purge_messages", "read_channel",
@@ -82,7 +83,7 @@ class TestDispatchPartition:
         assert not (NATIVE_REGISTERED & SKILL_TOOLS)
         assert not (NATIVE_REGISTERED & EXECUTOR_ROUTED)
         assert not (SKILL_TOOLS & EXECUTOR_ROUTED)
-        assert (len(NATIVE_REGISTERED), len(SKILL_TOOLS), len(EXECUTOR_ROUTED)) == (34, 10, 24)
+        assert (len(NATIVE_REGISTERED), len(SKILL_TOOLS), len(EXECUTOR_ROUTED)) == (36, 10, 24)
 
     def test_every_executor_tool_resolves_a_handler(self):
         ex = _executor()

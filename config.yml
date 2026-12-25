@@ -313,6 +313,12 @@ image:
     # outer_model: gpt-6-astra   # Responses model hosting the image tool, not the chat model
     # image_model: gpt-image-2.5-flare
 
+# Music, ambience, sound effects and speech (tools generate_audio and
+# audio_library) from OpenAI Sound, over the same login as chat.
+sound:
+  openai:
+    enabled: false
+
 # Web UI and API — all web configuration lives here (not in .env)
 web:
   # SECURITY: set a strong, private api_token before service start or exposure.

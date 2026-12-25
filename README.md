@@ -184,7 +184,7 @@ The current release's static built-in tool registry is assembled from ordered de
 | Browser and web | web search and fetch, screenshots, rendered page and table reads, clicks, form entry, JavaScript evaluation |
 | Knowledge and state | history and audit search, knowledge ingestion and retrieval, memory, lists |
 | Skills | create, edit, invoke, import, export, inspect, enable, disable, and delete skills |
-| Communication and media | Discord operations, email, PDF and image analysis, image generation, [voice notes and audio analysis](docs/chat-audio.md) |
+| Communication and media | Discord operations, email, PDF and image analysis, image generation, [music, sound effects and speech](docs/configuration.md#sound), [voice notes and audio analysis](docs/chat-audio.md) |
 
 The complete catalog is defined in [`src/tools/registry.py`](src/tools/registry.py) and [`src/tools/defs/`](src/tools/defs/), and rendered with every parameter in the [tool reference](https://calmingstorm.github.io/Odin/reference/tools) on the developer hub, alongside the [REST API reference](https://calmingstorm.github.io/Odin/reference/api) and an [architecture guide](https://calmingstorm.github.io/Odin/architecture).
 
@@ -394,7 +394,7 @@ Important sections include:
 | `permissions` | default tier and per-user overrides |
 | `agents` | nesting, concurrency, iteration, and lifetime limits |
 | `sessions`, `context`, `turn_state` | conversation persistence, compaction, context files, suspended-turn recovery |
-| `browser`, `image` | browser automation and native image generation |
+| `browser`, `image`, `sound` | browser automation, native image generation, and generated music, effects and speech |
 | `web`, `webhook` | management API, interface, and inbound events |
 | `audit`, `observability`, `usage`, `logging` | audit integrity, health, metrics, usage, and logs |
 

@@ -169,6 +169,7 @@ class OdinBot(commands.Bot):
         self.knowledge_tools = components.knowledge_tools
         self.channel_ops_tools = components.channel_ops_tools
         self.media_tools = components.media_tools
+        self.sound_tools = components.sound_tools
         self.delivery = components.delivery
         self.completion_classifier = components.completion_classifier
         self.tool_loop = components.tool_loop

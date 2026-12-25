@@ -172,6 +172,11 @@ class ToolCatalog:
 
         if not image_tool_available(config):
             hidden.add("generate_image")
+        # The sound tools: off until sound.openai.enabled is switched on.
+        from ..tools.sound import sound_tools_available
+
+        if not sound_tools_available(config):
+            hidden.update({"generate_audio", "audio_library"})
         # analyze_pdf: PyMuPDF lives in the optional `pdf` extra, and no
         # install path used to install extras — so the tool was advertised on
         # every install while its dependency was present on none of them, and

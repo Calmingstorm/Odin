@@ -49,6 +49,7 @@ const paths = {
   file: 'M6 3h8l4 4v14H6V3Zm8 0v5h5M9 13h6m-6 4h6',
   folder: 'M3 6h7l2 2h9v11H3V6Z',
   image: 'M4 4h16v16H4V4Zm3 12 4-4 3 3 2-2 4 4M9 9h.01',
+  music: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   attachment: 'm8 12 5-5a3 3 0 1 1 4 4l-7 7a5 5 0 0 1-7-7l7-7',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v5l3 2',
   calendar: 'M5 5h14v15H5V5Zm3-2v4m8-4v4M5 10h14',

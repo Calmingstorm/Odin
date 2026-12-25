@@ -245,6 +245,7 @@ SECTIONS: dict[str, SectionSpec] = {
         restart_reason="The permission manager loads its tier policy at startup.",
     ),
     "image": SectionSpec("live_read", "Native image-generation policy."),
+    "sound": SectionSpec("live_read", "Generated music, sound effects and speech."),
     "web": SectionSpec(
         "restart",
         "Management API listener, authentication, and sessions.",
@@ -342,6 +343,7 @@ GROUP_DESCRIPTIONS: dict[str, str] = {
     "email.smtp": "How Odin sends mail: server, credentials, and identity. Port 465 "
     "uses TLS from the start, every other port STARTTLS.",
     "image.openai": "Native OpenAI image generation behaviour.",
+    "sound.openai": "OpenAI Sound, over the same ChatGPT login as chat.",
     "mcp.servers": "Configured Model Context Protocol servers.",
     "observability.context_trace": "What each per-turn context trace records, "
     "and how large one may grow.",
@@ -914,7 +916,18 @@ FIELDS: dict[str, FieldSpec] = {
                 "live_read",
                 "Read from the tool catalogue, which the generic save invalidates.",
             ),
+            Consumer(
+                "generate_audio and audio_library tool visibility",
+                "live_read",
+                "Read from the tool catalogue, which the generic save invalidates.",
+            ),
         ),
+    ),
+    "sound.openai.enabled": FieldSpec(
+        apply_mode="live_read",
+        description="Gives Odin the tools generate_audio and audio_library: music without "
+        "singing, ambience, sound effects and speech, made by OpenAI Sound with the ChatGPT "
+        "login used for chat. Needs the Codex provider to be enabled.",
     ),
     "openai_codex.model": FieldSpec(
         apply_mode="live_apply",

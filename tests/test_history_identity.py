@@ -133,7 +133,8 @@ async def test_transport_adapter_is_registered_and_uses_observed_request():
 
     sessions = SimpleNamespace(search_history=AsyncMock(return_value=[]))
     knowledge = tools(sessions)
-    owners = dict.fromkeys(("channel_ops", "media", "scheduling", "agents", "memory"), Owner())
+    owners = dict.fromkeys(
+        ("channel_ops", "media", "sound", "scheduling", "agents", "memory"), Owner())
     owners["knowledge"] = knowledge
     dispatcher = NativeToolDispatcher(
         owners=owners, skill_manager=None, tool_catalog=None,

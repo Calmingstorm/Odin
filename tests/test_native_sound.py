@@ -1,0 +1,285 @@
+"""generate_audio and audio_library as Odin sees them: what is posted, in which size, what the
+result says, and that nothing is ordered twice when the posting goes wrong."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+import discord
+from src.config.schema import Config
+from src.discord.housekeeping import Housekeeping
+from src.discord.native_tools import sound as layer
+from src.discord.scheduled_events import FAILURES_NOT_REPLAYED
+from src.scheduler.scheduler import NonRetryableScheduleError
+from src.tools.execution_outcome import ToolFailure
+from src.tools.recovery import UNSAFE_TO_RETRY
+from src.tools.risk_classifier import RiskLevel, classify_tool
+from src.tools.sound import SoundError, service
+from src.web.chat import _WebChannel
+from tests.characterization.test_scheduled_events import schedule
+from tests.fakes import FakeChannel, FakeLLM, make_bot
+from tests.fakes.sound import FakeSound
+
+ON = {"openai_codex": {"enabled": True}, "sound": {"openai": {"enabled": True}}}
+NAMES = {"generate_audio", "audio_library"}
+
+
+class Channel:
+    """A Discord channel that keeps the files; ``refuse`` holds HTTP statuses to answer first."""
+
+    def __init__(self, limit: int | None = None, refuse: tuple[int, ...] = ()) -> None:
+        self.guild = SimpleNamespace(filesize_limit=limit) if limit else None
+        self.files: list[tuple[str, bytes]] = []
+        self.refuse = list(refuse)
+
+    async def send(self, content=None, *, file):
+        if self.refuse:
+            status = self.refuse.pop(0)
+            raise discord.HTTPException(SimpleNamespace(status=status, reason="no"), "too big")
+        self.files.append((file.filename, file.fp.read()))
+
+
+async def call(bot, tool: str, fields: dict, channel=None, user: str = "5"):
+    message = SimpleNamespace(channel=channel, author=SimpleNamespace(id=user))
+    result, _effects = await bot.native_tools.dispatch(
+        tool, fields, message=message, user_id=user, skill_file_delivery="send")
+    return result
+
+
+@pytest.fixture
+def bot(tmp_path, monkeypatch):
+    """The real bot with its real wiring; only OpenAI's side is a stand-in."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(service, "_POLL_SECONDS", 0.0)
+    (tmp_path / "work").mkdir(mode=0o700)
+    bot = make_bot(config_overrides={
+        **ON, "tools": {"local_working_dir": str(tmp_path / "work"),
+                        "hosts": {"home": {"address": "127.0.0.1", "ssh_user": "odin"}}}},
+        fake_llm=FakeLLM([]))
+    bot.sound_tools.studio._backend = FakeSound()
+    return bot
+
+
+@pytest.fixture
+def openai(bot) -> FakeSound:
+    return bot.sound_tools.studio._backend
+
+
+@pytest.fixture
+def use(bot):
+    async def use(tool: str, channel=None, **fields):
+        if tool == "generate_audio":
+            fields = {"description": "Soft rain", "seconds": 2, **fields}
+        return await call(bot, tool, fields, channel)
+
+    return use
+
+
+async def test_a_clip_is_posted_and_the_result_says_where_it_is(use, openai):
+    channel = Channel()
+    result = await use("generate_audio", channel, post=None)
+    [(name, data)] = channel.files
+    assert name == "soft-rain.wav" and data[:4] == b"RIFF"
+    [first, saved] = result.output.splitlines()
+    clip = first.split()[1].rstrip(":")
+    assert first == f"Made {clip}: 2.0 seconds, posted as soft-rain.wav."
+    path = Path(saved.split(": home:")[1])
+    assert saved.startswith("Saved until 20") and path.read_bytes() == data
+    assert result.ok and result.audit_metadata == {
+        "backend": "openai", "speech": False, "seconds": 2.0, "parts": 1,
+        "delivery_status": "posted", "format": "wav"}
+    longer = await use("generate_audio", channel, continue_clip=clip, seconds=1.5)
+    assert f"3.5 seconds, {clip} and 1.5 new seconds, posted as" in longer.output
+    told = result.output.replace(str(path), "") + json.dumps(longer.audit_metadata)
+    assert not any(hidden in told for hidden in ("ag_", "https:", "one"))
+
+
+async def test_a_part_for_a_mix_is_saved_and_not_posted(use):
+    channel = Channel()
+    result = await use("generate_audio", channel, post=False)
+    assert "2.0 seconds, not posted.\nSaved until" in result.output
+    assert result.audit_metadata["delivery_status"] == "saved" and channel.files == []
+
+
+async def test_a_wav_over_the_chats_limit_is_posted_as_mp3(use, monkeypatch):
+    encode = AsyncMock(return_value=b"ID3 small")
+    monkeypatch.setattr(layer, "wav_to_mp3", encode)
+    channel = Channel(limit=5000)
+    result = await use("generate_audio", channel)
+    assert channel.files == [("soft-rain.mp3", b"ID3 small")]
+    assert encode.await_args.kwargs == {"max_bytes": 5000}
+    assert "posted as soft-rain.mp3" in result.output and result.audit_metadata["format"] == "mp3"
+    # Discord's own answer counts where its limit is lower than the one it named.
+    channel = Channel(limit=10**6, refuse=(413,))
+    await use("generate_audio", channel)
+    assert [name for name, _ in channel.files] == ["soft-rain.mp3"]
+
+
+async def test_direct_messages_and_web_chats_get_discords_basic_limit(use, monkeypatch):
+    monkeypatch.setattr(layer, "DEFAULT_FILE_SIZE_LIMIT_BYTES", 5000)
+    monkeypatch.setattr(layer, "wav_to_mp3", AsyncMock(return_value=b"ID3"))
+    web = _WebChannel("chat")
+    await use("generate_audio", web)
+    assert [item["filename"] for item in web.captured_files] == ["soft-rain.mp3"]
+
+
+@pytest.mark.parametrize("channel", [Channel(limit=5000), Channel(refuse=(500,))],
+                         ids=["no MP3 possible", "Discord is down"])
+async def test_a_clip_that_cannot_be_posted_is_named_and_not_ordered_again(
+    use, openai, monkeypatch, channel,
+):
+    monkeypatch.setattr(layer, "wav_to_mp3", AsyncMock(return_value=None))
+    result = await use("generate_audio", channel)
+    assert not result.ok and result.error == "audio_delivery_failed"
+    assert ". The clip exists, don't order it again.\nSaved until" in result.output
+    assert result.audit_metadata["delivery_status"] == "upload_failed"
+    clip = result.output.split()[1].rstrip(":")
+    channel.refuse, channel.guild = [], None
+    again = await use("audio_library", channel, action="get_clip", clip=clip, post=True)
+    assert again.ok and len(channel.files) == 1 and len(openai.orders()) == 1
+
+
+async def test_a_web_chat_that_has_answered_is_refused_before_an_order(use, openai):
+    web = _WebChannel("chat")
+    web.detach(lambda _text: None)
+    refused = await use("generate_audio", web)
+    assert isinstance(refused, ToolFailure) and "no longer receive files" in refused
+    assert openai.asked == []
+    assert (await use("generate_audio", web, post=False)).ok
+
+
+async def test_problems_are_failures_in_plain_words(use, openai):
+    openai.fail["generate_audio"] = [SoundError("OpenAI Sound refused: no.", refused=True)]
+    for fields, words in (({}, "refused: no."), ({"seconds": 0}, "seconds from 0.1 to 180"),
+                          ({"script": "Hi"}, "Speech needs a voice")):
+        result = await use("generate_audio", Channel(), **fields)
+        assert isinstance(result, ToolFailure) and words in result
+
+
+async def test_a_clip_that_is_not_done_yet_is_told_and_fetched_later(use, openai, monkeypatch):
+    monkeypatch.setattr(service, "_WAIT_SECONDS", -1.0)
+    openai.slow, channel = 2, Channel()
+    result = await use("generate_audio", channel)
+    assert result.ok and "still being made" in result.output
+    assert "Don't order it again" in result.output
+    clip = result.output.split()[1]
+    assert "not fetched yet, use get_clip" in await use("audio_library", action="clips")
+    openai.slow = 0
+    result = await use("audio_library", channel, action="get_clip", clip=clip)
+    assert f"Clip {clip}, 2.0 seconds, not posted." in result.output and channel.files == []
+
+
+async def test_voices_are_found_tried_and_used(use, openai):
+    listed = await use("audio_library", action="voices", search="calm older man", clip="", after="")
+    assert listed == ("Voices 1 to 1 of 1 for 'calm older man', best first:\n"
+                      "voice_vc_old: A calm man in his seventies, bass.")
+    channel = Channel()
+    tried = await use("audio_library", channel, action="try_voice", voice="voice_vc_old", post=True)
+    assert "Sample of voice_vc_old, 1.5 seconds, posted as voice-sample.wav." in tried.output
+    spoken = await use("generate_audio", channel, script="Hello.", voice="voice_vc_old")
+    assert spoken.audit_metadata["speech"] and openai.orders()[-1]["voice_id"] == "voice_vc_old"
+    saved = await use("audio_library", action="save_voice", description="A robot", script="Beep.")
+    assert saved == "Saved the voice voice_own_1. Use it as voice in generate_audio."
+    assert "voice_own_1 (saved): A robot" in await use("audio_library", action="voices")
+    assert "No voice matches 'xylophonist'" in await use(
+        "audio_library", action="voices", search="xylophonist")
+
+
+async def test_long_lists_come_in_pages(use, openai, monkeypatch):
+    monkeypatch.setattr(layer, "_VOICES_SHOWN", 1)
+    monkeypatch.setattr(layer, "_CLIPS_SHOWN", 2)
+    first = await use("audio_library", action="voices")
+    assert first.startswith("Voices 1 to 1 of 2:") and first.endswith("More: after=1.")
+    assert "voice_vc_young" in await use("audio_library", action="voices", after="1")
+    assert "No more voice" in await use("audio_library", action="voices", after="9")
+    assert await use("audio_library", action="clips") == "No clips were made yet."
+    for words in ("Rain one", "Bell " + "x" * 200, "Rain two"):
+        await use("generate_audio", description=words, post=False)
+    listed = (await use("audio_library", action="clips")).splitlines()
+    assert listed[0] == "Clips 1 to 2 of 3, newest first:" and listed[-1] == "More: after=2."
+    assert listed[1].endswith("2.0 s: Rain two") and len(listed[2]) < 230
+    found = await use("audio_library", action="clips", search="RAIN")
+    assert "of 2, newest first" in found and "Bell" not in found
+    assert await use("audio_library", action="clips", search="drum") == "No earlier clip found."
+
+
+@pytest.mark.parametrize(("fields", "words"), [
+    ({"action": "try_voice"}, "needs the voice ID"), ({"action": "get_clip"}, "needs the clip ID"),
+    ({"action": "save_voice", "description": "x"}, "needs a description of the voice and a script"),
+    ({"action": "delete"}, "Unknown action"), ({}, "Unknown action"),
+    ({"action": "get_clip", "clip": "snd_none"}, "no clip 'snd_none'"),
+])
+async def test_a_library_call_that_misses_something_says_what(use, openai, fields, words):
+    result = await use("audio_library", Channel(), **fields)
+    assert isinstance(result, ToolFailure) and words in result and openai.asked == []
+
+
+async def test_the_host_is_named_only_to_those_who_may_use_it(bot, use):
+    bot.tool_executor._host_access = SimpleNamespace(
+        is_host_allowed=lambda user, _host: user == "6")
+    assert "home:" not in (await use("generate_audio", post=False)).output
+    fields = {"description": "x", "seconds": 1, "post": False}
+    assert ": home:/" in (await call(bot, "generate_audio", fields, user="6")).output
+
+
+# --- where the tools are entered ------------------------------------------
+
+
+def test_the_tools_exist_only_when_switched_on(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert Config(discord={"token": "x"}).sound.openai.enabled is False
+    for settings, visible in (
+        ({}, set()), ({"openai_codex": {"enabled": True}}, set()),
+        ({"sound": ON["sound"]}, set()), (ON, NAMES),
+        # The chat model may come from anywhere: the login is what counts.
+        ({**ON, "llm_provider": {"active_provider": "kimi"}}, NAMES),
+    ):
+        catalog = make_bot(config_overrides=settings).tool_catalog
+        assert NAMES & {tool["name"] for tool in catalog.merged_definitions()} == visible
+
+
+def test_no_automatic_second_order_anywhere():
+    assert NAMES <= UNSAFE_TO_RETRY and NAMES <= FAILURES_NOT_REPLAYED
+    assert {classify_tool(name, {}).level for name in NAMES} == {RiskLevel.MEDIUM}
+
+
+async def test_a_schedules_retry_does_not_order_again(bot, openai):
+    channel = FakeChannel(id=777)
+    channel.send = AsyncMock(side_effect=discord.HTTPException(
+        SimpleNamespace(status=500, reason="down"), "down"))
+    bot.get_channel = lambda _id: channel
+    with pytest.raises(NonRetryableScheduleError, match="generate_audio failed"):
+        await bot.scheduled_events._on_scheduled_task(schedule(
+            action="workflow", max_retries=2, steps=[
+                {"tool_name": "generate_audio",
+                 "tool_input": {"description": "Rain", "seconds": 1}}]))
+    assert len(openai.orders()) == 1
+
+
+async def test_the_timer_cleans_up_and_survives_a_broken_list(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    broken = tmp_path / "data" / "sound" / "clips.sqlite3"
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b"not a database, but long enough to be read as one" * 40)
+    ticks = AsyncMock(side_effect=[None, None, asyncio.CancelledError()])
+    monkeypatch.setattr(asyncio, "sleep", ticks)
+    with pytest.raises(asyncio.CancelledError):
+        await Housekeeping._run_timer(SimpleNamespace(maybe_cleanup=lambda: None), 1)
+    assert ticks.await_count == 3
+
+
+async def test_shutdown_closes_the_connection(bot, openai):
+    from src.discord.wiring import shutdown_services
+
+    await shutdown_services(SimpleNamespace(
+        components=SimpleNamespace(sound_tools=bot.sound_tools)))
+    assert openai.closed
+    bot.sound_tools.studio.close = AsyncMock(side_effect=RuntimeError("boom"))
+    await shutdown_services(SimpleNamespace(
+        components=SimpleNamespace(sound_tools=bot.sound_tools)))  # logged, not raised

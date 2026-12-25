@@ -221,6 +221,24 @@ _CATEGORY_DEFAULTS: list[tuple[str, Affordance]] = [
             ("Codex provider active", "native image generation enabled", "usable credentials"),
         ),
     ),
+    (
+        "generate_audio",
+        Affordance(
+            Cost.HIGH,
+            Risk.LOW,
+            Latency.SECONDS,
+            ("Codex provider active", "sound generation enabled", "usable credentials"),
+        ),
+    ),
+    (
+        "audio_library",
+        Affordance(
+            Cost.MEDIUM,
+            Risk.LOW,
+            Latency.SECONDS,
+            ("Codex provider active", "sound generation enabled", "usable credentials"),
+        ),
+    ),
     # Post-action validation + runbook detection (our new tools)
     (
         "validate_action",

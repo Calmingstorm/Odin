@@ -20,7 +20,7 @@ def dispatcher(tmp_path, manager, saver):
     executor = MagicMock()
     executor._permission_manager = permissions
     tools = _tools(agent_manager=manager, agent_trajectory_saver=saver, tool_executor=executor)
-    owners = {k: MagicMock() for k in ("channel_ops", "media", "scheduling", "knowledge")}
+    owners = {k: MagicMock() for k in ("channel_ops", "media", "sound", "scheduling", "knowledge")}
     owners["agents"] = tools
     d = NativeToolDispatcher(owners=owners, skill_manager=MagicMock(), tool_catalog=MagicMock(),
                              prompt_builder=MagicMock(), channel_state=tools._channel_state)

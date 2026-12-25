@@ -80,6 +80,7 @@ from .native_tools.channel_ops import ChannelOpsTools
 from .native_tools.knowledge import KnowledgeTools
 from .native_tools.media import MediaTools
 from .native_tools.scheduling import SchedulingTools
+from .native_tools.sound import SoundTools
 from .prompts import PromptBuilder
 from .scheduled_events import ScheduledEventHandlers, ScheduledEventsDeps
 from .scheduled_report import (
@@ -749,6 +750,7 @@ class BotComponents:
     knowledge_tools: KnowledgeTools
     channel_ops_tools: ChannelOpsTools
     media_tools: MediaTools
+    sound_tools: SoundTools
     delivery: ResponseDelivery
     completion_classifier: CompletionClassifier
     turn_recorder: TurnRecorder
@@ -914,6 +916,21 @@ def build_components(bot, services: BotServices) -> BotComponents:
         image_selector=image_selector,
     )
 
+    # OpenAI Sound rides the same live pool. Its clip list is in the data directory;
+    # the audio files are in the local workspace, where Odin's commands can use them.
+    from ..tools.sound import ClipLibrary, OpenAISoundBackend, SoundStudio
+
+    sound_tools = SoundTools(
+        studio=SoundStudio(
+            backend=OpenAISoundBackend(
+                get_auth=lambda: getattr(llm_gateway.codex_client, "auth", None)),
+            library=ClipLibrary(),
+            get_config=lambda: bot.config,
+            get_workspace=services.tool_executor._ensure_local_workspace,
+        ),
+        tool_executor=services.tool_executor,
+    )
+
     # One Discord-native dispatch table for both pipelines (RFC-001 P5a);
     # handlers bind to the domain OWNERS late (RFC-002 P5). The agents
     # domain is attached below after the tool loop exists (agents ->
@@ -934,6 +951,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
             "knowledge": knowledge_tools,
             "channel_ops": channel_ops_tools,
             "media": media_tools,
+            "sound": sound_tools,
             "computer": computer,
         },
         skill_manager=services.skill_manager,
@@ -1143,6 +1161,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
         knowledge_tools=knowledge_tools,
         channel_ops_tools=channel_ops_tools,
         media_tools=media_tools,
+        sound_tools=sound_tools,
         delivery=delivery,
         completion_classifier=completion_classifier,
         turn_recorder=turn_recorder,
@@ -1386,6 +1405,12 @@ async def shutdown_services(bot) -> None:
             await _image_backend.close()
         except Exception:
             log.exception("Error closing image backend")
+    _sound = getattr(_components, "sound_tools", None)
+    if _sound is not None:
+        try:
+            await _sound.studio.close()
+        except Exception:
+            log.exception("Error closing sound backend")
 
     # Shut down Playwright browser
     browser = getattr(bot, "browser_manager", None)

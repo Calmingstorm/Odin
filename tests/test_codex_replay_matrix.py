@@ -99,6 +99,9 @@ BUILTIN_INPUTS = {
         "verify_ssl": False, "retries": 0, "body": "",
     },
     "generate_image": {"prompt": "fixture"},
+    "generate_audio": {"description": "fixture", "seconds": 1.5, "post": False, "sections": [
+        {"description": "fixture", "start": 0, "end": 1.5}]},
+    "audio_library": {"action": "voices", "search": "fixture"},
     "validate_action": {"grace_seconds": 0, "checks": [
         {"type": "http", "target": URL, "expected": [200, 204]},
         {"type": "command", "target": "fixture", "expected": "", "window_seconds": 0},

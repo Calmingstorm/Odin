@@ -1481,6 +1481,21 @@ class ImageConfig(BaseModel):
     openai: ImageOpenAIConfig = ImageOpenAIConfig()
 
 
+class SoundOpenAIConfig(BaseModel):
+    """OpenAI Sound over the same ChatGPT login as chat: no separate key or bill.
+
+    Off until the operator switches it on, so an upgrade adds no tools by itself.
+    """
+
+    enabled: bool = False
+
+
+class SoundConfig(BaseModel):
+    """Generated music, ambience, effects and speech."""
+
+    openai: SoundOpenAIConfig = SoundOpenAIConfig()
+
+
 class MCPServerConfig(NumericConfig):
     enabled: bool = True
     transport: str = "stdio"  # "stdio" or "http"
@@ -1759,6 +1774,7 @@ class Config(BaseModel):
     computer: ComputerUseConfig = Field(default_factory=ComputerUseConfig)
     permissions: PermissionsConfig = PermissionsConfig()
     image: ImageConfig = ImageConfig()
+    sound: SoundConfig = SoundConfig()
     web: WebConfig = WebConfig()
     attachments: AttachmentsConfig = AttachmentsConfig()
     personality: PersonalityConfig = PersonalityConfig()

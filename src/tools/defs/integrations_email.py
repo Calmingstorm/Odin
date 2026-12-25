@@ -98,6 +98,137 @@ TOOLS_SECTION: list[dict] = [
             "required": ["prompt"],
         },
     },
+    # --- OpenAI Sound over the Codex login ---
+    {
+        "name": "generate_audio",
+        "description": (
+            "Generates original music, ambience, sound effects and speech with OpenAI Sound "
+            "and posts the audio file to the chat. This is the Sound plugin's own generator "
+            "(audiogen:generate-audio), available here as a tool: use it for new music without "
+            "singing, effects and speech. It can't sing and takes no lyrics. Its speech can't "
+            "be matched to a speaking mouth in a video. For speech give script and voice; "
+            "voices come from audio_library. To make an earlier clip longer give continue_clip. "
+            "Parts for a mix or a video: make each one separately with post false, then combine "
+            "the files. At most 180 seconds, including the clip being continued. No MIDI or "
+            "editable notes."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "description": "What to hear: sources or instruments, mood, tempo, how it "
+                    "starts and ends. For speech: the delivery, not who speaks.",
+                },
+                "seconds": {
+                    "type": "number",
+                    "description": "Length of the new audio in seconds, 0.1 to 180.",
+                },
+                "script": {
+                    "type": "string",
+                    "description": "Exact words to speak, directions in [brackets]. About 2.5 "
+                    "words per second.",
+                },
+                "voice": {
+                    "type": "string",
+                    "description": "Voice ID from audio_library. Needed with script, except to "
+                    "continue a clip.",
+                },
+                "continue_clip": {
+                    "type": "string",
+                    "description": "Clip ID to continue. The result is the whole longer clip. A "
+                    "clip that speaks needs a script for the new part.",
+                },
+                "post": {
+                    "type": "boolean",
+                    "description": "False for a part you will mix or put in a video: it is "
+                    "saved, not posted. Default true.",
+                },
+                "sections": {
+                    "type": "array",
+                    "description": "Timed parts of the clip.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "description": {"type": "string", "description": "What to hear."},
+                            "start": {"type": "number", "description": "Start second."},
+                            "end": {"type": "number", "description": "End second."},
+                            "label": {"type": "string", "description": "Name, e.g. Intro."},
+                        },
+                        "required": ["description", "start", "end"],
+                    },
+                },
+                "genres": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Up to five genres.",
+                },
+                "instruments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Up to five instruments.",
+                },
+                "keywords": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Up to five style cues.",
+                },
+                "language": {"type": "string", "description": "Language of the speech."},
+                "seed": {
+                    "type": "integer",
+                    "description": "Reuse a seed for a similar take.",
+                },
+                "guidance": {
+                    "type": "number",
+                    "description": "Up to 5: how closely to follow the description.",
+                },
+            },
+            "required": ["description", "seconds"],
+        },
+    },
+    {
+        "name": "audio_library",
+        "description": (
+            "Voices and earlier clips of OpenAI Sound. voices: search the ready-made and saved "
+            "voices. try_voice: save a voice's sample as a file. save_voice: make and keep a "
+            "new voice from a description (it cannot be deleted here). clips: earlier clips. "
+            "get_clip: fetch an earlier or unfinished clip again."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["voices", "try_voice", "save_voice", "clips", "get_clip"],
+                    "description": "What to do.",
+                },
+                "voice": {"type": "string", "description": "Voice ID, for try_voice."},
+                "clip": {"type": "string", "description": "Clip ID, for get_clip."},
+                "description": {
+                    "type": "string",
+                    "description": "The new voice, for save_voice.",
+                },
+                "script": {
+                    "type": "string",
+                    "description": "Sample sentence of 25 to 30 words, for save_voice.",
+                },
+                "search": {
+                    "type": "string",
+                    "description": "Words that describe the voice or clip, e.g. calm older man.",
+                },
+                "after": {
+                    "type": "string",
+                    "description": "Continue a long list from here.",
+                },
+                "post": {
+                    "type": "boolean",
+                    "description": "True to also post the file of try_voice or get_clip. "
+                    "Default false.",
+                },
+            },
+            "required": ["action"],
+        },
+    },
     # --- Post-action validation ---
     {
         "name": "validate_action",

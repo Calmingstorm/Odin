@@ -51,12 +51,13 @@ log = get_logger("discord")
 # #809). A failed one ends its scheduled run without a replay by the schedule's
 # retries, as before, when these failures read as successes: a search engine's
 # refusal does not clear within a retry delay, and a browser action, list change,
-# skill change or knowledge import may already have taken effect. The schedule
-# runs again at its next regular time.
+# skill change or knowledge import may already have taken effect. The sound tools
+# are here for the same reason: a clip whose delivery failed was made, and a replay
+# would order it again. The schedule runs again at its next regular time.
 FAILURES_NOT_REPLAYED = frozenset({
     "web_search", "browser_click", "browser_fill", "browser_evaluate", "manage_list",
     "create_skill", "edit_skill", "delete_skill", "enable_skill", "disable_skill",
-    "export_skill", "skill_status", "bulk_ingest_knowledge",
+    "export_skill", "skill_status", "bulk_ingest_knowledge", "generate_audio", "audio_library",
 })
 
 # Disk and memory probe for the infrastructure digest, by the target's declared

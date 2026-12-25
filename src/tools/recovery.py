@@ -68,6 +68,8 @@ UNSAFE_TO_RETRY: frozenset[str] = frozenset(
         "schedule_task",
         "delegate_task",
         "generate_image",
+        "generate_audio",
+        "audio_library",
         "browser_click",
         "browser_fill",
         "browser_evaluate",

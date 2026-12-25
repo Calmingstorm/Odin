@@ -214,6 +214,8 @@ def register_native_handlers(dispatcher: NativeToolDispatcher) -> None:
     d.register("create_poll", "channel_ops", "_handle_create_poll", "msg_input")
     d.register("analyze_image", "media", "_handle_analyze_image", "msg_input")
     d.register("generate_image", "media", "_handle_generate_image", "msg_input")
+    d.register("generate_audio", "sound", "_handle_generate_audio", "msg_input")
+    d.register("audio_library", "sound", "_handle_audio_library", "msg_input")
     d.register("spawn_agent", "agents", "_handle_spawn_agent", "msg_input")
     # input-only
     d.register("update_schedule", "scheduling", "_handle_update_schedule", "input")

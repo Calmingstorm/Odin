@@ -12,6 +12,7 @@ session prune, and checked on a timer started with the application.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
 from collections.abc import Callable
 
@@ -176,12 +177,17 @@ class Housekeeping:
             await asyncio.sleep(tick_seconds)
             self.maybe_cleanup()
             from ..audio.store import sweep_audio_store
+            from ..tools.sound import sweep_clips
 
             try:
                 await asyncio.to_thread(sweep_audio_store)
             except ValueError:
                 # An unavailable optional store must not stop other cleanup.
                 log.debug("Audio store unavailable during expiry sweep")
+            try:
+                await asyncio.to_thread(sweep_clips)
+            except (OSError, sqlite3.Error) as error:
+                log.debug("Sound clip cleanup failed: %s", type(error).__name__)
 
     def maybe_cleanup(self) -> None:
         """Run cache cleanup if enough time has passed since the last run."""

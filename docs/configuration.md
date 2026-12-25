@@ -377,6 +377,35 @@ rather than following your chat model, so changing the chat model (Sol/Terra/…
 never alters image generation. The native backend and route are recorded in the
 audit log, queryable via `search_audit`, not shown in the tool's reply.
 
+## Sound
+
+```yaml
+sound:
+  openai:
+    enabled: false         # true adds the tools generate_audio and audio_library
+```
+
+`generate_audio` makes music without singing, ambience, sound effects and speech with
+OpenAI Sound: up to 180 seconds a clip, and an earlier clip can be continued.
+`audio_library` searches the ready-made voices, saves new ones and finds earlier clips.
+Both use the **ChatGPT login Odin uses for chat** (no separate key; OpenAI's limits for
+Sound on that plan apply), so `openai_codex.enabled` must be on. The chat model itself
+can come from any provider. The switch is also on **System > Config > Models & AI** and
+works at once.
+
+- **Files:** every clip is saved as a WAV in the folder `sound` of the local workspace
+  (`tools.local_working_dir`) and deleted after 30 days. Posted files stay in the chat.
+  Everyone who may use the tools can list and continue the clips of this Odin.
+- **Size:** a WAV over the chat's limit (10 MB, about 54 seconds, or more on a boosted
+  Discord server) is posted as an MP3. That needs what [voice notes](chat-audio.md) need,
+  FFmpeg 6.1 or newer and bubblewrap; without them the reply names the saved file.
+- **No double orders:** an order OpenAI accepted is never sent again automatically, also
+  not by a schedule's retries. A clip that could not be fetched or posted stays in the
+  list, and `audio_library` gets it again.
+- **Saved voices** stay in the ChatGPT account that made them. Odin cannot delete them.
+- OpenAI offers no public interface for this. Odin uses the one of ChatGPT's own Sound
+  plugin, which OpenAI can change at any time.
+
 ## Web Management UI
 
 **Set a strong, private `web.api_token` before starting or exposing the service.**
