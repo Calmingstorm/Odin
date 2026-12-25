@@ -1680,8 +1680,8 @@ class Scheduler:
                     return False
             elif self._tracks_run_start(schedule):
                 await self._mark_run_started(schedule)
-            retry_at = schedule.get("retry_at") if scheduled else None
-            if not retry_at:
+            retry_at = schedule.get("retry_at")
+            if not (scheduled and retry_at):
                 # Not a retry of an earlier run, so it has all its retries:
                 # one run that used them up must not leave later ones without.
                 schedule["retry_count"] = 0

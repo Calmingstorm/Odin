@@ -517,6 +517,52 @@ async def test_an_interrupted_retry_only_starts_again_after_a_refusal(
     assert len(openai.saved["one"]) == 1 + (outcome != "unclear")
 
 
+@pytest.mark.parametrize("timing, event", [
+    ({"cron": "0 8 * * *"}, False), ({"run_at": NEW_TIME}, False),
+    ({"trigger": TRIGGER}, False), ({"trigger": TRIGGER}, True),
+], ids=["cron-run", "once-run", "trigger-run", "second-event"])
+@pytest.mark.parametrize("change", ["restart", "destination", "steps"])
+async def test_a_pending_retry_cannot_repeat_an_order_from_a_run_or_second_event(
+    openai, scheduler, report, clock, timing, event, change,
+):
+    timer = scheduler()
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1, **timing)
+
+    async def fire():
+        if event:
+            await timer.fire_triggers("generic", TRIGGER)
+        else:
+            await timer.run_now(row["id"])
+
+    openai.fail["create_voice"] = [SoundError("Refused")]
+    await fire()
+    retry_at = datetime.fromisoformat(timer.list_all()[0]["retry_at"])
+    assert clock.now_utc < retry_at and not openai.saved["one"]
+
+    report.begun.clear()
+    report.may_end.clear()
+    running = asyncio.create_task(fire())
+    await asyncio.wait_for(report.begun.wait(), 5)
+    assert len(openai.saved["one"]) == 1
+    if change == "restart":
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    elif change == "destination":
+        await timer.update(row["id"], channel_id="778")
+    else:
+        await timer.update(row["id"], steps=[VOICE, RAIN])
+    report.may_end.set()
+    if change == "restart":
+        timer = scheduler()
+    else:
+        await running
+    clock.now_utc = retry_at
+    await timer._tick()
+    assert len(openai.saved["one"]) == 1
+    assert len(openai.asked) == 2
+
+
 async def test_reset_after_a_refused_early_run_preserves_the_appointment(
     openai, scheduler, report, clock,
 ):
