@@ -120,7 +120,7 @@ export default {
                 <tr v-for="s in data.sessions.per_session" :key="s.channel_id" class="border-t border-slate-700">
                   <td class="py-1 text-slate-200 font-mono text-xs">{{ s.channel_id }}</td>
                   <td class="py-1 text-right">{{ fmtNum(s.tokens) }}</td>
-                  <td class="py-1 text-right">{{ s.messages }}</td>
+                  <td class="py-1 text-right">{{ fmtNum(s.messages) }}</td>
                   <td class="py-1 text-right">
                     <span :class="s.has_summary ? 'text-emerald-400' : 'text-slate-500'">
                       {{ s.has_summary ? 'Yes' : 'No' }}
@@ -171,7 +171,7 @@ export default {
               <tbody>
                 <tr v-for="s in data.knowledge.sources" :key="s.source" class="border-t border-slate-700">
                   <td class="py-1 text-slate-200 truncate" style="max-width:300px;" :title="s.source">{{ s.source }}</td>
-                  <td class="py-1 text-right">{{ s.chunks }}</td>
+                  <td class="py-1 text-right">{{ fmtNum(s.chunks) }}</td>
                   <td class="py-1 text-right text-slate-400">{{ s.uploader }}</td>
                 </tr>
               </tbody>
@@ -195,7 +195,7 @@ export default {
               <div class="text-xs text-slate-400 mt-1">Agent Turns Since Start</div>
             </div>
             <div class="hm-card text-center">
-              <div class="text-xl font-bold text-white">{{ data.trajectories.message_dir.file_count }}</div>
+              <div class="text-xl font-bold text-white">{{ fmtNum(data.trajectories.message_dir.file_count) }}</div>
               <div class="text-xs text-slate-400 mt-1">Message Files</div>
             </div>
             <div class="hm-card text-center">
