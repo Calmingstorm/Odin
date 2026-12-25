@@ -20,11 +20,9 @@ export default {
         </div>
         <div class="flex items-center gap-3">
           <label class="flex items-center gap-2 text-xs text-gray-400 cursor-pointer">
-            <span class="toggle-switch process-auto-refresh">
+            <span class="toggle-switch">
               <input type="checkbox" v-model="autoRefresh" />
-              <span class="toggle-slider" style="border-radius:8px;">
-                <span style="width:10px; height:10px; left:3px; bottom:3px;"></span>
-              </span>
+              <span class="toggle-slider"></span>
             </span>
             Auto-refresh
             <span v-if="autoRefresh" class="text-green-400">(5s)</span>

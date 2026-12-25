@@ -360,7 +360,7 @@ textarea.hm-input { min-height: 90px; line-height: 1.55; }
 label { accent-color: var(--hm-accent); }
 input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--hm-accent); border-radius: 4px; cursor: pointer; }
 input[type="checkbox"]:focus-visible { outline: 2px solid var(--hm-accent); outline-offset: 3px; }
-input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
+input[type="checkbox"]:disabled:not(.toggle-switch input) { cursor: not-allowed; opacity: .45; }
 .btn-danger { color: #f6b2b2; background: rgba(224,100,100,.08); border-color: rgba(224,100,100,.32); }
 .btn-danger:hover { color: #ffd0d0; background: rgba(224,100,100,.16); border-color: rgba(224,100,100,.5); }
 .btn:focus-visible, .icon-btn:focus-visible, .nav-item:focus-visible, .section-tab:focus-visible { outline: 2px solid var(--hm-accent); outline-offset: 2px; }
@@ -408,7 +408,6 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
   .tl-tool-header .tl-state-badge { margin-left: 0; white-space: normal; }
   .kb-tree-name, .mem-tree-key { flex: 1 1 70%; }
   .kb-tree-actions, .mem-tree-entry-actions { flex-wrap: wrap; flex-shrink: 1; }
-  .session-card .inline-flex, .learned-entry .inline-flex { max-width: 100%; flex-wrap: wrap; }
   .session-checkbox, .memory-checkbox { width: 24px; height: 24px; flex: none; }
   .stat-card.text-center .text-2xl { font-size: 1.125rem; }
 
@@ -437,15 +436,10 @@ input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .45; }
   .output-event-row:has(.output-compact-warning) .output-event-heading { max-width: 100%; }
 }
 
-@media (min-width: 769px) {
-  .process-auto-refresh { width: 28px; height: 16px; }
-}
-
 /* Six switches plus the disclosure need more than a tablet's content lane. */
+.discord-guild-header .rounded-full { flex: none; }
 @media (max-width: 1100px) {
-  .discord-guild-header { flex-direction: column; align-items: stretch; gap: 1rem; }
-  .discord-guild-header > :first-child { overflow-wrap: anywhere; }
-  .discord-guild-header .rounded-full { flex: none; }
+  .discord-guild-header { flex-direction: column; align-items: stretch; }
   .discord-guild-controls {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));

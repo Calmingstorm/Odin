@@ -3555,9 +3555,9 @@ a:focus-visible {
 .discord-gateway-heading { display: flex; align-items: center; gap: var(--hm-space-3); }
 .discord-credential-status { display: flex; align-items: center; flex-wrap: wrap; gap: var(--hm-space-2); }
 .discord-storage-note { color: var(--hm-text-dim); font-size: 0.62rem; }
-.discord-gateway-controls { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--hm-space-3); }
-.discord-token-form { min-width: 0; flex: 1 1 420px; display: flex; gap: var(--hm-space-2); }
-.discord-token-form .hm-input { min-width: 0; flex: 1 1 auto; }
+.discord-gateway-controls { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--hm-space-3); }
+.discord-token-form { min-width: 0; flex: 1 1 20rem; display: flex; flex-wrap: wrap; gap: var(--hm-space-2); }
+.discord-token-form .hm-input { min-width: 0; flex: 1 1 10rem; }
 .discord-gateway-actions { flex: none; display: flex; gap: var(--hm-space-2); }
 .discord-global-card { display: grid; gap: var(--hm-space-4); }
 .discord-global-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--hm-space-4); }

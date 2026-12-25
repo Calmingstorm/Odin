@@ -39,7 +39,7 @@ export default {
           <form class="discord-token-form" @submit.prevent="saveDiscordCredentials">
             <input v-model="connectionToken" class="hm-input credential-input" type="password" aria-label="Discord bot token"
                    autocomplete="new-password" autocapitalize="none" spellcheck="false"
-                   :placeholder="connection.credential_usable ? '••••••••  (press Enter to replace)' : 'Discord bot token'"
+                   :placeholder="connection.credential_usable ? 'New bot token' : 'Discord bot token'"
                    :disabled="connectionBusy" @keydown.enter.prevent="saveDiscordCredentials" @input="connectionTokenDirty = true" />
             <button class="btn btn-primary text-xs" :disabled="connectionBusy || !connectionTokenDirty || !connectionToken">{{ connectionBusy ? 'Saving…' : 'Save and connect' }}</button>
           </form>
@@ -48,6 +48,7 @@ export default {
             <button class="btn btn-ghost text-xs" @click="detachDiscord" :disabled="connectionBusy">Detach</button>
           </div>
         </div>
+        <p v-if="connection.credential_usable" class="text-xs text-gray-400 sm:col-span-full">Press Enter in the token field to replace the configured token.</p>
         <p v-if="connectionError" class="text-xs text-red-400 mt-2" role="alert">{{ connectionError }}</p>
       </section>
       <p class="text-xs text-gray-500 mb-4">
@@ -137,18 +138,18 @@ export default {
 
         <div v-for="guild in guilds" :key="guild.id" class="hm-card">
           <!-- Guild header -->
-          <div class="discord-guild-header flex items-center justify-between mb-3">
-            <div class="flex items-center gap-3">
+          <div class="discord-guild-header flex flex-wrap items-center justify-between gap-4 mb-3">
+            <div class="flex items-center gap-3 min-w-0">
               <img v-if="guild.icon_url" :src="guild.icon_url + '?size=32'" class="w-8 h-8 rounded-full" />
               <div v-else class="w-8 h-8 rounded-full bg-gray-700 flex items-center justify-center text-xs text-gray-400">
                 {{ guild.name.charAt(0) }}
               </div>
               <div>
-                <span class="text-white font-medium">{{ guild.name }}</span>
-                <span class="text-gray-500 text-xs ml-2">{{ guild.member_count }} members</span>
+                <span class="text-white font-medium text-break">{{ guild.name }}</span>
+                <span class="text-gray-500 text-xs ml-2 whitespace-nowrap">{{ guild.member_count }} members</span>
               </div>
             </div>
-            <div class="discord-guild-controls flex items-center gap-4">
+            <div class="discord-guild-controls flex flex-wrap items-center gap-4 whitespace-nowrap">
               <label class="flex items-center gap-2 text-xs text-gray-400">
                 Enabled
                 <span class="toggle-switch">
