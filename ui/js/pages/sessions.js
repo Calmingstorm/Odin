@@ -6,6 +6,7 @@ import { api, ws } from '../api.js';
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useActiveClock } from '../active-clock.js';
 import { DiscordIdentity } from '../discord-identity.js';
+import { truncate } from '../utils.js';
 
 
 const FILTER_PRESETS = [
@@ -114,9 +115,9 @@ export default {
                    placeholder="Search message content..."
                    @keyup.enter="runFtsSearch" />
           </div>
-          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[160px]"
+          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[190px]"
                  placeholder="Channel ID (optional)" />
-          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[140px]"
+          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[170px]"
                  placeholder="User ID (optional)" />
           <button @click="runFtsSearch" class="btn btn-primary text-xs" :disabled="ftsSearching || !ftsQuery.trim()">
             {{ ftsSearching ? 'Searching...' : 'Search' }}
@@ -207,13 +208,13 @@ export default {
               </div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-mono text-sm font-medium">{{ s.channel_id }}</span>
+                  <span class="font-mono text-sm font-medium text-break">{{ s.channel_id }}</span>
                   <span class="badge badge-info">{{ s.message_count }} msg</span>
                   <span v-if="s.has_summary" class="badge badge-warning" title="Session has compacted summary">compacted</span>
                 </div>
                 <div class="text-xs text-gray-500 mt-1">
-                  Active {{ formatAge(s.last_active) }} · Created {{ formatAge(s.created_at) }}
-                  <span v-if="s.last_user_id"> · <discord-identity :user-id="s.last_user_id" /></span>
+                  <span class="mr-1">Active {{ formatAge(s.last_active) }} · Created {{ formatAge(s.created_at) }}</span>
+                  <discord-identity v-if="s.last_user_id" :user-id="s.last_user_id" />
                 </div>
               </div>
               <div class="flex items-center gap-1 max-sm:w-full max-sm:justify-end" @click.stop>
@@ -295,7 +296,7 @@ export default {
                             {{ formatTimestamp(m.timestamp) }}
                           </span>
                         </div>
-                        <div class="whitespace-pre-wrap break-words text-gray-200 text-sm">{{ truncateContent(m.content) }}</div>
+                        <div class="whitespace-pre-wrap break-words text-gray-200 text-sm">{{ m.content }}</div>
                       </div>
                     </div>
                   </div>
@@ -317,7 +318,7 @@ export default {
                         {{ formatTimestamp(m.timestamp) }}
                       </span>
                     </div>
-                    <div class="whitespace-pre-wrap break-words text-gray-200 session-msg-content">{{ truncateContent(m.content) }}</div>
+                    <div class="whitespace-pre-wrap break-words text-gray-200 session-msg-content">{{ m.content }}</div>
                   </div>
                   <div v-if="detail.error" class="text-red-400 text-sm" role="alert">{{ detail.error }}</div>
                   <div v-else-if="detail.messages && detail.messages.length === 0" class="text-gray-500 text-sm">No messages in this session</div>
@@ -520,10 +521,7 @@ export default {
 
     function threadSummary(thread) {
       const userMsg = thread.find(m => m.role === 'user');
-      if (userMsg && userMsg.content) {
-        const text = userMsg.content.slice(0, 120);
-        return text.length < userMsg.content.length ? text + '...' : text;
-      }
+      if (userMsg && userMsg.content) return truncate(userMsg.content, 120);
       return '(no user message)';
     }
 
@@ -632,12 +630,6 @@ export default {
       if (role === 'user') return 'text-cyan-400';
       if (role === 'assistant') return 'text-indigo-400';
       return 'text-gray-500';
-    }
-
-    function truncateContent(content) {
-      if (!content) return '';
-      if (content.length > 2000) return content.slice(0, 2000) + '\n... (truncated)';
-      return content;
     }
 
     async function runFtsSearch() {
@@ -926,7 +918,7 @@ export default {
       // Methods
       formatAge, formatTimestamp, formatFullTimestamp,
       messageClass, threadMsgClass, roleBadge, roleDotClass, roleLabelClass,
-      truncateContent, threadSummary,
+      threadSummary,
       fetchSessions, retry, toggleSession,
       toggleSelect, toggleSelectAll,
       confirmClear, clearSession,

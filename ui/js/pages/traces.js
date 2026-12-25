@@ -3,7 +3,7 @@
  * Browse and inspect full tool-chain trajectories with timings and outputs
  */
 import { api } from '../api.js';
-import { formatTs, formatTokens, truncateBlock } from '../utils.js';
+import { counted, formatTokens, formatTs, pieces, truncate } from '../utils.js';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -76,8 +76,8 @@ export default {
 
       <!-- Message ID lookup -->
       <div class="hm-card mb-4">
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
-          <div class="md:col-span-2">
+        <div class="grid grid-cols-1 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto] gap-3">
+          <div>
             <label class="text-gray-400 text-xs block mb-1">Message ID
             <input v-model="messageIdQuery" type="text" class="hm-input"
                    placeholder="Look up by message ID..." @keyup.enter="lookupMessage" />
@@ -99,7 +99,7 @@ export default {
           </div>
           <div>
             <span class="text-gray-400 text-xs block mb-1">Filters</span>
-            <div class="flex gap-2">
+            <div class="flex items-center gap-2 min-h-[38px]">
               <label class="flex items-center gap-1 text-xs text-gray-400 cursor-pointer">
                 <input type="checkbox" v-model="filters.errors_only" @change="fetchTraces" class="rounded" />
                 Errors only
@@ -130,7 +130,7 @@ export default {
             </select>
             </label>
           </div>
-          <div class="flex items-end">
+          <div class="flex items-end pb-1">
             <button @click="fetchTraces" class="btn btn-primary text-xs">Search</button>
           </div>
         </div>
@@ -138,19 +138,19 @@ export default {
 
       <!-- Single trace detail (from message ID lookup) -->
       <div v-if="singleTrace" class="mb-4">
-        <div class="flex items-center gap-2 mb-2 max-sm:flex-wrap phone-wrap">
-          <span class="text-sm font-medium text-gray-300">Trace for message {{ singleTrace.message_id }}</span>
+        <div class="flex items-center gap-2 mb-2 flex-wrap">
+          <span class="text-sm font-medium text-gray-300 text-break">Trace for message {{ singleTrace.message_id }}</span>
           <button @click="singleTrace = null" class="btn btn-ghost text-xs">Back to list</button>
         </div>
         <div class="hm-card">
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+          <div class="grid grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))] lg:grid-cols-4 gap-3 mb-4">
             <div>
               <span class="text-gray-500 text-xs block">User</span>
-              <span class="text-sm"><discord-identity v-if="singleTrace.user_id" :user-id="singleTrace.user_id" />{{ !singleTrace.user_id ? (singleTrace.user_name || '\u2014') : '' }}</span>
+              <span class="text-xs text-break"><discord-identity v-if="singleTrace.user_id" :user-id="singleTrace.user_id" />{{ !singleTrace.user_id ? (singleTrace.user_name || '\u2014') : '' }}</span>
             </div>
             <div>
               <span class="text-gray-500 text-xs block">Channel</span>
-              <span class="text-sm font-mono">{{ singleTrace.channel_id || '\u2014' }}</span>
+              <span class="text-xs font-mono text-break">{{ singleTrace.channel_id || '\u2014' }}</span>
             </div>
             <div>
               <span class="text-gray-500 text-xs block">Time</span>
@@ -197,12 +197,12 @@ export default {
               <div v-for="(it, idx) in singleTrace.iterations" :key="idx"
                    class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
                 <!-- Iteration header -->
-                <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
+                <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 flex-wrap" role="button" tabindex="0"
                      @click="toggleIteration('single', idx)" @keydown.enter="toggleIteration('single', idx)"
                      @keydown.space.prevent="toggleIteration('single', idx)">
                   <div class="flex items-center gap-2">
-                    <span class="text-xs font-mono font-semibold text-gray-400 max-sm:shrink-0">#{{ it.iteration + 1 }}</span>
-                    <div class="flex gap-1 flex-wrap">
+                    <span class="text-xs font-mono font-semibold text-gray-400 shrink-0">#{{ it.iteration + 1 }}</span>
+                    <div class="flex gap-1 flex-wrap text-break">
                       <span v-for="tc in it.tool_calls" :key="tc.name"
                             class="px-1.5 py-0.5 rounded text-xs font-mono bg-blue-900/40 text-blue-300">
                         {{ tc.name || 'unknown' }}
@@ -238,7 +238,7 @@ export default {
                   <!-- Tool calls -->
                   <div v-for="(tc, tci) in it.tool_calls" :key="tci" class="mb-2">
                     <div class="text-gray-500 text-xs mb-1">
-                      Call: <span class="font-mono text-blue-300">{{ tc.name }}</span>
+                      Call: <span class="font-mono text-blue-300 text-break">{{ tc.name }}</span>
                     </div>
                     <pre v-if="tc.input" class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap break-words">{{ formatJSON(tc.input) }}</pre>
                   </div>
@@ -246,10 +246,10 @@ export default {
                   <!-- Tool results -->
                   <div v-for="(tr, tri) in it.tool_results" :key="tri" class="mb-2">
                     <div class="text-gray-500 text-xs mb-1">
-                      Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
+                      Result: <span class="font-mono text-break" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                     </div>
-                    <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
-                         :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
+                    <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-break"
+                         :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ formatJSON(resultBody(tr)) }}</pre>
                   </div>
                 </div>
               </div>
@@ -259,7 +259,7 @@ export default {
           <!-- Final response -->
           <div v-if="singleTrace.final_response" class="mb-3">
             <div class="text-gray-400 text-xs mb-1">Final Response</div>
-            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ truncateBlock(singleTrace.final_response, 5000) }}</pre>
+            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ singleTrace.final_response }}</pre>
           </div>
 
           <context-assembly-panel
@@ -270,7 +270,7 @@ export default {
           <div v-if="singleTrace.tools_used && singleTrace.tools_used.length" class="flex flex-wrap gap-1">
             <span class="text-gray-500 text-xs mr-1 self-center">Tools:</span>
             <span v-for="t in singleTrace.tools_used" :key="t"
-                  class="px-1.5 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400">{{ t }}</span>
+                  class="px-1.5 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400 text-break">{{ t }}</span>
           </div>
         </div>
       </div>
@@ -292,8 +292,8 @@ export default {
         </div>
         <div v-else>
           <div class="text-xs text-gray-500 mb-2">
-            Showing {{ entries.length }} traces
-            <span v-if="totalSaved > 0">({{ totalSaved }} total saved)</span>
+            Showing {{ counted(entries.length, 'trace') }}
+            <span v-if="totalSaved > 0">({{ totalSaved }} saved since Odin started)</span>
           </div>
 
           <!-- Trace list table -->
@@ -315,16 +315,16 @@ export default {
                 <tr @click="toggleExpand(i)" @keydown.enter="toggleExpand(i)" @keydown.space.prevent="toggleExpand(i)"
                     role="button" tabindex="0" :aria-expanded="expandedIdx === i" style="cursor:pointer;"
                     :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
-                  <td class="text-xs text-gray-400 font-mono whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
-                  <td class="text-xs"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
-                  <td class="text-xs text-gray-400 mobile-hide" style="max-width:200px;">
-                    <span v-if="e.user_content" class="truncate block">{{ e.user_content.slice(0, 60) }}{{ e.user_content.length > 60 ? '...' : '' }}</span>
+                  <td class="text-xs text-gray-400 font-mono break-keep xl:whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
+                  <td class="text-xs text-break"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
+                  <td class="trace-message text-xs text-gray-400 mobile-hide">
+                    <span v-if="e.user_content"><template v-for="(part, n) in pieces(truncate(e.user_content, 90))" :key="n">{{ part }}<wbr /></template></span>
                     <span v-else class="badge badge-info" :title="'No user message recorded for this ' + (e.source || 'api') + ' turn'">{{ e.source || 'api' }}</span>
                   </td>
                   <td>
                     <div class="flex gap-1 flex-wrap">
                       <span v-for="t in (e.tools_used || []).slice(0, 3)" :key="t"
-                            class="px-1 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400">{{ t }}</span>
+                            class="px-1 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400 break-words"><template v-for="(part, n) in pieces(t)" :key="n">{{ part }}<wbr /></template></span>
                       <span v-if="(e.tools_used || []).length > 3"
                             class="text-xs text-gray-500">+{{ e.tools_used.length - 3 }}</span>
                       <span v-if="!e.tools_used || e.tools_used.length === 0"
@@ -346,7 +346,7 @@ export default {
             <div class="hm-card">
               <div class="flex items-center justify-between mb-3">
                 <div class="flex items-center gap-2">
-                  <span class="text-sm font-medium font-mono">{{ entries[expandedIdx].message_id || 'Trace ' + (expandedIdx + 1) }}</span>
+                  <span class="text-sm font-medium font-mono text-break">{{ entries[expandedIdx].message_id || 'Trace ' + (expandedIdx + 1) }}</span>
                   <span class="text-xs text-gray-500">{{ entries[expandedIdx].source || 'discord' }}</span>
                 </div>
                 <button @click="expandedIdx = null" class="btn btn-ghost text-xs">Close</button>
@@ -375,21 +375,21 @@ export default {
               <!-- User content -->
               <div v-if="entries[expandedIdx].user_content" class="mb-3">
                 <div class="text-gray-400 text-xs mb-1">User Message</div>
-                <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{{ entries[expandedIdx].user_content }}</pre>
+                <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-24 overflow-y-auto whitespace-pre-wrap text-break">{{ entries[expandedIdx].user_content }}</pre>
               </div>
 
               <!-- Iteration timeline -->
               <div v-if="entries[expandedIdx].iterations && entries[expandedIdx].iterations.length > 0" class="mb-3">
-                <div class="text-gray-400 text-xs mb-2">Tool Chain ({{ entries[expandedIdx].iterations.length }} iterations)</div>
+                <div class="text-gray-400 text-xs mb-2">Tool Chain ({{ counted(entries[expandedIdx].iterations.length, 'iteration') }})</div>
                 <div class="space-y-2">
                   <div v-for="(it, idx) in entries[expandedIdx].iterations" :key="idx"
                        class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
-                    <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 max-sm:flex-wrap" role="button" tabindex="0"
+                    <div class="flex items-center justify-between cursor-pointer max-sm:min-h-8 flex-wrap" role="button" tabindex="0"
                          @click.stop="toggleIteration('list', idx)" @keydown.enter.stop="toggleIteration('list', idx)"
                          @keydown.space.prevent.stop="toggleIteration('list', idx)">
                       <div class="flex items-center gap-2">
-                        <span class="text-xs font-mono font-semibold text-gray-400 max-sm:shrink-0">#{{ it.iteration + 1 }}</span>
-                        <div class="flex gap-1 flex-wrap">
+                        <span class="text-xs font-mono font-semibold text-gray-400 shrink-0">#{{ it.iteration + 1 }}</span>
+                        <div class="flex gap-1 flex-wrap text-break">
                           <span v-for="tc in it.tool_calls" :key="tc.name"
                                 class="px-1.5 py-0.5 rounded text-xs font-mono bg-blue-900/40 text-blue-300">
                             {{ tc.name || 'unknown' }}
@@ -416,22 +416,22 @@ export default {
 
                       <div v-if="it.llm_text" class="mb-2">
                         <div class="text-gray-500 text-xs mb-1">LLM Text</div>
-                        <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-24 overflow-y-auto whitespace-pre-wrap break-words">{{ it.llm_text }}</pre>
+                        <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-24 overflow-y-auto whitespace-pre-wrap text-break">{{ it.llm_text }}</pre>
                       </div>
 
                       <div v-for="(tc, tci) in it.tool_calls" :key="tci" class="mb-2">
                         <div class="text-gray-500 text-xs mb-1">
-                          Call: <span class="font-mono text-blue-300">{{ tc.name }}</span>
+                          Call: <span class="font-mono text-blue-300 text-break">{{ tc.name }}</span>
                         </div>
-                        <pre v-if="tc.input" class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap break-words">{{ formatJSON(tc.input) }}</pre>
+                        <pre v-if="tc.input" class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-32 overflow-y-auto whitespace-pre-wrap text-break">{{ formatJSON(tc.input) }}</pre>
                       </div>
 
                       <div v-for="(tr, tri) in it.tool_results" :key="tri" class="mb-2">
                         <div class="text-gray-500 text-xs mb-1">
-                          Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
+                          Result: <span class="font-mono text-break" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                         </div>
-                        <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
-                             :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
+                        <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-break"
+                             :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ formatJSON(resultBody(tr)) }}</pre>
                       </div>
                     </div>
                   </div>
@@ -441,7 +441,7 @@ export default {
               <!-- Final response -->
               <div v-if="entries[expandedIdx].final_response">
                 <div class="text-gray-400 text-xs mb-1">Final Response</div>
-                <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ truncateBlock(entries[expandedIdx].final_response, 5000) }}</pre>
+                <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-break">{{ entries[expandedIdx].final_response }}</pre>
               </div>
 
               <context-assembly-panel
@@ -479,15 +479,6 @@ export default {
       errors_only: false,
       limit: 50,
     });
-
-    function formatTs(ts) {
-      if (!ts) return '\u2014';
-      try {
-        const d = new Date(ts);
-        if (isNaN(d.getTime())) return ts;
-        return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      } catch { return ts; }
-    }
 
     function formatDuration(ms) {
       if (!ms && ms !== 0) return '\u2014';
@@ -646,7 +637,7 @@ export default {
     return {
       files, entries, loading, error, expandedIdx, singleTrace,
       messageIdQuery, selectedFile, totalSaved, filters, expandedIterations,
-      formatTs, formatDuration, formatTokens, formatJSON, truncateBlock, resultBody, resultName,
+      counted, pieces, truncate, formatTs, formatDuration, formatTokens, formatJSON, resultBody, resultName,
       toggleExpand, toggleIteration, isIterationExpanded,
       clearFilters, fetchFiles, fetchTraces, lookupMessage,
     };

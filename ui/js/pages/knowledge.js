@@ -3,7 +3,7 @@
  * Visual chunk browser with tree view, search highlighting, ingest/delete
  */
 import { api } from '../api.js';
-import { truncate, escapeHtml, formatTs } from '../utils.js';
+import { counted, truncate, escapeHtml, formatTs } from '../utils.js';
 import { toast } from '../toast.js';
 import { computed, onMounted, ref } from 'vue';
 
@@ -66,22 +66,22 @@ export default {
       <div v-if="searchResults" class="mb-6">
         <div class="text-sm font-medium text-gray-400 mb-2">
           Search Results <span class="badge badge-info">{{ searchResults.length }}</span>
-          <span class="text-gray-500 text-xs ml-2 phone-wrap">for "{{ lastQuery }}"</span>
+          <span class="text-gray-500 text-xs ml-2 text-break">for "{{ lastQuery }}"</span>
         </div>
         <div v-if="searchError" class="hm-card border-red-900">
-          <p class="text-red-400 text-sm">Search error: {{ searchError }}</p>
+          <p class="text-red-400 text-sm text-break">Search error: {{ searchError }}</p>
         </div>
         <div v-else-if="searchResults.length === 0" class="hm-card empty-state">
           <span class="empty-state-icon"><odin-icon name="search" :size="23" /></span>
-          <span class="empty-state-text">No results for "{{ lastQuery }}"</span>
+          <span class="empty-state-text text-break">No results for "{{ lastQuery }}"</span>
           <span class="empty-state-hint">Try different search terms or ingest more documents</span>
         </div>
         <div v-else class="space-y-2">
           <div v-for="(r, i) in searchResults" :key="i" class="hm-card kb-search-result">
-            <div class="flex items-center gap-2 mb-1">
-              <span class="badge badge-info">{{ r.source || 'unknown' }}</span>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <span class="badge badge-info text-break">{{ r.source || 'unknown' }}</span>
               <span v-if="r.score" class="kb-score-badge">{{ r.score.toFixed(3) }}</span>
-              <span v-if="r.chunk_index !== undefined" class="text-gray-600 text-xs">chunk #{{ r.chunk_index }}</span>
+              <span v-if="r.chunk_index !== undefined" class="text-gray-600 text-xs whitespace-nowrap">chunk #{{ r.chunk_index }}</span>
             </div>
             <div class="text-sm text-gray-300 whitespace-pre-wrap break-words"
                  v-html="highlightTerms(truncate(r.content || r.text || '', 500), lastQuery)"></div>
@@ -103,7 +103,7 @@ export default {
                     placeholder="Paste document content here..."></textarea>
           </label>
         </div>
-        <div v-if="ingestError" class="mb-3 text-red-400 text-sm">{{ ingestError }}</div>
+        <div v-if="ingestError" class="mb-3 text-red-400 text-sm text-break">{{ ingestError }}</div>
         <div v-if="ingestSuccess" class="mb-3 text-sm"
              :class="ingestNoticeType === 'warning' ? 'text-yellow-300' : 'text-green-400'">
           {{ ingestSuccess }}
@@ -142,8 +142,8 @@ export default {
               </span>
               <span class="kb-tree-icon"><odin-icon name="file" :size="17" /></span>
               <span class="kb-tree-name">{{ s.source || s.name || s }}</span>
-              <span class="badge badge-info text-xs">{{ s.chunks || 0 }} chunks</span>
-              <span v-if="s.uploader" class="badge badge-warning text-xs">{{ s.uploader }}</span>
+              <span class="badge badge-info text-xs">{{ counted(s.chunks, 'chunk') }}</span>
+              <span v-if="s.uploader" class="badge badge-warning text-xs text-break">{{ s.uploader }}</span>
               <div class="kb-tree-actions">
                 <button @click.stop="doReingest(s.source || s.name || s)"
                         class="btn btn-ghost text-xs"
@@ -174,7 +174,7 @@ export default {
               </div>
               <div v-else-if="sourceChunks[s.source || s.name || s]" class="kb-chunk-list">
                 <div class="kb-chunk-header">
-                  <span class="text-gray-400 text-xs">{{ sourceChunks[s.source || s.name || s].length }} chunks</span>
+                  <span class="text-gray-400 text-xs">{{ counted(sourceChunks[s.source || s.name || s].length, 'chunk') }}</span>
                   <span class="text-gray-600 text-xs">Ingested: {{ formatTs(s.ingested_at) }}</span>
                 </div>
                 <div v-for="chunk in sourceChunks[s.source || s.name || s]" :key="chunk.chunk_id"
@@ -185,7 +185,7 @@ export default {
                      @keydown.space.prevent="selectedChunk = selectedChunk === chunk.chunk_id ? null : chunk.chunk_id">
                   <div class="kb-chunk-item-header">
                     <span class="kb-chunk-index">#{{ chunk.chunk_index }}</span>
-                    <span class="kb-chunk-chars">{{ chunk.char_count }} chars</span>
+                    <span class="kb-chunk-chars">{{ counted(chunk.char_count, 'char') }}</span>
                     <div class="kb-chunk-bar">
                       <div class="kb-chunk-bar-fill" :style="{ width: chunkBarWidth(chunk, s.source || s.name || s) + '%' }"></div>
                     </div>
@@ -372,14 +372,14 @@ export default {
         const result = await api.post('/api/knowledge', { source, content });
         const wasNotStored = result.outcome === 'duplicate' || result.outcome === 'conflict';
         if (result.outcome === 'unchanged') {
-          ingestSuccess.value = `Already stored unchanged: "${source}" (${result.chunks} chunks)`;
+          ingestSuccess.value = `Already stored unchanged: "${source}" (${counted(result.chunks, 'chunk')})`;
           ingestSource.value = '';
           ingestContent.value = '';
         } else if (wasNotStored) {
           ingestNoticeType.value = 'warning';
           ingestSuccess.value = result.message || result.status;
         } else if (Number.isInteger(result.chunks) && result.chunks > 0) {
-          ingestSuccess.value = `Ingested ${result.chunks} chunks from "${source}"`;
+          ingestSuccess.value = `Ingested ${counted(result.chunks, 'chunk')} from "${source}"`;
           ingestSource.value = '';
           ingestContent.value = '';
         } else {
@@ -411,8 +411,8 @@ export default {
           message: wasNotStored
             ? (result.message || result.status)
             : result.outcome === 'unchanged'
-              ? `Already stored unchanged (${result.chunks} chunks)`
-              : `Re-ingested ${result.chunks || 0} chunks`,
+              ? `Already stored unchanged (${counted(result.chunks, 'chunk')})`
+              : `Re-ingested ${counted(result.chunks, 'chunk')}`,
         };
         if (!wasNotStored) {
           delete sourceChunks.value[source];
@@ -459,7 +459,7 @@ export default {
       deleteTarget, deleting,
       expanded, sourceChunks, chunkErrors, loadingChunks, selectedChunk,
       totalChunks, uploaderCount,
-      truncate, formatTs, highlightTerms, chunkBarWidth,
+      counted, truncate, formatTs, highlightTerms, chunkBarWidth,
       fetchSources, toggleSource, doSearch, clearSearch,
       doIngest, doReingest, confirmDelete, doDelete,
     };

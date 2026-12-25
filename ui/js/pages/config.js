@@ -10,6 +10,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watc
 import { collectApplyDetails } from '../config-apply-details.js';
 import { HEALTH_FILTERS } from '../config-health.js';
 import { findVerticalScrollOwner } from '../config-scroll-owner.js';
+import { counted } from '../utils.js';
 
 const CATEGORY_GROUPS = [
   { key: 'core', label: 'Core', icon: 'sliders', sections: ['timezone', 'logging', 'permissions', 'graceful_degradation'] },
@@ -151,7 +152,7 @@ export default {
           <div class="cfgc-eyebrow">System settings</div>
           <h1 class="text-xl font-semibold">Configuration center</h1>
           <p class="cfgc-page-summary" v-if="config">
-            {{ sectionCount }} sections · {{ fieldCount }} settings · revision {{ meta?.revision || 'unavailable' }}
+            {{ counted(sectionCount, 'section') }} · {{ counted(fieldCount, 'setting') }} · revision {{ meta?.revision || 'unavailable' }}
           </p>
         </div>
         <div class="cfgc-header-actions">
@@ -206,7 +207,7 @@ export default {
           </div>
           <label class="text-sm block mb-3"><input type="checkbox" v-model="listenerConsent" :disabled="listenerSaving || !listenerState" /> Allow access beyond loopback using the configured host on the next restart.</label>
           <label class="text-sm block mb-3">Re-enter a current admin API token
-            <input type="password" v-model="listenerCredential" autocomplete="off" :disabled="listenerSaving" aria-label="Admin API token for listener consent" />
+            <input class="hm-input block mt-1 max-w-md" type="password" v-model="listenerCredential" autocomplete="off" :disabled="listenerSaving" aria-label="Admin API token for listener consent" />
           </label>
           <p class="text-xs text-gray-400 mb-3">Your browser session alone cannot authorize exposure. This token is used only for this request, not saved or used to replace your session.</p>
           <button type="button" class="btn btn-ghost text-xs" @click="saveListenerConsent" :disabled="!listenerChoiceChanged || !listenerCredential.trim() || listenerSaving || hasChanges">{{ listenerSaving ? 'Saving choice…' : listenerConsent ? 'Authorize exposure' : 'Restrict to loopback' }}</button>
@@ -259,7 +260,7 @@ export default {
             <strong v-if="restartScheduled">Restart scheduled; waiting for Odin to return</strong>
             <strong v-else>Restart needed</strong>
             <span>Odin is still using startup values for {{ pendingRestartCount }} saved setting{{ pendingRestartCount === 1 ? '' : 's' }}.</span>
-            <span v-if="restartError" class="text-red-400">{{ restartError }}</span>
+            <span v-if="restartError" class="text-red-400 text-break">{{ restartError }}</span>
           </div>
           <div class="cfgc-restart-actions">
             <button type="button" class="btn btn-ghost text-xs" @click="reviewPendingRestart">Review settings</button>
@@ -278,7 +279,7 @@ export default {
                 <span class="cfgc-category-icon"><odin-icon :name="category.icon" :size="16" /></span>
                 <span class="cfgc-category-copy">
                   <span>{{ category.label }}</span>
-                  <small>{{ categoryStats(category).fields }} settings</small>
+                  <small>{{ counted(categoryStats(category).fields, 'setting') }}</small>
                 </span>
                 <span class="cfgc-category-counts" aria-hidden="true">
                   <span v-if="categoryStats(category).modified" class="modified">{{ categoryStats(category).modified }}M</span>
@@ -593,7 +594,7 @@ export default {
         <div v-if="restartPromptOpen" class="cfgc-review-overlay" @click.self="restartLater" @keyup.escape="restartLater" tabindex="-1">
           <aside class="cfgc-restart-dialog" v-modal-focus role="dialog" aria-modal="true" aria-labelledby="cfgc-restart-title">
             <div class="cfgc-eyebrow">Configuration saved</div>
-            <h2 id="cfgc-restart-title">{{ pendingRestartCount }} setting{{ pendingRestartCount === 1 ? '' : 's' }} still use startup values</h2>
+            <h2 id="cfgc-restart-title">{{ pendingRestartCount === 1 ? '1 setting still uses its startup value' : pendingRestartCount + ' settings still use startup values' }}</h2>
             <p>A clean restart applies them. Deferring is safe; the reminder stays visible until a fresh Odin process confirms the settings are active.</p>
             <p v-if="restartError" class="cfgc-field-error" role="alert">{{ restartError }}</p>
             <div class="cfgc-restart-dialog-actions">
@@ -1502,7 +1503,7 @@ export default {
           metaRefreshError.value = null;
           restartPromptOpen.value = pendingRestartCount.value > 0;
           showToast('success', pendingRestartCount.value
-            ? `Configuration saved. ${pendingRestartCount.value} setting${pendingRestartCount.value === 1 ? '' : 's'} still use startup values.`
+            ? `Configuration saved. ${pendingRestartCount.value === 1 ? '1 setting still uses its startup value' : `${pendingRestartCount.value} settings still use startup values`}.`
             : 'Configuration saved. Apply status has been refreshed.');
         } catch (metaError) {
           metaRefreshError.value = metaError.message || 'Unknown metadata error.';
@@ -1667,7 +1668,7 @@ export default {
     });
 
     return {
-      mailProtocol, mailAction, mailPasswords, mailBusy, mailResults,
+      counted, mailProtocol, mailAction, mailPasswords, mailBusy, mailResults,
       listenerState, listenerConsent, listenerCredential, listenerSaving, listenerMessage, listenerError, listenerStatusError,
       listenerChoiceChanged, listenerStatusTone, listenerStatusLabel, listenerAuthorizationCopy,
       listenerConfiguredSourceCopy, listenerRunningCopy, saveListenerConsent,

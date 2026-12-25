@@ -98,7 +98,7 @@ export default {
                 </select>
               </label>
               <p v-if="configuredDisabledSelection('agent')" class="text-xs text-amber-400 mt-1" role="status">Agent model is configured on a disabled provider. Enable that provider below or choose another model.</p>
-              <label v-if="agentCapabilityKind === 'reasoning'" class="text-xs text-gray-400 block mt-2">Agent Reasoning
+              <label v-if="agentCapabilityKind === 'reasoning'" class="text-xs text-gray-400 block mt-2">Agent reasoning
                 <select :value="selectedAgentCapabilityValue" @change="saveAgentCapability($event.target.value)" class="hm-input">
                   <option value="">Inherit main capability</option>
                   <option value="auto">Auto — choose per spawn</option>
@@ -114,7 +114,7 @@ export default {
                   <option value="disabled">Disabled</option>
                 </select>
               </label>
-              <label v-else-if="agentCapabilityKind === 'mixed'" class="text-xs text-gray-400 block mt-2">Agent Reasoning
+              <label v-else-if="agentCapabilityKind === 'mixed'" class="text-xs text-gray-400 block mt-2">Agent reasoning
                 <select :value="selectedAgentCapabilityValue" @change="saveAgentCapability($event.target.value)" class="hm-input">
                   <option value="">Inherit main capability</option>
                   <option value="auto">Auto — choose per spawn</option>
@@ -280,6 +280,7 @@ export default {
                 </select>
               </label>
               <p v-if="configuredDisabledSelection('auxiliary')" class="text-xs text-amber-400 mt-1" role="status">Auxiliary model is configured on a disabled provider. Enable that provider below or choose another model.</p>
+              <p v-else-if="auxData.unavailable_reason" class="llm-aux-problem text-xs text-amber-400 mt-1" role="status">Auxiliary model: {{ auxData.unavailable_reason }}</p>
               <p class="text-xs text-gray-500 mt-1">Used for compaction, reflection, consolidation, and background follow-up. Its output feeds sessions and memory, so choose deliberately.</p>
             </div>
           </div>
@@ -290,7 +291,7 @@ export default {
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-semibold text-gray-300">Codex (OpenAI)</h2>
             <div class="flex items-center gap-3">
-              <div v-if="codexData.configured" class="text-sm">
+              <div v-if="codexData.configured" class="text-xs">
                 <span class="provider-status text-green-400"><span class="status-dot online" aria-hidden="true"></span>Connected</span>
               </div>
               <label class="flex items-center gap-2 cursor-pointer">
@@ -305,10 +306,6 @@ export default {
             on error. It shares the main Codex login; only the model differs.
             "Off" runs those jobs on the primary model.
           </p>
-          <div v-if="auxData.unavailable_reason"
-               class="text-sm text-yellow-400 bg-yellow-900/20 rounded p-2 border border-yellow-800 mt-3">
-            {{ auxData.unavailable_reason }}
-          </div>
           <details class="llm-advanced" :open="advancedOpen.codex" @toggle="advancedOpen.codex = $event.target.open">
             <summary>
               <span>Advanced Settings</span>
@@ -460,7 +457,7 @@ export default {
               </div>
             </div>
           </details>
-          <div class="border-t border-gray-700 pt-4">
+          <div class="border-t border-gray-700 mt-4 pt-4">
           <h3 class="text-xs font-semibold text-gray-400 mb-2">Authentication</h3>
           <p class="text-xs text-gray-500 mb-4">
             OAuth credentials for ChatGPT subscription. Supports automatic refresh and pool rotation.
@@ -585,7 +582,7 @@ export default {
               <div v-else-if="deviceState === 'pending'" class="p-3 bg-gray-800 rounded border border-gray-700">
                 <div class="text-sm text-gray-300 mb-2">
                   <p class="mb-1">1. Open: <a :href="deviceInfo.verify_url" target="_blank"
-                       class="text-indigo-400 hover:text-indigo-300 underline">{{ deviceInfo.verify_url }}</a></p>
+                       class="text-indigo-400 hover:text-indigo-300 underline text-break">{{ deviceInfo.verify_url }}</a></p>
                   <p>2. Enter code: <code class="bg-gray-900 px-2 py-1 rounded text-lg font-bold text-white">{{ deviceInfo.user_code }}</code></p>
                 </div>
                 <div class="flex items-center gap-3">
@@ -613,8 +610,8 @@ export default {
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-semibold text-gray-300">OpenAI-compatible endpoint</h2>
             <div class="flex items-center gap-3">
-              <div v-if="compatibleStatusLoadFailed" class="text-sm"><span class="provider-status text-amber-500">Status unavailable</span></div>
-              <div v-else-if="compatibleStatus.configured" class="text-sm">
+              <div v-if="compatibleStatusLoadFailed" class="text-xs"><span class="provider-status text-amber-500">Status unavailable</span></div>
+              <div v-else-if="compatibleStatus.configured" class="text-xs">
                 <span v-if="compatibleStatus.health && compatibleStatus.health.healthy" class="provider-status text-green-400"><span class="status-dot online" aria-hidden="true"></span>Connected</span>
                 <span v-else class="provider-status text-red-400"><span class="status-dot offline" aria-hidden="true"></span>Unreachable</span>
               </div>
@@ -636,7 +633,7 @@ export default {
               <p class="text-xs mt-1" :class="compatibleCatalogueStatusClass">{{ compatibleCatalogueStatus }}</p>
             </div>
             <div>
-              <span class="text-xs text-gray-400">API Key</span>
+              <span class="text-xs text-gray-400 block mb-1">API Key</span>
               <div class="flex items-center gap-2">
                 <span v-if="llmStatus && llmStatus.openai_compatible.has_api_key && !compatibleForm.api_key" class="provider-status text-xs text-green-400"><span class="status-dot online" aria-hidden="true"></span>Configured</span>
                 <input v-model="compatibleForm.api_key" type="password" aria-label="OpenAI-compatible API key" autocomplete="new-password" autocapitalize="none" spellcheck="false" @keydown.enter="saveCompatibleConfigNow" @input="compatibleKeyDirty = true"
@@ -704,8 +701,8 @@ export default {
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-semibold text-gray-300">Ollama (Local/Remote)</h2>
             <div class="flex items-center gap-3">
-              <div v-if="ollamaStatusLoadFailed" class="text-sm"><span class="provider-status text-amber-500">Status unavailable</span></div>
-              <div v-else-if="ollamaStatus.configured" class="text-sm">
+              <div v-if="ollamaStatusLoadFailed" class="text-xs"><span class="provider-status text-amber-500">Status unavailable</span></div>
+              <div v-else-if="ollamaStatus.configured" class="text-xs">
                 <span v-if="ollamaStatus.health && ollamaStatus.health.healthy" class="provider-status text-green-400"><span class="status-dot online" aria-hidden="true"></span>Connected</span>
                 <span v-else class="provider-status text-red-400"><span class="status-dot offline" aria-hidden="true"></span>Unreachable</span>
               </div>

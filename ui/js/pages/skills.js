@@ -5,7 +5,7 @@
  */
 import { api } from '../api.js';
 import { toast } from '../toast.js';
-import { truncate, formatTs } from '../utils.js';
+import { counted, formatTs } from '../utils.js';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { createHostAccessMutationCoordinator } from '../host-access-state.js';
 import { useRequestOwner } from '../request-owner.js';
@@ -118,7 +118,7 @@ export default {
                         :aria-busy="skillPending.has(s.name)">
                   {{ s.status === 'disabled' ? 'Enable' : 'Disable' }}
                 </button>
-                <span v-if="s.execution_count > 0" class="sk-card-runs">{{ s.execution_count.toLocaleString() }} runs</span>
+                <span v-if="s.execution_count > 0" class="sk-card-runs">{{ counted(s.execution_count, 'run') }}</span>
               </div>
               <div class="sk-card-actions">
                 <button v-if="s.status !== 'error'" @click.stop="testSkill(s.name)"
@@ -150,7 +150,7 @@ export default {
               <p v-if="s.status === 'disabled'" :id="'skill-disabled-' + s.name" class="text-xs">Enable the skill before testing.</p>
               <div v-if="s.status !== 'error'" class="sk-card-meta">
                 <span class="sk-card-date">Loaded: {{ formatTs(s.loaded_at) }}</span>
-                <span v-if="s.code" class="sk-card-lines">{{ countLines(s.code) }} lines</span>
+                <span v-if="s.code" class="sk-card-lines">{{ counted(countLines(s.code), 'line') }}</span>
               </div>
             </div>
 
@@ -160,7 +160,7 @@ export default {
               <div class="sk-test-label">
                 {{ testResults[s.name].is_error ? 'Test failed' : 'Test passed' }}
               </div>
-              <div class="sk-test-output">{{ truncate(testResults[s.name].result, 500) }}</div>
+              <div class="sk-test-output">{{ testResults[s.name].result }}</div>
             </div>
 
             <!-- Code preview with line numbers -->
@@ -215,8 +215,8 @@ export default {
                       placeholder="# Skill code here...&#10;&#10;SKILL_DEFINITION = {&#10;    'name': 'my_skill',&#10;    'description': 'What this skill does',&#10;    'input_schema': {&#10;        'type': 'object',&#10;        'properties': {},&#10;    },&#10;}&#10;&#10;async def execute(tool_input, context):&#10;    return 'result'"></textarea>
           </div>
           <div class="sk-editor-status">
-            <span class="sk-editor-line-count">{{ editLineCount }} lines</span>
-            <span class="sk-editor-char-count">{{ editCode.length.toLocaleString() }} chars</span>
+            <span class="sk-editor-line-count">{{ counted(editLineCount, 'line') }}</span>
+            <span class="sk-editor-char-count">{{ counted(editCode.length, 'char') }}</span>
           </div>
         </div>
 
@@ -228,7 +228,7 @@ export default {
 
         <div v-if="editError" class="mb-3 p-2 rounded bg-red-950/30 border border-red-900/50">
           <div class="text-red-400 text-sm font-semibold mb-1">Error</div>
-          <div class="text-red-300 text-sm whitespace-pre-wrap">{{ editError }}</div>
+          <div class="text-red-300 text-sm whitespace-pre-wrap text-break">{{ editError }}</div>
         </div>
         <div v-if="editSuccess" class="mb-3 text-green-400 text-sm">{{ editSuccess }}</div>
 
@@ -562,7 +562,7 @@ export default {
       deleteTarget, deleting, skillPending, toggleSkill,
       enabledCount, totalExecutions, totalLines, displayedSkills,
       editLineCount, editorLineNums, editValidation,
-      highlight, truncate, formatTs, countLines, getLineNumbers,
+      highlight, counted, formatTs, countLines, getLineNumbers,
       toggleCode, copyCode, handleEditorKey, syncScroll,
       fetchSkills, testSkill, showCreate, editSkill, cancelEdit, saveSkill, skillLoadError,
       confirmDelete, doDelete,

@@ -4,7 +4,7 @@
 import { api } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { formatTs } from '../utils.js';
+import { counted, formatTs } from '../utils.js';
 import { computed, onMounted, ref } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -17,7 +17,7 @@ export default {
         <div>
           <h1 class="text-xl font-semibold">Learned Context</h1>
           <p class="text-xs text-gray-500 mt-1" v-if="meta">
-            {{ entries.length }} entries | Last reflection: {{ formatTs(meta.last_reflection) }}
+            {{ counted(entries.length, 'entry', 'entries') }} | Last reflection: {{ formatTs(meta.last_reflection) }}
           </p>
         </div>
         <button @click="fetchEntries" class="btn btn-ghost text-xs" :disabled="loading">
@@ -72,10 +72,10 @@ export default {
         <div v-for="entry in filtered" :key="entryUrl(entry)" class="hm-card learned-entry">
           <div class="flex items-start justify-between gap-4">
             <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2 mb-1 max-sm:flex-wrap">
-                <span class="font-mono text-sm text-white">{{ entry.key }}</span>
-                <span :class="catBadge(entry.category)" class="badge text-xs">{{ entry.category }}</span>
-                <span v-if="entry.user_id && entry.user_id !== 'global'" class="text-xs text-gray-500">
+              <div class="flex items-center gap-2 mb-1 flex-wrap">
+                <span class="font-mono text-sm text-white text-break">{{ entry.key }}</span>
+                <span :class="catBadge(entry.category)" class="badge text-xs whitespace-nowrap">{{ entry.category }}</span>
+                <span v-if="entry.user_id && entry.user_id !== 'global'" class="text-xs text-gray-500 min-w-0">
                   user: <discord-identity :user-id="entry.user_id" />
                 </span>
               </div>
@@ -86,7 +86,7 @@ export default {
                   <button @click="editing = null" class="btn btn-ghost text-xs">Cancel</button>
                 </div>
               </div>
-              <p v-else class="text-sm text-gray-300 mt-1">{{ entry.content }}</p>
+              <p v-else class="text-sm text-gray-300 mt-1 text-break">{{ entry.content }}</p>
               <div class="text-xs text-gray-600 mt-1">
                 Created: {{ formatTs(entry.created_at) }}
                 <span v-if="entry.updated_at !== entry.created_at"> | Updated: {{ formatTs(entry.updated_at) }}</span>
@@ -231,7 +231,7 @@ export default {
       entries, meta, loading, error, filterCat, editing, editContent,
       categories, catCounts, filtered,
       learningEnabled, configReady, configError, savingConfig,
-      catBadge, formatTs, entryUrl, startEdit, saveEdit, deleteEntry, fetchEntries,
+      catBadge, counted, formatTs, entryUrl, startEdit, saveEdit, deleteEntry, fetchEntries,
       fetchLearningConfig, setLearningEnabled,
     };
   },

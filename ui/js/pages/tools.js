@@ -3,13 +3,13 @@
  * Card layout, categorized tool grid
  */
 import { api } from '../api.js';
-import { truncate } from '../utils.js';
+import { pieces, truncate } from '../utils.js';
 import { computed, onMounted, ref } from 'vue';
 
 
 /** Category mapping for tools — groups tools by functional area */
 const TOOL_CATEGORIES = [
-  { id: 'system', label: 'System & Commands', icon: 'terminal', match: n => /^(run_command|run_script|read_file|apply_patch|list_directory|search_files|manage_process|file_|post_file)/.test(n) },
+  { id: 'system', label: 'System & Commands', icon: 'terminal', match: n => /^(run_command|run_script|read_file|apply_patch|list_directory|search_files|manage_process|file_|post_file|computer_)/.test(n) },
   { id: 'devops', label: 'DevOps & Infrastructure', icon: 'server', match: n => /^(http_probe)/.test(n) },
   { id: 'agents', label: 'Agents & Orchestration', icon: 'bot', match: n => /^(spawn_agent|send_to_agent|wait_for_agents|get_agent_results|kill_agent|list_agents|report_to_parent)/.test(n) },
   { id: 'workflow', label: 'Workflows & Tasks', icon: 'workflow', match: n => /^(delegate_task|cancel_task|list_tasks|schedule_|start_loop|stop_loop|list_loops|delete_schedule|list_schedules|update_schedule|parse_time)/.test(n) },
@@ -17,16 +17,16 @@ const TOOL_CATEGORIES = [
   { id: 'knowledge', label: 'Knowledge & Search', icon: 'book', match: n => /^(search_knowledge|ingest_|knowledge_|search_history|search_audit|bulk_ingest|delete_knowledge|list_knowledge)/.test(n) },
   { id: 'discord', label: 'Discord & Admin', icon: 'message', match: n => /^(send_|add_reaction|create_poll|purge_|discord_|embed_|read_channel|set_permission)/.test(n) },
   { id: 'skills', label: 'Skills', icon: 'puzzle', match: n => /^(create_skill|edit_skill|delete_skill|enable_skill|disable_skill|install_skill|export_skill|skill_status|invoke_skill|list_skills)/.test(n) },
-  { id: 'memory', label: 'Memory & State', icon: 'brain', match: n => /^(memory_manage|list_manage)/.test(n) },
-  { id: 'ai', label: 'AI & Generation', icon: 'sparkles', match: n => /^(generate_|analyze_|vision_)/.test(n) },
-  { id: 'integrations', label: 'Integrations', icon: 'link', match: n => /^mcp_/.test(n) },
+  { id: 'memory', label: 'Memory & State', icon: 'brain', match: n => /^(memory_manage|manage_list)/.test(n) },
+  { id: 'ai', label: 'AI & Generation', icon: 'sparkles', match: n => /^(generate_|analyze_|vision_|audio_)/.test(n) },
+  { id: 'integrations', label: 'Integrations', icon: 'link', match: n => /^(mcp_|email_)/.test(n) },
   { id: 'other', label: 'Other Tools', icon: 'wrench', match: () => true },
 ];
 
 export default {
   template: `
     <div class="p-6 page-fade-in">
-      <div class="flex items-center justify-between mb-4">
+      <div class="flex items-center justify-between gap-3 mb-4">
         <div>
           <h1 class="text-xl font-semibold">Tools</h1>
           <p class="tl-panel-warning">Disabling a tool removes it from future model requests and causes stored jobs that call it to fail. Already-running calls are not cancelled.</p>
@@ -121,7 +121,7 @@ export default {
                   <div class="tl-tool-usage">
                     <span v-if="stats[t.name]" class="tl-tool-usage-count">{{ stats[t.name].toLocaleString() }}</span>
                     <span v-else class="tl-tool-usage-zero">\u2014</span>
-                    <span class="tl-tool-usage-label">uses</span>
+                    <span class="tl-tool-usage-label">{{ stats[t.name] === 1 ? 'use' : 'uses' }}</span>
                   </div>
                   <label v-if="t.source === 'builtin'" class="tl-tool-switch" @click.stop @keydown.space.stop @keydown.enter.stop>
                     <span class="tl-tool-switch-label">Enabled for model</span>
@@ -161,22 +161,22 @@ export default {
             <table class="hm-table">
               <thead>
                 <tr>
-                  <th style="width:30%">Name</th>
+                  <th class="md:w-[30%]">Name</th>
                   <th class="mobile-hide">Description</th>
-                  <th style="width:100px" class="text-right">Uses</th>
-                  <th style="width:160px" class="text-right">Enabled for model</th>
+                  <th class="text-right md:w-[100px]">Uses</th>
+                  <th class="text-right !whitespace-normal md:w-[160px]">Enabled for model</th>
                 </tr>
               </thead>
               <tbody>
                 <template v-for="t in group.tools" :key="t.name">
                   <tr class="cursor-pointer" :class="{ 'tl-tool-off': t.source === 'builtin' && !t.enabled }" role="button" tabindex="0" :aria-expanded="!!expanded[t.name]"
                       @click="toggleExpand(t.name)" @keydown.enter="toggleExpand(t.name)" @keydown.space.prevent="toggleExpand(t.name)">
-                    <td class="font-mono text-sm whitespace-nowrap">
+                    <td class="font-mono text-sm">
                       <span class="tool-expand-icon text-gray-600 mr-1" aria-hidden="true"><odin-icon :name="expanded[t.name] ? 'chevronUp' : 'chevronDown'" :size="13" /></span>
-                      {{ t.name }}
+                      <span class="inline-block max-w-full"><template v-for="(part, n) in pieces(t.name)" :key="n">{{ part }}<wbr /></template></span>{{ ' ' }}
                       <span v-if="stateBadge(t)" :class="['tl-state-badge', 'tl-state-' + t.state]">{{ stateBadge(t) }}</span>
                     </td>
-                    <td class="text-gray-400 text-sm mobile-hide">{{ truncate(t.description, 100) }}</td>
+                    <td class="text-gray-400 text-sm mobile-hide"><template v-for="(part, n) in pieces(truncate(t.description, 100))" :key="n">{{ part }}<wbr /></template></td>
                     <td class="text-right">
                       <div class="flex items-center justify-end gap-2">
                         <span v-if="stats[t.name]" class="text-gray-300 text-sm font-mono">{{ stats[t.name].toLocaleString() }}</span>
@@ -194,7 +194,7 @@ export default {
                   </tr>
                   <tr v-if="expanded[t.name]" class="tool-detail-row">
                     <td colspan="4" class="tool-detail-cell">
-                      <div class="text-gray-300 text-sm whitespace-pre-wrap">{{ t.description }}</div>
+                      <div class="text-gray-300 text-sm whitespace-pre-wrap text-break">{{ t.description }}</div>
                       <div v-if="t.source === 'builtin' && t.is_core" class="tl-core-advisory">Core capability. Disabling it may cause automation, recovery, or stored workflows that depend on it to fail.</div>
                       <div v-if="t.input_schema && t.input_schema.properties" class="tl-tool-params">
                         <div class="tl-tool-params-title">Parameters</div>
@@ -398,7 +398,7 @@ export default {
       activeCategory, globalEnabled, inventoryAvailable, togglePending,
       coreCount, skillCount, totalUsage, filteredTools, groupedTools,
       usedCategories, stateBadge, applyInventory, toggleBuiltinTool,
-      truncate, toggleExpand, refresh,
+      pieces, truncate, toggleExpand, refresh,
     };
   },
 };

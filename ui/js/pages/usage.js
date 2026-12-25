@@ -1,6 +1,6 @@
 /* Persistent Usage & Activity. No content, user, actor, or channel leaderboards. */
 import { api } from '../api.js';
-import { fmtNum } from '../utils.js';
+import { fmtNum, pieces } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 
 export function fmtDuration(ms) {
@@ -38,9 +38,9 @@ export default {
         </div>
       </div>
 
-      <div v-if="loading" class="space-y-4" role="status" aria-label="Loading usage data">
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div v-for="n in 4" :key="n" class="hm-card"><div class="skeleton skeleton-stat"></div></div>
+      <div v-if="loading" class="usage-summary space-y-4" role="status" aria-label="Loading usage data">
+        <div class="usage-totals gap-3">
+          <div v-for="n in 6" :key="n" class="hm-card"><div class="skeleton skeleton-stat"></div></div>
         </div>
       </div>
 
@@ -52,7 +52,7 @@ export default {
 
       <div v-else>
         <div v-if="error && hasData" class="hm-card border-amber-900 mb-3" role="status" aria-live="polite">
-          <p class="text-amber-400 text-sm">Last refresh failed: {{ error }} — showing the last successful response.</p>
+          <p class="text-amber-400 text-sm text-break">Last refresh failed: {{ error }} — showing the last successful response.</p>
         </div>
         <div v-if="data.coverage && !data.coverage.backfill_complete" class="hm-card border-amber-900 mb-3" role="status">
           <p class="text-amber-300 text-sm">Historical indexing is still running. Recent data appears first; all-time totals are incomplete.</p>
@@ -62,9 +62,9 @@ export default {
           Statistics are stale. Last successful receipt was more than 30 seconds ago.
         </div>
 
-        <section aria-labelledby="usage-work-heading">
+        <section class="usage-summary" aria-labelledby="usage-work-heading">
           <h3 id="usage-work-heading" class="text-sm font-semibold text-slate-300 mb-2">How much work happened</h3>
-          <div class="grid grid-cols-2 lg:grid-cols-6 gap-3 mb-5">
+          <div class="usage-totals gap-3 mb-5">
             <div class="hm-card stat-card text-center"><div class="text-2xl font-bold text-white">{{ fmtNum(work.settled_turns) }}</div><div class="text-xs text-slate-400 mt-1">Settled turns</div></div>
             <div class="hm-card stat-card text-center"><div class="text-2xl font-bold text-white">{{ fmtNum(work.accepted_generations) }}</div><div class="text-xs text-slate-400 mt-1">Accepted generations</div></div>
             <div class="hm-card stat-card text-center"><div class="text-2xl font-bold text-white">{{ tokenLabel(work.input_tokens) }}</div><div class="text-xs text-slate-400 mt-1">Input processed</div></div>
@@ -97,23 +97,32 @@ export default {
           <p class="text-xs text-slate-500 mt-2">Daily settled work units by recorded surface. Hover a bar for its value.</p>
         </section>
 
-        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 mb-4">
+        <div class="grid grid-cols-1 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4 mb-4">
           <section class="hm-card" aria-labelledby="usage-kind-heading">
             <h3 id="usage-kind-heading" class="text-sm font-semibold text-slate-300 mb-3">What kind of work</h3>
-            <div class="table-responsive"><table class="w-full text-sm">
+            <div class="table-responsive"><table class="metrics-table w-full text-sm">
               <thead><tr class="text-left text-slate-400"><th>Surface</th><th>Outcome</th><th class="text-right">Turns</th><th class="text-right">Processing</th></tr></thead>
               <tbody><tr v-for="row in data.activity || []" :key="row.surface + ':' + row.outcome" class="border-t border-slate-700">
-                <td class="py-2">{{ row.surface }}</td><td>{{ row.outcome }}</td><td class="text-right">{{ fmtNum(row.count) }}</td><td class="text-right" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
+                <td class="py-2">{{ row.surface }}</td><td>{{ row.outcome }}</td><td class="text-right">{{ fmtNum(row.count) }}</td><td class="text-right whitespace-nowrap" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
               </tr><tr v-if="!(data.activity || []).length"><td colspan="4" class="py-4 text-center text-slate-500">No activity yet</td></tr></tbody>
             </table></div>
           </section>
 
           <section class="hm-card" aria-labelledby="usage-serve-heading">
             <h3 id="usage-serve-heading" class="text-sm font-semibold text-slate-300 mb-3">What served it</h3>
-            <div class="table-responsive"><table class="w-full text-sm">
+            <div class="table-responsive"><table class="metrics-table w-full text-sm">
               <thead><tr class="text-left text-slate-400"><th>Provider / model</th><th>Effort</th><th class="text-right">Generations</th><th class="text-right">Input</th><th class="text-right">Output</th><th class="text-right">Reasoning*</th><th class="text-right">Processing</th></tr></thead>
               <tbody><tr v-for="row in data.serving || []" :key="row.provider + ':' + row.model + ':' + row.effort" class="border-t border-slate-700">
-                <td class="py-2"><span class="text-slate-500">{{ row.provider }}</span><br><span class="font-mono text-xs">{{ row.model }}</span></td><td>{{ row.effort || 'n/a' }}</td><td class="text-right">{{ fmtNum(row.generations) }}</td><td class="text-right">{{ fmtNum(row.input_tokens) }}</td><td class="text-right">{{ fmtNum(row.output_tokens) }}</td><td class="text-right">{{ reasoningTokenLabel(row.reasoning_tokens, Number(row.generations) - Number(row.reasoning_generations_reported || 0)) }}</td><td class="text-right" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
+                <td class="py-2">
+                  <span class="text-slate-500"><template v-for="(part, n) in pieces(row.provider)" :key="n">{{ part }}<wbr /></template></span><br>
+                  <span class="font-mono text-xs"><template v-for="(part, n) in pieces(row.model)" :key="n">{{ part }}<wbr /></template></span>
+                </td>
+                <td>{{ row.effort || 'n/a' }}</td>
+                <td class="text-right">{{ fmtNum(row.generations) }}</td>
+                <td class="text-right">{{ fmtNum(row.input_tokens) }}</td>
+                <td class="text-right">{{ fmtNum(row.output_tokens) }}</td>
+                <td class="text-right">{{ reasoningTokenLabel(row.reasoning_tokens, Number(row.generations) - Number(row.reasoning_generations_reported || 0)) }}</td>
+                <td class="text-right whitespace-nowrap" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
               </tr><tr v-if="!(data.serving || []).length"><td colspan="7" class="py-4 text-center text-slate-500">No generations yet</td></tr></tbody>
             </table></div>
           </section>
@@ -121,10 +130,10 @@ export default {
 
         <section class="hm-card mb-4" aria-labelledby="usage-tools-heading">
           <h3 id="usage-tools-heading" class="text-sm font-semibold text-slate-300 mb-3">What tools Odin used</h3>
-          <div class="table-responsive"><table class="w-full text-sm">
+          <div class="table-responsive"><table class="metrics-table w-full text-sm">
             <thead><tr class="text-left text-slate-400"><th>Tool</th><th class="text-right">Executions</th><th class="text-right">Errors</th><th class="text-right">Error rate</th><th class="text-right">Average time</th></tr></thead>
             <tbody><tr v-for="row in data.tools || []" :key="row.tool_name" class="border-t border-slate-700">
-              <td class="py-2 font-mono text-xs">{{ row.tool_name }}</td><td class="text-right">{{ fmtNum(row.executions) }}</td><td class="text-right">{{ fmtNum(row.errors) }}</td><td class="text-right">{{ row.error_rate_percent }}%</td><td class="text-right" :title="row.avg_duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.avg_duration_ms) }}</td>
+              <td class="py-2 font-mono text-xs"><template v-for="(part, n) in pieces(row.tool_name)" :key="n">{{ part }}<wbr /></template></td><td class="text-right">{{ fmtNum(row.executions) }}</td><td class="text-right">{{ fmtNum(row.errors) }}</td><td class="text-right">{{ row.error_rate_percent }}%</td><td class="text-right whitespace-nowrap" :title="row.avg_duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.avg_duration_ms) }}</td>
             </tr><tr v-if="!(data.tools || []).length"><td colspan="5" class="py-4 text-center text-slate-500">No audited tool executions yet</td></tr></tbody>
           </table></div>
         </section>
@@ -215,6 +224,6 @@ export default {
       clockTimer = null;
     }
     onMounted(arm); onActivated(arm); onDeactivated(disarm); onUnmounted(disarm);
-    return { data, work, loading, error, hasData, range, ranges, isStale, fmtNum, fmtDuration, tokenLabel, reasoningTokenLabel, formatActualCost, activityTrackStyle, activityBar, selectRange, retry };
+    return { data, work, loading, error, hasData, range, ranges, isStale, fmtNum, pieces, fmtDuration, tokenLabel, reasoningTokenLabel, formatActualCost, activityTrackStyle, activityBar, selectRange, retry };
   },
 };

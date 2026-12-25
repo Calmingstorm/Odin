@@ -4,6 +4,49 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.44.1] - 2026-12-25
+
+The whole WebUI was checked for text that runs off its card, is cut off or is hard to read, at widths from a small phone
+to a wide screen. No settings change or migration is needed.
+
+### Changed
+- **Opened details are complete:** Sessions, Audit, Traces and the test result of a skill cut long text after 500 to
+  5,000 characters. They now show everything the page received, in a box that scrolls.
+- **Config review:** the old and the new value of a text or number setting are shown in full, so two long values that
+  begin alike can be told apart. Lists are still summed up, and passwords and keys stay hidden.
+- **Names and numbers:** Health and Resources use plain names ("SSH Hosts", "Session Storage", "Full-text only"), sizes
+  from 1,024 MB on are shown in GB, and totals that begin again when Odin starts say so. One item reads "1 run", not
+  "1 runs", and the button "Del" on Schedules and Memory is now called "Delete".
+- **Tools page:** `audio_library` and the computer, list and mail tools moved from "Other Tools" to their own groups.
+- **`generate_audio`:** its description no longer recommends when to choose it.
+
+### Fixed
+- **Long text stays inside its card.** Names, links, commands and errors without spaces ran over the edge, across buttons
+  or out of view on most pages, in confirmation dialogs and on the sign-in page. A user name no longer covers the
+  control beside it.
+- **Config in a short window:** the settings list had no height left at 1366 x 768 and little at 1440 x 900. It now keeps
+  a usable height and the page scrolls. A long restart error no longer pushes the restart buttons out of reach.
+- **Usage and Resources:** large totals lost their last digits, and numbers in neighbouring columns ran together. The
+  table of models on Usage has the full width in windows under 1,536 px.
+- **Dashboard:** activity without a tool name, such as a web request, was an empty line and now has a name. Long names
+  wrap, and goals and errors show more than one line.
+- **Tools, Skills, Knowledge and Discord:** a long name or an "unavailable" note pushed switches, buttons and counts out
+  of the card or squeezed the text beside it to one word per line.
+- **Chat on a phone:** the message box stayed one line high, so a longer message was cut. It now grows with the text, and
+  Attach or Stop shares a row with the message box and Send.
+- **Tables in a narrow window:** the buttons of Schedules, the last columns of Traces and the switches of the Tools table
+  ran out of view to the right. Buttons now wrap, names and time zones break after "_" and "/", and far less has to be
+  scrolled. An error in the run history of a schedule is no longer cut short on the page.
+- **Logs:** the activity timeline has readable times, and its bars start on one line. Live Tail limits the space used by
+  arguments. In narrow lists the summary gets up to two lines below the controls.
+- **Section tabs:** in a narrow window the open tab could be out of sight. It now moves into view, and the edges fade
+  while there are more tabs.
+- **LLM Config:** the warning about the auxiliary model stood below the account, as if the account had a problem. It is
+  now beside the model.
+- **Smaller things:** calendar buttons are visible, disabled switches no longer show a checkbox on top, button labels are
+  centered, focus rings are no longer cut off, a field hint that doesn't fit ends with "…", attachment names show their
+  ending, white text in chat has more contrast, and very small labels are larger.
+
 ## [4.44.0] - 2026-12-25
 
 Odin can make sound: music, ambience, effects and speech, with the ChatGPT login he already uses. No migration is needed.

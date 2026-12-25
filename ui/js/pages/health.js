@@ -3,7 +3,7 @@
  * All component health at a glance: Codex, SSH hosts, DB, knowledge, etc.
  */
 import { api } from '../api.js';
-import { formatTime } from '../utils.js';
+import { counted, formatTime } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
 
@@ -23,6 +23,9 @@ const OVERALL_COLORS = {
   unhealthy: 'text-red-400',
 };
 
+/** Names as people write them; any other component is shown in title case. */
+const COMPONENT_NAMES = { compat: 'OpenAI-compatible', mcp: 'MCP Servers', ssh_hosts: 'SSH Hosts' };
+
 export default {
   template: `
     <div class="p-6 page-fade-in" role="region" aria-label="Health Dashboard">
@@ -32,7 +35,7 @@ export default {
           <div class="skeleton skeleton-text" style="width:200px;"></div>
           <div class="skeleton skeleton-text" style="width:300px;"></div>
         </div>
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           <div v-for="n in 8" :key="n" class="hm-card" style="padding:1rem;">
             <div class="skeleton skeleton-text" style="width:80%;"></div>
             <div class="skeleton skeleton-text" style="width:60%;"></div>
@@ -53,7 +56,7 @@ export default {
 
       <div v-else>
         <div v-if="error && hasData" class="hm-card border-amber-900 mb-3" role="status" aria-live="polite">
-          <p class="text-amber-400 text-sm">Last refresh failed: {{ error }} — showing the most recent data.</p>
+          <p class="text-amber-400 text-sm text-break">Last refresh failed: {{ error }} — showing the most recent data.</p>
         </div>
         <!-- Overall status banner -->
         <div class="hm-card mb-4" style="padding:1.25rem 1.5rem;">
@@ -94,10 +97,12 @@ export default {
                  class="health-card-meta">
               <div class="text-xs text-gray-500 mb-1">Configured hosts:</div>
               <div v-for="h in c.metadata.hosts" :key="h.alias" class="health-host-item">
-                <span class="health-host-dot"
-                      :class="h.pool_connected === true ? 'dot-connected' : (h.pool_connected === false ? 'dot-idle' : 'dot-unknown')"></span>
-                <span class="text-xs">{{ h.alias }}</span>
-                <span class="text-xs text-gray-500">{{ h.ssh_user }}@{{ h.address }}</span>
+                <span class="inline-flex items-center gap-1.5 text-xs">
+                  <span class="health-host-dot"
+                        :class="h.pool_connected === true ? 'dot-connected' : (h.pool_connected === false ? 'dot-idle' : 'dot-unknown')"></span>
+                  <span class="text-break">{{ h.alias }}</span>
+                </span>
+                <span class="text-xs text-gray-500 text-break">{{ h.ssh_user }}@{{ h.address }}</span>
                 <span class="text-xs text-gray-600">({{ h.os }})</span>
               </div>
               <div v-if="c.metadata.pool_enabled" class="text-xs text-gray-500 mt-1">
@@ -136,7 +141,7 @@ export default {
               <div class="health-meta-row">
                 <span class="text-xs text-gray-500">Vector search:</span>
                 <span class="text-xs" :class="c.metadata.vector_search ? 'text-green-400' : 'text-yellow-400'">
-                  {{ c.metadata.vector_search ? 'enabled' : 'FTS only' }}
+                  {{ c.metadata.vector_search ? 'enabled' : 'full-text only' }}
                 </span>
               </div>
             </div>
@@ -145,7 +150,7 @@ export default {
             <div v-if="c.name === 'sessions' && c.metadata" class="health-card-meta">
               <div class="health-meta-row">
                 <span class="text-xs text-gray-500">Active:</span>
-                <span class="text-xs">{{ c.metadata.count || 0 }} session(s)</span>
+                <span class="text-xs">{{ counted(c.metadata.count, 'session') }}</span>
               </div>
               <div class="health-meta-row">
                 <span class="text-xs text-gray-500">Tokens:</span>
@@ -159,7 +164,7 @@ export default {
             <!-- Generic count metadata for scheduler/loops/agents -->
             <div v-if="(c.name === 'scheduler' || c.name === 'loops' || c.name === 'agents') && c.metadata" class="health-card-meta">
               <div v-for="(val, key) in c.metadata" :key="key" class="health-meta-row">
-                <span class="text-xs text-gray-500">{{ key }}:</span>
+                <span class="text-xs text-gray-500">{{ formatName(key) }}:</span>
                 <span class="text-xs">{{ val }}</span>
               </div>
             </div>
@@ -211,7 +216,7 @@ export default {
     }
 
     function formatName(name) {
-      return name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      return COMPONENT_NAMES[name] || name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     }
 
     function formatTime(ts) {
@@ -288,7 +293,7 @@ export default {
       data, hasData, loading, error, refreshing, components,
       overallColor, overallIcon, overallLabel,
       statusColor, statusIcon, badgeClass, circuitColor,
-      formatName, formatTime, formatNumber,
+      counted, formatName, formatTime, formatNumber,
       fetchHealth, retry,
     };
   },

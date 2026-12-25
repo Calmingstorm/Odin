@@ -5,7 +5,7 @@
 import { api } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { formatTs, formatAge, formatDuration } from '../utils.js';
+import { formatTs, formatAge, formatDuration, pieces } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
 import {
@@ -13,6 +13,12 @@ import {
 } from '../schedule-time.js';
 
 const AVAILABILITY_POLL_MS = 5000;
+
+// Each field moves to a new line as a unit. Within a field only a comma
+// permits a break, never the hyphen in a range or the slash in a step.
+function cronFields(cron) {
+  return String(cron).trim().split(/\s+/).map(field => field.split(/(?<=,)/));
+}
 
 export function normalizeScheduleAvailability(status) {
   const available = status?.available === true;
@@ -358,8 +364,8 @@ export default {
                 </button>
               </td>
               <td class="text-sm">
-                {{ s.description }}
-                <span v-if="s.consecutive_failures > 0" class="ml-1 text-red-400 text-xs font-mono">
+                <template v-for="(part, n) in pieces(s.description)" :key="n">{{ part }}<wbr /></template>
+                <span v-if="s.consecutive_failures > 0" class="ml-1 inline-block max-w-full text-red-400 text-xs font-mono">
                   ({{ s.consecutive_failures }} fail{{ s.consecutive_failures > 1 ? 's' : '' }})
                 </span>
               </td>
@@ -368,12 +374,19 @@ export default {
                 <span v-if="s.inert_reason" class="badge badge-danger mr-1">inert</span>
                 <span v-if="s.retry_at" class="badge badge-warning mr-1">retrying</span>
                 <span v-if="s.trigger" class="badge badge-warning">webhook</span>
-                <span v-else-if="s.one_time" class="badge badge-info">one-time</span>
+                <span v-else-if="s.one_time" class="badge badge-info sm:whitespace-nowrap">one-time</span>
                 <span v-else class="badge badge-success">cron</span>
               </td>
               <td class="text-sm text-gray-400 font-mono mobile-hide">
-                <template v-if="s.cron">{{ s.cron }}<div class="text-xs text-gray-500">{{ s.timezone || 'UTC' }}</div></template>
-                <span v-else-if="s.run_at">{{ formatTs(s.run_at) }}</span>
+                <template v-if="s.cron">
+                  <template v-for="(field, i) in cronFields(s.cron)" :key="i">
+                    {{ i ? ' ' : '' }}<span class="inline-block max-w-full">
+                      <span v-for="(part, j) in field" :key="j" class="inline-block whitespace-nowrap">{{ part }}</span>
+                    </span>
+                  </template>
+                  <div class="text-xs text-gray-500"><template v-for="(part, n) in pieces(s.timezone || 'UTC')" :key="n">{{ part }}<wbr /></template></div>
+                </template>
+                <span v-else-if="s.run_at" class="break-keep">{{ formatTs(s.run_at) }}</span>
                 <span v-else-if="s.trigger">{{ s.trigger.source || 'webhook' }}</span>
                 <span v-else>-</span>
               </td>
@@ -386,8 +399,9 @@ export default {
                 <span v-else-if="s.last_run" class="text-green-400">ok</span>
                 <span v-else class="text-gray-600">-</span>
               </td>
-              <td class="whitespace-nowrap">
-                <div class="flex gap-1">
+              <!-- Prefer one line, but let the buttons stack if a localized timestamp needs the room. -->
+              <td class="whitespace-nowrap" :class="s.consecutive_failures > 0 ? 'sm:w-[18rem]' : 'sm:w-[14rem]'">
+                <div class="flex gap-1 sm:flex-wrap max-sm:flex-col">
                   <button @click="doTogglePause(s)" class="btn btn-ghost text-xs"
                           :disabled="togglingId === s.id || (s.paused && !actionAvailable(s))"
                           :title="s.paused ? 'Resume this schedule' : 'Pause this schedule'">
@@ -406,7 +420,7 @@ export default {
                   </button>
                   <button @click="doDelete(s.id)" class="btn btn-danger text-xs"
                           :disabled="deletingId === s.id">
-                    {{ deletingId === s.id ? '...' : 'Del' }}
+                    {{ deletingId === s.id ? '...' : 'Delete' }}
                   </button>
                 </div>
               </td>
@@ -418,7 +432,7 @@ export default {
                   <!-- Failure detail -->
                   <div v-if="s.inert_reason" class="mb-3 p-2 rounded" style="background: rgba(245,158,11,0.1);">
                     <div class="text-xs text-yellow-400 font-medium mb-1">Schedule is inert</div>
-                    <div class="text-xs text-yellow-200">{{ s.inert_reason }}</div>
+                    <div class="text-xs text-yellow-200 text-break">{{ s.inert_reason }}</div>
                     <div v-if="s.one_time" class="mt-3 p-2 rounded" style="background: rgba(0,0,0,0.15);">
                       <label class="text-xs text-gray-300 block mb-1">New one-time run time (your local time)
                         <input type="datetime-local" step="1" class="hm-input mt-1"
@@ -448,7 +462,7 @@ export default {
                   </div>
                   <div v-if="s.last_error" class="mb-3 p-2 rounded" style="background: rgba(239,68,68,0.1);">
                     <div class="text-xs text-red-400 font-medium mb-1">Last Error</div>
-                    <div class="text-xs text-red-300 font-mono">{{ s.last_error }}</div>
+                    <div class="text-xs text-red-300 font-mono text-break">{{ s.last_error }}</div>
                     <div class="text-xs text-gray-500 mt-1">
                       {{ s.last_error_at ? formatAge(s.last_error_at) : '' }}
                       <span v-if="s.retry_at"> · Next retry: {{ formatFuture(s.retry_at) }}</span>
@@ -479,7 +493,7 @@ export default {
                       <span v-if="s.next_run">{{ formatFuture(s.next_run) }}</span>
                       <span v-else>{{ s.cron || s.one_time ? 'none' : 'on trigger' }}</span>
                     </div>
-                    <div v-if="s.cron" class="phone-wrap"><span class="sched-detail-label">Time zone</span><span>{{ s.timezone || 'UTC' }}</span></div>
+                    <div v-if="s.cron" class="text-break"><span class="sched-detail-label">Time zone</span><span>{{ s.timezone || 'UTC' }}</span></div>
                     <div><span class="sched-detail-label">Created</span><span>{{ formatTs(s.created_at) }}</span></div>
                   </div>
 
@@ -505,7 +519,7 @@ export default {
                           <span v-else class="text-red-400">failure</span>
                         </td>
                         <td class="font-mono">{{ formatMs(h.duration_ms) }}</td>
-                        <td class="text-red-300 font-mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;">
+                        <td class="text-red-300 font-mono text-break" style="max-width:300px;">
                           {{ h.error || '-' }}
                         </td>
                       </tr>
@@ -1052,7 +1066,7 @@ export default {
 
     return {
       schedules, loading, error, schedulingAvailable, schedulingAvailabilityMessage,
-      selectedActionAvailable, actionAvailable,
+      selectedActionAvailable, actionAvailable, pieces, cronFields,
       showCreate, form, creating, createError, runAtUtcPreview,
       runAtAnalysis, runAtOccurrence,
       cronResult, validatingCron, cronPresets, timeZones,

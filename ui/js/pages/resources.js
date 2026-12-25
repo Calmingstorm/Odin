@@ -3,10 +3,15 @@
  * Displays session count, knowledge DB size, and trajectory volume.
  */
 import { api } from '../api.js';
-import { fmtNum } from '../utils.js';
+import { counted, fmtNum } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
 
+
+/** Sizes arrive in MB; from one GB on, that unit is easier to read. */
+function fmtMb(mb) {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
+}
 
 export default {
   template: `
@@ -35,7 +40,7 @@ export default {
 
       <div v-else>
         <div v-if="error && hasData" class="hm-card border-amber-900 mb-3" role="status" aria-live="polite">
-          <p class="text-amber-400 text-sm">Last refresh failed: {{ error }} — showing the most recent data.</p>
+          <p class="text-amber-400 text-sm text-break">Last refresh failed: {{ error }} — showing the most recent data.</p>
         </div>
         <!-- Header -->
         <div class="flex items-center justify-between mb-4">
@@ -60,10 +65,10 @@ export default {
           </div>
           <div class="hm-card stat-card text-center">
             <div class="text-2xl font-bold text-white">{{ fmtNum(data.trajectories.total_count) }}</div>
-            <div class="text-xs text-slate-400 mt-1">Trajectories Saved</div>
+            <div class="text-xs text-slate-400 mt-1">Trajectories Since Start</div>
           </div>
           <div class="hm-card stat-card text-center">
-            <div class="text-2xl font-bold text-emerald-400">{{ data.storage_total_mb }} MB</div>
+            <div class="text-2xl font-bold text-emerald-400">{{ fmtMb(data.storage_total_mb) }}</div>
             <div class="text-xs text-slate-400 mt-1">Total Storage</div>
           </div>
         </div>
@@ -96,15 +101,15 @@ export default {
               <div class="text-xs text-slate-400 mt-1">Over Budget</div>
             </div>
             <div class="hm-card text-center">
-              <div class="text-xl font-bold text-white">{{ data.sessions.persist_dir.total_mb }} MB</div>
-              <div class="text-xs text-slate-400 mt-1">Persist Storage</div>
+              <div class="text-xl font-bold text-white">{{ fmtMb(data.sessions.persist_dir.total_mb) }}</div>
+              <div class="text-xs text-slate-400 mt-1">Session Storage</div>
             </div>
           </div>
 
           <div v-if="data.sessions.per_session.length" class="hm-card">
             <h3 class="text-sm font-semibold text-slate-300 mb-2">Per-Session Breakdown</h3>
             <div class="table-responsive">
-              <table class="w-full text-sm">
+              <table class="metrics-table w-full text-sm">
               <thead><tr class="text-slate-400 text-left">
                 <th class="pb-2">Channel</th>
                 <th class="pb-2 text-right">Tokens</th>
@@ -115,7 +120,7 @@ export default {
                 <tr v-for="s in data.sessions.per_session" :key="s.channel_id" class="border-t border-slate-700">
                   <td class="py-1 text-slate-200 font-mono text-xs">{{ s.channel_id }}</td>
                   <td class="py-1 text-right">{{ fmtNum(s.tokens) }}</td>
-                  <td class="py-1 text-right">{{ s.messages }}</td>
+                  <td class="py-1 text-right">{{ fmtNum(s.messages) }}</td>
                   <td class="py-1 text-right">
                     <span :class="s.has_summary ? 'text-emerald-400' : 'text-slate-500'">
                       {{ s.has_summary ? 'Yes' : 'No' }}
@@ -144,20 +149,20 @@ export default {
             </div>
             <div class="hm-card text-center">
               <div class="text-xl font-bold" :class="data.knowledge.vector_search ? 'text-emerald-400' : 'text-amber-400'">
-                {{ data.knowledge.vector_search ? 'Vector + FTS' : 'FTS Only' }}
+                {{ data.knowledge.vector_search ? 'Vector + full-text' : 'Full-text only' }}
               </div>
               <div class="text-xs text-slate-400 mt-1">Search Mode</div>
             </div>
             <div class="hm-card text-center">
-              <div class="text-xl font-bold text-white">{{ data.knowledge.db_file.total_mb }} MB</div>
-              <div class="text-xs text-slate-400 mt-1">DB Size</div>
+              <div class="text-xl font-bold text-white">{{ fmtMb(data.knowledge.db_file.total_mb) }}</div>
+              <div class="text-xs text-slate-400 mt-1">Database Size</div>
             </div>
           </div>
 
           <div v-if="data.knowledge.sources.length" class="hm-card">
             <h3 class="text-sm font-semibold text-slate-300 mb-2">Ingested Sources</h3>
             <div class="table-responsive">
-              <table class="w-full text-sm">
+              <table class="metrics-table w-full text-sm">
               <thead><tr class="text-slate-400 text-left">
                 <th class="pb-2">Source</th>
                 <th class="pb-2 text-right">Chunks</th>
@@ -166,7 +171,7 @@ export default {
               <tbody>
                 <tr v-for="s in data.knowledge.sources" :key="s.source" class="border-t border-slate-700">
                   <td class="py-1 text-slate-200 truncate" style="max-width:300px;" :title="s.source">{{ s.source }}</td>
-                  <td class="py-1 text-right">{{ s.chunks }}</td>
+                  <td class="py-1 text-right">{{ fmtNum(s.chunks) }}</td>
                   <td class="py-1 text-right text-slate-400">{{ s.uploader }}</td>
                 </tr>
               </tbody>
@@ -183,18 +188,18 @@ export default {
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
             <div class="hm-card text-center">
               <div class="text-xl font-bold text-white">{{ fmtNum(data.trajectories.message_count) }}</div>
-              <div class="text-xs text-slate-400 mt-1">Message Turns</div>
+              <div class="text-xs text-slate-400 mt-1">Message Turns Since Start</div>
             </div>
             <div class="hm-card text-center">
               <div class="text-xl font-bold text-white">{{ fmtNum(data.trajectories.agent_count) }}</div>
-              <div class="text-xs text-slate-400 mt-1">Agent Turns</div>
+              <div class="text-xs text-slate-400 mt-1">Agent Turns Since Start</div>
             </div>
             <div class="hm-card text-center">
-              <div class="text-xl font-bold text-white">{{ data.trajectories.message_dir.file_count }}</div>
+              <div class="text-xl font-bold text-white">{{ fmtNum(data.trajectories.message_dir.file_count) }}</div>
               <div class="text-xs text-slate-400 mt-1">Message Files</div>
             </div>
             <div class="hm-card text-center">
-              <div class="text-xl font-bold text-white">{{ data.trajectories.combined_mb }} MB</div>
+              <div class="text-xl font-bold text-white">{{ fmtMb(data.trajectories.combined_mb) }}</div>
               <div class="text-xs text-slate-400 mt-1">Total Volume</div>
             </div>
           </div>
@@ -204,7 +209,7 @@ export default {
             <div class="hm-card">
               <h3 class="text-sm font-semibold text-slate-300 mb-2">
                 Message Trajectory Files
-                <span class="text-xs text-slate-500 ml-1">({{ data.trajectories.message_dir.total_mb }} MB)</span>
+                <span class="text-xs text-slate-500 ml-1">({{ fmtMb(data.trajectories.message_dir.total_mb) }})</span>
               </h3>
               <div v-if="data.trajectories.message_files.length" class="space-y-1 max-h-48 overflow-y-auto">
                 <div v-for="f in data.trajectories.message_files" :key="f"
@@ -219,7 +224,7 @@ export default {
             <div class="hm-card">
               <h3 class="text-sm font-semibold text-slate-300 mb-2">
                 Agent Trajectory Files
-                <span class="text-xs text-slate-500 ml-1">({{ data.trajectories.agent_dir.total_mb }} MB)</span>
+                <span class="text-xs text-slate-500 ml-1">({{ fmtMb(data.trajectories.agent_dir.total_mb) }})</span>
               </h3>
               <div v-if="data.trajectories.agent_files.length" class="space-y-1 max-h-48 overflow-y-auto">
                 <div v-for="f in data.trajectories.agent_files" :key="f"
@@ -240,7 +245,7 @@ export default {
               <div v-for="item in storageItems" :key="item.label">
                 <div class="flex justify-between text-sm mb-1">
                   <span class="text-slate-300">{{ item.label }}</span>
-                  <span class="text-slate-400">{{ item.mb }} MB ({{ item.files }} files)</span>
+                  <span class="text-slate-400">{{ fmtMb(item.mb) }} ({{ counted(item.files, 'file') }})</span>
                 </div>
                 <div class="res-bar-bg">
                   <div class="res-bar-fill" :style="{ width: item.pct + '%' }"
@@ -382,7 +387,7 @@ export default {
     return {
       hasData, loading, error, refreshing, data, activeTab,
       tabs, collectedAt, storageItems,
-      fmtNum, refresh, retry,
+      counted, fmtMb, fmtNum, refresh, retry,
     };
   },
 };

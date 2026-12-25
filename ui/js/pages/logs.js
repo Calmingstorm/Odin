@@ -11,6 +11,7 @@ import ToolOutput from '../tool-output.js';
 import LogRecord from '../log-record.js';
 import { appendLogEntry, groupLogEntries, parseLogEntry, serializeLogRecord } from '../log-records.js';
 import { DiscordIdentity } from '../discord-identity.js';
+import { counted } from '../utils.js';
 
 
 const LOG_LEVELS = ['INFO', 'WARNING', 'ERROR'];
@@ -44,21 +45,21 @@ export default {
         <div>
           <h1 class="text-xl font-semibold">Logs</h1>
           <p class="text-xs text-gray-500 mt-0.5" v-if="mode === 'live' && logs.length > 0">
-            {{ filteredLogs.length.toLocaleString() }} / {{ logs.length.toLocaleString() }} entries
+            {{ filteredLogs.length.toLocaleString() }} / {{ counted(logs.length, 'entry', 'entries') }}
           </p>
           <p class="text-xs text-gray-500 mt-0.5" v-if="mode === 'search' && searchResults.length > 0">
-            {{ searchResults.length.toLocaleString() }} results
+            {{ counted(searchResults.length, 'result') }}
           </p>
         </div>
-        <div class="flex gap-2 items-center">
+        <div class="flex flex-wrap gap-2 items-center">
           <!-- Mode toggle -->
-          <div class="flex rounded overflow-hidden border border-gray-700">
+          <div class="flex rounded overflow-hidden border border-gray-700 whitespace-nowrap">
             <button @click="mode = 'live'" class="px-3 py-1 text-xs"
-                    :class="mode === 'live' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700'">
+                    :class="mode === 'live' ? 'btn-primary' : 'btn-ghost'">
               Live Tail
             </button>
             <button @click="switchToSearch" class="px-3 py-1 text-xs"
-                    :class="mode === 'search' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700'">
+                    :class="mode === 'search' ? 'btn-primary' : 'btn-ghost'">
               Search History
             </button>
           </div>
@@ -114,7 +115,7 @@ export default {
                       :class="useRegex ? 'btn-primary' : 'btn-ghost'"
                       title="Toggle regex filtering">.*</button>
             </div>
-            <div v-if="regexError" class="text-red-400 text-xs mt-0.5 phone-wrap">{{ regexError }}</div>
+            <div v-if="regexError" class="text-red-400 text-xs mt-0.5 text-break">{{ regexError }}</div>
             <div v-if="useRegex" class="text-gray-500 text-xs mt-0.5">Linear-time RE2 syntax. Lookaround and backreferences are not supported.</div>
           </div>
 
@@ -179,7 +180,7 @@ export default {
             <span class="ws-indicator" :class="'ws-' + wsState"></span>
             {{ wsStateLabel }}
           </div>
-          <span class="font-mono">{{ filteredLogs.length.toLocaleString() }} / {{ logs.length.toLocaleString() }} records</span>
+          <span class="font-mono">{{ filteredLogs.length.toLocaleString() }} / {{ counted(logs.length, 'record') }}</span>
           <span v-if="paused" class="badge badge-warning">Paused ({{ pauseBuffer.length }} buffered)</span>
           <span v-if="pauseDropped" class="badge badge-warning">{{ pauseDropped }} paused records dropped (retention limit)</span>
           <span v-if="timeRange" class="badge badge-info">{{ timeRangeLabel }}</span>
@@ -199,9 +200,9 @@ export default {
             </div>
             <template v-if="groupByTurn">
               <section v-for="group in groupedLogs" :key="group.key" class="mb-3 min-w-0" data-log-group>
-                <h2 class="text-sm font-semibold text-gray-300 break-all">{{ group.title }} · {{ group.count }} records</h2>
+                <h2 class="text-sm font-semibold text-gray-300 text-break">{{ group.title }} · {{ counted(group.count, 'record') }}</h2>
                 <section v-for="section in group.sections" :key="section.key" class="pl-3 border-l border-gray-700 min-w-0" data-log-agent>
-                  <h3 class="text-xs text-gray-400 mt-2 break-all">{{ section.title }}<span v-if="section.parentId"> · parent {{ section.parentId }}</span><span v-if="section.rootId"> · root {{ section.rootId }}</span></h3>
+                  <h3 class="text-xs text-gray-400 mt-2 text-break">{{ section.title }}<span v-if="section.parentId"> · parent {{ section.parentId }}</span><span v-if="section.rootId"> · root {{ section.rootId }}</span></h3>
                   <log-record v-for="entry in section.entries" :key="entry.id" :entry="entry" @copy="copyLine" />
                 </section>
               </section>
@@ -245,29 +246,24 @@ export default {
         <div class="bg-gray-800 rounded p-3 mb-3">
           <div class="flex gap-3 flex-wrap items-end">
             <!-- Level -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Level
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Level
               <select v-model="searchLevel" class="hm-select text-xs" style="min-width:100px;">
                 <option value="all">All</option>
                 <option value="error">Errors only</option>
                 <option value="info">Info only</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Tool name -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Tool
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Tool
               <select v-model="searchTool" class="hm-select text-xs" style="min-width:140px;">
                 <option value="">Any tool</option>
                 <option v-for="t in (searchStats ? searchStats.tools || [] : [])" :key="t" :value="t">{{ t }}</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Time range quick select -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Time range
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Time range
               <select v-model="searchTimePreset" @change="applySearchTimePreset" class="hm-select text-xs" style="min-width:130px;">
                 <option value="">Custom / All</option>
                 <option value="last_5m">Last 5 min</option>
@@ -277,40 +273,31 @@ export default {
                 <option value="last_24h">Last 24 hours</option>
                 <option value="last_7d">Last 7 days</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Start time -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">From
+            <label class="flex flex-col gap-1 text-xs text-gray-500">From
               <input v-model="searchStart" type="datetime-local" class="hm-input text-xs" style="min-width:170px;" />
-              </label>
-            </div>
+            </label>
 
             <!-- End time -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">To
+            <label class="flex flex-col gap-1 text-xs text-gray-500">To
               <input v-model="searchEnd" type="datetime-local" class="hm-input text-xs" style="min-width:170px;" />
-              </label>
-            </div>
+            </label>
 
             <!-- Keyword -->
-            <div class="flex flex-col gap-1 flex-1" style="min-width:150px;">
-              <label class="text-xs text-gray-500">Keyword
+            <label class="flex flex-col gap-1 flex-1 text-xs text-gray-500" style="min-width:150px;">Keyword
               <input v-model="searchKeyword" type="text" class="hm-input text-xs"
                      placeholder="Search text..."
                      @keyup.enter="runSearch" />
-              </label>
-            </div>
+            </label>
 
             <!-- Limit -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Limit
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Limit
               <select v-model.number="searchLimit" class="hm-select text-xs" style="min-width:80px;">
                 <option v-for="l in searchLimits" :key="l" :value="l">{{ l }}</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Search button -->
             <button @click="runSearch" class="btn btn-primary text-xs self-end"
@@ -324,7 +311,7 @@ export default {
         </div>
 
         <!-- Search error -->
-        <div v-if="searchError" class="bg-red-900/30 border border-red-800 rounded p-3 mb-3 text-sm text-red-300 phone-wrap">
+        <div v-if="searchError" class="bg-red-900/30 border border-red-800 rounded p-3 mb-3 text-sm text-red-300 text-break">
           {{ searchError }}
         </div>
 
@@ -352,7 +339,7 @@ export default {
             <!-- Results list -->
             <template v-else>
               <div v-for="(entry, i) in searchResults" :key="i"
-                   class="log-line py-0.5 leading-relaxed whitespace-pre-wrap break-all cursor-pointer"
+                   class="log-line py-0.5 leading-relaxed whitespace-pre-wrap text-break cursor-pointer"
                    :class="searchLogLineClass(entry)"
                    @click="toggleSearchExpand(i)">
                 <span class="log-ts text-gray-600">{{ formatSearchTs(entry) }}</span>
@@ -1042,7 +1029,7 @@ export default {
     });
 
     return {
-      mode,
+      mode, counted,
       // Live mode
       logs, paused, autoScroll, levelFilter, textFilter, useRegex, groupByTurn, groupedLogs,
       subscribed, wsState, wsStateLabel, logContainer, filteredLogs, pauseBuffer, pauseDropped,

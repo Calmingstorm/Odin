@@ -104,14 +104,13 @@ TOOLS_SECTION: list[dict] = [
         "description": (
             "Generates original music, ambience, sound effects and speech with OpenAI Sound "
             "and posts the audio file to the chat. This is the Sound plugin's own generator "
-            "(audiogen:generate-audio), available here as a tool: use it for new music without "
-            "singing, effects and speech. It can't sing and takes no lyrics. Its speech can't "
-            "be matched to a speaking mouth in a video. For speech give script and voice; "
-            "voices come from audio_library. To make an earlier clip longer give continue_clip. "
-            "Parts for a mix or a video: make each one separately with post false, then combine "
-            "the files. To check a clip by ear, give analyze_audio (if available) its saved host "
-            "and path, not its ID. At most 180 seconds, including the clip being continued. No "
-            "MIDI or editable notes."
+            "(audiogen:generate-audio), available here as a tool. It can't sing and takes no "
+            "lyrics. Its speech can't be matched to a speaking mouth in a video. For speech give "
+            "script and voice; voices come from audio_library. To make an earlier clip longer "
+            "give continue_clip. Parts for a mix or a video: make each one separately with post "
+            "false, then combine the files. To check a clip by ear, give analyze_audio (if "
+            "available) its saved host and path, not its ID. At most 180 seconds, including the "
+            "clip being continued. No MIDI or editable notes."
         ),
         "input_schema": {
             "type": "object",
