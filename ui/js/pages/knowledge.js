@@ -66,22 +66,22 @@ export default {
       <div v-if="searchResults" class="mb-6">
         <div class="text-sm font-medium text-gray-400 mb-2">
           Search Results <span class="badge badge-info">{{ searchResults.length }}</span>
-          <span class="text-gray-500 text-xs ml-2 phone-wrap">for "{{ lastQuery }}"</span>
+          <span class="text-gray-500 text-xs ml-2 text-break">for "{{ lastQuery }}"</span>
         </div>
         <div v-if="searchError" class="hm-card border-red-900">
-          <p class="text-red-400 text-sm">Search error: {{ searchError }}</p>
+          <p class="text-red-400 text-sm text-break">Search error: {{ searchError }}</p>
         </div>
         <div v-else-if="searchResults.length === 0" class="hm-card empty-state">
           <span class="empty-state-icon"><odin-icon name="search" :size="23" /></span>
-          <span class="empty-state-text">No results for "{{ lastQuery }}"</span>
+          <span class="empty-state-text text-break">No results for "{{ lastQuery }}"</span>
           <span class="empty-state-hint">Try different search terms or ingest more documents</span>
         </div>
         <div v-else class="space-y-2">
           <div v-for="(r, i) in searchResults" :key="i" class="hm-card kb-search-result">
-            <div class="flex items-center gap-2 mb-1">
-              <span class="badge badge-info">{{ r.source || 'unknown' }}</span>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <span class="badge badge-info text-break">{{ r.source || 'unknown' }}</span>
               <span v-if="r.score" class="kb-score-badge">{{ r.score.toFixed(3) }}</span>
-              <span v-if="r.chunk_index !== undefined" class="text-gray-600 text-xs">chunk #{{ r.chunk_index }}</span>
+              <span v-if="r.chunk_index !== undefined" class="text-gray-600 text-xs whitespace-nowrap">chunk #{{ r.chunk_index }}</span>
             </div>
             <div class="text-sm text-gray-300 whitespace-pre-wrap break-words"
                  v-html="highlightTerms(truncate(r.content || r.text || '', 500), lastQuery)"></div>
@@ -143,7 +143,7 @@ export default {
               <span class="kb-tree-icon"><odin-icon name="file" :size="17" /></span>
               <span class="kb-tree-name">{{ s.source || s.name || s }}</span>
               <span class="badge badge-info text-xs">{{ s.chunks || 0 }} chunks</span>
-              <span v-if="s.uploader" class="badge badge-warning text-xs">{{ s.uploader }}</span>
+              <span v-if="s.uploader" class="badge badge-warning text-xs text-break">{{ s.uploader }}</span>
               <div class="kb-tree-actions">
                 <button @click.stop="doReingest(s.source || s.name || s)"
                         class="btn btn-ghost text-xs"

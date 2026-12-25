@@ -171,12 +171,12 @@ export default {
                 <template v-for="t in group.tools" :key="t.name">
                   <tr class="cursor-pointer" :class="{ 'tl-tool-off': t.source === 'builtin' && !t.enabled }" role="button" tabindex="0" :aria-expanded="!!expanded[t.name]"
                       @click="toggleExpand(t.name)" @keydown.enter="toggleExpand(t.name)" @keydown.space.prevent="toggleExpand(t.name)">
-                    <td class="font-mono text-sm whitespace-nowrap">
+                    <td class="font-mono text-sm text-break">
                       <span class="tool-expand-icon text-gray-600 mr-1" aria-hidden="true"><odin-icon :name="expanded[t.name] ? 'chevronUp' : 'chevronDown'" :size="13" /></span>
                       {{ t.name }}
                       <span v-if="stateBadge(t)" :class="['tl-state-badge', 'tl-state-' + t.state]">{{ stateBadge(t) }}</span>
                     </td>
-                    <td class="text-gray-400 text-sm mobile-hide">{{ truncate(t.description, 100) }}</td>
+                    <td class="text-gray-400 text-sm mobile-hide text-break">{{ truncate(t.description, 100) }}</td>
                     <td class="text-right">
                       <div class="flex items-center justify-end gap-2">
                         <span v-if="stats[t.name]" class="text-gray-300 text-sm font-mono">{{ stats[t.name].toLocaleString() }}</span>
@@ -194,7 +194,7 @@ export default {
                   </tr>
                   <tr v-if="expanded[t.name]" class="tool-detail-row">
                     <td colspan="4" class="tool-detail-cell">
-                      <div class="text-gray-300 text-sm whitespace-pre-wrap">{{ t.description }}</div>
+                      <div class="text-gray-300 text-sm whitespace-pre-wrap text-break">{{ t.description }}</div>
                       <div v-if="t.source === 'builtin' && t.is_core" class="tl-core-advisory">Core capability. Disabling it may cause automation, recovery, or stored workflows that depend on it to fail.</div>
                       <div v-if="t.input_schema && t.input_schema.properties" class="tl-tool-params">
                         <div class="tl-tool-params-title">Parameters</div>
