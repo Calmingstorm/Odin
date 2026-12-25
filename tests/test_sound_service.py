@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -351,6 +353,57 @@ async def test_what_was_ordered_is_written_down_also_when_nobody_asks_for_it(
     else:
         await asyncio.wait_for(studio._catching_up, 10)
     assert ClipLibrary(studio._library.directory).voice_owner(voice) == first.account
+
+
+@pytest.mark.parametrize("voice", [False, True], ids=["clip", "voice"])
+@pytest.mark.parametrize("busy", [False, True], ids=["writable", "locked"])
+async def test_shutdown_waits_for_a_queued_receipt(studio, openai, monkeypatch, voice, busy):
+    """Cancel after acceptance but before the write has even entered the library."""
+    await studio.clips()
+    directory = studio._library.directory
+    monkeypatch.setattr(library, "_BUSY_SECONDS", 0.01)
+    loop = asyncio.get_running_loop()
+    enqueue = loop.run_in_executor
+    queued, release = asyncio.Event(), threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool, closing(
+        sqlite3.connect(directory / "clips.sqlite3")
+    ) as other:
+        blocker = enqueue(pool, release.wait, 10)
+
+        def queue_write(executor, write, *args):
+            job = enqueue(pool, write, *args)
+            queued.set()
+            return job
+
+        def accepted(_function):
+            if busy:
+                other.execute("BEGIN IMMEDIATE")
+            monkeypatch.setattr(loop, "run_in_executor", queue_write)
+
+        openai.before = accepted
+        making = asyncio.create_task(studio.save_voice("A calm man.", "Hello.") if voice
+                                     else studio.make(order()))
+        try:
+            await asyncio.wait_for(queued.wait(), 5)
+            assert len(openai.audio) + len(openai.saved["one"]) == 1
+            making.cancel()
+            await asyncio.sleep(0)
+            assert not making.done()
+        finally:
+            release.set()
+            await blocker
+            monkeypatch.setattr(loop, "run_in_executor", enqueue)
+        with pytest.raises(asyncio.CancelledError):
+            await making
+        if busy:
+            assert studio._catching_up is not None
+    await studio.close()
+    reopened = ClipLibrary(directory)
+    if voice:
+        assert reopened.voice_owner("voice_own_1") == "one"
+    else:
+        [clip] = reopened.clips()
+        assert clip.tasks == tuple(openai.audio) and clip.account == "one"
 
 
 async def _stopped(studio, openai):

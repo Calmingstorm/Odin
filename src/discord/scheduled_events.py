@@ -18,15 +18,13 @@ import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
-from functools import partial
 from typing import TYPE_CHECKING
 
 import discord
 
 from ..odin_log import get_logger
-from ..scheduler.scheduler import NonRetryableScheduleError, retry_follows, use_up_run
+from ..scheduler.scheduler import NonRetryableScheduleError
 from ..tools import ToolResult
-from ..tools.execution_outcome import OrderEvidence, order_evidence
 from ..tools.nested_payload import validate_nested_payload
 from ..tools.output_authorization import request_host_authorizer, tool_scope_allows
 from ..tools.output_delivery import DeliveredOutput
@@ -654,27 +652,10 @@ class ScheduledEventHandlers:
         if not channel_id:
             raise RuntimeError(f"Scheduled task {schedule['id']} has no channel_id")
 
-        orders = OrderEvidence(use_up=partial(use_up_run, schedule))
-        token = order_evidence.set(orders)
-        try:
-            with self._destination(schedule) as channel:
-                if not channel:
-                    raise RuntimeError(f"Scheduled task channel {channel_id} not found")
-                await self._deliver_scheduled_task(schedule, channel)
-        except NonRetryableScheduleError:
-            raise
-        except Exception as error:
-            if not orders.orders:
-                # An agent whose step ran out of time still works: the retry orders, not it.
-                orders.repeated = retry_follows(schedule)
-                raise
-            # A retry starts from the first step and would order the same thing again.
-            raise NonRetryableScheduleError(
-                f"{str(error).rstrip('. ')}. This run had already ordered something from an "
-                "outside service, so it is not repeated automatically."
-            ) from error
-        finally:
-            order_evidence.reset(token)
+        with self._destination(schedule) as channel:
+            if not channel:
+                raise RuntimeError(f"Scheduled task channel {channel_id} not found")
+            await self._deliver_scheduled_task(schedule, channel)
 
     async def _deliver_scheduled_task(self, schedule: dict, channel) -> None:
         if schedule["action"] == "digest":

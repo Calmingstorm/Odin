@@ -15,7 +15,7 @@ import pytest
 import discord
 from src.discord.housekeeping import Housekeeping
 from src.discord.native_tools import sound as layer
-from src.scheduler.scheduler import NonRetryableScheduleError, Scheduler
+from src.scheduler.scheduler import Scheduler
 from src.tools.execution_outcome import OrderEvidence, ToolFailure, order_evidence
 from src.tools.recovery import UNSAFE_TO_RETRY
 from src.tools.risk_classifier import RiskLevel, classify_tool
@@ -314,7 +314,7 @@ FAILS = {"tool_name": "no_such_tool", "tool_input": {}}
 
 
 @pytest.fixture
-def run(bot):
+def run(bot, scheduler):
     """One scheduled run; ``chat`` False makes every post fail."""
     async def run(chat: bool = True, **fields):
         channel = FakeChannel(id=777)
@@ -322,7 +322,9 @@ def run(bot):
             channel.send = AsyncMock(side_effect=discord.HTTPException(
                 SimpleNamespace(status=500, reason="down"), "down"))
         bot.get_channel = lambda _id: channel
-        await bot.scheduled_events._on_scheduled_task(schedule(**{"max_retries": 2, **fields}))
+        row = schedule(max_retries=2, **fields)
+        await scheduler()._execute_and_record(row)
+        return row
 
     return run
 
@@ -337,8 +339,8 @@ def run(bot):
 ], ids=["the report cannot be posted", "a later step fails", "a voice was saved",
         "posting the clip fails too", "a single scheduled call"])
 async def test_a_scheduled_run_that_ordered_is_not_started_over(run, openai, fields):
-    with pytest.raises(NonRetryableScheduleError):
-        await run(**{"action": "workflow", **fields})
+    row = await run(**{"action": "workflow", **fields})
+    assert "already ordered something" in row["last_error"] and "retry_at" not in row
     assert len(openai.orders()) + len(openai.saved["one"]) == 1
     assert order_evidence.get() is None  # the next run starts without a record
 
@@ -365,38 +367,71 @@ async def test_a_run_whose_agent_is_still_ordering_is_not_started_over(
     bot, run, openai, agent_step,
 ):
     openai.hold["create_voice"] = answered = asyncio.Event()
-    with pytest.raises(NonRetryableScheduleError, match="already ordered something"):
-        await run(action="workflow", steps=[agent_step(VOICE)])
+    row = await run(action="workflow", steps=[agent_step(VOICE)])
+    assert "already ordered something" in row["last_error"] and "retry_at" not in row
     answered.set()
     await _agents_done(bot)
     assert len(openai.saved["one"]) == 1
 
 
-@pytest.mark.parametrize("max_retries, saved", [(2, 0), (0, 1)])
+@pytest.mark.parametrize("edit, retries, replay", [
+    ({}, 0, False), ({}, 1, True), ({"channel_id": "778"}, 0, True),
+    ({"channel_id": "778"}, 1, True), ({"paused": True}, 1, False),
+    ({"run_at": "2099-01-01T08:00:00Z"}, 1, False), ("reset", 0, True),
+])
+@pytest.mark.parametrize("late", [False, True], ids=["agent-first", "replay-first"])
 async def test_an_agent_left_from_a_run_that_is_repeated_orders_nothing(
-    bot, run, openai, agent_step, max_retries, saved,
+    bot, scheduler, report, openai, agent_step, edit, retries, replay, late, clock,
 ):
-    """The retry orders. Without a retry the agent finishes what it was asked for."""
+    """A destination edit can leave the original time due even with zero retries."""
+    timer = scheduler()
     openai.hold["list_voices"] = answered = asyncio.Event()
     looks = {"tool_name": "audio_library", "tool_input": {"action": "voices"}}
-    with pytest.raises(RuntimeError) as caught:
-        await run(action="workflow", steps=[agent_step(looks, VOICE)], max_retries=max_retries)
-    assert not isinstance(caught.value, NonRetryableScheduleError)
+    step = agent_step(looks, VOICE)
+    # Both agents ask to save one voice. The second needn't wait on the lookup.
+    bot.llm_gateway.codex_client.responses += [
+        tool_call_response((VOICE["tool_name"], VOICE["tool_input"])), text_response("Done.")]
+    row = await timer.add("Voice", "workflow", "777", steps=[step], max_retries=retries,
+                          run_at=clock.now_utc.isoformat())
+    began = asyncio.Event()
+    openai.before = lambda name: began.set() if name == "list_voices" else None
+    run = asyncio.create_task(timer._tick())
+    await asyncio.wait_for(began.wait(), 10)
+    if edit == "reset":
+        await timer.reset_failures(row["id"])
+    elif edit:
+        await timer.update(row["id"], **edit)
+    await run
+    clock.now_utc += timedelta(minutes=1)
+    if late:
+        await timer._tick()
+        assert len(openai.saved["one"]) == int(replay)
     answered.set()
     await _agents_done(bot)
-    assert len(openai.saved["one"]) == saved
     told = str(bot.llm_gateway.codex_client.calls[-1]["messages"])
-    assert ("is being repeated, so nothing was ordered here" in told) is (saved == 0)
-    if max_retries:
-        await run(action="workflow", steps=[VOICE], max_retries=max_retries, retry_count=1)
-        assert len(openai.saved["one"]) == 1
+    assert ("is being repeated, so nothing was ordered here" in told) is replay
+    await timer._tick()
+    await _agents_done(bot)
+    assert len(openai.saved["one"]) == 1
+    assert len(await timer.history.query()) == 1 + int(replay)
 
 
 @pytest.fixture
-def scheduler(bot, tmp_path, monkeypatch):
+def clock(monkeypatch):
+    class Clock(datetime):
+        now_utc = datetime(2030, 1, 2, 10, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_utc.astimezone(tz) if tz else cls.now_utc.replace(tzinfo=None)
+
+    monkeypatch.setattr("src.scheduler.scheduler.datetime", Clock)
+    return Clock
+
+
+@pytest.fixture
+def scheduler(bot, tmp_path):
     """The real one with its file. Called a second time it is Odin's next start."""
-    monkeypatch.setattr(Scheduler, "_compute_retry_at",
-                        lambda _self, _schedule: datetime.now(UTC).isoformat())
 
     def start() -> Scheduler:
         scheduler = Scheduler(str(tmp_path / "schedules.json"))
@@ -422,12 +457,13 @@ def report(bot):
     return report
 
 
-NEW_TIME = "2099-01-01T08:00:00"
+NEW_TIME = "2099-01-01T08:00:00+00:00"
+TRIGGER = {"source": "generic", "event": "voice"}
 
 
 @pytest.mark.parametrize("edit, next_run", [
     ({"max_retries": 0}, None), ({"channel_id": "778"}, None),
-    ({"run_at": f"{NEW_TIME}+00:00"}, NEW_TIME),
+    ({"run_at": NEW_TIME}, NEW_TIME),
 ])
 async def test_an_edit_while_a_run_orders_does_not_start_it_again(
     openai, scheduler, report, edit, next_run,
@@ -444,46 +480,231 @@ async def test_an_edit_while_a_run_orders_does_not_start_it_again(
     await timer._tick()
     assert len(openai.saved["one"]) == 1
     [kept] = timer.list_all()
-    assert (kept.get("next_run") or "")[:19] == (next_run or "")
+    assert kept.get("next_run") == next_run
 
 
-@pytest.mark.parametrize("timing", [
-    {"cron": "0 8 * * *"}, {"trigger": {"source": "generic", "event": "voice"}}])
-async def test_a_retry_that_ordered_does_not_start_again_with_odin(
-    openai, scheduler, report, timing,
+@pytest.mark.parametrize("timing", [{"cron": "0 8 * * *"}, {"trigger": TRIGGER}])
+@pytest.mark.parametrize("outcome", ["accepted", "unclear", "refused"])
+async def test_an_interrupted_retry_only_starts_again_after_a_refusal(
+    openai, scheduler, report, timing, outcome, clock,
 ):
     timer = scheduler()
     row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1, **timing)
     openai.fail["create_voice"] = [SoundError("The limit of OpenAI Sound is reached.")]
     await timer.run_now(row["id"])
     assert timer.list_all()[0]["retry_at"] and not openai.saved["one"]
+    clock.now_utc += timedelta(minutes=1)
+    if outcome != "accepted":
+        openai.fail["create_voice"] = [SoundError(outcome, sent=outcome == "unclear")]
     report.begun.clear()
     report.may_end.clear()
     await timer._tick(wait=False)
     await asyncio.wait_for(report.begun.wait(), 10)
+    await timer.update(row["id"], channel_id="778")
     await timer.stop()
     report.may_end.set()
     timer = scheduler()
     [kept] = timer.list_all()
     await timer._tick()
-    assert len(openai.saved["one"]) == 1
+    assert len(openai.asked) == 2 + (outcome == "refused")
+    assert len(openai.saved["one"]) == (outcome != "unclear")
     assert kept.get("next_run") == row.get("next_run")  # the next regular run is still to come
+    if "trigger" in timing:
+        assert await timer.fire_triggers("generic", TRIGGER) == 1
+    else:
+        clock.now_utc = datetime.fromisoformat(kept["next_run"])
+        await timer._tick()
+    assert len(openai.saved["one"]) == 1 + (outcome != "unclear")
 
 
-async def test_an_order_that_was_refused_leaves_the_retry(openai, scheduler, report):
+async def test_reset_after_a_refused_early_run_preserves_the_appointment(
+    openai, scheduler, report, clock,
+):
     timer = scheduler()
-    await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1,
-                    run_at=(datetime.now(UTC) - timedelta(seconds=2)).isoformat())
+    later = clock.now_utc + timedelta(hours=1)
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1,
+                          run_at=later.isoformat())
     openai.fail["create_voice"] = [SoundError("The limit of OpenAI Sound is reached.")]
-    await timer._tick()
-    assert not openai.saved["one"]
+    assert (await timer.run_now(row["id"]))["status"] == "failure"
+    assert timer.list_all()[0]["retry_at"]
+    await timer.reset_failures(row["id"])
+    timer = scheduler()
+    assert timer.list_all()[0]["next_run"] == later.isoformat()
+    clock.now_utc = later
     await timer._tick()
     assert len(openai.saved["one"]) == 1 and timer.list_all() == []
 
 
-async def test_no_order_goes_out_before_its_run_is_marked_as_used_up(bot, openai):
+@pytest.mark.parametrize("mode", ["once", "cron", "trigger", "manual"])
+@pytest.mark.parametrize("retry", [False, True], ids=["first", "retry"])
+@pytest.mark.parametrize("outcome", ["refused", "accepted", "unclear"])
+@pytest.mark.parametrize("edit", ["destination", "time", "pause", "reset"])
+async def test_edited_order_settles_only_its_own_time(
+    openai, scheduler, report, clock, mode, retry, outcome, edit,
+):
+    timer = scheduler()
+    timing = {"once": {"run_at": clock.now_utc.isoformat()}, "cron": {"cron": "1 * * * *"},
+              "trigger": {"trigger": TRIGGER}, "manual": {"run_at": NEW_TIME}}[mode]
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=2,
+                          retry_backoff_seconds=15, **timing)
+    if mode == "cron":
+        clock.now_utc += timedelta(minutes=1)
+
+    async def first():
+        if mode == "manual":
+            await timer.run_now(row["id"])
+        elif mode == "trigger":
+            await timer.fire_triggers("generic", TRIGGER)
+        else:
+            await timer._tick()
+
+    if retry:
+        openai.fail["create_voice"] = [SoundError("Refused")]
+        await first()
+        clock.now_utc += timedelta(seconds=15)
+        report.begun.clear()
+    if outcome != "accepted":
+        openai.fail["create_voice"] = [SoundError(outcome, sent=outcome == "unclear")]
+    report.may_end.clear()
+    running = asyncio.create_task(timer._tick() if retry else first())
+    await asyncio.wait_for(report.begun.wait(), 5)
+    before = timer.list_all()[0]
+    if edit == "reset":
+        await timer.reset_failures(row["id"])
+    elif edit == "pause":
+        await timer.update(row["id"], paused=True)
+    elif edit == "time":
+        await timer.update(row["id"], run_at="2080-03-04T00:00:00Z")
+    else:
+        await timer.update(row["id"], channel_id="778")
+    report.may_end.set()
+    await running
+    timer = scheduler()
+    [kept] = timer.list_all()
+    assert "run_started_at" not in kept and "_ordering_retry_at" not in kept
+    assert len(openai.asked) == 1 + retry
+    assert bool(kept.get("paused")) == (edit == "pause")
+    if edit == "time":
+        assert kept["next_run"] == "2080-03-04T00:00:00+00:00" and "retry_at" not in kept
+    elif mode == "cron":
+        assert kept["next_run"] == before["next_run"]
+    elif mode == "trigger":
+        assert kept["trigger"] == TRIGGER
+    if edit == "reset":
+        assert not kept["last_error"] and "retry_at" not in kept
+    if edit == "destination":
+        assert kept["channel_id"] == "778"
+    if outcome != "refused":
+        assert "retry_at" not in kept
+        if mode == "once" and edit != "time":
+            assert "next_run" not in kept
+    if outcome == "refused" and edit == "destination":
+        delay = timedelta(seconds=30 if retry else 15)
+        assert datetime.fromisoformat(kept["retry_at"]) == clock.now_utc + delay
+        assert kept["retry_count"] == kept["consecutive_failures"] == 1 + retry
+        await timer._tick()
+        assert len(openai.asked) == 1 + retry  # not the original, still-due time
+        clock.now_utc += delay
+        await timer._tick()
+        assert len(openai.saved["one"]) == 1
+    else:
+        await timer._tick()
+        # Reset cancels a pending retry, not an unspent, still-due first slot.
+        still_due = outcome == "refused" and edit == "reset" and mode == "once" and not retry
+        assert len(openai.asked) == 1 + retry + still_due
+
+
+@pytest.mark.parametrize("timing", [{"cron": "0 8 * * *"}, {"trigger": TRIGGER}])
+@pytest.mark.parametrize("late", [False, True], ids=["ordered-during-history", "after-history"])
+async def test_a_retry_and_its_agent_cannot_both_order(
+    bot, scheduler, report, clock, openai, timing, late, monkeypatch,
+):
+    """The agent can enter the order after the callback failed, even on a retry."""
+    timer = scheduler()
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=2, **timing)
+    openai.fail["create_voice"] = [SoundError("Refused")]
+    await timer.run_now(row["id"])
+    clock.now_utc += timedelta(minutes=1)
+    release = asyncio.Event()
+
+    async def agent():
+        await release.wait()
+        return await call(bot, *VOICE.values())
+
+    workers = []
+
+    async def timeout(_row):
+        workers.append(asyncio.create_task(agent()))
+        raise TimeoutError("agent still working")
+
+    async def recording(**_fields):
+        await timer.update(row["id"], channel_id="778")
+        if not late:
+            release.set()
+            await workers[0]
+
+    timer._callback = timeout
+    monkeypatch.setattr(timer.history, "record", recording)
+    await timer._tick()
+    timer = scheduler()
+    assert bool(timer.list_all()[0].get("retry_at")) is late
+    await timer._tick()
+    release.set()
+    result = await asyncio.wait_for(workers[0], 5)
+    assert ("nothing was ordered here" in str(result)) is late
+    assert len(openai.saved["one"]) == 1
+
+
+async def test_a_refusal_does_not_clear_another_orders_restart_guard(
+    scheduler, report, clock, openai,
+):
+    timer = scheduler()
+    row = await timer.add("Two orders", "workflow", "777", steps=[VOICE, RAIN],
+                          max_retries=1, trigger=TRIGGER)
+    openai.fail["create_voice"] = [SoundError("Refused")]
+    await timer.run_now(row["id"])
+    clock.now_utc += timedelta(minutes=1)
+    openai.fail["generate_audio"] = [SoundError("Refused")]
+    report.begun.clear()
+    report.may_end.clear()
+    await timer._tick(wait=False)
+    await asyncio.wait_for(report.begun.wait(), 5)
+    await timer.stop()
+    report.may_end.set()
+    await scheduler()._tick()
+    assert len(openai.saved["one"]) == len(openai.orders()) == 1
+
+
+@pytest.mark.parametrize("reset", [False, True])
+async def test_changing_delivery_does_not_revive_exhausted_or_reset_retries(
+    openai, scheduler, report, clock, reset,
+):
+    timer = scheduler()
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1 + reset,
+                          run_at=clock.now_utc.isoformat())
+    openai.fail["create_voice"] = [SoundError("Refused"), SoundError("Refused")]
+    await timer._tick()
+    clock.now_utc += timedelta(minutes=1)
+    report.begun.clear()
+    report.may_end.clear()
+    run = asyncio.create_task(timer._tick())
+    await asyncio.wait_for(report.begun.wait(), 5)
+    if reset:
+        await timer.reset_failures(row["id"])
+    await timer.update(row["id"], channel_id="778")
+    report.may_end.set()
+    await run
+    timer = scheduler()
+    [kept] = timer.list_all()
+    assert "retry_at" not in kept and "next_run" not in kept
+    assert kept["consecutive_failures"] == (0 if reset else 2)
+    await timer._tick()
+    assert not openai.saved["one"]
+
+
+async def test_no_order_goes_out_before_its_retry_is_guarded(bot, openai):
     marked = asyncio.Event()
-    run = OrderEvidence(use_up=marked.wait)
+    run = OrderEvidence(mark_retry=lambda _run: marked.wait())
     token = order_evidence.set(run)
     try:
         both = [asyncio.create_task(call(bot, *RAIN.values())) for _ in range(2)]
@@ -494,7 +715,7 @@ async def test_no_order_goes_out_before_its_run_is_marked_as_used_up(bot, openai
         marked.set()
         await asyncio.gather(*both)
         assert len(openai.orders()) == 2
-        run.use_up = AsyncMock(side_effect=OSError("no space left"))
+        run.mark_retry = AsyncMock(side_effect=OSError("no space left"))
         with pytest.raises(OSError):
             await call(bot, *RAIN.values())
         assert len(openai.orders()) == run.orders == 2
@@ -504,10 +725,9 @@ async def test_no_order_goes_out_before_its_run_is_marked_as_used_up(bot, openai
 
 async def test_a_scheduled_run_that_ordered_nothing_keeps_its_retries(run, openai):
     openai.fail["generate_audio"] = [SoundError("The limit of OpenAI Sound is reached.")]
-    with pytest.raises(RuntimeError) as caught:
-        await run(action="workflow", steps=[RAIN])
-    assert not isinstance(caught.value, NonRetryableScheduleError)
-    await run(action="workflow", steps=[RAIN])  # a run that works raises nothing
+    row = await run(action="workflow", steps=[RAIN])
+    assert row["last_error"] and row["retry_at"]
+    assert not (await run(action="workflow", steps=[RAIN]))["last_error"]
 
 
 async def test_the_timer_cleans_up_and_survives_a_broken_list(tmp_path, monkeypatch):

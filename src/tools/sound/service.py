@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from ...async_utils import run_persist_settled
 from ...odin_log import get_logger
 from ..execution_outcome import order_begins, order_refused
 from .files import Wav, WavError, join, read_unchanged, read_wav, write_wav
@@ -179,7 +180,7 @@ class SoundStudio:
             return await self._backend.call(function, arguments, account=account)
         except SoundError as error:
             if not error.sent:
-                order_refused()
+                await order_refused()
             raise
 
     async def _list(self, use: Callable[..., Any], *what: Any) -> Any:
@@ -192,12 +193,17 @@ class SoundStudio:
 
     async def _remember(self, write: Callable[..., None], *what: Any) -> None:
         """Note what was made. It exists by now, so a failure here must not hide it."""
-        try:
-            await asyncio.to_thread(write, *what)
-        except (OSError, sqlite3.Error) as error:
+        # Shutdown cancels dispatches before it drains the library. Even a queued
+        # write must reach SQLite or the library's retry buffer before we unwind.
+        error, cancelled = await run_persist_settled(lambda: write(*what))
+        if isinstance(error, (OSError, sqlite3.Error)):
             log.warning("sound: the clip list cannot be written now (%s)", type(error).__name__)
             if self._catching_up is None or self._catching_up.done():
                 self._catching_up = asyncio.create_task(self._catch_up())
+        elif error is not None:
+            raise error
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def _catch_up(self) -> None:
         """Write what the list still lacks as soon as it can be, also if nobody uses it."""
