@@ -594,7 +594,7 @@ export default {
         <div v-if="restartPromptOpen" class="cfgc-review-overlay" @click.self="restartLater" @keyup.escape="restartLater" tabindex="-1">
           <aside class="cfgc-restart-dialog" v-modal-focus role="dialog" aria-modal="true" aria-labelledby="cfgc-restart-title">
             <div class="cfgc-eyebrow">Configuration saved</div>
-            <h2 id="cfgc-restart-title">{{ pendingRestartCount }} setting{{ pendingRestartCount === 1 ? '' : 's' }} still use startup values</h2>
+            <h2 id="cfgc-restart-title">{{ pendingRestartCount === 1 ? '1 setting still uses its startup value' : pendingRestartCount + ' settings still use startup values' }}</h2>
             <p>A clean restart applies them. Deferring is safe; the reminder stays visible until a fresh Odin process confirms the settings are active.</p>
             <p v-if="restartError" class="cfgc-field-error" role="alert">{{ restartError }}</p>
             <div class="cfgc-restart-dialog-actions">
@@ -1503,7 +1503,7 @@ export default {
           metaRefreshError.value = null;
           restartPromptOpen.value = pendingRestartCount.value > 0;
           showToast('success', pendingRestartCount.value
-            ? `Configuration saved. ${pendingRestartCount.value} setting${pendingRestartCount.value === 1 ? '' : 's'} still use startup values.`
+            ? `Configuration saved. ${pendingRestartCount.value === 1 ? '1 setting still uses its startup value' : `${pendingRestartCount.value} settings still use startup values`}.`
             : 'Configuration saved. Apply status has been refreshed.');
         } catch (metaError) {
           metaRefreshError.value = metaError.message || 'Unknown metadata error.';

@@ -179,7 +179,7 @@ const cases = [
   ['skills', '.modal-content', click('.sk-action-delete')],
   ['api-tokens', '.modal-content', click('td button:text-is("Edit")')],
   ['config', '.cfgc-review-tray', editConfig, '.cfgc-review-values span'],
-  ['config', '.cfgc-restart-dialog [role=alert]', failRestart, '.cfgc-restart-dialog [role=alert]'],
+  ['config', '.cfgc-restart-dialog:has-text("1 setting still uses its startup value") [role=alert]', failRestart, '.cfgc-restart-dialog [role=alert]'],
   ['knowledge', '.kb-tree-actions', lookup('Search knowledge base...', longToken), '.kb-search-result .badge'],
   ['memory', '.mem-tree-entry', '.mem-tree-header', '.mem-tree-value'],
   ['skills', '.sk-card-runs', null, '.sk-card-desc'],
