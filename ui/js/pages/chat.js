@@ -393,7 +393,7 @@ export default {
             ref="inputEl"
             v-model="input"
             class="chat-input"
-            :placeholder="sending ? 'Correct the running turn...' : 'Message Odin...'"
+            :placeholder="sending ? 'Correct this turn...' : 'Message Odin...'"
             rows="1"
             @keydown.enter.exact.prevent="submit"
             @input="autoResize"

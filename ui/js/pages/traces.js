@@ -3,7 +3,7 @@
  * Browse and inspect full tool-chain trajectories with timings and outputs
  */
 import { api } from '../api.js';
-import { counted, formatTs, formatTokens, truncate } from '../utils.js';
+import { counted, formatTokens, formatTs, nameParts, truncate } from '../utils.js';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -324,7 +324,7 @@ export default {
                   <td>
                     <div class="flex gap-1 flex-wrap">
                       <span v-for="t in (e.tools_used || []).slice(0, 3)" :key="t"
-                            class="px-1 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400 text-break">{{ t }}</span>
+                            class="px-1 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400 break-words"><template v-for="(part, n) in nameParts(t)" :key="n">{{ part }}<wbr></template></span>
                       <span v-if="(e.tools_used || []).length > 3"
                             class="text-xs text-gray-500">+{{ e.tools_used.length - 3 }}</span>
                       <span v-if="!e.tools_used || e.tools_used.length === 0"
@@ -646,7 +646,7 @@ export default {
     return {
       files, entries, loading, error, expandedIdx, singleTrace,
       messageIdQuery, selectedFile, totalSaved, filters, expandedIterations,
-      counted, truncate, formatTs, formatDuration, formatTokens, formatJSON, resultBody, resultName,
+      counted, nameParts, truncate, formatTs, formatDuration, formatTokens, formatJSON, resultBody, resultName,
       toggleExpand, toggleIteration, isIterationExpanded,
       clearFilters, fetchFiles, fetchTraces, lookupMessage,
     };

@@ -83,11 +83,16 @@ export function truncate(str, n = 200) {
   return (wordEnd > n / 2 ? cut.slice(0, wordEnd) : cut).replace(/[\s.,;:]+$/, '') + '…';
 }
 
-/** What an audit entry is about: its tool, or the request of a web action. */
+/** What an audit entry is about: its tool, or the request of a web action. While a host is being added, its address holds a code: left out. */
 export function auditLabel(entry) {
   if (entry.tool_name || entry.tool) return entry.tool_name || entry.tool;
-  if (entry.type === 'web_action' && entry.method && entry.path) return `${entry.method} ${entry.path}`;
+  if (entry.type === 'web_action' && entry.method && entry.path) return `${entry.method} ${entry.path.replace(/(\/hosts\/candidates\/)[^/]+/, '$1…')}`;
   return entry.type ? entry.type.replace(/_/g, ' ') : '—';
+}
+
+/** A tool name in pieces, so that a narrow column breaks it after an underscore: "run_", "command". */
+export function nameParts(name) {
+  return String(name).match(/[^_]+_*|_+/g) || [];
 }
 
 /** Escape HTML entities for safe interpolation into v-html content. */

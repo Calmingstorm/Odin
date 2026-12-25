@@ -7,7 +7,7 @@ import { createServer } from 'vite';
 
 const key = 'sample_' + 'long_identifier_'.repeat(3);
 const longToken = 'x'.repeat(200);
-const longError = longToken + ' A sample line of text.'.repeat(120);
+const longError = longToken + ' A sample line of text.'.repeat(220);
 const user = '100000000000000001';
 const channel = { id: 'example-channel', name: key, category: 'Demonstration', effective: { enabled: true } };
 const loop = { id: 'example-loop', status: 'completed', goal: longToken, mode: 'notify',
@@ -15,7 +15,7 @@ const loop = { id: 'example-loop', status: 'completed', goal: longToken, mode: '
 const agent = { id: 'example', label: 'Sample', status: 'running', goal: longToken, iteration_count: 1 };
 const prose = 'A sample line of text. '.repeat(12);
 // Discord no longer knows this user, so the pages show the bare ID.
-const trace = { message_id: 'sample', user_id: '200000000000000002', user_content: longToken, final_response: longToken,
+const trace = { message_id: 'sample', user_id: '200000000000000002', tools_used: ['run_command', 'search_knowledge'], user_content: longToken, final_response: longToken,
   iterations: [{ iteration: 0, tool_calls: [{ id: 'a', name: longToken, input: longToken }], tool_results: [{ tool_use_id: 'a', content: prose }] }] };
 const fixtures = {
   '/api/config': { discord: {}, logging: { level: 'INFO', sample: longToken } },
@@ -62,7 +62,10 @@ const fixtures = {
   '/api/agents/example': agent,
   '/api/loops': [loop],
   '/api/loops/example-loop': loop,
-  '/api/schedules': [{ id: 'sample', action: 'check', description: longToken, last_error: longToken, cron: '0 9 * * *', timezone: 'America/Argentina/Buenos_Aires' }],
+  '/api/schedules': [{ id: 'sample', action: 'check', description: longToken, last_error: longToken, cron: '0 9 * * *', timezone: 'America/New_York' },
+    { id: 'failing', action: 'check', description: 'Tell me when a disk is nearly full', cron: '0 9 * * *', timezone: 'America/New_York', consecutive_failures: 2, last_run: '2026-01-01T09:00:00Z', last_error: 'timed out' },
+    { id: 'paused', action: 'reminder', description: 'Reminder', paused: true, one_time: true, run_at: '2026-01-01T09:00:00Z' },
+    { id: 'event', action: 'digest', description: 'Check pull requests', trigger: { source: 'github' } }],
   '/api/schedules/status': { available: true },
   '/api/schedules/sample/history': [],
   '/api/audit': [{ tool_name: 'sample', input: longToken, result_summary: prose, error: longToken }],
@@ -128,7 +131,10 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
   createApp({ render: () => h(KeepAlive, null, { default: () => h(Page) }) })
     .component('odin-icon', OdinIcon).directive('modal-focus', {}).mount('#app');
   await nextTick();
-  if (name === 'logs') subscriptions.get('logs')({ type: 'log', line: JSON.stringify({ tool_name: 'sample', result_summary: '${longToken}' }) });
+  if (name === 'logs') for (const entry of [{ tool_name: 'sample', result_summary: '${longToken}' },
+    { tool_name: 'memory_manage', tool_input: { action: 'save', scope: 'personal', key: 'reports', value: '${prose}' }, result_summary: 'Saved the note.' }]) {
+    subscriptions.get('logs')({ type: 'log', line: JSON.stringify(entry) });
+  }
   if (name === 'execution') subscriptions.get('events')({ type: 'tool_start', action: 'sample',
     agent_id: 'example', agent_label: '${longToken}', tool_input: { command: '${longToken}' } });
 </script></body></html>`;
@@ -223,7 +229,7 @@ const cases = [
   readError('memory', '/api/memory'),
 ];
 // Window widths from phone to wide desktop. The narrowest phone has its own, stricter pass below.
-const wide = (process.env.LAYOUT_WIDTHS || '390,600,768,900,1100,1280,1440,1733,1920').split(',').map(Number);
+const wide = (process.env.LAYOUT_WIDTHS || '390,600,768,900,1024,1100,1280,1440,1733,1920').split(',').map(Number);
 // Text and controls stay inside their own frame: the card, badge, button or cell around them.
 // Something that scrolls, or that shortens a line with an ellipsis, owns what is inside it.
 const outsideFrame = () => {
@@ -300,6 +306,17 @@ const outsideFrame = () => {
       if (cell.left - cells[i].right < 8) found.add(`"${cells[i].text}" and "${cell.text}" run together`);
     });
   }
+  // What a log line says after its arguments is the result: it has to be in view.
+  for (const args of app.querySelectorAll('[data-log-arguments]')) {
+    const line = args.closest('.output-inline-summary');
+    range.setStartAfter(args);
+    range.setEndAfter(line.lastChild);
+    if (innerWidth >= 1280 && range.toString().trim() && range.getBoundingClientRect().right > line.getBoundingClientRect().right + 1) found.add('the arguments of a log line push its result out of view');
+  }
+  // The last button of a row is no use beyond the edge of its table. On a phone wide tables may scroll, the list of schedules doesn't.
+  for (const button of app.querySelectorAll('.table-responsive td .btn')) {
+    if (shown(button) && (innerWidth >= 600 || location.search.endsWith('=schedules')) && button.getBoundingClientRect().right > button.closest('.table-responsive').getBoundingClientRect().right + 8) found.add(`"${button.innerText.trim()}" is out of view in its table`);
+  }
   const ruler = document.createElement('canvas').getContext('2d');
   for (const input of app.querySelectorAll('input[placeholder]')) {
     const css = getComputedStyle(input);
@@ -325,8 +342,8 @@ const outsideFrame = () => {
   if (main.scrollWidth > main.clientWidth + 1 || document.scrollingElement.scrollWidth > innerWidth) found.add('the page scrolls sideways');
   return [...found];
 };
-// At real laptop window sizes every page keeps a usable, reachable working area.
-const windows = [[1366, 768], [1440, 900], [1920, 950]];
+// At real laptop and phone window sizes every page keeps a usable, reachable working area.
+const windows = [[1366, 768], [1440, 900], [1920, 950], [390, 844]];
 const outOfReach = () => {
   const found = new Set();
   for (const el of document.querySelectorAll('.hm-main, .hm-main *')) {
@@ -348,8 +365,13 @@ const outOfReach = () => {
   }
   return [...found];
 };
-// Styles reach their final values one frame after they load or the window changes.
-const settle = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+// When a page loads or its window changes, sizes may still move for a few frames. Measuring starts once they rest.
+const settle = page => page.evaluate(async () => {
+  const frame = () => new Promise(requestAnimationFrame);
+  await frame();
+  await frame();
+  while (document.getAnimations().some(move => move.playState === 'running' && move.effect.getComputedTiming().endTime < 1000)) await frame();
+});
 const failures = [];
 let browser;
 try {

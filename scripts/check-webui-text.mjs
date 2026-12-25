@@ -37,7 +37,7 @@ async function open(name) {
   return { state, render: () => quietly(() => renderToString(createSSRApp({ ...page, setup: () => state }))) };
 }
 
-const { auditLabel, counted, truncate } = await import('../ui/js/utils.js');
+const { auditLabel, counted, nameParts, truncate } = await import('../ui/js/utils.js');
 const end = 'the very last words';
 const long = `${'A sample line of text. '.repeat(400)}${end}`;
 
@@ -50,13 +50,18 @@ assert.equal(truncate(null), '');
 
 // --- One entry, two entries
 assert.equal(counted(1, 'entry', 'entries'), '1 entry');
-assert.equal(counted(1204, 'entry', 'entries'), '1,204 entries');
+assert.equal(counted(1204, 'entry', 'entries'), `${(1204).toLocaleString()} entries`);
 assert.equal(counted(undefined, 'file'), '0 files');
 
 // --- A row without a tool still says what it is about
 assert.equal(auditLabel({ tool_name: 'run_command' }), 'run_command');
 assert.equal(auditLabel({ type: 'web_action', method: 'PUT', path: '/api/config' }), 'PUT /api/config');
 assert.equal(auditLabel({ type: 'agent_result' }), 'agent result');
+assert.equal(auditLabel({ type: 'web_action', method: 'POST', path: '/api/hosts/candidates/sample-code/test' }), 'POST /api/hosts/candidates/…/test', 'the code of a new host stays out');
+
+// --- A tool name in a narrow column breaks after its underscores, and nothing of it is lost
+assert.deepEqual(nameParts('run_command'), ['run_', 'command']);
+for (const name of ['browser', '__sample__tool_', 'mcp_server_do-it']) assert.equal(nameParts(name).join(''), name);
 
 // --- An opened detail shows all of it
 {

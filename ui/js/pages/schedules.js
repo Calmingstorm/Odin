@@ -357,9 +357,9 @@ export default {
                   <odin-icon :name="expandedId === s.id ? 'chevronUp' : 'chevronDown'" :size="15" />
                 </button>
               </td>
-              <td class="text-sm text-break" style="min-width: 9rem;">
+              <td class="text-sm text-break" style="min-width: 6rem;">
                 {{ s.description }}
-                <span v-if="s.consecutive_failures > 0" class="ml-1 text-red-400 text-xs font-mono">
+                <span v-if="s.consecutive_failures > 0" class="ml-1 whitespace-nowrap text-red-400 text-xs font-mono">
                   ({{ s.consecutive_failures }} fail{{ s.consecutive_failures > 1 ? 's' : '' }})
                 </span>
               </td>
@@ -386,8 +386,9 @@ export default {
                 <span v-else-if="s.last_run" class="text-green-400">ok</span>
                 <span v-else class="text-gray-600">-</span>
               </td>
-              <td class="whitespace-nowrap">
-                <div class="flex gap-1 max-sm:flex-col">
+              <!-- Reset is a fourth button: its row gets the width for one line before the description grows. -->
+              <td class="whitespace-nowrap" :class="{ 'sm:w-[17.75rem]': s.consecutive_failures > 0 }">
+                <div class="flex gap-1 max-xl:flex-wrap max-xl:min-w-[12rem] max-sm:flex-col max-sm:min-w-0">
                   <button @click="doTogglePause(s)" class="btn btn-ghost text-xs"
                           :disabled="togglingId === s.id || (s.paused && !actionAvailable(s))"
                           :title="s.paused ? 'Resume this schedule' : 'Pause this schedule'">

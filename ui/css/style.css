@@ -3483,10 +3483,10 @@ a:focus-visible {
   .chat-bubble-wrap { max-width: 90%; }
   .chat-avatar { width: 24px; height: 24px; }
   /* One row here too: in a column the message box could not grow with its text.
-     Attaching is off while a turn runs, so Stop takes the place of that button. */
-  .chat-input-row { gap: var(--hm-space-2); }
-  .chat-input { min-width: 0; }
-  .chat-attach-btn { min-width: 44px; }
+     Attaching is off while a turn runs, so Stop takes the place of that button.
+     iPhones zoom in on a box whose text is smaller than 16px. */
+  .chat-input { min-width: 0; min-height: 44px; padding-block: 9px; font-size: 1rem; }
+  .chat-attach-btn, .chat-send-btn, .chat-stop-btn { min-width: 44px; height: 44px; }
   .chat-attach-btn:disabled { display: none; }
   .chat-suggestions { flex-direction: column; }
   .chat-suggestion { width: 100%; }

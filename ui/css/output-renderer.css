@@ -31,7 +31,7 @@
 .output-inline-summary { flex: 1 1 4ch; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .output-inline-summary > span { margin-right: .5rem; }
 .output-inline-summary .log-compact-agent, .output-inline-summary .log-compact-arguments { display: inline-block; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
-.output-inline-summary .log-compact-arguments { display: inline; }
+.output-inline-summary .log-compact-arguments { max-width: min(32ch, 45%); }
 .output-compact-outcome { color: var(--hm-text-muted); }
 .output-compact-warning { color: var(--hm-warning); white-space: nowrap; flex: 0 1 auto; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .output-warning-short { display: none; }

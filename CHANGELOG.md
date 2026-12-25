@@ -12,11 +12,11 @@ to a wide screen. No settings change or migration is needed.
 ### Changed
 - **Opened details are complete:** Sessions, Audit, Traces and the test result of a skill cut long text after 500 to
   5,000 characters, some of them without a sign. They now show everything the page received, in a box that scrolls.
-- **Config review:** the old and the new value are shown in full, so two long values that begin alike can be told apart.
-  Passwords and keys stay hidden.
+- **Config review:** the old and the new value of a text or number setting are shown in full, so two long values that
+  begin alike can be told apart. Lists are still summed up, and passwords and keys stay hidden.
 - **Names and numbers:** Health and Resources use plain names ("SSH Hosts", "Session Storage", "Full-text only"), sizes
-  from 1,024 MB on are shown in GB, and totals that begin again when Odin starts say so. One item reads "1 message", not
-  "1 messages", and removing something is called "Delete" on every page.
+  from 1,024 MB on are shown in GB, and totals that begin again when Odin starts say so. One item reads "1 run", not
+  "1 runs", and the button "Del" on Schedules and Memory is now called "Delete".
 - **Tools page:** computer, list, audio and mail tools moved from "Other Tools" to the groups they belong to.
 - **`generate_audio`:** its description now only says what the tool can and cannot do. It no longer tells Odin to use it
   for new music, effects and speech, so your request decides.
@@ -28,14 +28,16 @@ to a wide screen. No settings change or migration is needed.
 - **Config in a short window:** the settings list had no height left at 1366 x 768 and little at 1440 x 900. It now keeps
   a usable height and the page scrolls. A long restart error no longer pushes the restart buttons out of reach.
 - **Usage and Resources:** large totals lost their last digits, and numbers in neighbouring columns ran together.
-- **Dashboard:** activity without a tool name, such as a web request, was an empty line and now has a name. Long names,
-  goals and errors wrap, and the full text shows when you point at them.
+- **Dashboard:** activity without a tool name, such as a web request, was an empty line and now has a name. Long names
+  wrap, and goals and errors show more than one line.
 - **Tools, Skills, Knowledge and Discord:** a long name or an "unavailable" note pushed switches, buttons and counts out
   of the card or squeezed the text beside it to one word per line.
 - **Chat on a phone:** the message box stayed one line high, so a longer message was cut. It now grows with the text, and
   attach, the box, Stop and send share one row.
-- **Schedules:** every error in the run history can be read to its end, and on a phone all buttons of a schedule fit.
-- **Logs:** the activity timeline has readable times, and its bars start on one line.
+- **Schedules:** an error in the run history is no longer cut short on the page, and on a phone all buttons of a schedule
+  fit.
+- **Logs:** the activity timeline has readable times, its bars start on one line, and from tablet width on the result of
+  a tool stays in view beside its arguments.
 - **Section tabs:** in a narrow window the open tab could be out of sight. It now moves into view, and the edges fade
   while there are more tabs.
 - **LLM Config:** the warning about the auxiliary model stood below the account, as if the account had a problem. It is
