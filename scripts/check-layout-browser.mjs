@@ -15,7 +15,7 @@ const loop = { id: 'example-loop', status: 'completed', goal: longToken, mode: '
 const agent = { id: 'example', label: 'Sample', status: 'running', goal: longToken, iteration_count: 1 };
 const prose = 'A sample line of text. '.repeat(12);
 // Discord no longer knows this user, so the pages show the bare ID.
-const trace = { message_id: 'sample', user_id: '200000000000000002', tools_used: ['run_command', 'search_knowledge'], user_content: longToken, final_response: longToken,
+const trace = { message_id: 'sample', user_id: '200000000000000002', channel_id: '200000000000000003', tools_used: ['run_command', 'search_knowledge'], user_content: longToken, final_response: longToken,
   iterations: [{ iteration: 0, tool_calls: [{ id: 'a', name: longToken, input: longToken }], tool_results: [{ tool_use_id: 'a', content: prose }] }] };
 const fixtures = {
   '/api/config': { discord: {}, logging: { level: 'INFO', sample: longToken } },
@@ -65,12 +65,15 @@ const fixtures = {
   '/api/schedules': [{ id: 'sample', action: 'check', description: longToken, last_error: longToken, cron: '0 9 * * *', timezone: 'America/New_York' },
     { id: 'failing', action: 'check', description: 'Tell me when a disk is nearly full', cron: '0 9 * * *', timezone: 'America/New_York', consecutive_failures: 2, last_run: '2026-01-01T09:00:00Z', last_error: 'timed out' },
     { id: 'paused', action: 'reminder', description: 'Reminder', paused: true, one_time: true, run_at: '2026-01-01T09:00:00Z' },
-    { id: 'event', action: 'digest', description: 'Check pull requests', trigger: { source: 'github' } }],
+    { id: 'event', action: 'digest', description: 'Check pull requests', trigger: { source: 'github' } },
+    { id: 'once', action: 'reminder', description: 'Pay rent', one_time: true, run_at: '2026-01-01T09:00:00Z' },
+    { id: 'daily', action: 'check', description: 'Check disk space', cron: '0 9 * * *', timezone: 'America/New_York', last_run: '2026-01-01T09:00:00Z' }],
   '/api/schedules/status': { available: true },
   '/api/schedules/sample/history': [],
   '/api/audit': [{ tool_name: 'sample', input: longToken, result_summary: prose, error: longToken }],
   '/api/audit/verify': { valid: false, first_bad_file: longToken },
-  '/api/trajectories/search/query': { results: [trace] },
+  '/api/trajectories/search/query': { results: [trace, { ...trace, message_id: 'short', user_content: 'Date?', tools_used: ['run_command'], timestamp: '2026-01-01T09:00:00Z',
+    total_duration_ms: 14456, total_input_tokens: 24100, total_output_tokens: 1652 }] },
   '/api/trajectories/message/sample': { entry: { ...trace, message_id: longToken } },
   '/api/health/components': { overall: 'degraded', components: [{ name: 'sample', status: 'degraded', detail: longToken },
     { name: 'ssh_hosts', status: 'ok', detail: 'Sample', metadata: { hosts: [{ alias: 'samplehost', ssh_user: 'samplehost', address: '192.0.2.100', os: 'linux' }] } },
@@ -132,7 +135,8 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
     .component('odin-icon', OdinIcon).directive('modal-focus', {}).mount('#app');
   await nextTick();
   if (name === 'logs') for (const entry of [{ tool_name: 'sample', result_summary: '${longToken}' },
-    { tool_name: 'memory_manage', tool_input: { action: 'save', scope: 'personal', key: 'reports', value: '${prose}' }, result_summary: 'Saved the note.' }]) {
+    { tool_name: 'memory_manage', tool_input: { action: 'save', scope: 'personal', key: 'reports', value: '${prose}' }, result_summary: 'Saved the note.' },
+    { tool_name: 'run_command', tool_input: { command: 'systemctl is-active sample' }, agent_id: 'example', agent_label: 'service-check', status: 'succeeded', execution_time_ms: 133, result_summary: 'active' }]) {
     subscriptions.get('logs')({ type: 'log', line: JSON.stringify(entry) });
   }
   if (name === 'execution') subscriptions.get('events')({ type: 'tool_start', action: 'sample',
@@ -198,6 +202,7 @@ const cases = [
   ['logs', '.log-line', searchLogs, '.log-line .logs-tool-badge'],
   ['logs', '.text-red-300', searchLogs, '.text-red-300', '/api/logs/search'],
   ['traces', 'pre:has-text("A sample line")', click('tbody tr[role="button"]', iteration), iteration],
+  ['traces', 'td[colspan] button:text-is("Close")', click('tbody tr:has-text("Date?")')],
   ['traces', 'button:text-is("Back to list")', lookup('Look up by message ID...'), iteration],
   ['loops', '.loop-context-details summary', '.loop-card-main', '.loop-card-goal'],
   ['schedules', '.sched-detail-grid', '.row-expander', 'td[colspan] .text-red-300'],
@@ -228,8 +233,8 @@ const cases = [
   readError('host-access', '/api/host-access'),
   readError('memory', '/api/memory'),
 ];
-// Window widths from phone to wide desktop. The narrowest phone has its own, stricter pass below.
-const wide = (process.env.LAYOUT_WIDTHS || '390,600,768,900,1024,1100,1280,1440,1733,1920').split(',').map(Number);
+// Window widths from phone to wide desktop. Above 910px the menu stands beside the page and takes 252px of it.
+const wide = (process.env.LAYOUT_WIDTHS || '320,360,390,600,640,768,900,912,960,1000,1024,1100,1280,1440,1733,1920').split(',').map(Number);
 // Text and controls stay inside their own frame: the card, badge, button or cell around them.
 // Something that scrolls, or that shortens a line with an ellipsis, owns what is inside it.
 const outsideFrame = () => {
@@ -306,16 +311,32 @@ const outsideFrame = () => {
       if (cell.left - cells[i].right < 8) found.add(`"${cells[i].text}" and "${cell.text}" run together`);
     });
   }
-  // What a log line says after its arguments is the result: it has to be in view.
+  // What a log line says after its arguments is the result: at least its beginning has to be in view.
   for (const args of app.querySelectorAll('[data-log-arguments]')) {
     const line = args.closest('.output-inline-summary');
-    range.setStartAfter(args);
-    range.setEndAfter(line.lastChild);
-    if (range.toString().trim() && range.getBoundingClientRect().right > line.getBoundingClientRect().right + 1) found.add('the arguments of a log line push its result out of view');
+    const { right, bottom } = line.getBoundingClientRect();
+    range.selectNodeContents(line.lastChild);
+    const start = [...range.getClientRects()].find(box => box.width > 0);
+    if (start && (start.top > bottom - 4 || Math.min(start.right, right) - start.left < Math.min(start.width, 40))) found.add('the arguments of a log line push its result out of view');
   }
-  // The last button of a row is no use beyond the edge of its table. On a phone wide tables may scroll, the list of schedules doesn't.
-  for (const button of app.querySelectorAll('.table-responsive td .btn')) {
-    if (shown(button) && (innerWidth >= 600 || location.search.endsWith('=schedules')) && button.getBoundingClientRect().right > button.closest('.table-responsive').getBoundingClientRect().right + 8) found.add(`"${button.innerText.trim()}" is out of view in its table`);
+  // The buttons of a row are no use beyond the edge of their table. Where a page is very narrow a wide table may scroll, the list of schedules doesn't.
+  const roomy = innerWidth >= 1024 || (innerWidth >= 600 && innerWidth <= 910) || new URLSearchParams(location.search).get('page') === 'schedules';
+  const checkButtons = () => {
+    for (const button of roomy ? app.querySelectorAll('.table-responsive td .btn') : []) {
+      if (shown(button) && button.getBoundingClientRect().right > button.closest('.table-responsive').getBoundingClientRect().right + 8) found.add(`"${button.innerText.trim()}" is out of view in its table`);
+    }
+  };
+  checkButtons();
+  // A list of one gives its columns other widths than a long list: every row, with the details below it, is measured alone too.
+  for (const { rows } of app.querySelectorAll('.table-responsive tbody')) {
+    const entries = [];
+    for (const row of rows) (row.cells.length > 1 || !entries.length ? entries[entries.push([]) - 1] : entries.at(-1)).push(row);
+    if (entries.length < 2) continue;
+    for (const entry of entries) {
+      for (const row of rows) row.hidden = !entry.includes(row);
+      checkButtons();
+    }
+    for (const row of rows) row.hidden = false;
   }
   const ruler = document.createElement('canvas').getContext('2d');
   for (const input of app.querySelectorAll('input[placeholder]')) {
@@ -470,7 +491,7 @@ try {
     }
   }));
   assert.equal(failures.length, 0, failures.join('\n'));
-  console.log(`layout-browser: ${cases.length} states across ${new Set(cases.map(([name]) => name)).size} views fit from 360 to ${Math.max(...wide)}px`);
+  console.log(`layout-browser: ${cases.length} states across ${new Set(cases.map(([name]) => name)).size} views fit from ${Math.min(...wide)} to ${Math.max(...wide)}px`);
 } finally {
   await browser?.close();
   await server.close();

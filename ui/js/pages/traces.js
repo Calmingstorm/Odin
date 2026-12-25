@@ -3,7 +3,7 @@
  * Browse and inspect full tool-chain trajectories with timings and outputs
  */
 import { api } from '../api.js';
-import { counted, formatTokens, formatTs, nameParts, truncate } from '../utils.js';
+import { counted, formatTokens, formatTs, pieces, truncate } from '../utils.js';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -143,14 +143,14 @@ export default {
           <button @click="singleTrace = null" class="btn btn-ghost text-xs">Back to list</button>
         </div>
         <div class="hm-card">
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+          <div class="grid grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))] lg:grid-cols-4 gap-3 mb-4">
             <div>
               <span class="text-gray-500 text-xs block">User</span>
-              <span class="text-sm text-break"><discord-identity v-if="singleTrace.user_id" :user-id="singleTrace.user_id" />{{ !singleTrace.user_id ? (singleTrace.user_name || '\u2014') : '' }}</span>
+              <span class="text-xs text-break"><discord-identity v-if="singleTrace.user_id" :user-id="singleTrace.user_id" />{{ !singleTrace.user_id ? (singleTrace.user_name || '\u2014') : '' }}</span>
             </div>
             <div>
               <span class="text-gray-500 text-xs block">Channel</span>
-              <span class="text-sm font-mono text-break">{{ singleTrace.channel_id || '\u2014' }}</span>
+              <span class="text-xs font-mono text-break">{{ singleTrace.channel_id || '\u2014' }}</span>
             </div>
             <div>
               <span class="text-gray-500 text-xs block">Time</span>
@@ -315,16 +315,16 @@ export default {
                 <tr @click="toggleExpand(i)" @keydown.enter="toggleExpand(i)" @keydown.space.prevent="toggleExpand(i)"
                     role="button" tabindex="0" :aria-expanded="expandedIdx === i" style="cursor:pointer;"
                     :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
-                  <td class="text-xs text-gray-400 font-mono whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
+                  <td class="text-xs text-gray-400 font-mono xl:whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
                   <td class="text-xs text-break"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
                   <td class="trace-message text-xs text-gray-400 mobile-hide">
-                    <span v-if="e.user_content">{{ truncate(e.user_content, 90) }}</span>
+                    <span v-if="e.user_content"><template v-for="(part, n) in pieces(truncate(e.user_content, 90))" :key="n">{{ part }}<wbr /></template></span>
                     <span v-else class="badge badge-info" :title="'No user message recorded for this ' + (e.source || 'api') + ' turn'">{{ e.source || 'api' }}</span>
                   </td>
                   <td>
                     <div class="flex gap-1 flex-wrap">
                       <span v-for="t in (e.tools_used || []).slice(0, 3)" :key="t"
-                            class="px-1 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400 break-words"><template v-for="(part, n) in nameParts(t)" :key="n">{{ part }}<wbr></template></span>
+                            class="px-1 py-0.5 rounded text-xs font-mono bg-gray-800 text-gray-400 break-words"><template v-for="(part, n) in pieces(t)" :key="n">{{ part }}<wbr /></template></span>
                       <span v-if="(e.tools_used || []).length > 3"
                             class="text-xs text-gray-500">+{{ e.tools_used.length - 3 }}</span>
                       <span v-if="!e.tools_used || e.tools_used.length === 0"
@@ -479,15 +479,6 @@ export default {
       errors_only: false,
       limit: 50,
     });
-
-    function formatTs(ts) {
-      if (!ts) return '\u2014';
-      try {
-        const d = new Date(ts);
-        if (isNaN(d.getTime())) return ts;
-        return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      } catch { return ts; }
-    }
 
     function formatDuration(ms) {
       if (!ms && ms !== 0) return '\u2014';
@@ -646,7 +637,7 @@ export default {
     return {
       files, entries, loading, error, expandedIdx, singleTrace,
       messageIdQuery, selectedFile, totalSaved, filters, expandedIterations,
-      counted, nameParts, truncate, formatTs, formatDuration, formatTokens, formatJSON, resultBody, resultName,
+      counted, pieces, truncate, formatTs, formatDuration, formatTokens, formatJSON, resultBody, resultName,
       toggleExpand, toggleIteration, isIterationExpanded,
       clearFilters, fetchFiles, fetchTraces, lookupMessage,
     };

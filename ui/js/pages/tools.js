@@ -3,7 +3,7 @@
  * Card layout, categorized tool grid
  */
 import { api } from '../api.js';
-import { truncate } from '../utils.js';
+import { pieces, truncate } from '../utils.js';
 import { computed, onMounted, ref } from 'vue';
 
 
@@ -161,22 +161,22 @@ export default {
             <table class="hm-table">
               <thead>
                 <tr>
-                  <th style="width:30%">Name</th>
+                  <th class="md:w-[30%]">Name</th>
                   <th class="mobile-hide">Description</th>
-                  <th style="width:100px" class="text-right">Uses</th>
-                  <th style="width:160px" class="text-right !whitespace-normal">Enabled for model</th>
+                  <th class="text-right md:w-[100px]">Uses</th>
+                  <th class="text-right !whitespace-normal md:w-[160px]">Enabled for model</th>
                 </tr>
               </thead>
               <tbody>
                 <template v-for="t in group.tools" :key="t.name">
                   <tr class="cursor-pointer" :class="{ 'tl-tool-off': t.source === 'builtin' && !t.enabled }" role="button" tabindex="0" :aria-expanded="!!expanded[t.name]"
                       @click="toggleExpand(t.name)" @keydown.enter="toggleExpand(t.name)" @keydown.space.prevent="toggleExpand(t.name)">
-                    <td class="tl-name-cell font-mono text-sm text-break">
+                    <td class="font-mono text-sm">
                       <span class="tool-expand-icon text-gray-600 mr-1" aria-hidden="true"><odin-icon :name="expanded[t.name] ? 'chevronUp' : 'chevronDown'" :size="13" /></span>
-                      <span class="inline-block max-w-full">{{ t.name }}</span>
+                      <span class="inline-block max-w-full"><template v-for="(part, n) in pieces(t.name)" :key="n">{{ part }}<wbr /></template></span>
                       <span v-if="stateBadge(t)" :class="['tl-state-badge', 'tl-state-' + t.state]">{{ stateBadge(t) }}</span>
                     </td>
-                    <td class="text-gray-400 text-sm mobile-hide text-break">{{ truncate(t.description, 100) }}</td>
+                    <td class="text-gray-400 text-sm mobile-hide"><template v-for="(part, n) in pieces(truncate(t.description, 100))" :key="n">{{ part }}<wbr /></template></td>
                     <td class="text-right">
                       <div class="flex items-center justify-end gap-2">
                         <span v-if="stats[t.name]" class="text-gray-300 text-sm font-mono">{{ stats[t.name].toLocaleString() }}</span>
@@ -398,7 +398,7 @@ export default {
       activeCategory, globalEnabled, inventoryAvailable, togglePending,
       coreCount, skillCount, totalUsage, filteredTools, groupedTools,
       usedCategories, stateBadge, applyInventory, toggleBuiltinTool,
-      truncate, toggleExpand, refresh,
+      pieces, truncate, toggleExpand, refresh,
     };
   },
 };

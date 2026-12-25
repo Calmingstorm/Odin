@@ -89,7 +89,8 @@ async function assertInlineControls(page, row, label) {
         border: s.borderWidth, background: s.backgroundColor, padding: s.padding, minHeight: s.minHeight,
         decoration: s.textDecorationLine, size: parseFloat(s.fontSize) };
     });
-    return { event: rect(event), summary: rect(summary), actions: rect(actions), buttons,
+    const warning = el.querySelector('.output-compact-warning');
+    return { event: rect(event), summary: rect(summary), actions: rect(actions), buttons, warning: warning ? rect(warning) : null,
       action: action ? rect(action) : null, hasSummary: Boolean(summary.textContent.trim() || el.querySelector('.output-compact-warning')),
       separators: separators.map(node => ({ ...rect(node), text: node.textContent, hidden: node.getAttribute('aria-hidden'),
         colour: getComputedStyle(node).color, dim: getComputedStyle(node).getPropertyValue('--hm-text-dim').trim() })),
@@ -101,8 +102,8 @@ async function assertInlineControls(page, row, label) {
       position: controls ? getComputedStyle(controls).position : 'static',
       overflow: getComputedStyle(summary).overflow, ellipsis: getComputedStyle(summary).textOverflow };
   });
-  // On a phone the summary has a line of its own below the controls, so nothing separates the two.
-  const ownLine = page.viewportSize().width <= 600;
+  // In a list narrower than 58rem the summary has lines of its own below the controls, so nothing separates the two.
+  const ownLine = state.event.width <= 58 * 16;
   assert.equal(state.opacity, '1', `${label}: controls painted without hover/focus`);
   assert.equal(state.position, 'static', `${label}: controls occupy normal flow`);
   assert.deepEqual(state.headingOrder, ['log-ts', 'log-level', ...(state.action ? ['log-compact-action', 'output-control-separator'] : []), 'output-compact-actions', ...(state.hasSummary ? ['output-summary-separator'] : [])]);
@@ -128,7 +129,7 @@ async function assertInlineControls(page, row, label) {
     }, separator.dim), `${label}: separator uses the dim text token`);
   }
   assert.ok(state.summary.width > 0, `${label}: summary has a remaining-width lane: ${JSON.stringify(state)}`);
-  if (ownLine) assert.ok(state.summary.top >= state.actions.bottom && state.summary.width >= state.event.width * 0.7, `${label}: the summary has its own line: ${JSON.stringify(state)}`);
+  if (ownLine) assert.ok(state.summary.top >= state.actions.bottom && state.summary.right - (state.warning || state.summary).left >= state.event.width * 0.7, `${label}: the summary has its own line, after a warning if there is one: ${JSON.stringify(state)}`);
   else assert.ok(state.actions.right <= state.summary.left, `${label}: controls never overlap/cover the summary: ${JSON.stringify(state)}`);
   assert.ok(state.summary.right <= state.event.right + 1, `${label}: summary truncates at the right edge`);
   assert.ok(state.event.right <= page.viewportSize().width, `${label}: compact row stays inside viewport`);

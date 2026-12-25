@@ -21,14 +21,14 @@ export function toDate(ts) {
   return null;
 }
 
-/** Full timestamp: "Jun 9, 02:14:55 PM" (locale-dependent, with seconds). */
+/** Full timestamp: "Jun 9, 02:14:55 PM" (locale-dependent, with seconds). A narrow column breaks it between date and time only. */
 export function formatTs(ts) {
   const d = toDate(ts);
   if (!d) return '—';
   return d.toLocaleString(undefined, {
     month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
+  }).replace(/\s(?!\d{1,2}:\d)/g, '\u00a0');
 }
 
 /** Time of day only: "02:14:55 PM" (locale-dependent). */
@@ -90,9 +90,9 @@ export function auditLabel(entry) {
   return entry.type ? entry.type.replace(/_/g, ' ') : '—';
 }
 
-/** A tool name in pieces, so that a narrow column breaks it after an underscore: "run_", "command". */
-export function nameParts(name) {
-  return String(name).match(/[^_]+_*|_+/g) || [];
+/** Text in pieces that a narrow column may put on separate lines: words stay whole, names and paths break after "_" and "/", and more than 20 letters in a row break where they have to. */
+export function pieces(text) {
+  return (String(text ?? '').match(/\s+|[^\s_/]+[_/]*|[_/]+/g) || []).flatMap(part => (part.length > 20 ? part.match(/[^]{1,8}/gu) : part));
 }
 
 /** Escape HTML entities for safe interpolation into v-html content. */

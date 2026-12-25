@@ -1010,7 +1010,7 @@ textarea.hm-input {
   width: 36px;
 }
 .session-msg-content { font-size: var(--hm-text-base); }
-.trace-message { min-width: 11rem; max-width: 24rem; overflow-wrap: anywhere; }
+.trace-message { max-width: 24rem; }
 
 /* --- Source icon --- */
 .sess-source-icon {
@@ -1444,8 +1444,10 @@ textarea.hm-input {
 .dash-hero-sep { opacity: 0.4; }
 .dash-hero-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--hm-space-2);
   flex-shrink: 0;
+  max-width: 100%;
 }
 .dash-hero-skeleton {
   display: flex;
@@ -1698,7 +1700,6 @@ textarea.hm-input {
 /* ================================================================
    TOOL DETAILS (legacy — table view)
    ================================================================ */
-.tl-name-cell { min-width: 12.5rem; }
 .tool-expand-icon {
   font-size: 0.625rem;
   display: inline-block;
@@ -2605,7 +2606,7 @@ tr.tl-tool-off td { color: var(--hm-text-dim); }
 .mem-tree-entry-actions { margin-left: auto; display: flex; gap: var(--hm-space-1); flex-shrink: 0; }
 .mem-tree-value {
   font-size: var(--hm-text-sm); color: var(--hm-text); white-space: pre-wrap; word-break: break-word;
-  max-height: 6rem; overflow: hidden; padding-left: 1.5rem;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; margin-left: 1.5rem;
 }
 .mem-tree-edit { padding-left: 1.5rem; margin-top: var(--hm-space-1); }
 
@@ -5112,6 +5113,10 @@ a:focus-visible {
   .mcp-editor-footer > div { display: grid; grid-template-columns: 1fr 1fr; }
   .cfgc-mcp-owner { grid-template-columns: 34px minmax(0, 1fr); }
   .cfgc-mcp-owner .btn { grid-column: 1 / -1; justify-content: center; }
+}
+@media (max-width: 400px) {
+  .mcp-server-actions .btn { padding-inline: 4px; }
+  .mcp-server-actions .btn .odin-icon { display: none; }
 }
 
 /* ---- Turn State (deep-dive W3) ---- */

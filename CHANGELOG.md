@@ -6,7 +6,7 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.44.1] - 2026-12-25
 
-The whole WebUI was checked for text that runs off its card, is cut off or is hard to read, at every width from a phone
+The whole WebUI was checked for text that runs off its card, is cut off or is hard to read, at widths from a small phone
 to a wide screen. No settings change or migration is needed.
 
 ### Changed
@@ -27,24 +27,26 @@ to a wide screen. No settings change or migration is needed.
   control beside it.
 - **Config in a short window:** the settings list had no height left at 1366 x 768 and little at 1440 x 900. It now keeps
   a usable height and the page scrolls. A long restart error no longer pushes the restart buttons out of reach.
-- **Usage and Resources:** large totals lost their last digits, and numbers in neighbouring columns ran together.
+- **Usage and Resources:** large totals lost their last digits, and numbers in neighbouring columns ran together. The
+  table of models on Usage has the full width in windows under 1,536 px.
 - **Dashboard:** activity without a tool name, such as a web request, was an empty line and now has a name. Long names
   wrap, and goals and errors show more than one line.
 - **Tools, Skills, Knowledge and Discord:** a long name or an "unavailable" note pushed switches, buttons and counts out
   of the card or squeezed the text beside it to one word per line.
 - **Chat on a phone:** the message box stayed one line high, so a longer message was cut. It now grows with the text, and
-  attach, the box, Stop and send share one row.
-- **Schedules:** an error in the run history is no longer cut short on the page, and on a phone all buttons of a schedule
-  fit.
-- **Logs:** the activity timeline has readable times, and its bars start on one line. In Live Tail the result of a tool
-  stays in view beside its arguments; on a phone it has a line of its own.
+  Attach or Stop shares a row with the message box and Send.
+- **Tables in a narrow window:** the buttons of Schedules, the last columns of Traces and the switches of the Tools table
+  ran out of view to the right. Buttons now wrap, names and time zones break after "_" and "/", and far less has to be
+  scrolled. An error in the run history of a schedule is no longer cut short on the page.
+- **Logs:** the activity timeline has readable times, and its bars start on one line. In Live Tail arguments take less
+  space, and in a narrow window the summary moves below the buttons, so more of a result can be read.
 - **Section tabs:** in a narrow window the open tab could be out of sight. It now moves into view, and the edges fade
   while there are more tabs.
 - **LLM Config:** the warning about the auxiliary model stood below the account, as if the account had a problem. It is
   now beside the model.
 - **Smaller things:** calendar buttons are visible, disabled switches no longer show a checkbox on top, button labels are
-  centered, field hints and focus rings are no longer cut off, attachment names show their ending, white text in chat
-  has more contrast, and very small labels are larger.
+  centered, focus rings are no longer cut off, a field hint that doesn't fit ends with "…", attachment names show their
+  ending, white text in chat has more contrast, and very small labels are larger.
 
 ## [4.44.0] - 2026-12-25
 

@@ -37,7 +37,7 @@ async function open(name) {
   return { state, render: () => quietly(() => renderToString(createSSRApp({ ...page, setup: () => state }))) };
 }
 
-const { auditLabel, counted, nameParts, truncate } = await import('../ui/js/utils.js');
+const { auditLabel, counted, formatTs, pieces, truncate } = await import('../ui/js/utils.js');
 const end = 'the very last words';
 const long = `${'A sample line of text. '.repeat(400)}${end}`;
 
@@ -47,6 +47,11 @@ assert.equal(truncate('one two three four', 9), 'one two…');
 assert.equal(truncate('one two', 9), 'one two', 'a text that fits stays as it is');
 assert.equal(truncate('x'.repeat(30), 10), `${'x'.repeat(10)}…`, 'one long word is still cut');
 assert.equal(truncate(null), '');
+
+// --- A narrow column breaks a timestamp between date and time only
+assert.equal(formatTs('2026-06-09T14:14:55Z').match(/ /g)?.length, 1);
+assert.match(formatTs('2026-06-09T14:14:55Z'), /\d.* \d{1,2}:14:55/);
+assert.equal(formatTs(''), '—');
 
 // --- One entry, two entries
 assert.equal(counted(1, 'entry', 'entries'), '1 entry');
@@ -59,9 +64,13 @@ assert.equal(auditLabel({ type: 'web_action', method: 'PUT', path: '/api/config'
 assert.equal(auditLabel({ type: 'agent_result' }), 'agent result');
 assert.equal(auditLabel({ type: 'web_action', method: 'POST', path: '/api/hosts/candidates/sample-code/test' }), 'POST /api/hosts/candidates/…/test', 'the code of a new host stays out');
 
-// --- A tool name in a narrow column breaks after its underscores, and nothing of it is lost
-assert.deepEqual(nameParts('run_command'), ['run_', 'command']);
-for (const name of ['browser', '__sample__tool_', 'mcp_server_do-it']) assert.equal(nameParts(name).join(''), name);
+// --- In a narrow column words stay whole, names and paths break after "_" and "/", only a very long word breaks anywhere, and nothing is lost
+assert.deepEqual(pieces('run_command'), ['run_', 'command']);
+assert.deepEqual(pieces('Pay rent'), ['Pay', ' ', 'rent']);
+assert.deepEqual(pieces('America/New_York'), ['America/', 'New_', 'York']);
+assert.deepEqual(pieces('x'.repeat(24)), ['x'.repeat(8), 'x'.repeat(8), 'x'.repeat(8)]);
+for (const text of ['browser', '__sample__tool_', 'mcp_server_do-it', '/srv//sample/', ' two\nlines ', `${'x'.repeat(19)}${'\u{1F600}'.repeat(9)}`]) assert.equal(pieces(text).join(''), text);
+assert.deepEqual(pieces(null), []);
 
 // --- An opened detail shows all of it
 {

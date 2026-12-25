@@ -5,7 +5,7 @@
 import { api } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { formatTs, formatAge, formatDuration } from '../utils.js';
+import { formatTs, formatAge, formatDuration, pieces } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
 import {
@@ -357,8 +357,8 @@ export default {
                   <odin-icon :name="expandedId === s.id ? 'chevronUp' : 'chevronDown'" :size="15" />
                 </button>
               </td>
-              <td class="text-sm text-break" style="min-width: 6rem;">
-                {{ s.description }}
+              <td class="text-sm">
+                <template v-for="(part, n) in pieces(s.description)" :key="n">{{ part }}<wbr /></template>
                 <span v-if="s.consecutive_failures > 0" class="ml-1 whitespace-nowrap text-red-400 text-xs font-mono">
                   ({{ s.consecutive_failures }} fail{{ s.consecutive_failures > 1 ? 's' : '' }})
                 </span>
@@ -372,7 +372,7 @@ export default {
                 <span v-else class="badge badge-success">cron</span>
               </td>
               <td class="text-sm text-gray-400 font-mono mobile-hide">
-                <template v-if="s.cron">{{ s.cron }}<div class="text-xs text-gray-500">{{ s.timezone || 'UTC' }}</div></template>
+                <template v-if="s.cron"><span class="whitespace-nowrap">{{ s.cron }}</span><div class="text-xs text-gray-500"><template v-for="(part, n) in pieces(s.timezone || 'UTC')" :key="n">{{ part }}<wbr /></template></div></template>
                 <span v-else-if="s.run_at">{{ formatTs(s.run_at) }}</span>
                 <span v-else-if="s.trigger">{{ s.trigger.source || 'webhook' }}</span>
                 <span v-else>-</span>
@@ -386,9 +386,9 @@ export default {
                 <span v-else-if="s.last_run" class="text-green-400">ok</span>
                 <span v-else class="text-gray-600">-</span>
               </td>
-              <!-- Reset is a fourth button: its row gets the width for one line before the description grows. -->
-              <td class="whitespace-nowrap" :class="{ 'sm:w-[17.75rem]': s.consecutive_failures > 0 }">
-                <div class="flex gap-1 max-xl:flex-wrap max-xl:min-w-[12rem] max-sm:flex-col max-sm:min-w-0">
+              <!-- The buttons get the width for one line before the description grows. Without that room two of them share a line. -->
+              <td class="whitespace-nowrap" :class="s.consecutive_failures > 0 ? 'sm:w-[18rem]' : 'sm:w-[14rem]'">
+                <div class="flex gap-1 sm:flex-wrap sm:min-w-[8rem] max-sm:flex-col">
                   <button @click="doTogglePause(s)" class="btn btn-ghost text-xs"
                           :disabled="togglingId === s.id || (s.paused && !actionAvailable(s))"
                           :title="s.paused ? 'Resume this schedule' : 'Pause this schedule'">
@@ -1053,7 +1053,7 @@ export default {
 
     return {
       schedules, loading, error, schedulingAvailable, schedulingAvailabilityMessage,
-      selectedActionAvailable, actionAvailable,
+      selectedActionAvailable, actionAvailable, pieces,
       showCreate, form, creating, createError, runAtUtcPreview,
       runAtAnalysis, runAtOccurrence,
       cronResult, validatingCron, cronPresets, timeZones,

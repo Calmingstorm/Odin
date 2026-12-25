@@ -1,6 +1,6 @@
 /* Persistent Usage & Activity. No content, user, actor, or channel leaderboards. */
 import { api } from '../api.js';
-import { fmtNum } from '../utils.js';
+import { fmtNum, pieces } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 
 export function fmtDuration(ms) {
@@ -97,7 +97,7 @@ export default {
           <p class="text-xs text-slate-500 mt-2">Daily settled work units by recorded surface. Hover a bar for its value.</p>
         </section>
 
-        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 mb-4">
+        <div class="grid grid-cols-1 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4 mb-4">
           <section class="hm-card" aria-labelledby="usage-kind-heading">
             <h3 id="usage-kind-heading" class="text-sm font-semibold text-slate-300 mb-3">What kind of work</h3>
             <div class="table-responsive"><table class="metrics-table w-full text-sm">
@@ -124,7 +124,7 @@ export default {
           <div class="table-responsive"><table class="metrics-table w-full text-sm">
             <thead><tr class="text-left text-slate-400"><th>Tool</th><th class="text-right">Executions</th><th class="text-right">Errors</th><th class="text-right">Error rate</th><th class="text-right">Average time</th></tr></thead>
             <tbody><tr v-for="row in data.tools || []" :key="row.tool_name" class="border-t border-slate-700">
-              <td class="py-2 font-mono text-xs">{{ row.tool_name }}</td><td class="text-right">{{ fmtNum(row.executions) }}</td><td class="text-right">{{ fmtNum(row.errors) }}</td><td class="text-right">{{ row.error_rate_percent }}%</td><td class="text-right" :title="row.avg_duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.avg_duration_ms) }}</td>
+              <td class="py-2 font-mono text-xs"><template v-for="(part, n) in pieces(row.tool_name)" :key="n">{{ part }}<wbr /></template></td><td class="text-right">{{ fmtNum(row.executions) }}</td><td class="text-right">{{ fmtNum(row.errors) }}</td><td class="text-right">{{ row.error_rate_percent }}%</td><td class="text-right" :title="row.avg_duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.avg_duration_ms) }}</td>
             </tr><tr v-if="!(data.tools || []).length"><td colspan="5" class="py-4 text-center text-slate-500">No audited tool executions yet</td></tr></tbody>
           </table></div>
         </section>
@@ -215,6 +215,6 @@ export default {
       clockTimer = null;
     }
     onMounted(arm); onActivated(arm); onDeactivated(disarm); onUnmounted(disarm);
-    return { data, work, loading, error, hasData, range, ranges, isStale, fmtNum, fmtDuration, tokenLabel, reasoningTokenLabel, formatActualCost, activityTrackStyle, activityBar, selectRange, retry };
+    return { data, work, loading, error, hasData, range, ranges, isStale, fmtNum, pieces, fmtDuration, tokenLabel, reasoningTokenLabel, formatActualCost, activityTrackStyle, activityBar, selectRange, retry };
   },
 };

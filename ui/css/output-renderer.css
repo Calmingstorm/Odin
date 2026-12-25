@@ -15,7 +15,7 @@
 
 /* Live tail is an event list, not a stack of inspectors. The event row IS the
    preview header. Inspector defaults above remain unchanged everywhere else. */
-.log-compact-line { border-bottom: 1px solid var(--hm-border-subtle); }
+.log-compact-line { container-type: inline-size; border-bottom: 1px solid var(--hm-border-subtle); }
 .output-renderer.output-compact { border: 0; border-radius: 0; background: transparent; overflow: visible; }
 .output-event-row { display: flex; align-items: center; gap: .5rem; min-width: 0; line-height: 1.5; }
 /* The prefix and its controls occupy real layout space. Only the trailing
@@ -58,11 +58,15 @@
   .output-event-heading .log-ts { max-width: 8ch; overflow: hidden; }
   .output-event-heading .log-compact-action { max-width: 10ch; }
   .output-inline-summary .log-compact-agent { max-width: 10ch; }
-  /* Beside the heading only two or three letters of the summary would fit: it gets a line of its own, after a warning if there is one. */
+}
+/* In a narrow list only a few letters of the summary would fit beside the controls: it gets up to two lines below them, after a warning if there is one. */
+@container (max-width: 58rem) {
   .output-event-row { flex-wrap: wrap; row-gap: 0; padding-bottom: .25rem; }
   .output-event-heading { flex-basis: 100%; max-width: 100%; }
   .output-summary-separator { display: none; }
-  .output-inline-summary .log-compact-arguments { max-width: 30%; }
+  .output-inline-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+  .output-inline-summary > span:not(.output-compact-outcome) { white-space: nowrap; }
+  .output-inline-summary .log-compact-arguments { max-width: 45%; }
 }
 @media (max-width: 360px) {
   .output-event-row, .output-event-heading { gap: .25rem; }
