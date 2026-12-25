@@ -3482,13 +3482,12 @@ a:focus-visible {
   /* Chat: wider bubbles, smaller avatars */
   .chat-bubble-wrap { max-width: 90%; }
   .chat-avatar { width: 24px; height: 24px; }
-  /* Stacking flips the cross axis, so the inherited align-items:flex-end was
-     right-aligning the children: the textarea collapsed to ~216px beside a
-     full-width send button. Stretch makes the field fill the mobile lane. */
-  .chat-input-row { flex-direction: column; align-items: stretch; }
-  .chat-input { width: 100%; }
-  .chat-send-btn { width: 100%; min-width: unset; }
-  .chat-stop-btn { width: 100%; }
+  /* One row here too: in a column the message box could not grow with its text.
+     Attaching is off while a turn runs, so Stop takes the place of that button. */
+  .chat-input-row { gap: var(--hm-space-2); }
+  .chat-input { min-width: 0; }
+  .chat-attach-btn { min-width: 44px; }
+  .chat-attach-btn:disabled { display: none; }
   .chat-suggestions { flex-direction: column; }
   .chat-suggestion { width: 100%; }
 

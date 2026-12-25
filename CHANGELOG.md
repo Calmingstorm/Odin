@@ -32,6 +32,8 @@ to a wide screen. No settings change or migration is needed.
   goals and errors wrap, and the full text shows when you point at them.
 - **Tools, Skills, Knowledge and Discord:** a long name or an "unavailable" note pushed switches, buttons and counts out
   of the card or squeezed the text beside it to one word per line.
+- **Chat on a phone:** the message box stayed one line high, so a longer message was cut. It now grows with the text, and
+  attach, the box, Stop and send share one row.
 - **Schedules:** every error in the run history can be read to its end, and on a phone all buttons of a schedule fit.
 - **Logs:** the activity timeline has readable times, and its bars start on one line.
 - **Section tabs:** in a narrow window the open tab could be out of sight. It now moves into view, and the edges fade

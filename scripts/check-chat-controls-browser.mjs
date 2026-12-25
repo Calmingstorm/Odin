@@ -219,6 +219,36 @@ try {
     await page.close();
   }
 
+  // 7. On a phone everything sits in one row, and the message box grows with its text.
+  {
+    const { page, input, type } = await openChat(origin);
+    await page.setViewportSize({ width: 360, height: 640 });
+    const row = () => page.evaluate(() => {
+      const box = document.querySelector('#chat-message-input'), css = getComputedStyle(box);
+      const ruler = document.createElement('canvas').getContext('2d');
+      ruler.font = `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+      const parts = [...document.querySelectorAll('.chat-input-row > :is(button, textarea)')].filter((el) => el.offsetWidth).map((el) => el.getBoundingClientRect());
+      return {
+        names: [...document.querySelectorAll('.chat-input-row > button')].filter((el) => el.offsetWidth).map((el) => el.getAttribute('aria-label')),
+        oneRow: parts.every((part, i) => Math.abs(part.bottom - parts[0].bottom) < 2 && (!i || part.left > parts[i - 1].right)),
+        inside: parts[parts.length - 1].right <= innerWidth, narrowest: Math.min(...parts.map((part) => part.width)),
+        height: box.offsetHeight, hidden: box.scrollHeight - box.clientHeight,
+        hintFits: ruler.measureText(box.placeholder).width <= box.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+      };
+    });
+    const idle = await row();
+    assert.deepEqual(idle.names, ['Attach files', 'Send message']);
+    assert.ok(idle.oneRow && idle.inside && idle.hintFits && idle.narrowest >= 44, JSON.stringify(idle));
+    await input.fill('A question that needs more than one line on a phone, like most real ones.');
+    const typed = await row();
+    assert.ok(typed.oneRow && typed.height > idle.height + 15 && typed.hidden <= 2, `the box grows with its text: ${JSON.stringify(typed)}`);
+    await type('check the backups');
+    const running = await row();
+    assert.deepEqual(running.names, ['Stop the running turn', 'Send correction'], 'attaching is off during a turn, Stop takes its place');
+    assert.ok(running.oneRow && running.inside && running.hintFits && running.narrowest >= 44, JSON.stringify(running));
+    await page.close();
+  }
+
   assert.deepEqual(errors, []);
   console.log('chat-controls-browser: during a turn the box sends corrections (never a new question), each with its own receipt, early or late; Stop is sent once and settles; the status line shows only this turn\'s own running tools; the next question starts clean');
 } finally {
