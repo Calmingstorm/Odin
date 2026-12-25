@@ -3658,7 +3658,7 @@ a:focus-visible {
   padding-bottom: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
 }
 .cfgc-page-header {
   position: relative;
@@ -3834,7 +3834,8 @@ a:focus-visible {
 .cfgc-health-alert.warning { color: #e3bb69; background: rgba(234, 179, 8, 0.065); border: 1px solid rgba(234, 179, 8, 0.17); }
 
 .cfgc-workspace {
-  min-height: 0;
+  /* Keep a usable list below the sticky search even with notices above it. */
+  min-height: 20rem;
   flex: 1;
   display: grid;
   grid-template-columns: var(--cfgc-rail-w) minmax(0, 1fr);
@@ -4196,6 +4197,8 @@ a:focus-visible {
 .cfgc-restart-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--hm-space-2); flex-wrap: wrap; }
 .cfgc-restart-dialog {
   width: min(620px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   margin: auto;
   padding: var(--hm-space-6);
   color: var(--hm-text);

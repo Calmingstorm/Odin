@@ -206,7 +206,7 @@ export default {
           </div>
           <label class="text-sm block mb-3"><input type="checkbox" v-model="listenerConsent" :disabled="listenerSaving || !listenerState" /> Allow access beyond loopback using the configured host on the next restart.</label>
           <label class="text-sm block mb-3">Re-enter a current admin API token
-            <input type="password" v-model="listenerCredential" autocomplete="off" :disabled="listenerSaving" aria-label="Admin API token for listener consent" />
+            <input class="hm-input block mt-1 max-w-md" type="password" v-model="listenerCredential" autocomplete="off" :disabled="listenerSaving" aria-label="Admin API token for listener consent" />
           </label>
           <p class="text-xs text-gray-400 mb-3">Your browser session alone cannot authorize exposure. This token is used only for this request, not saved or used to replace your session.</p>
           <button type="button" class="btn btn-ghost text-xs" @click="saveListenerConsent" :disabled="!listenerChoiceChanged || !listenerCredential.trim() || listenerSaving || hasChanges">{{ listenerSaving ? 'Saving choice…' : listenerConsent ? 'Authorize exposure' : 'Restrict to loopback' }}</button>
@@ -259,7 +259,7 @@ export default {
             <strong v-if="restartScheduled">Restart scheduled; waiting for Odin to return</strong>
             <strong v-else>Restart needed</strong>
             <span>Odin is still using startup values for {{ pendingRestartCount }} saved setting{{ pendingRestartCount === 1 ? '' : 's' }}.</span>
-            <span v-if="restartError" class="text-red-400">{{ restartError }}</span>
+            <span v-if="restartError" class="text-red-400 text-break">{{ restartError }}</span>
           </div>
           <div class="cfgc-restart-actions">
             <button type="button" class="btn btn-ghost text-xs" @click="reviewPendingRestart">Review settings</button>
