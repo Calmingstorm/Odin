@@ -49,14 +49,34 @@ assert.equal(truncate('x'.repeat(30), 10), `${'x'.repeat(10)}…`, 'one long wor
 assert.equal(truncate(null), '');
 
 // --- A narrow column breaks a timestamp between date and time only
-assert.equal(formatTs('2026-06-09T14:14:55Z').match(/ /g)?.length, 1);
-assert.match(formatTs('2026-06-09T14:14:55Z'), /\d.* \d{1,2}:14:55/);
+{
+  const date = new Date('2026-06-09T14:14:55Z');
+  const options = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' };
+  const visible = text => text.replace(/\u200b/g, '').replace(/\s/g, ' ');
+  const text = formatTs(date);
+  assert.equal(visible(text), visible(date.toLocaleString(undefined, options)));
+  const halves = text.split(/[ \u200b]/);
+  assert.equal(halves.length, 2, 'one break between the date and the time');
+  const parts = new Intl.DateTimeFormat(undefined, options).formatToParts(date);
+  const fields = parts.filter(p => p.type !== 'literal');
+  const isTime = p => ['hour', 'minute', 'second', 'dayPeriod'].includes(p.type);
+  const split = halves[0].length;
+  let offset = 0;
+  for (const part of parts) {
+    if (part.type !== 'literal') {
+      assert.ok(isTime(part) === isTime(fields[0]) ? offset + part.value.length <= split : offset >= split,
+        `${part.type} on the wrong side of the timestamp break`);
+    }
+    offset += part.value.length;
+  }
+}
 assert.equal(formatTs(''), '—');
 
 // --- One entry, two entries
-assert.equal(counted(1, 'entry', 'entries'), '1 entry');
+const one = (1).toLocaleString();
+assert.equal(counted(1, 'entry', 'entries'), `${one} entry`);
 assert.equal(counted(1204, 'entry', 'entries'), `${(1204).toLocaleString()} entries`);
-assert.equal(counted(undefined, 'file'), '0 files');
+assert.equal(counted(undefined, 'file'), `${(0).toLocaleString()} files`);
 
 // --- A row without a tool still says what it is about
 assert.equal(auditLabel({ tool_name: 'run_command' }), 'run_command');
@@ -92,7 +112,7 @@ assert.deepEqual(pieces(null), []);
   const html = await render();
   assert.ok(html.includes(end), 'audit: the end of a long result is missing');
   assert.match(html, /GET \/api\/status/);
-  assert.match(html, /Showing 2 entries/);
+  assert.ok(html.includes(`Showing ${(2).toLocaleString()} entries`));
 }
 {
   const { state, render } = await open('traces');
@@ -108,7 +128,7 @@ assert.deepEqual(pieces(null), []);
   state.testResults.value = { sample: { result: long } };
   const html = await render();
   assert.ok(html.includes(end), 'skills: the end of a test result is missing');
-  assert.match(html, /1 run\b[\s\S]*1 line\b/, 'skills: one is written as many');
+  assert.ok(html.includes(`${one} run</`) && html.includes(`${one} line</`), 'skills: one is written as many');
 }
 
 // --- Dashboard: every row has a name, and a shortened text keeps the whole in its tooltip
@@ -121,7 +141,7 @@ assert.deepEqual(pieces(null), []);
   const html = await render();
   assert.match(html, /dash-activity-tool">POST \/api\/auth\/login</, 'dashboard: a web action has no name');
   assert.ok(html.match(/dash-error-msg" title="[^"]*"/)?.[0].includes(end), 'dashboard: the whole error is not in its tooltip');
-  assert.match(html, /1 skill</);
+  assert.ok(html.includes(`${one} skill<`));
 }
 
 // --- Tools stand in the group whose title fits them

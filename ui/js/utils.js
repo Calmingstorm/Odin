@@ -21,14 +21,27 @@ export function toDate(ts) {
   return null;
 }
 
-/** Full timestamp: "Jun 9, 02:14:55 PM" (locale-dependent, with seconds). A narrow column breaks it between date and time only. */
+const timestamp = new Intl.DateTimeFormat(undefined, {
+  month: 'short', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
+/** Keep each half of a local timestamp together, including any day period. */
 export function formatTs(ts) {
   const d = toDate(ts);
-  if (!d) return '—';
-  return d.toLocaleString(undefined, {
-    month: 'short', day: 'numeric',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).replace(/\s(?!\d{1,2}:\d)/g, '\u00a0');
+  if (!d || isNaN(d.getTime())) return '—';
+  const parts = timestamp.formatToParts(d);
+  const isDate = part => part.type === 'month' || part.type === 'day';
+  const dateFirst = isDate(parts.find(part => part.type !== 'literal'));
+  const boundary = parts.findIndex(part => part.type !== 'literal' && isDate(part) !== dateFirst);
+  // The separating literal may contain punctuation or words (Finnish ". klo ").
+  // Leave just its last space breakable, or add a zero-width break if it has none.
+  return parts.map(({ value }, i) => {
+    const joined = value.replace(/\s/g, '\u00a0');
+    if (i !== boundary - 1) return joined;
+    const space = joined.lastIndexOf('\u00a0');
+    return space < 0 ? joined + '\u200b' : joined.slice(0, space) + ' ' + joined.slice(space + 1);
+  }).join('');
 }
 
 /** Time of day only: "02:14:55 PM" (locale-dependent). */

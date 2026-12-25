@@ -315,7 +315,7 @@ export default {
                 <tr @click="toggleExpand(i)" @keydown.enter="toggleExpand(i)" @keydown.space.prevent="toggleExpand(i)"
                     role="button" tabindex="0" :aria-expanded="expandedIdx === i" style="cursor:pointer;"
                     :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
-                  <td class="text-xs text-gray-400 font-mono xl:whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
+                  <td class="text-xs text-gray-400 font-mono break-keep xl:whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
                   <td class="text-xs text-break"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
                   <td class="trace-message text-xs text-gray-400 mobile-hide">
                     <span v-if="e.user_content"><template v-for="(part, n) in pieces(truncate(e.user_content, 90))" :key="n">{{ part }}<wbr /></template></span>

@@ -103,7 +103,7 @@ export default {
             <div class="table-responsive"><table class="metrics-table w-full text-sm">
               <thead><tr class="text-left text-slate-400"><th>Surface</th><th>Outcome</th><th class="text-right">Turns</th><th class="text-right">Processing</th></tr></thead>
               <tbody><tr v-for="row in data.activity || []" :key="row.surface + ':' + row.outcome" class="border-t border-slate-700">
-                <td class="py-2">{{ row.surface }}</td><td>{{ row.outcome }}</td><td class="text-right">{{ fmtNum(row.count) }}</td><td class="text-right" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
+                <td class="py-2">{{ row.surface }}</td><td>{{ row.outcome }}</td><td class="text-right">{{ fmtNum(row.count) }}</td><td class="text-right whitespace-nowrap" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
               </tr><tr v-if="!(data.activity || []).length"><td colspan="4" class="py-4 text-center text-slate-500">No activity yet</td></tr></tbody>
             </table></div>
           </section>
@@ -113,7 +113,16 @@ export default {
             <div class="table-responsive"><table class="metrics-table w-full text-sm">
               <thead><tr class="text-left text-slate-400"><th>Provider / model</th><th>Effort</th><th class="text-right">Generations</th><th class="text-right">Input</th><th class="text-right">Output</th><th class="text-right">Reasoning*</th><th class="text-right">Processing</th></tr></thead>
               <tbody><tr v-for="row in data.serving || []" :key="row.provider + ':' + row.model + ':' + row.effort" class="border-t border-slate-700">
-                <td class="py-2"><span class="text-slate-500">{{ row.provider }}</span><br><span class="font-mono text-xs">{{ row.model }}</span></td><td>{{ row.effort || 'n/a' }}</td><td class="text-right">{{ fmtNum(row.generations) }}</td><td class="text-right">{{ fmtNum(row.input_tokens) }}</td><td class="text-right">{{ fmtNum(row.output_tokens) }}</td><td class="text-right">{{ reasoningTokenLabel(row.reasoning_tokens, Number(row.generations) - Number(row.reasoning_generations_reported || 0)) }}</td><td class="text-right" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
+                <td class="py-2">
+                  <span class="text-slate-500"><template v-for="(part, n) in pieces(row.provider)" :key="n">{{ part }}<wbr /></template></span><br>
+                  <span class="font-mono text-xs"><template v-for="(part, n) in pieces(row.model)" :key="n">{{ part }}<wbr /></template></span>
+                </td>
+                <td>{{ row.effort || 'n/a' }}</td>
+                <td class="text-right">{{ fmtNum(row.generations) }}</td>
+                <td class="text-right">{{ fmtNum(row.input_tokens) }}</td>
+                <td class="text-right">{{ fmtNum(row.output_tokens) }}</td>
+                <td class="text-right">{{ reasoningTokenLabel(row.reasoning_tokens, Number(row.generations) - Number(row.reasoning_generations_reported || 0)) }}</td>
+                <td class="text-right whitespace-nowrap" :title="row.duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.duration_ms) }}</td>
               </tr><tr v-if="!(data.serving || []).length"><td colspan="7" class="py-4 text-center text-slate-500">No generations yet</td></tr></tbody>
             </table></div>
           </section>
@@ -124,7 +133,7 @@ export default {
           <div class="table-responsive"><table class="metrics-table w-full text-sm">
             <thead><tr class="text-left text-slate-400"><th>Tool</th><th class="text-right">Executions</th><th class="text-right">Errors</th><th class="text-right">Error rate</th><th class="text-right">Average time</th></tr></thead>
             <tbody><tr v-for="row in data.tools || []" :key="row.tool_name" class="border-t border-slate-700">
-              <td class="py-2 font-mono text-xs"><template v-for="(part, n) in pieces(row.tool_name)" :key="n">{{ part }}<wbr /></template></td><td class="text-right">{{ fmtNum(row.executions) }}</td><td class="text-right">{{ fmtNum(row.errors) }}</td><td class="text-right">{{ row.error_rate_percent }}%</td><td class="text-right" :title="row.avg_duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.avg_duration_ms) }}</td>
+              <td class="py-2 font-mono text-xs"><template v-for="(part, n) in pieces(row.tool_name)" :key="n">{{ part }}<wbr /></template></td><td class="text-right">{{ fmtNum(row.executions) }}</td><td class="text-right">{{ fmtNum(row.errors) }}</td><td class="text-right">{{ row.error_rate_percent }}%</td><td class="text-right whitespace-nowrap" :title="row.avg_duration_ms == null ? 'Not recorded' : null">{{ fmtDuration(row.avg_duration_ms) }}</td>
             </tr><tr v-if="!(data.tools || []).length"><td colspan="5" class="py-4 text-center text-slate-500">No audited tool executions yet</td></tr></tbody>
           </table></div>
         </section>

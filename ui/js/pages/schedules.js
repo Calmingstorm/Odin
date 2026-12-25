@@ -14,6 +14,12 @@ import {
 
 const AVAILABILITY_POLL_MS = 5000;
 
+// Each field moves to a new line as a unit. Within a field only a comma
+// permits a break, never the hyphen in a range or the slash in a step.
+function cronFields(cron) {
+  return String(cron).trim().split(/\s+/).map(field => field.split(/(?<=,)/));
+}
+
 export function normalizeScheduleAvailability(status) {
   const available = status?.available === true;
   const reason = typeof status?.reason === 'string' ? status.reason : 'provider_error';
@@ -359,7 +365,7 @@ export default {
               </td>
               <td class="text-sm">
                 <template v-for="(part, n) in pieces(s.description)" :key="n">{{ part }}<wbr /></template>
-                <span v-if="s.consecutive_failures > 0" class="ml-1 whitespace-nowrap text-red-400 text-xs font-mono">
+                <span v-if="s.consecutive_failures > 0" class="ml-1 inline-block max-w-full text-red-400 text-xs font-mono">
                   ({{ s.consecutive_failures }} fail{{ s.consecutive_failures > 1 ? 's' : '' }})
                 </span>
               </td>
@@ -368,12 +374,19 @@ export default {
                 <span v-if="s.inert_reason" class="badge badge-danger mr-1">inert</span>
                 <span v-if="s.retry_at" class="badge badge-warning mr-1">retrying</span>
                 <span v-if="s.trigger" class="badge badge-warning">webhook</span>
-                <span v-else-if="s.one_time" class="badge badge-info whitespace-nowrap">one-time</span>
+                <span v-else-if="s.one_time" class="badge badge-info sm:whitespace-nowrap">one-time</span>
                 <span v-else class="badge badge-success">cron</span>
               </td>
               <td class="text-sm text-gray-400 font-mono mobile-hide">
-                <template v-if="s.cron"><span class="whitespace-nowrap">{{ s.cron }}</span><div class="text-xs text-gray-500"><template v-for="(part, n) in pieces(s.timezone || 'UTC')" :key="n">{{ part }}<wbr /></template></div></template>
-                <span v-else-if="s.run_at">{{ formatTs(s.run_at) }}</span>
+                <template v-if="s.cron">
+                  <template v-for="(field, i) in cronFields(s.cron)" :key="i">
+                    {{ i ? ' ' : '' }}<span class="inline-block max-w-full">
+                      <span v-for="(part, j) in field" :key="j" class="inline-block whitespace-nowrap">{{ part }}</span>
+                    </span>
+                  </template>
+                  <div class="text-xs text-gray-500"><template v-for="(part, n) in pieces(s.timezone || 'UTC')" :key="n">{{ part }}<wbr /></template></div>
+                </template>
+                <span v-else-if="s.run_at" class="break-keep">{{ formatTs(s.run_at) }}</span>
                 <span v-else-if="s.trigger">{{ s.trigger.source || 'webhook' }}</span>
                 <span v-else>-</span>
               </td>
@@ -386,9 +399,9 @@ export default {
                 <span v-else-if="s.last_run" class="text-green-400">ok</span>
                 <span v-else class="text-gray-600">-</span>
               </td>
-              <!-- The buttons get the width for one line before the description grows. Without that room two of them share a line. -->
+              <!-- Prefer one line, but let the buttons stack if a localized timestamp needs the room. -->
               <td class="whitespace-nowrap" :class="s.consecutive_failures > 0 ? 'sm:w-[18rem]' : 'sm:w-[14rem]'">
-                <div class="flex gap-1 sm:flex-wrap sm:min-w-[8rem] max-sm:flex-col">
+                <div class="flex gap-1 sm:flex-wrap max-sm:flex-col">
                   <button @click="doTogglePause(s)" class="btn btn-ghost text-xs"
                           :disabled="togglingId === s.id || (s.paused && !actionAvailable(s))"
                           :title="s.paused ? 'Resume this schedule' : 'Pause this schedule'">
@@ -1053,7 +1066,7 @@ export default {
 
     return {
       schedules, loading, error, schedulingAvailable, schedulingAvailabilityMessage,
-      selectedActionAvailable, actionAvailable, pieces,
+      selectedActionAvailable, actionAvailable, pieces, cronFields,
       showCreate, form, creating, createError, runAtUtcPreview,
       runAtAnalysis, runAtOccurrence,
       cronResult, validatingCron, cronPresets, timeZones,

@@ -11,15 +11,14 @@ to a wide screen. No settings change or migration is needed.
 
 ### Changed
 - **Opened details are complete:** Sessions, Audit, Traces and the test result of a skill cut long text after 500 to
-  5,000 characters, some of them without a sign. They now show everything the page received, in a box that scrolls.
+  5,000 characters. They now show everything the page received, in a box that scrolls.
 - **Config review:** the old and the new value of a text or number setting are shown in full, so two long values that
   begin alike can be told apart. Lists are still summed up, and passwords and keys stay hidden.
 - **Names and numbers:** Health and Resources use plain names ("SSH Hosts", "Session Storage", "Full-text only"), sizes
   from 1,024 MB on are shown in GB, and totals that begin again when Odin starts say so. One item reads "1 run", not
   "1 runs", and the button "Del" on Schedules and Memory is now called "Delete".
-- **Tools page:** computer, list, audio and mail tools moved from "Other Tools" to the groups they belong to.
-- **`generate_audio`:** its description now only says what the tool can and cannot do. It no longer tells Odin to use it
-  for new music, effects and speech, so your request decides.
+- **Tools page:** `audio_library` and the computer, list and mail tools moved from "Other Tools" to their own groups.
+- **`generate_audio`:** its description no longer recommends when to choose it.
 
 ### Fixed
 - **Long text stays inside its card.** Names, links, commands and errors without spaces ran over the edge, across buttons
@@ -38,8 +37,8 @@ to a wide screen. No settings change or migration is needed.
 - **Tables in a narrow window:** the buttons of Schedules, the last columns of Traces and the switches of the Tools table
   ran out of view to the right. Buttons now wrap, names and time zones break after "_" and "/", and far less has to be
   scrolled. An error in the run history of a schedule is no longer cut short on the page.
-- **Logs:** the activity timeline has readable times, and its bars start on one line. In Live Tail arguments take less
-  space, and in a narrow window the summary moves below the buttons, so more of a result can be read.
+- **Logs:** the activity timeline has readable times, and its bars start on one line. Live Tail limits the space used by
+  arguments. In narrow lists the summary gets up to two lines below the controls.
 - **Section tabs:** in a narrow window the open tab could be out of sight. It now moves into view, and the edges fade
   while there are more tabs.
 - **LLM Config:** the warning about the auxiliary model stood below the account, as if the account had a problem. It is

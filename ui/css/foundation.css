@@ -361,9 +361,11 @@ label.block > :is(.hm-input, .hm-select) { margin-top: 4px; }
 .hm-card { padding: 1rem; border-radius: var(--hm-radius-lg); }
 .hm-card > h2:first-child, .hm-card > h3:first-child { color: #e5e8ee; }
 .table-responsive { border: 1px solid var(--hm-border-subtle); border-radius: var(--hm-radius-lg); background: rgba(6,8,12,.24); }
+/* The sidebar and the two-column Usage grid both change how much room a table has. */
+.table-responsive:has(> .metrics-table) { container-type: inline-size; }
 .metrics-table :is(th, td) { padding-inline: .375rem; }
-.metrics-table .text-right { white-space: nowrap; }
-@media (max-width: 640px) {
+.metrics-table th.text-right { white-space: nowrap; }
+@container (max-width: 46rem) {
   table.metrics-table { font-size: .75rem; }
   .metrics-table :is(th, td) { padding-inline: .25rem; }
   .metrics-table th.text-right { white-space: normal; }

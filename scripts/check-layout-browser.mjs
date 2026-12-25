@@ -48,7 +48,9 @@ const fixtures = {
     output_tokens: { total: 888888888 }, reasoning_tokens: 888888888, recorded_processing_ms: 888888888 },
     activity: [{ surface: 'scheduled', outcome: 'completed', count: 88888, duration_ms: 888888888 }],
     serving: [{ provider: 'openai_compatible', model: 'sample-model-with-a-long-name', effort: 'medium', generations: 88888, input_tokens: 8888888888,
-      output_tokens: 888888888, reasoning_tokens: 888888888, reasoning_generations_reported: 88888, duration_ms: 888888888 }],
+      output_tokens: 888888888, reasoning_tokens: 888888888, reasoning_generations_reported: 88888, duration_ms: 888888888 },
+      { provider: 'codex', model: 'gpt-6.2-sol', effort: 'medium', generations: 500, input_tokens: 12223345,
+        output_tokens: 345121, reasoning_tokens: 80455, reasoning_generations_reported: 499, duration_ms: 3200418 }],
     tools: [{ tool_name: 'sample_backend_tool', executions: 88888, errors: 8888, error_rate_percent: 10.5, avg_duration_ms: 88888 }] },
   '/api/agents/model': { model: 'auto', auto_model_allowlist: ['compat:sample-model-with-a-long-name'] },
   '/api/llm/status': { codex: { enabled: true }, openai_compatible: { enabled: true, model: 'sample' },
@@ -67,6 +69,8 @@ const fixtures = {
     { id: 'paused', action: 'reminder', description: 'Reminder', paused: true, one_time: true, run_at: '2026-01-01T09:00:00Z' },
     { id: 'event', action: 'digest', description: 'Check pull requests', trigger: { source: 'github' } },
     { id: 'once', action: 'reminder', description: 'Pay rent', one_time: true, run_at: '2026-01-01T09:00:00Z' },
+    { id: 'split', action: 'check', description: 'Check disk space', cron: '*/15 8-11,13-17 * * 1-5', timezone: 'UTC', last_run: '2026-01-01T09:00:00Z' },
+    { id: 'ranges', action: 'check', description: 'Check disk space', cron: '1-5,8-12,15-19,22-26 * * * *', timezone: 'UTC' },
     { id: 'daily', action: 'check', description: 'Check disk space', cron: '0 9 * * *', timezone: 'America/New_York', last_run: '2026-01-01T09:00:00Z' }],
   '/api/schedules/status': { available: true },
   '/api/schedules/sample/history': [],
@@ -180,7 +184,7 @@ const cases = [
   ['chat', '.chat-bubble-text', null, '.chat-bubble-text'],
   ['resources', 'button:text-is("Storage")'],
   ['tools', '.tl-state-unavailable', '.tl-tool-card:has(.tl-state-unavailable)', '.tl-tool-detail-desc'],
-  ['tools', '.hm-table tbody tr', click('[aria-label="Table view"]', 'tr:has-text("sample_backend_tool")'), 'td[colspan]'],
+  ['tools', '.hm-table td .tl-tool-switch .toggle-switch', click('[aria-label="Table view"]', 'tr:has-text("sample_backend_tool")'), 'td[colspan]'],
   ['resources', 'td:has-text("88,888")', null],
   ['resources', 'td:has-text("88,888")', click('button:text-is("Knowledge")'), 'td'],
   ['sessions', '.modal-content', click('.session-card .btn-danger')],
@@ -194,7 +198,7 @@ const cases = [
   ['memory', '.mem-tree-entry', '.mem-tree-header', '.mem-tree-value'],
   ['skills', '.sk-card-runs', null, '.sk-card-desc'],
   ['learned', '[aria-label="Edit entry"]', null, '.hm-card p'],
-  ['usage', 'td:has-text("88,888")'],
+  ['usage', 'tr:has-text("known (partial)") td:text-is("53.3 min")'],
   ['execution', 'details[open]', 'summary', 'span:text-matches("^agent ")'],
   ['agents', '.ag-detail-text', '.ag-card-body', '.ag-card-goal'],
   ['processes', '.toggle-switch', null, '.hm-card div[title]'],
@@ -233,8 +237,8 @@ const cases = [
   readError('host-access', '/api/host-access'),
   readError('memory', '/api/memory'),
 ];
-// Window widths from phone to wide desktop. Above 910px the menu stands beside the page and takes 252px of it.
-const wide = (process.env.LAYOUT_WIDTHS || '320,360,390,600,640,768,900,912,960,1000,1024,1100,1280,1440,1733,1920').split(',').map(Number);
+// Window widths from phone to wide desktop. Above 900px the menu stands beside the page and takes 252px of it.
+const wide = (process.env.LAYOUT_WIDTHS || '320,360,390,540,600,640,641,768,900,912,944,960,1000,1024,1100,1280,1440,1536,1733,1920').split(',').map(Number);
 // Text and controls stay inside their own frame: the card, badge, button or cell around them.
 // Something that scrolls, or that shortens a line with an ellipsis, owns what is inside it.
 const outsideFrame = () => {
@@ -319,14 +323,40 @@ const outsideFrame = () => {
     const start = [...range.getClientRects()].find(box => box.width > 0);
     if (start && (start.top > bottom - 4 || Math.min(start.right, right) - start.left < Math.min(start.width, 40))) found.add('the arguments of a log line push its result out of view');
   }
-  // The buttons of a row are no use beyond the edge of their table. Where a page is very narrow a wide table may scroll, the list of schedules doesn't.
-  const roomy = innerWidth >= 1024 || (innerWidth >= 600 && innerWidth <= 910) || new URLSearchParams(location.search).get('page') === 'schedules';
-  const checkButtons = () => {
-    for (const button of roomy ? app.querySelectorAll('.table-responsive td .btn') : []) {
-      if (shown(button) && button.getBoundingClientRect().right > button.closest('.table-responsive').getBoundingClientRect().right + 8) found.add(`"${button.innerText.trim()}" is out of view in its table`);
+  // The narrower tables (Schedules and Tools) keep their controls even on phones.
+  const page = new URLSearchParams(location.search).get('page');
+  const roomy = innerWidth >= 1024 || (innerWidth >= 600 && innerWidth <= 900);
+  const checkEnds = () => {
+    if (roomy || page === 'schedules' || page === 'tools') {
+      for (const control of app.querySelectorAll('.table-responsive td :is(.btn, .tl-tool-switch .toggle-switch)')) {
+        if (!shown(control)) continue;
+        const edge = control.closest('.table-responsive').getBoundingClientRect().right;
+        if (control.getBoundingClientRect().right > edge + 1) found.add(`"${control.innerText.trim() || 'switch'}" is out of view in its table`);
+      }
+    }
+    // Check the last number (including its unit), even when a text column follows it.
+    // Allow scrolling below the room needed by these fixtures. The single partial
+    // row fits at 540px viewport width, before the row with billion-token totals.
+    for (const table of app.querySelectorAll('.metrics-table')) {
+      const frame = table.closest('.table-responsive');
+      const rows = [...table.tBodies[0].rows].filter(shown);
+      if (page === 'resources' && frame.clientWidth < 540) continue;
+      if (table.closest('[aria-labelledby="usage-serve-heading"]')) {
+        const partialOnly = rows.length === 1 && rows[0].innerText.includes('known (partial)');
+        if (frame.clientWidth < (partialOnly ? 480 : 540)) continue;
+      }
+      if (table.closest('[aria-labelledby="usage-tools-heading"]') && frame.clientWidth < 300) continue;
+      for (const row of rows) {
+        const cell = [...row.cells].findLast(td => td.matches('.text-right') && /^\p{Number}/u.test(td.innerText.trim()));
+        if (!cell) continue;
+        range.selectNodeContents(cell);
+        const lines = [...range.getClientRects()];
+        if (lines.some(rect => rect.top > lines[0].top + 4)) found.add(`"${cell.innerText.trim()}" is split across lines`);
+        if (range.getBoundingClientRect().right > frame.getBoundingClientRect().right + 1) found.add(`"${cell.innerText.trim()}" is out of view in its ${frame.clientWidth}px table`);
+      }
     }
   };
-  checkButtons();
+  checkEnds();
   // A list of one gives its columns other widths than a long list: every row, with the details below it, is measured alone too.
   for (const { rows } of app.querySelectorAll('.table-responsive tbody')) {
     const entries = [];
@@ -334,7 +364,7 @@ const outsideFrame = () => {
     if (entries.length < 2) continue;
     for (const entry of entries) {
       for (const row of rows) row.hidden = !entry.includes(row);
-      checkButtons();
+      checkEnds();
     }
     for (const row of rows) row.hidden = false;
   }
@@ -469,7 +499,10 @@ try {
     }
     if (problems.length) failures.push(`${name} (${fail || ready}): ${problems.join(', ')}`);
     const seen = new Map();
-    for (const width of wide) {
+    // Exercise the first pixel with a sidebar on the affected tables as well.
+    const widths = ['schedules', 'tools', 'usage', 'resources'].includes(name) && !fail && !process.env.LAYOUT_WIDTHS
+      ? [...wide, 901] : wide;
+    for (const width of widths) {
       await page.setViewportSize({ width, height: 900 });
       await settle(page);
       for (const problem of await page.evaluate(outsideFrame)) seen.set(problem, [...(seen.get(problem) || []), width]);
