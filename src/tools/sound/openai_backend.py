@@ -56,17 +56,44 @@ _NEVER_SENT: tuple[type[Exception], ...] = (
 _TASK = re.compile(r"\b(?:ag|audiogen)_[0-9a-f]{32}\b")
 _PRIVATE = re.compile(
     r"\s*Task ID:\s*\S+|(?:https?|sediment)://\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|\b(?:ag|audiogen|file|user|org|account|acct)[-_](?=[\w-]*\d)[\w-]{8,}"
+    r"|\b(?:ag|audiogen|file|user|org|account|acct)[-_](?:(?=[\w-]*\d)[\w-]{8,}|\w{20,})"
     r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     re.IGNORECASE,
 )
 
 
-def _refused(text: object) -> str:
+# How an error names a reason that rules out that anything was made.
+_LIMITED = frozenset({"resource_exhausted", "rate_limited"})
+_SAYS_NO = _LIMITED | {
+    "invalid_argument", "failed_precondition", "out_of_range", "not_found", "already_exists",
+    "permission_denied", "unauthenticated", "unimplemented",
+}
+_GAVE_UP = frozenset({
+    "internal", "unavailable", "deadline_exceeded", "timeout", "aborted", "cancelled", "data_loss",
+})
+_BAD_CALL = frozenset({-32700, -32600, -32601, -32602})  # JSON-RPC: the call was never run
+
+
+def _gateway_gave_up(status: int) -> bool:
+    """What stands before a service answers like this also when an order went through."""
+    return status >= 500 or status in (408, 499)
+
+
+def _no_order(detail: dict, category: str) -> bool:
+    """Whether the service's error says that it turned the order down before making anything."""
+    status = detail.get("upstream_status")
+    if isinstance(status, int) and status >= 400:
+        return not _gateway_gave_up(status)
+    return category in _SAYS_NO or (
+        detail.get("retryable") is False and category not in _GAVE_UP)
+
+
+def _told(text: object, refused: bool) -> str:
     """The service's own words as one sentence of ours: they say what to change in the
     order. Its links and IDs, mail addresses and account IDs are taken out."""
-    words = " ".join(_PRIVATE.sub("", str(text)[:4000]).split())[:400].rstrip(" .")
-    return f"OpenAI Sound refused: {words or 'no reason given'}."
+    words = " ".join(_PRIVATE.sub("", str(text or "")[:4000]).split())[:400].rstrip(" .")
+    what = "refused" if refused else "reported a problem"
+    return f"OpenAI Sound {what}: {words or 'no reason given'}."
 
 
 def _service_link(url: str) -> bool:
@@ -272,8 +299,7 @@ class OpenAISoundBackend:
         if status in (401, 403):
             return _LoginRefusedError(
                 f"OpenAI Sound does not accept this ChatGPT login (HTTP {status}).")
-        # A gateway in front of the service answers 5xx also when the order went through.
-        return SoundError(f"OpenAI Sound answered HTTP {status}.", sent=status >= 500)
+        return SoundError(f"OpenAI Sound answered HTTP {status}.", sent=_gateway_gave_up(status))
 
     @staticmethod
     async def _read_answer(resp: aiohttp.ClientResponse, call_id: int) -> dict | None:
@@ -322,8 +348,9 @@ class OpenAISoundBackend:
         result = message.get("result")
         if not isinstance(result, dict):
             error = message.get("error")
-            words = error.get("message") if isinstance(error, dict) else ""
-            raise SoundError(_refused(words))
+            error = error if isinstance(error, dict) else {}
+            refused = error.get("code") in _BAD_CALL
+            raise SoundError(_told(error.get("message"), refused), sent=not refused)
         content = [part for part in result.get("content") or [] if isinstance(part, dict)]
         data = result.get("structuredContent")
         reply = Reply(key, content, data if isinstance(data, dict) else {})
@@ -332,10 +359,11 @@ class OpenAISoundBackend:
         detail = (result.get("_meta") or {}).get("openai/sheep_error")
         detail = detail if isinstance(detail, dict) else {}
         category = str(detail.get("category") or reply.data.get("error_code") or "").lower()
-        limited = detail.get("upstream_status") == 429 or category in (
-            "resource_exhausted", "rate_limited")
-        kind = _LoginRefusedError if limited else SoundError
-        raise kind(_refused(detail.get("message") or reply.text), category=category)
+        words = detail.get("message") or reply.text
+        refused = _no_order(detail, category)
+        if refused and (detail.get("upstream_status") == 429 or category in _LIMITED):
+            raise _LoginRefusedError(_told(words, True), category=category)
+        raise SoundError(_told(words, refused), sent=not refused, category=category)
 
     async def fetch(self, file: RemoteFile) -> bytes:
         """The audio behind a signed link. The link is the permission: no login goes along."""

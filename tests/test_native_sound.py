@@ -22,7 +22,7 @@ from src.tools.risk_classifier import RiskLevel, classify_tool
 from src.tools.sound import SoundError, service
 from src.web.chat import _WebChannel
 from tests.characterization.test_scheduled_events import schedule
-from tests.fakes import FakeChannel, FakeLLM, make_bot
+from tests.fakes import FakeChannel, FakeLLM, make_bot, text_response, tool_call_response
 from tests.fakes.sound import FakeSound
 
 ON = {"openai_codex": {"enabled": True}, "sound": {"openai": {"enabled": True}}}
@@ -303,7 +303,7 @@ def run(bot):
             channel.send = AsyncMock(side_effect=discord.HTTPException(
                 SimpleNamespace(status=500, reason="down"), "down"))
         bot.get_channel = lambda _id: channel
-        await bot.scheduled_events._on_scheduled_task(schedule(max_retries=2, **fields))
+        await bot.scheduled_events._on_scheduled_task(schedule(**{"max_retries": 2, **fields}))
 
     return run
 
@@ -322,6 +322,55 @@ async def test_a_scheduled_run_that_ordered_is_not_started_over(run, openai, fie
         await run(**{"action": "workflow", **fields})
     assert len(openai.orders()) + len(openai.saved["one"]) == 1
     assert order_evidence.get() is None  # the next run starts without a record
+
+
+async def _agents_done(bot):
+    agents = bot.agent_manager._agents.values()
+    await asyncio.wait_for(asyncio.gather(*(agent._task for agent in agents)), 10)
+
+
+@pytest.fixture
+def agent_step(bot):
+    """A step whose agent makes these calls. Nobody waits for it longer than a moment."""
+    def agent_step(*calls: dict) -> dict:
+        bot.llm_gateway.codex_client.responses = [
+            *(tool_call_response((step["tool_name"], step["tool_input"])) for step in calls),
+            text_response("Done.")]
+        return {"tool_name": "spawn_agent", "tool_input": {"label": "sound", "goal": "Make it."},
+                "timeout": 0.3}
+
+    return agent_step
+
+
+async def test_a_run_whose_agent_is_still_ordering_is_not_started_over(
+    bot, run, openai, agent_step,
+):
+    openai.hold["create_voice"] = answered = asyncio.Event()
+    with pytest.raises(NonRetryableScheduleError, match="already ordered something"):
+        await run(action="workflow", steps=[agent_step(VOICE)])
+    answered.set()
+    await _agents_done(bot)
+    assert len(openai.saved["one"]) == 1
+
+
+@pytest.mark.parametrize("max_retries, saved", [(2, 0), (0, 1)])
+async def test_an_agent_left_from_a_run_that_is_repeated_orders_nothing(
+    bot, run, openai, agent_step, max_retries, saved,
+):
+    """The retry orders. Without a retry the agent finishes what it was asked for."""
+    openai.hold["list_voices"] = answered = asyncio.Event()
+    looks = {"tool_name": "audio_library", "tool_input": {"action": "voices"}}
+    with pytest.raises(RuntimeError) as caught:
+        await run(action="workflow", steps=[agent_step(looks, VOICE)], max_retries=max_retries)
+    assert not isinstance(caught.value, NonRetryableScheduleError)
+    answered.set()
+    await _agents_done(bot)
+    assert len(openai.saved["one"]) == saved
+    told = str(bot.llm_gateway.codex_client.calls[-1]["messages"])
+    assert ("is being repeated, so nothing was ordered here" in told) is (saved == 0)
+    if max_retries:
+        await run(action="workflow", steps=[VOICE], max_retries=max_retries, retry_count=1)
+        assert len(openai.saved["one"]) == 1
 
 
 async def test_a_scheduled_run_that_ordered_nothing_keeps_its_retries(run, openai):

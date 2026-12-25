@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from ..odin_log import get_logger
-from ..scheduler.scheduler import NonRetryableScheduleError
+from ..scheduler.scheduler import NonRetryableScheduleError, retry_follows
 from ..tools import ToolResult
 from ..tools.execution_outcome import OrderEvidence, order_evidence
 from ..tools.nested_payload import validate_nested_payload
@@ -663,7 +663,9 @@ class ScheduledEventHandlers:
         except NonRetryableScheduleError:
             raise
         except Exception as error:
-            if not orders.placed:
+            if not orders.orders:
+                # An agent whose step ran out of time still works: the retry orders, not it.
+                orders.repeated = retry_follows(schedule)
                 raise
             # A retry starts from the first step and would order the same thing again.
             raise NonRetryableScheduleError(

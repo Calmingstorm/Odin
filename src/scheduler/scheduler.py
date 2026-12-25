@@ -182,6 +182,11 @@ class NonRetryableScheduleError(RuntimeError):
     """A failed scheduled effect that automation must never replay."""
 
 
+def retry_follows(schedule: dict) -> bool:
+    """Whether the run going on now is retried automatically if it fails."""
+    return schedule.get("retry_count", 0) < schedule.get("max_retries", DEFAULT_MAX_RETRIES)
+
+
 class ConnectionReason(StrEnum):
     AVAILABLE = "available"
     DISCONNECTED = "disconnected"
@@ -1831,7 +1836,7 @@ class Scheduler:
                 schedule["id"],
                 error,
             )
-        elif max_retries > 0 and retry_count < max_retries:
+        elif retry_follows(schedule):
             schedule["retry_count"] = retry_count + 1
             schedule["retry_at"] = self._compute_retry_at(schedule)
             log.warning(

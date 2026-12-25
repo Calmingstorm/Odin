@@ -26,7 +26,11 @@ def mark_dispatch_uncertain() -> None:
 
 @dataclass
 class OrderEvidence:
-    placed: bool = False
+    """What one scheduled run ordered from outside services. Agents and tasks started in the
+    run share the object, also when they outlive it."""
+
+    orders: int = 0  # sent and not refused, answered or not
+    repeated: bool = False  # the run failed and starts over: the rest of it orders nothing
 
 
 order_evidence: ContextVar[OrderEvidence | None] = ContextVar(
@@ -34,12 +38,21 @@ order_evidence: ContextVar[OrderEvidence | None] = ContextVar(
 )
 
 
-def mark_order_placed() -> None:
-    """An outside service made, or may have made, something for us: starting over orders again."""
-    evidence = order_evidence.get()
-    if evidence is not None:
-        # Agents and tool tasks started in this run inherit the same object.
-        evidence.placed = True
+def order_begins() -> bool:
+    """Count an order before it is sent. False: the run starts over and will order this itself."""
+    run = order_evidence.get()
+    if run is not None:
+        if run.repeated:
+            return False
+        run.orders += 1
+    return True
+
+
+def order_refused() -> None:
+    """The service turned the order down before it made anything."""
+    run = order_evidence.get()
+    if run is not None:
+        run.orders -= 1
 
 
 class ToolFailure(str):

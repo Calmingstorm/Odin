@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ...odin_log import get_logger
-from ..execution_outcome import mark_order_placed
+from ..execution_outcome import order_begins, order_refused
 from .files import Wav, WavError, join, read_unchanged, read_wav, write_wav
 from .library import Clip, ClipLibrary, new_id
 from .openai_backend import OpenAISoundBackend, RemoteFile, Reply, SoundError
@@ -166,15 +166,15 @@ class SoundStudio:
     async def _order(self, function: str, arguments: dict[str, Any],
                      account: str | None = None) -> Reply:
         """Send an order, once. A scheduled run is not started over after it."""
-        placed = True  # also when we are stopped while waiting for the answer
+        if not order_begins():
+            raise SoundError("The scheduled run this belongs to failed and is being repeated, so "
+                             "nothing was ordered here.")
         try:
             return await self._backend.call(function, arguments, account=account)
         except SoundError as error:
-            placed = error.sent
+            if not error.sent:
+                order_refused()
             raise
-        finally:
-            if placed:
-                mark_order_placed()
 
     async def _list(self, use: Callable[..., Any], *what: Any) -> Any:
         """Use the clip list before anything is ordered: without it nothing is."""
@@ -189,7 +189,7 @@ class SoundStudio:
         try:
             await asyncio.to_thread(write, *what)
         except (OSError, sqlite3.Error) as error:
-            log.warning("sound: the clip list could not be written (%s)", type(error).__name__)
+            log.warning("sound: the clip list cannot be written now (%s)", type(error).__name__)
 
     # --- clips -------------------------------------------------------------
 
@@ -397,10 +397,11 @@ class SoundStudio:
         clip_id = new_id()
         path = await self._new_path(clip_id, "voice sample")
         account = await self._list(self._library.voice_owner, voice_id)
+        clip = Clip(clip_id, time.time(), account, (), "voice sample", path, True, voice_id)
+        await self._list(self._library.add, clip)
         reply = await self._backend.call(
             "get_voice", {"voice_id": voice_id, "include_preview": True}, account=account)
-        return await self._keep_sample(reply, Clip(
-            clip_id, time.time(), reply.account, (), "voice sample", path, True, voice_id))
+        return await self._keep_sample(reply, replace(clip, account=reply.account))
 
     async def _keep_sample(self, reply: Reply, clip: Clip) -> Clip:
         encoded = next((part.get("data") for part in reply.content if part.get("type") == "audio"),
@@ -410,15 +411,15 @@ class SoundStudio:
 
         def save() -> Clip:
             audio, gain = join(read_wav(base64.b64decode(encoded)))
-            done = replace(clip, seconds=audio.seconds, gain=gain,
+            return replace(clip, seconds=audio.seconds, gain=gain,
                            digest=write_wav(Path(clip.path), audio))
-            self._library.save(done)
-            return done
 
         try:
-            return await asyncio.to_thread(save)
-        except (ValueError, OSError, sqlite3.Error) as error:
+            sample = await asyncio.to_thread(save)
+        except (ValueError, OSError) as error:
             raise SoundError(f"The sample could not be saved ({type(error).__name__}).") from None
+        await self._remember(self._library.save, sample)
+        return sample
 
     async def save_voice(self, description: str, script: str) -> str:
         """Make and keep a voice. The service cannot delete one for us, so this is asked once."""

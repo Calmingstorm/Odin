@@ -7,6 +7,7 @@ import asyncio
 import os
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -312,6 +313,29 @@ async def test_a_list_that_breaks_after_the_order_does_not_cost_the_clip(
     assert await studio.save_voice("A calm man.", "Good evening.") == "voice_own_1"
 
 
+@pytest.mark.parametrize("waits, seconds", [(2, 0.0), (0, 2.0)], ids=["still being made", "done"])
+async def test_a_clip_ordered_while_the_list_was_busy_is_in_it_afterwards(
+    studio, openai, monkeypatch, waits, seconds,
+):
+    first = await studio.make(order())
+    monkeypatch.setattr(library, "_BUSY_SECONDS", 0.01)
+    monkeypatch.setattr(service, "_WAIT_SECONDS", -1.0)
+    with closing(sqlite3.connect(studio._library.directory / "clips.sqlite3")) as other:
+        # Something else begins to write the list when the order is on its way.
+        openai.slow, openai.before = waits, lambda _function: (
+            other.in_transaction or other.execute("BEGIN IMMEDIATE"))
+        clip = await studio.make(order(description="Bell"))
+        assert clip.seconds == seconds
+        openai.before = lambda _function: None
+        with pytest.raises(SoundError, match="list cannot be used .* so nothing was done"):
+            await studio.make(order())
+    assert [listed.id for listed in await studio.clips()] == [clip.id, first.id]
+    openai.slow = 0
+    assert (await studio.clip(clip.id)).seconds == 2.0 and len(openai.orders()) == 2
+    # The next program run reads it from the file.
+    assert ClipLibrary(studio._library.directory).get(clip.id).ready
+
+
 async def _stopped(studio, openai):
     openai.fail["generate_audio"] = [asyncio.CancelledError()]
     with pytest.raises(asyncio.CancelledError):
@@ -337,9 +361,15 @@ async def test_a_run_knows_that_it_ordered_and_looking_is_no_order(studio, opena
         with pytest.raises(SoundError):
             await studio.make(order())
         await studio.voices(), await studio.try_voice("voice_vc_old"), await studio.clips()
-        assert not run.placed
+        assert run.orders == 0
         await ordering(studio, openai)
-        assert run.placed
+        assert run.orders == 1
+        # Once the run is started over, whatever is left of it leaves the ordering to the new one.
+        run.repeated, asked = True, len(openai.asked)
+        for make in (studio.make(order()), studio.save_voice("A calm man.", "Good evening.")):
+            with pytest.raises(SoundError, match="is being repeated, so nothing was ordered here"):
+                await make
+        assert len(openai.asked) == asked
     finally:
         order_evidence.reset(token)
 

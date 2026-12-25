@@ -54,9 +54,9 @@ def made(**extra) -> dict:
         link("clip.wav", "audio/wav"), link("clip.dat", "application/octet-stream")], **extra}
 
 
-def refused(message: str, category: str, status: int = 400) -> dict:
+def refused(message: str, category: str, status: int | None = 400, **more) -> dict:
     return {"isError": True, "content": [], "_meta": {"openai/sheep_error": {
-        "message": message, "category": category, "upstream_status": status}}}
+        "message": message, "category": category, "upstream_status": status, **more}}}
 
 
 def stream(result: dict, call_id: int) -> bytes:
@@ -181,12 +181,17 @@ async def _bad_gateway(_request):
     return web.Response(status=502)
 
 
+async def _gateway_waited_too_long(_request):
+    return web.Response(status=408)
+
+
 async def _no_answer(_request):
     return web.Response(body=b": ping\n\n", content_type="text/event-stream")
 
 
 @pytest.mark.parametrize("answer, words", [
-    (_hang_up, "was lost"), (_bad_gateway, "HTTP 502"), (_no_answer, "no answer")])
+    (_hang_up, "was lost"), (_bad_gateway, "HTTP 502"), (_gateway_waited_too_long, "HTTP 408"),
+    (_no_answer, "no answer")])
 @pytest.mark.parametrize("function, sent", [("extend_audio", True), ("get_audio_result", False)])
 async def test_only_an_order_without_an_answer_may_have_been_carried_out(
     service, backend, answer, words, function, sent,
@@ -195,6 +200,44 @@ async def test_only_an_order_without_an_answer_may_have_been_carried_out(
     with pytest.raises(SoundError, match=words) as caught:
         await backend(Pool()).call(function, {})
     assert caught.value.sent is sent and len(service.seen) == 1
+
+
+def _rpc_error(code: int):
+    return lambda _request: _answer(web.json_response(
+        {"id": 1, "error": {"code": code, "message": "Upstream timeout."}}))
+
+
+async def _answer(response):
+    return response
+
+
+@pytest.mark.parametrize("answer, made_nothing", [
+    # A gateway or a worker that gave up: the order may have gone through before that.
+    (refused("Upstream timeout.", "internal", 504), False),
+    (refused("Upstream timeout.", "resource_exhausted", 503), False),
+    (refused("Upstream timeout.", "not_found", 499), False),
+    (refused("Upstream timeout.", "deadline_exceeded", None, retryable=False), False),
+    (refused("Upstream timeout.", "unknown", None), False),
+    (_rpc_error(-32603), False), (_rpc_error(-32000), False),
+    # Refusals like the service has sent them, and calls that were never run.
+    (refused("Upstream timeout.", "unknown", None, retryable=False), True),
+    (refused("Upstream timeout.", "failed_precondition", 200), True),
+    (refused("Upstream timeout.", "not_found", 404), True),
+    ({"isError": True, "content": [{"type": "text", "text": "Upstream timeout."}],
+      "structuredContent": {"error_code": "INVALID_ARGUMENT"}}, True),
+    (_rpc_error(-32602), True),
+])
+async def test_only_a_plain_refusal_means_that_nothing_was_made(
+    service, backend, answer, made_nothing,
+):
+    said = "refused" if made_nothing else "reported a problem"
+    for function in ("create_voice", "get_audio_result"):
+        service.answers = [answer]
+        with pytest.raises(SoundError) as caught:
+            await backend(Pool()).call(function, {})
+        assert str(caught.value) == f"OpenAI Sound {said}: Upstream timeout."
+        assert caught.value.sent is (function == "create_voice" and not made_nothing)
+    assert len(service.seen) == 2  # no other login is asked
 
 
 async def test_a_login_that_cannot_be_named_again_is_not_used(service, backend):
@@ -252,12 +295,13 @@ async def test_a_refusal_never_names_the_login(service, backend, caplog):
     service.answers = [refused(
         "Account 123e4567-e89b-12d3-a456-426614174000 (jane.doe+x@mail.example.com, "
         "user-AbCdEf123456, account-223e4567-e89b-12d3-a456-426614174000) can't use "
-        "user-friendly names: 181 > maximum 180.",
+        "user-friendly names in file-abcdefghijklmnopqrstuvwx: 181 > maximum 180.",
         "permission_denied")]
     with pytest.raises(SoundError) as caught:
         await backend(Pool()).call("generate_audio", {})
     assert str(caught.value) == (
-        "OpenAI Sound refused: Account (, , ) can't use user-friendly names: 181 > maximum 180.")
+        "OpenAI Sound refused: Account (, , ) can't use user-friendly names in : 181 > "
+        "maximum 180.")
     assert "example.com" not in caplog.text and "4266" not in caplog.text
 
 

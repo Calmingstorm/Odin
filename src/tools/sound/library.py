@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -20,6 +21,7 @@ from pathlib import Path
 
 DIRECTORY = Path("data") / "sound"
 KEEP_DAYS = 30
+_BUSY_SECONDS = 5  # how long to wait for the list when something else is writing it
 _ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # nothing that reads like something else
 
 
@@ -54,20 +56,33 @@ def new_id() -> str:
 class ClipLibrary:
     def __init__(self, directory: Path = DIRECTORY) -> None:
         self.directory = directory
+        self._lock = threading.Lock()
+        # Rows still to be written. What could not be is written at the next use of the
+        # list: it may be the only record of a clip that was ordered.
+        self._unwritten: dict[str, Clip] = {}
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = self.directory / "clips.sqlite3"
         os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
-        with closing(sqlite3.connect(path, timeout=5)) as db, db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, created REAL NOT NULL, "
-                "account TEXT, tasks TEXT NOT NULL, description TEXT NOT NULL, path TEXT NOT NULL, "
-                "speech INTEGER NOT NULL, voice TEXT NOT NULL, seconds REAL NOT NULL, "
-                "gain REAL NOT NULL, digest TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS voices (id TEXT PRIMARY KEY, account TEXT)")
-            yield db
+        with self._lock:
+            with closing(sqlite3.connect(path, timeout=_BUSY_SECONDS)) as db, db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS clips (id TEXT PRIMARY KEY, created REAL NOT "
+                    "NULL, account TEXT, tasks TEXT NOT NULL, description TEXT NOT NULL, path TEXT "
+                    "NOT NULL, speech INTEGER NOT NULL, voice TEXT NOT NULL, seconds REAL NOT "
+                    "NULL, gain REAL NOT NULL, digest TEXT NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS voices (id TEXT PRIMARY KEY, account TEXT)")
+                for clip in self._unwritten.values():
+                    self._put(db, "INSERT OR REPLACE", clip)
+                yield db
+            self._unwritten.clear()
+
+    @staticmethod
+    def _put(db: sqlite3.Connection, insert: str, clip: Clip) -> None:
+        row = [json.dumps(value) if isinstance(value, tuple) else value for value in astuple(clip)]
+        db.execute(f"{insert} INTO clips ({_COLUMNS}) VALUES ({', '.join('?' * len(row))})", row)
 
     @staticmethod
     def _clip(row: tuple) -> Clip:
@@ -78,16 +93,14 @@ class ClipLibrary:
 
     def add(self, clip: Clip) -> None:
         """A new row. Never takes the place of a clip that already has this ID."""
-        self._write("INSERT", clip)
+        with self._db() as db:
+            self._put(db, "INSERT", clip)
 
     def save(self, clip: Clip) -> None:
-        self._write("INSERT OR REPLACE", clip)
-
-    def _write(self, insert: str, clip: Clip) -> None:
-        row = [json.dumps(value) if isinstance(value, tuple) else value for value in astuple(clip)]
-        with self._db() as db:
-            db.execute(f"{insert} INTO clips ({_COLUMNS}) VALUES ({', '.join('?' * len(row))})",
-                       row)
+        with self._lock:
+            self._unwritten[clip.id] = clip
+        with self._db():
+            pass
 
     def get(self, clip_id: str) -> Clip | None:
         with self._db() as db:

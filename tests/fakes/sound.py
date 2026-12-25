@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import wave
@@ -25,8 +26,9 @@ def wav(seconds: float, level: float = LEVEL) -> bytes:
 
 
 class FakeSound:
-    """Keeps each order's audio by task. ``fail[function]`` holds errors to raise first, and
-    ``slow`` is how often a clip is reported as still being made."""
+    """Keeps each order's audio by task. ``fail[function]`` holds errors to raise first,
+    ``slow`` is how often a clip is reported as still being made, and an answer to
+    ``hold[function]`` comes when that event is set."""
 
     def __init__(self, logins: tuple[str, ...] = ("one", "two")) -> None:
         self.logins = logins
@@ -35,6 +37,7 @@ class FakeSound:
         self.audio: dict[str, tuple[str, bytes]] = {}  # task -> (login, WAV)
         self.fail: dict[str, list[Exception]] = {}
         self.slow = 0
+        self.hold: dict[str, asyncio.Event] = {}
         self.saved: dict[str, dict[str, str]] = {login: {} for login in logins}
         self.closed = False
         self.before: Callable[[str], None] = lambda _function: None
@@ -55,7 +58,10 @@ class FakeSound:
         if self.fail.get(function):
             raise self.fail[function].pop(0)
         login = account or self.logins[0]
-        return getattr(self, f"_{function}")(login, arguments)
+        reply = getattr(self, f"_{function}")(login, arguments)
+        if function in self.hold:
+            await self.hold[function].wait()
+        return reply
 
     def _generate_audio(self, login: str, arguments: dict) -> Reply:
         task = f"ag_{len(self.audio) + 1:032x}"
