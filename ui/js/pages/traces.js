@@ -76,8 +76,8 @@ export default {
 
       <!-- Message ID lookup -->
       <div class="hm-card mb-4">
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
-          <div class="md:col-span-2">
+        <div class="grid grid-cols-1 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.3fr)_auto] gap-3">
+          <div>
             <label class="text-gray-400 text-xs block mb-1">Message ID
             <input v-model="messageIdQuery" type="text" class="hm-input"
                    placeholder="Look up by message ID..." @keyup.enter="lookupMessage" />
@@ -98,7 +98,7 @@ export default {
             </label>
           </div>
           <div>
-            <span class="text-gray-400 text-xs block">Filters</span>
+            <span class="text-gray-400 text-xs block mb-1">Filters</span>
             <div class="flex items-center gap-2 min-h-[38px]">
               <label class="flex items-center gap-1 text-xs text-gray-400 cursor-pointer">
                 <input type="checkbox" v-model="filters.errors_only" @change="fetchTraces" class="rounded" />
@@ -248,7 +248,7 @@ export default {
                     <div class="text-gray-500 text-xs mb-1">
                       Result: <span class="font-mono text-break" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                     </div>
-                    <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
+                    <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-break"
                          :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ formatJSON(resultBody(tr)) }}</pre>
                   </div>
                 </div>
@@ -430,7 +430,7 @@ export default {
                         <div class="text-gray-500 text-xs mb-1">
                           Result: <span class="font-mono text-break" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                         </div>
-                        <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
+                        <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-break"
                              :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ formatJSON(resultBody(tr)) }}</pre>
                       </div>
                     </div>

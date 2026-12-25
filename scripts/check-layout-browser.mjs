@@ -13,8 +13,9 @@ const channel = { id: 'example-channel', name: key, category: 'Demonstration', e
 const loop = { id: 'example-loop', status: 'completed', goal: longToken, mode: 'notify',
   stop_condition: longToken, iteration_history: [longToken], iterations: [], context_history: [longToken] };
 const agent = { id: 'example', label: 'Sample', status: 'running', goal: longToken, iteration_count: 1 };
+const prose = 'A sample line of text. '.repeat(12);
 const trace = { message_id: 'sample', user_content: longToken, final_response: longToken,
-  iterations: [{ iteration: 0, tool_calls: [{ name: longToken, input: longToken }] }] };
+  iterations: [{ iteration: 0, tool_calls: [{ id: 'a', name: longToken, input: longToken }], tool_results: [{ tool_use_id: 'a', content: prose }] }] };
 const fixtures = {
   '/api/config': { discord: {}, logging: { level: 'INFO', sample: longToken } },
   '/api/config/meta': { status: { persistence_error: longToken },
@@ -63,7 +64,7 @@ const fixtures = {
   '/api/schedules': [{ id: 'sample', action: 'check', description: longToken, last_error: longToken, cron: '0 9 * * *', timezone: 'America/Argentina/Buenos_Aires' }],
   '/api/schedules/status': { available: true },
   '/api/schedules/sample/history': [],
-  '/api/audit': [{ tool_name: 'sample', input: longToken, error: longToken }],
+  '/api/audit': [{ tool_name: 'sample', input: longToken, result_summary: prose, error: longToken }],
   '/api/audit/verify': { valid: false, first_bad_file: longToken },
   '/api/trajectories/search/query': { results: [trace] },
   '/api/trajectories/message/sample': { entry: { ...trace, message_id: longToken } },
@@ -75,7 +76,7 @@ const fixtures = {
   '/api/computer': { available: false, state: 'unavailable', recovery: { status: 'example', reason: longToken } },
   '/api/personality': { preset: 'custom', custom_identity: longToken },
   '/api/update/check': { current: '1.0.0', error: longToken },
-  '/api/logs/search': { entries: [{ type: 'web_action', method: 'GET', path: longToken }] },
+  '/api/logs/search': { entries: [{ type: 'web_action', method: 'GET', path: longToken }, { tool_name: 'sample', result_summary: prose }] },
   '/api/turn-state/capacity-breakers': { availability: 'not_enabled' },
   '/api/turn-state/turns': { availability: 'available', data: { counts: {},
     diagnostics: { outcome_unknown: { by_tool: [] } },
@@ -189,7 +190,7 @@ const cases = [
   ['logs', '.logs-timeline-label', null, '.output-inline-summary'],
   ['logs', '.log-line', searchLogs, '.log-line .logs-tool-badge'],
   ['logs', '.text-red-300', searchLogs, '.text-red-300', '/api/logs/search'],
-  ['traces', iteration, 'tbody tr[role="button"]', iteration],
+  ['traces', 'pre:has-text("A sample line")', click('tbody tr[role="button"]', iteration), iteration],
   ['traces', 'button:text-is("Back to list")', lookup('Look up by message ID...'), iteration],
   ['loops', '.loop-context-details summary', '.loop-card-main', '.loop-card-goal'],
   ['schedules', '.sched-detail-grid', '.row-expander', 'td[colspan] .text-red-300'],
@@ -290,11 +291,27 @@ const outsideFrame = () => {
         range.selectNodeContents(texts.currentNode);
         edges.push(range.getBoundingClientRect());
       }
-      return { text: cell.innerText.trim().slice(0, 20), left: Math.min(...edges.map(e => e.left)), right: Math.max(...edges.map(e => e.right)) };
+      const { overflowX, paddingRight } = getComputedStyle(cell);
+      const end = overflowX === 'visible' ? Infinity : cell.getBoundingClientRect().right - parseFloat(paddingRight);
+      return { text: cell.innerText.trim().slice(0, 20), left: Math.min(...edges.map(e => e.left)), right: Math.min(end, Math.max(...edges.map(e => e.right))) };
     }).filter(cell => cell.text);
     cells.slice(1).forEach((cell, i) => {
       if (cell.left - cells[i].right < 8) found.add(`"${cells[i].text}" and "${cell.text}" run together`);
     });
+  }
+  const ruler = document.createElement('canvas').getContext('2d');
+  for (const input of app.querySelectorAll('input[placeholder]')) {
+    const css = getComputedStyle(input);
+    if (input.value || !shown(input) || (innerWidth < 1100 && css.textOverflow === 'ellipsis')) continue;
+    ruler.font = `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+    const room = [css.paddingLeft, css.paddingRight, css.borderLeftWidth, css.borderRightWidth].reduce((left, side) => left - parseFloat(side), input.getBoundingClientRect().width);
+    if (ruler.measureText(input.placeholder).width > room + 1) found.add(`the hint "${input.placeholder}" is cut off`);
+  }
+  for (const button of app.querySelectorAll('button.btn')) {
+    if (!shown(button)) continue;
+    range.selectNodeContents(button);
+    const box = button.getBoundingClientRect(), label = range.getBoundingClientRect();
+    if (label.width && Math.abs((label.left - box.left) - (box.right - label.right)) > 6) found.add(`"${button.innerText.trim()}" sits off-centre in its button`);
   }
   for (const icon of app.querySelectorAll('.odin-icon')) {
     const text = [...icon.parentElement.childNodes].find(node => node.nodeType === 3 && node.data.trim());

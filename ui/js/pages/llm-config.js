@@ -633,7 +633,7 @@ export default {
               <p class="text-xs mt-1" :class="compatibleCatalogueStatusClass">{{ compatibleCatalogueStatus }}</p>
             </div>
             <div>
-              <span class="text-xs text-gray-400 block">API Key</span>
+              <span class="text-xs text-gray-400 block mb-1">API Key</span>
               <div class="flex items-center gap-2">
                 <span v-if="llmStatus && llmStatus.openai_compatible.has_api_key && !compatibleForm.api_key" class="provider-status text-xs text-green-400"><span class="status-dot online" aria-hidden="true"></span>Configured</span>
                 <input v-model="compatibleForm.api_key" type="password" aria-label="OpenAI-compatible API key" autocomplete="new-password" autocapitalize="none" spellcheck="false" @keydown.enter="saveCompatibleConfigNow" @input="compatibleKeyDirty = true"

@@ -157,17 +157,17 @@ export default {
 
           <div v-if="entries[expandedIdx].input || entries[expandedIdx].tool_input" class="mb-3">
             <div class="text-gray-400 text-xs mb-1">Input</div>
-            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-40 overflow-y-auto">{{ formatDetail(entries[expandedIdx].input || entries[expandedIdx].tool_input) }}</pre>
+            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-break">{{ formatDetail(entries[expandedIdx].input || entries[expandedIdx].tool_input) }}</pre>
           </div>
 
           <div v-if="entryOutput(entries[expandedIdx])">
             <div class="text-gray-400 text-xs mb-1">Output</div>
-            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ formatDetail(entryOutput(entries[expandedIdx])) }}</pre>
+            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-60 overflow-y-auto whitespace-pre-wrap text-break">{{ formatDetail(entryOutput(entries[expandedIdx])) }}</pre>
           </div>
 
           <div v-if="entries[expandedIdx].error" class="mt-2">
             <div class="text-red-400 text-xs mb-1">Error</div>
-            <pre class="p-2 rounded bg-red-950/30 text-xs text-red-300 overflow-x-auto font-mono">{{ entries[expandedIdx].error }}</pre>
+            <pre class="p-2 rounded bg-red-950/30 text-xs text-red-300 font-mono whitespace-pre-wrap text-break">{{ entries[expandedIdx].error }}</pre>
           </div>
 
           <div v-if="entries[expandedIdx].failure" class="mt-2 text-xs text-gray-500">

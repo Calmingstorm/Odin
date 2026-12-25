@@ -307,7 +307,7 @@ export default {
       <p v-if="unreachable && !gaveUp && !statusUnknown" class="text-sm text-gray-400 mt-2">Odin is restarting. This page keeps checking and continues when he is back.</p>
       <p v-if="gaveUp" class="text-sm text-red-400 mt-2">Odin has not answered for 20 minutes. Check the machine, or update by hand with the commands below.</p>
       <p v-if="sessionLost" class="text-sm text-yellow-400 mt-2">Your session ended while Odin restarted. Log in again to see how the update finished.</p>
-      <pre v-if="logText && !finishedOk" class="mt-3 p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ logText }}</pre>
+      <pre v-if="logText && !finishedOk" class="mt-3 p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap text-break">{{ logText }}</pre>
     </div>
 
     <div v-if="lookingForId && !statusUnknown" class="hm-card border-blue-500/30">
@@ -334,7 +334,7 @@ export default {
     <!-- Manual steps -->
     <div v-if="showManual" class="hm-card">
       <p class="text-sm text-gray-300 mb-2">{{ manual.note }}</p>
-      <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono whitespace-pre-wrap break-all">{{ manualText }}</pre>
+      <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono whitespace-pre-wrap text-break">{{ manualText }}</pre>
       <a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer" class="text-sm text-blue-400 mt-2 inline-block">Release notes on GitHub</a>
     </div>
 

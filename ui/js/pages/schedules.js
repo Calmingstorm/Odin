@@ -357,7 +357,7 @@ export default {
                   <odin-icon :name="expandedId === s.id ? 'chevronUp' : 'chevronDown'" :size="15" />
                 </button>
               </td>
-              <td class="text-sm text-break">
+              <td class="text-sm text-break" style="min-width: 9rem;">
                 {{ s.description }}
                 <span v-if="s.consecutive_failures > 0" class="ml-1 text-red-400 text-xs font-mono">
                   ({{ s.consecutive_failures }} fail{{ s.consecutive_failures > 1 ? 's' : '' }})
@@ -368,7 +368,7 @@ export default {
                 <span v-if="s.inert_reason" class="badge badge-danger mr-1">inert</span>
                 <span v-if="s.retry_at" class="badge badge-warning mr-1">retrying</span>
                 <span v-if="s.trigger" class="badge badge-warning">webhook</span>
-                <span v-else-if="s.one_time" class="badge badge-info">one-time</span>
+                <span v-else-if="s.one_time" class="badge badge-info whitespace-nowrap">one-time</span>
                 <span v-else class="badge badge-success">cron</span>
               </td>
               <td class="text-sm text-gray-400 font-mono mobile-hide">
@@ -387,7 +387,7 @@ export default {
                 <span v-else class="text-gray-600">-</span>
               </td>
               <td class="whitespace-nowrap">
-                <div class="flex gap-1">
+                <div class="flex gap-1 max-sm:flex-col">
                   <button @click="doTogglePause(s)" class="btn btn-ghost text-xs"
                           :disabled="togglingId === s.id || (s.paused && !actionAvailable(s))"
                           :title="s.paused ? 'Resume this schedule' : 'Pause this schedule'">

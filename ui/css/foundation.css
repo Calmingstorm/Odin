@@ -179,6 +179,10 @@ kbd { padding: 2px 5px; color: #818b99; background: #090c11; border: 1px solid #
 .hm-input { min-height: 38px; background: #090c11; border-color: #2a3240; }
 input[type="date"], input[type="datetime-local"] { color-scheme: dark; }
 .hm-input:hover { border-color: #36404f; }
+/* A hint that doesn't fit a narrow field ends with a sign, not in the middle of a letter. */
+input:placeholder-shown { text-overflow: ellipsis; }
+/* A caption above its field stays clear of the field's focus ring. */
+label.block > :is(.hm-input, .hm-select) { margin-top: 4px; }
 .hm-input:focus { border-color: var(--hm-accent); box-shadow: 0 0 0 3px rgba(197,139,50,.1); }
 
 .login-shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 50% 20%, rgba(197,139,50,.09), transparent 30rem); }

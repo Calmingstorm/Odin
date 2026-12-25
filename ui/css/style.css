@@ -158,6 +158,7 @@ body {
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: var(--hm-space-2);
   padding: var(--hm-space-2) var(--hm-space-4);
   border-radius: var(--hm-radius-md);
@@ -1697,7 +1698,7 @@ textarea.hm-input {
 /* ================================================================
    TOOL DETAILS (legacy — table view)
    ================================================================ */
-.tl-name-cell { min-width: 10.5rem; }
+.tl-name-cell { min-width: 12.5rem; }
 .tool-expand-icon {
   font-size: 0.625rem;
   display: inline-block;
@@ -1764,7 +1765,7 @@ textarea.hm-input {
 }
 
 /* Search input */
-.tl-search { flex: 1; min-width: 200px; }
+.tl-search { flex: 1; min-width: min(100%, 300px); }
 .tl-panel-warning { margin-top: 2px; color: var(--hm-text-muted); font-size: var(--hm-text-sm); max-width: 72ch; }
 .tl-tool-switch { display: inline-flex; align-items: center; gap: var(--hm-space-2); cursor: pointer; }
 .tl-tool-switch-label { color: var(--hm-text-muted); font-size: var(--hm-text-sm); font-weight: 600; letter-spacing: .03em; }
@@ -2481,7 +2482,7 @@ tr.tl-tool-off td { color: var(--hm-text-dim); }
 }
 .kb-tree-preview {
   margin: 0 var(--hm-space-4) var(--hm-space-3) 2.25rem; font-size: var(--hm-text-sm); color: var(--hm-text-muted);
-  font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-style: italic; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 
@@ -3892,7 +3893,7 @@ a:focus-visible {
   max-height: none;
   padding: var(--hm-space-3);
   overflow: hidden auto;
-  background: rgba(12, 16, 23, 0.9);
+  background: rgb(12, 16, 23);
   border: 1px solid var(--cfgc-panel-border);
   border-radius: var(--hm-radius-lg);
   box-shadow: var(--hm-shadow-sm);
@@ -3966,7 +3967,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--hm-space-3);
-  background: rgba(9, 12, 17, 0.94);
+  background: rgb(9, 12, 17);
   border: 1px solid var(--cfgc-panel-border);
   border-radius: var(--hm-radius-lg);
   box-shadow: var(--hm-shadow-sm);
@@ -4254,12 +4255,15 @@ a:focus-visible {
 .cfgc-restart-dialog-actions { margin-top: var(--hm-space-5); display: flex; justify-content: flex-end; gap: var(--hm-space-2); flex-wrap: wrap; }
 .cfgc-field-groups { display: grid; gap: var(--hm-space-4); padding: 0 var(--hm-space-5) var(--hm-space-5); }
 .cfgc-field-group {
-  overflow: clip;
   border: 1px solid var(--hm-border-subtle);
   border-radius: var(--hm-radius-md);
 }
 .cfgc-field-group:not(.nested) { border-color: transparent; }
+/* A framed group keeps its fields, their focus rings and the mark of a changed field inside the frame. */
+.cfgc-field-group.nested .cfgc-field-control { padding-right: var(--hm-space-4); }
+.cfgc-field-group.nested .cfgc-field.changed { margin-inline: 0; padding-inline: 0; }
 .cfgc-field-group-header {
+  border-radius: calc(var(--hm-radius-md) - 1px) calc(var(--hm-radius-md) - 1px) 0 0;
   padding: var(--hm-space-3) var(--hm-space-4);
   display: flex;
   align-items: flex-start;
@@ -4478,7 +4482,7 @@ a:focus-visible {
   .cfgc-fields { padding: 0; }
   .cfgc-field { grid-template-columns: minmax(0, 1fr); gap: var(--hm-space-3); padding-block: var(--hm-space-4); }
   .cfgc-field-copy > p { line-height: 1.45; }
-  .cfgc-image-model-control { padding-inline: var(--hm-space-4); }
+  .cfgc-field-group.nested .cfgc-field-control { padding-inline: var(--hm-space-4); }
   .cfgc-write-only { grid-template-columns: minmax(0, 1fr); }
   .cfgc-write-only > small, .cfgc-write-only > button { grid-column: 1; grid-row: auto; }
   .cfgc-write-only > button { width: 100%; margin-top: var(--hm-space-2); }

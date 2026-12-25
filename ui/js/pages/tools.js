@@ -26,7 +26,7 @@ const TOOL_CATEGORIES = [
 export default {
   template: `
     <div class="p-6 page-fade-in">
-      <div class="flex items-center justify-between mb-4">
+      <div class="flex items-center justify-between gap-3 mb-4">
         <div>
           <h1 class="text-xl font-semibold">Tools</h1>
           <p class="tl-panel-warning">Disabling a tool removes it from future model requests and causes stored jobs that call it to fail. Already-running calls are not cancelled.</p>
@@ -164,7 +164,7 @@ export default {
                   <th style="width:30%">Name</th>
                   <th class="mobile-hide">Description</th>
                   <th style="width:100px" class="text-right">Uses</th>
-                  <th style="width:160px" class="text-right">Enabled for model</th>
+                  <th style="width:160px" class="text-right !whitespace-normal">Enabled for model</th>
                 </tr>
               </thead>
               <tbody>

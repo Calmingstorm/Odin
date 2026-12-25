@@ -115,9 +115,9 @@ export default {
                    placeholder="Search message content..."
                    @keyup.enter="runFtsSearch" />
           </div>
-          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[160px]"
+          <input v-model="ftsChannelId" type="text" class="hm-input text-xs sm:max-w-[190px]"
                  placeholder="Channel ID (optional)" />
-          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[140px]"
+          <input v-model="ftsUserId" type="text" class="hm-input text-xs sm:max-w-[170px]"
                  placeholder="User ID (optional)" />
           <button @click="runFtsSearch" class="btn btn-primary text-xs" :disabled="ftsSearching || !ftsQuery.trim()">
             {{ ftsSearching ? 'Searching...' : 'Search' }}
@@ -213,8 +213,8 @@ export default {
                   <span v-if="s.has_summary" class="badge badge-warning" title="Session has compacted summary">compacted</span>
                 </div>
                 <div class="text-xs text-gray-500 mt-1">
-                  Active {{ formatAge(s.last_active) }} · Created {{ formatAge(s.created_at) }}
-                  <span v-if="s.last_user_id"> · <discord-identity :user-id="s.last_user_id" /></span>
+                  <span class="mr-1">Active {{ formatAge(s.last_active) }} · Created {{ formatAge(s.created_at) }}</span>
+                  <discord-identity v-if="s.last_user_id" :user-id="s.last_user_id" />
                 </div>
               </div>
               <div class="flex items-center gap-1 max-sm:w-full max-sm:justify-end" @click.stop>

@@ -200,9 +200,9 @@ export default {
             </div>
             <template v-if="groupByTurn">
               <section v-for="group in groupedLogs" :key="group.key" class="mb-3 min-w-0" data-log-group>
-                <h2 class="text-sm font-semibold text-gray-300 break-all">{{ group.title }} · {{ counted(group.count, 'record') }}</h2>
+                <h2 class="text-sm font-semibold text-gray-300 text-break">{{ group.title }} · {{ counted(group.count, 'record') }}</h2>
                 <section v-for="section in group.sections" :key="section.key" class="pl-3 border-l border-gray-700 min-w-0" data-log-agent>
-                  <h3 class="text-xs text-gray-400 mt-2 break-all">{{ section.title }}<span v-if="section.parentId"> · parent {{ section.parentId }}</span><span v-if="section.rootId"> · root {{ section.rootId }}</span></h3>
+                  <h3 class="text-xs text-gray-400 mt-2 text-break">{{ section.title }}<span v-if="section.parentId"> · parent {{ section.parentId }}</span><span v-if="section.rootId"> · root {{ section.rootId }}</span></h3>
                   <log-record v-for="entry in section.entries" :key="entry.id" :entry="entry" @copy="copyLine" />
                 </section>
               </section>
@@ -339,7 +339,7 @@ export default {
             <!-- Results list -->
             <template v-else>
               <div v-for="(entry, i) in searchResults" :key="i"
-                   class="log-line py-0.5 leading-relaxed whitespace-pre-wrap break-all cursor-pointer"
+                   class="log-line py-0.5 leading-relaxed whitespace-pre-wrap text-break cursor-pointer"
                    :class="searchLogLineClass(entry)"
                    @click="toggleSearchExpand(i)">
                 <span class="log-ts text-gray-600">{{ formatSearchTs(entry) }}</span>
