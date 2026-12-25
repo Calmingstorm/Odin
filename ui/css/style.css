@@ -1358,7 +1358,7 @@ textarea.hm-input {
   .usage-totals { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 @container (max-width: 24rem) {
-  .usage-totals .stat-card { padding-inline: .5rem; }
+  .usage-totals .stat-card { padding-inline: .25rem; }
 }
 .stat-card {
   position: relative;
@@ -1535,7 +1535,7 @@ textarea.hm-input {
 }
 .dash-load-failed .dash-empty-icon { color: #d9a441; }
 .dash-load-failed span:last-child { color: var(--hm-text-muted); }
-.dash-load-warning { color: #d9a441; padding: 0.1rem 0 0.35rem; }
+.dash-load-warning { color: #d9a441; padding: 0.1rem 0 0.35rem; overflow-wrap: anywhere; }
 .chat-history-warning { color: #d9a441; padding: 0.55rem 1rem; border-bottom: 1px solid var(--hm-border); background: rgba(217, 164, 65, 0.08); }
 .dash-empty {
   display: flex;
@@ -1694,6 +1694,7 @@ textarea.hm-input {
 /* ================================================================
    TOOL DETAILS (legacy — table view)
    ================================================================ */
+.tl-name-cell { min-width: 10.5rem; }
 .tool-expand-icon {
   font-size: 0.625rem;
   display: inline-block;

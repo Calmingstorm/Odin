@@ -103,7 +103,7 @@ export default {
                     placeholder="Paste document content here..."></textarea>
           </label>
         </div>
-        <div v-if="ingestError" class="mb-3 text-red-400 text-sm">{{ ingestError }}</div>
+        <div v-if="ingestError" class="mb-3 text-red-400 text-sm text-break">{{ ingestError }}</div>
         <div v-if="ingestSuccess" class="mb-3 text-sm"
              :class="ingestNoticeType === 'warning' ? 'text-yellow-300' : 'text-green-400'">
           {{ ingestSuccess }}

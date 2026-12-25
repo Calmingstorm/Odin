@@ -146,11 +146,11 @@ export default {
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
             <div>
               <span class="text-gray-500 text-xs block">User</span>
-              <span class="text-sm"><discord-identity v-if="singleTrace.user_id" :user-id="singleTrace.user_id" />{{ !singleTrace.user_id ? (singleTrace.user_name || '\u2014') : '' }}</span>
+              <span class="text-sm text-break"><discord-identity v-if="singleTrace.user_id" :user-id="singleTrace.user_id" />{{ !singleTrace.user_id ? (singleTrace.user_name || '\u2014') : '' }}</span>
             </div>
             <div>
               <span class="text-gray-500 text-xs block">Channel</span>
-              <span class="text-sm font-mono">{{ singleTrace.channel_id || '\u2014' }}</span>
+              <span class="text-sm font-mono text-break">{{ singleTrace.channel_id || '\u2014' }}</span>
             </div>
             <div>
               <span class="text-gray-500 text-xs block">Time</span>
@@ -246,7 +246,7 @@ export default {
                   <!-- Tool results -->
                   <div v-for="(tr, tri) in it.tool_results" :key="tri" class="mb-2">
                     <div class="text-gray-500 text-xs mb-1">
-                      Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
+                      Result: <span class="font-mono text-break" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                     </div>
                     <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
                          :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
@@ -316,7 +316,7 @@ export default {
                     role="button" tabindex="0" :aria-expanded="expandedIdx === i" style="cursor:pointer;"
                     :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
                   <td class="text-xs text-gray-400 font-mono whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
-                  <td class="text-xs"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
+                  <td class="text-xs text-break"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
                   <td class="text-xs text-gray-400 mobile-hide" style="max-width:200px;">
                     <span v-if="e.user_content" class="truncate block">{{ e.user_content.slice(0, 60) }}{{ e.user_content.length > 60 ? '...' : '' }}</span>
                     <span v-else class="badge badge-info" :title="'No user message recorded for this ' + (e.source || 'api') + ' turn'">{{ e.source || 'api' }}</span>
@@ -428,7 +428,7 @@ export default {
 
                       <div v-for="(tr, tri) in it.tool_results" :key="tri" class="mb-2">
                         <div class="text-gray-500 text-xs mb-1">
-                          Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
+                          Result: <span class="font-mono text-break" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                         </div>
                         <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
                              :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>

@@ -53,7 +53,7 @@ export default {
 
       <div v-else>
         <div v-if="error && hasData" class="hm-card border-amber-900 mb-3" role="status" aria-live="polite">
-          <p class="text-amber-400 text-sm">Last refresh failed: {{ error }} — showing the most recent data.</p>
+          <p class="text-amber-400 text-sm text-break">Last refresh failed: {{ error }} — showing the most recent data.</p>
         </div>
         <!-- Overall status banner -->
         <div class="hm-card mb-4" style="padding:1.25rem 1.5rem;">

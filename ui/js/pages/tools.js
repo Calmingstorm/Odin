@@ -171,9 +171,9 @@ export default {
                 <template v-for="t in group.tools" :key="t.name">
                   <tr class="cursor-pointer" :class="{ 'tl-tool-off': t.source === 'builtin' && !t.enabled }" role="button" tabindex="0" :aria-expanded="!!expanded[t.name]"
                       @click="toggleExpand(t.name)" @keydown.enter="toggleExpand(t.name)" @keydown.space.prevent="toggleExpand(t.name)">
-                    <td class="font-mono text-sm text-break">
+                    <td class="tl-name-cell font-mono text-sm text-break">
                       <span class="tool-expand-icon text-gray-600 mr-1" aria-hidden="true"><odin-icon :name="expanded[t.name] ? 'chevronUp' : 'chevronDown'" :size="13" /></span>
-                      {{ t.name }}
+                      <span class="inline-block max-w-full">{{ t.name }}</span>
                       <span v-if="stateBadge(t)" :class="['tl-state-badge', 'tl-state-' + t.state]">{{ stateBadge(t) }}</span>
                     </td>
                     <td class="text-gray-400 text-sm mobile-hide text-break">{{ truncate(t.description, 100) }}</td>

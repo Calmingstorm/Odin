@@ -228,7 +228,7 @@ export default {
 
         <div v-if="editError" class="mb-3 p-2 rounded bg-red-950/30 border border-red-900/50">
           <div class="text-red-400 text-sm font-semibold mb-1">Error</div>
-          <div class="text-red-300 text-sm whitespace-pre-wrap">{{ editError }}</div>
+          <div class="text-red-300 text-sm whitespace-pre-wrap text-break">{{ editError }}</div>
         </div>
         <div v-if="editSuccess" class="mb-3 text-green-400 text-sm">{{ editSuccess }}</div>
 
