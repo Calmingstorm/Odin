@@ -4438,18 +4438,6 @@ a:focus-visible {
 }
 
 @media (max-width: 760px) {
-  .section-tabs-wrap { position: sticky; overflow: hidden; }
-  .section-tabs-wrap::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 34px;
-    pointer-events: none;
-    background: linear-gradient(90deg, transparent, rgba(9, 12, 17, 0.98));
-    border-right: 2px solid rgba(197, 139, 50, 0.28);
-  }
   .config-center-page { padding-bottom: 6.75rem !important; }
   .cfgc-page-header { align-items: stretch; }
   .cfgc-header-actions { flex: none; }

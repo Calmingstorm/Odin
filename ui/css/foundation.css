@@ -155,6 +155,11 @@ kbd { padding: 2px 5px; color: #818b99; background: #090c11; border: 1px solid #
 .section-shell { min-height: calc(100vh - var(--hm-topbar-h)); }
 .section-tabs-wrap { position: sticky; top: var(--hm-topbar-h); z-index: 20; padding: 0 24px; background: rgba(9,12,17,.92); border-bottom: var(--hm-section-tabs-border) solid var(--hm-border-subtle); backdrop-filter: blur(16px); }
 .section-tabs { display: flex; align-items: stretch; gap: 2px; min-height: var(--hm-section-tabs-inner-h); overflow-x: auto; }
+.section-tabs.fade-left { --tab-left: transparent; }
+.section-tabs.fade-right { --tab-right: transparent; }
+.section-tabs:is(.fade-left, .fade-right) {
+  mask-image: linear-gradient(to right, var(--tab-left, black), black 16px, black calc(100% - 16px), var(--tab-right, black));
+}
 .section-tab { position: relative; padding: 0 13px; white-space: nowrap; color: #7f8998; background: transparent; border: 0; font-size: .72rem; font-weight: 550; cursor: pointer; }
 .section-tab:hover { color: #c8ced7; }
 .section-tab.active { color: #e9ca8e; }
