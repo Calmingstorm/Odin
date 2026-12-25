@@ -13,7 +13,7 @@ import { findVerticalScrollOwner } from '../config-scroll-owner.js';
 
 const CATEGORY_GROUPS = [
   { key: 'core', label: 'Core', icon: 'sliders', sections: ['timezone', 'logging', 'permissions', 'graceful_degradation'] },
-  { key: 'models', label: 'Models & AI', icon: 'brain', sections: ['image', 'sound', 'llm_recovery'] },
+  { key: 'models', label: 'Models & AI', icon: 'brain', sections: ['image', 'llm_recovery'] },
   { key: 'runtime', label: 'Runtime', icon: 'activity', sections: ['context', 'sessions', 'agents', 'turn_state'] },
   { key: 'data', label: 'Data & Storage', icon: 'database', sections: ['learning', 'search', 'usage', 'audit', 'attachments'] },
   { key: 'services', label: 'Services', icon: 'link', sections: ['webhook', 'observability', 'email', 'browser', 'mcp'] },

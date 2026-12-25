@@ -31,15 +31,6 @@ _CATCH_UP_SECONDS = 5.0
 _VOICE = re.compile(r"voice_[A-Za-z0-9_-]+")
 
 
-def sound_tools_available(config) -> bool:
-    """Whether generate_audio and audio_library belong in the registry.
-
-    Structural, like the image tool: a login that is resting must not make the
-    tools come and go.
-    """
-    return bool(config.openai_codex.enabled and config.sound.openai.enabled)
-
-
 @dataclass(frozen=True, slots=True)
 class Order:
     description: str
@@ -154,9 +145,16 @@ class SoundStudio:
             log.warning("sound: the clip list lacks what was made last (%s)", type(error).__name__)
         await self._backend.close()
 
+    def available(self) -> bool:
+        """Whether there is a ChatGPT login to use: without one the tools do not exist.
+
+        One that is resting counts, so OpenAI's limits do not make them come and go.
+        """
+        return self._get_config().openai_codex.enabled and self._backend.is_configured()
+
     def _check(self) -> None:
-        if not sound_tools_available(self._get_config()):
-            raise SoundError("Sound generation is switched off.")
+        if not self.available():
+            raise SoundError("OpenAI Sound needs a ChatGPT login, and Odin has none switched on.")
 
     async def _new_path(self, clip_id: str, description: str) -> str:
         """Where the clip will be saved. Asked before an order: no folder, no order."""

@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 import discord
-from src.config.schema import Config
 from src.discord.housekeeping import Housekeeping
 from src.discord.native_tools import sound as layer
 from src.scheduler.scheduler import NonRetryableScheduleError, Scheduler
@@ -26,7 +25,7 @@ from tests.characterization.test_scheduled_events import schedule
 from tests.fakes import FakeChannel, FakeLLM, make_bot, text_response, tool_call_response
 from tests.fakes.sound import FakeSound
 
-ON = {"openai_codex": {"enabled": True}, "sound": {"openai": {"enabled": True}}}
+ON = {"openai_codex": {"enabled": True}}
 NAMES = {"generate_audio", "audio_library"}
 
 
@@ -270,17 +269,36 @@ async def test_the_host_is_named_only_to_those_who_may_use_it(bot, use):
 # --- where the tools are entered ------------------------------------------
 
 
-def test_the_tools_exist_only_when_switched_on(tmp_path, monkeypatch):
+def offered(bot) -> set[str]:
+    return NAMES & {tool["name"] for tool in bot.tool_catalog.merged_definitions()}
+
+
+async def test_the_tools_come_and_go_with_the_chatgpt_login(tmp_path, monkeypatch):
+    """Whichever provider the chat model comes from, and without a restart."""
     monkeypatch.chdir(tmp_path)
-    assert Config(discord={"token": "x"}).sound.openai.enabled is False
-    for settings, visible in (
-        ({}, set()), ({"openai_codex": {"enabled": True}}, set()),
-        ({"sound": ON["sound"]}, set()), (ON, NAMES),
-        # The chat model may come from anywhere: the login is what counts.
-        ({**ON, "llm_provider": {"active_provider": "kimi"}}, NAMES),
-    ):
-        catalog = make_bot(config_overrides=settings).tool_catalog
-        assert NAMES & {tool["name"] for tool in catalog.merged_definitions()} == visible
+    bot = make_bot(config_overrides={**ON, "llm_provider": {"active_provider": "kimi"}})
+    settings, logins = bot.config.openai_codex, tmp_path / "data" / "codex_auth.json"
+    assert offered(bot) == set()  # switched on, as in a new install, but nobody logged in
+    logins.write_text(json.dumps([{"access_token": "a", "refresh_token": "r"}]))
+    await bot.llm_gateway.reload_codex()
+    assert offered(bot) == NAMES
+    settings.enabled = False
+    assert offered(bot) == set()
+    settings.enabled = True
+    assert offered(bot) == NAMES
+    logins.write_text("[]")
+    await bot.llm_gateway.codex_client.auth.reload_async()
+    assert offered(bot) == set()
+
+
+@pytest.mark.parametrize("off", sorted(NAMES))
+async def test_each_tool_is_switched_off_on_the_tools_page_like_any_other(bot, use, openai, off):
+    assert offered(bot) == NAMES
+    bot.config.tools.disabled_tools = [off]
+    bot.tool_catalog.invalidate()
+    assert offered(bot) == NAMES - {off}
+    refused = await use(off, action="voices", post=False)
+    assert "disabled by configuration" in refused.output and openai.asked == []
 
 
 def test_an_order_is_not_repeated_by_the_executor_and_costs_like_an_image():

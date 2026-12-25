@@ -187,8 +187,8 @@ class TestBackendGatedVisibility:
     pinned during RFC-004 soak at Aaron's request (2026-07-06).
 
     Gated groups: the four email tools (need email.enabled), generate_image
-    (needs native Codex image generation) and the two sound tools (need
-    sound.openai.enabled; both states are in tests/test_native_sound.py).
+    (needs native Codex image generation) and the two sound tools (need a
+    ChatGPT login; both states are in tests/test_native_sound.py).
     """
 
     GATED = {"email_send", "email_search", "email_read", "analyze_audio",

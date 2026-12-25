@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from .library import KEEP_DAYS, Clip, ClipLibrary, sweep_clips
 from .openai_backend import OpenAISoundBackend, SoundError
-from .service import Order, SoundStudio, file_name, sound_tools_available
+from .service import Order, SoundStudio, file_name
 from .voices import Voice, find_voices
 
 __all__ = [
@@ -22,6 +22,5 @@ __all__ = [
     "Voice",
     "file_name",
     "find_voices",
-    "sound_tools_available",
     "sweep_clips",
 ]

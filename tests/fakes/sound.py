@@ -42,6 +42,9 @@ class FakeSound:
         self.closed = False
         self.before: Callable[[str], None] = lambda _function: None
 
+    def is_configured(self) -> bool:
+        return bool(self.logins)
+
     def accounts(self) -> list[str]:
         return list(self.logins)
 

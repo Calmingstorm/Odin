@@ -379,19 +379,15 @@ audit log, queryable via `search_audit`, not shown in the tool's reply.
 
 ## Sound
 
-```yaml
-sound:
-  openai:
-    enabled: false         # true adds the tools generate_audio and audio_library
-```
-
 `generate_audio` makes music without singing, ambience, sound effects and speech with
 OpenAI Sound: up to 180 seconds a clip, and an earlier clip can be continued.
 `audio_library` searches the ready-made voices, saves new ones and finds earlier clips.
-Both use the **ChatGPT login Odin uses for chat** (no separate key; OpenAI's limits for
-Sound on that plan apply), so `openai_codex.enabled` must be on. The chat model itself
-can come from any provider. The switch is also on **System > Config > Models & AI** and
-works at once.
+
+There is nothing to set up. Both use the **ChatGPT login of `openai_codex`** (no separate
+key; OpenAI's limits for Sound on that plan apply) and exist only while that login is
+connected and `openai_codex.enabled` is on. The chat model itself can come from any
+provider. Each of the two can be switched off on the Tools page, like
+[every built-in tool](#disabling-built-in-tools).
 
 - **Files:** every clip is saved as a WAV in the folder `sound` of the local workspace
   (`tools.local_working_dir`) and deleted after 30 days. Posted files stay in the chat.

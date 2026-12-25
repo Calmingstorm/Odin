@@ -23,7 +23,6 @@ from src.tools.sound import (
     file_name,
     library,
     service,
-    sound_tools_available,
     sweep_clips,
 )
 from src.tools.sound.files import read_wav
@@ -32,9 +31,8 @@ from src.tools.sound.voices import Voice, find_voices
 from tests.fakes.sound import FakeSound
 
 
-def config(*, codex: bool = True, sound: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(openai_codex=SimpleNamespace(enabled=codex),
-                           sound=SimpleNamespace(openai=SimpleNamespace(enabled=sound)))
+def config(*, codex: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(openai_codex=SimpleNamespace(enabled=codex))
 
 
 @pytest.fixture
@@ -403,34 +401,29 @@ async def test_an_unknown_voice_gets_a_hint_and_other_refusals_stay_as_they_are(
         await studio.make(order())
 
 
-async def test_no_place_to_save_or_a_switched_off_tool_means_no_order(openai, tmp_path):
-    for settings, workspace, reason in (
-        (config(sound=False), tmp_path, "switched off"),
-        (config(codex=False), tmp_path, "switched off"),
-        (config(), tmp_path / "missing", "no place to save"),
+async def test_no_login_or_no_place_to_save_means_no_order(openai, tmp_path):
+    no_login, needs_one = FakeSound(logins=()), "needs a ChatGPT login"
+    for service_, settings, workspace, reason in (
+        (openai, config(codex=False), tmp_path, needs_one),
+        (no_login, config(), tmp_path, needs_one),
+        (openai, config(), tmp_path / "missing", "no place to save"),
     ):
         studio = SoundStudio(
-            backend=openai, library=ClipLibrary(tmp_path / "data"),
+            backend=service_, library=ClipLibrary(tmp_path / "data"),
             get_config=lambda settings=settings: settings,
             get_workspace=lambda workspace=workspace: str(workspace))
         with pytest.raises(SoundError, match=reason):
             await studio.make(order())
-        if reason == "switched off":  # a saved schedule may still ask for the list
+        if reason == needs_one:  # a saved schedule may still ask for the list
             with pytest.raises(SoundError, match=reason):
                 await studio.clips()
-    assert openai.asked == [] and not (tmp_path / "data").exists()
+    assert openai.asked == no_login.asked == [] and not (tmp_path / "data").exists()
 
 
 async def test_several_orders_at_once_do_not_mix(studio, openai):
     clips = await asyncio.gather(*(studio.make(order(seconds=n)) for n in (1, 2, 3)))
     assert [clip.seconds for clip in clips] == [1.0, 2.0, 3.0]
     assert len({clip.path for clip in clips}) == len(await studio.clips()) == 3
-
-
-def test_both_switches_decide_whether_the_tools_exist():
-    assert sound_tools_available(config())
-    assert not sound_tools_available(config(sound=False))
-    assert not sound_tools_available(config(codex=False))
 
 
 @pytest.mark.parametrize(("description", "name"), [

@@ -857,6 +857,21 @@ def build_components(bot, services: BotServices) -> BotComponents:
         return serving.provider if serving.client is not None else None
 
     services.tool_executor.audio_provider = audio_provider
+    # OpenAI Sound rides the live Codex pool. Its clip list is in the data directory;
+    # the audio files are in the local workspace, where Odin's commands can use them.
+    from ..tools.sound import ClipLibrary, OpenAISoundBackend, SoundStudio
+
+    sound_tools = SoundTools(
+        studio=SoundStudio(
+            backend=OpenAISoundBackend(
+                get_auth=lambda: getattr(llm_gateway.codex_client, "auth", None)),
+            library=ClipLibrary(),
+            get_config=lambda: bot.config,
+            get_workspace=services.tool_executor._ensure_local_workspace,
+        ),
+        tool_executor=services.tool_executor,
+    )
+
     tool_catalog = ToolCatalog(
         get_config=lambda: bot.config,
         skill_manager=services.skill_manager,
@@ -867,6 +882,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
         # desired hot-saved config. Never advertise an unavailable backend.
         get_email_config=lambda: services.tool_executor._email_config,
         get_audio_provider=audio_provider,
+        sound_available=sound_tools.studio.available,
     )
     # A live provider switch must rebuild the tool registry so provider-gated
     # tools (native image gen is Codex-only) reappear/disappear immediately.
@@ -914,21 +930,6 @@ def build_components(bot, services: BotServices) -> BotComponents:
         browser_manager=services.browser_manager,
         tool_executor=services.tool_executor,
         image_selector=image_selector,
-    )
-
-    # OpenAI Sound rides the same live pool. Its clip list is in the data directory;
-    # the audio files are in the local workspace, where Odin's commands can use them.
-    from ..tools.sound import ClipLibrary, OpenAISoundBackend, SoundStudio
-
-    sound_tools = SoundTools(
-        studio=SoundStudio(
-            backend=OpenAISoundBackend(
-                get_auth=lambda: getattr(llm_gateway.codex_client, "auth", None)),
-            library=ClipLibrary(),
-            get_config=lambda: bot.config,
-            get_workspace=services.tool_executor._ensure_local_workspace,
-        ),
-        tool_executor=services.tool_executor,
     )
 
     # One Discord-native dispatch table for both pipelines (RFC-001 P5a);

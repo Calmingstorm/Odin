@@ -227,7 +227,7 @@ _CATEGORY_DEFAULTS: list[tuple[str, Affordance]] = [
             Cost.HIGH,
             Risk.LOW,
             Latency.SECONDS,
-            ("Codex provider active", "sound generation enabled", "usable credentials"),
+            ("Codex provider active", "usable credentials"),
         ),
     ),
     (
@@ -236,7 +236,7 @@ _CATEGORY_DEFAULTS: list[tuple[str, Affordance]] = [
             Cost.MEDIUM,
             Risk.LOW,
             Latency.SECONDS,
-            ("Codex provider active", "sound generation enabled", "usable credentials"),
+            ("Codex provider active", "usable credentials"),
         ),
     ),
     # Post-action validation + runbook detection (our new tools)

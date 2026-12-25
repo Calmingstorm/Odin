@@ -969,7 +969,7 @@ Source: [`src/tools/defs/integrations_email.py`](https://github.com/Calmingstorm
 
 <pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Generates original music, ambience, sound effects and speech with OpenAI Sound and posts the audio file to the chat. This is the Sound plugin&#x27;s own generator (audiogen:generate-audio), available here as a tool: use it for new music without singing, effects and speech. It can&#x27;t sing and takes no lyrics. Its speech can&#x27;t be matched to a speaking mouth in a video. For speech give script and voice; voices come from audio_library. To make an earlier clip longer give continue_clip. Parts for a mix or a video: make each one separately with post false, then combine the files. At most 180 seconds, including the clip being continued. No MIDI or editable notes.</pre>
 
-<p v-pre><small>[affordances: cost=high risk=low latency=seconds] (requires: Codex provider active; sound generation enabled; usable credentials)</small></p>
+<p v-pre><small>[affordances: cost=high risk=low latency=seconds] (requires: Codex provider active; usable credentials)</small></p>
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -997,7 +997,7 @@ Source: [`src/tools/defs/integrations_email.py`](https://github.com/Calmingstorm
 
 <pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Voices and earlier clips of OpenAI Sound. voices: search the ready-made and saved voices. try_voice: save a voice&#x27;s sample as a file. save_voice: make and keep a new voice from a description (it cannot be deleted here). clips: earlier clips. get_clip: fetch an earlier or unfinished clip again.</pre>
 
-<p v-pre><small>[affordances: cost=medium risk=low latency=seconds] (requires: Codex provider active; sound generation enabled; usable credentials)</small></p>
+<p v-pre><small>[affordances: cost=medium risk=low latency=seconds] (requires: Codex provider active; usable credentials)</small></p>
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |

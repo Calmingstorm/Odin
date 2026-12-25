@@ -6,15 +6,14 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.44.0] - 2026-12-24
 
-Odin can make sound: music, ambience, effects and speech, with the ChatGPT login he already uses. It is off until you
-switch it on, and nothing else changes. No migration is needed.
+Odin can make sound: music, ambience, effects and speech, with the ChatGPT login he already uses. No migration is needed.
 
 ### Added
 - **Sound (`generate_audio`, `audio_library`):** OpenAI Sound as two tools. Odin describes what to hear and posts the
   finished file, up to 180 seconds a clip: music without singing, ambience, sound effects and speech. It uses the ChatGPT
-  login of the chat, so there is no key to add; OpenAI's limits for Sound on that plan apply. Switch it on with
-  `sound.openai.enabled` or on System > Config > Models & AI; it works at once and needs `openai_codex.enabled`, whichever
-  provider the chat model comes from.
+  login of the chat, so there is no key to add; OpenAI's limits for Sound on that plan apply. Both tools are there while a
+  ChatGPT login is connected, whichever provider the chat model comes from, and each can be switched off on the Tools page
+  like any other.
   - **Longer clips:** an earlier clip can be continued, spoken ones in the same voice. The result is one file with the old
     and the new part.
   - **Voices:** about 200 ready-made ones, found by describing them ("calm older man"), or a new one made from a
@@ -29,8 +28,9 @@ switch it on, and nothing else changes. No migration is needed.
   - OpenAI has no public interface for this. Odin uses the one of ChatGPT's own Sound plugin, which OpenAI can change.
 
 ### Upgrade notes
-- `generate_audio` and `audio_library` are now names of built-in tools, also while Sound is off. If you have a skill of your
-  own with one of these names, rename it: it no longer loads.
+- If a ChatGPT login is connected, Odin has the two new tools right after the update.
+- `generate_audio` and `audio_library` are now names of built-in tools, also without a ChatGPT login or while they are
+  switched off. If you have a skill of your own with one of these names, rename it: it no longer loads.
 - `numpy` is now named as a dependency. It was already installed with every Odin, through `fastembed`.
 
 ## [4.43.0] - 2026-12-24
