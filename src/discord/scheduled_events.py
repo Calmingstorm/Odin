@@ -18,12 +18,13 @@ import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 import discord
 
 from ..odin_log import get_logger
-from ..scheduler.scheduler import NonRetryableScheduleError, retry_follows
+from ..scheduler.scheduler import NonRetryableScheduleError, retry_follows, use_up_run
 from ..tools import ToolResult
 from ..tools.execution_outcome import OrderEvidence, order_evidence
 from ..tools.nested_payload import validate_nested_payload
@@ -653,7 +654,7 @@ class ScheduledEventHandlers:
         if not channel_id:
             raise RuntimeError(f"Scheduled task {schedule['id']} has no channel_id")
 
-        orders = OrderEvidence()
+        orders = OrderEvidence(use_up=partial(use_up_run, schedule))
         token = order_evidence.set(orders)
         try:
             with self._destination(schedule) as channel:

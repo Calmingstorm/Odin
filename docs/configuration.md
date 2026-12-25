@@ -401,9 +401,10 @@ works at once.
   [voice notes](chat-audio.md) need, FFmpeg 6.1 or newer and bubblewrap; without them the
   reply names the saved file.
 - **No double orders:** an order OpenAI accepted is never sent again automatically. A
-  scheduled run that ordered something is therefore not repeated by its retries when a
-  later step fails; it runs again at its next time. A clip that could not be fetched or
-  posted stays in the list, and `audio_library` gets it again.
+  scheduled run that ordered something is therefore not started again, not by its retries
+  when a later step fails, nor by an edit or a restart of Odin while it runs; the schedule
+  goes on at its next time. A clip that could not be fetched or posted stays in the list,
+  and `audio_library` gets it again.
 - **Saved voices** stay in the ChatGPT account that made them. Odin cannot delete them.
 - OpenAI offers no public interface for this. Odin uses the one of ChatGPT's own Sound
   plugin, which OpenAI can change at any time.

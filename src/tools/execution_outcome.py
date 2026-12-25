@@ -1,6 +1,7 @@
 """Code-owned outcome provenance, never inferred from handler output bytes."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -29,6 +30,8 @@ class OrderEvidence:
     """What one scheduled run ordered from outside services. Agents and tasks started in the
     run share the object, also when they outlive it."""
 
+    # Makes sure, also across a restart, that nothing starts this run a second time.
+    use_up: Callable[[], Awaitable[None]] | None = None
     orders: int = 0  # sent and not refused, answered or not
     repeated: bool = False  # the run failed and starts over: the rest of it orders nothing
 
@@ -38,13 +41,20 @@ order_evidence: ContextVar[OrderEvidence | None] = ContextVar(
 )
 
 
-def order_begins() -> bool:
-    """Count an order before it is sent. False: the run starts over and will order this itself."""
+async def order_begins() -> bool:
+    """Call it before an order is sent. False: the run starts over and will order this itself."""
     run = order_evidence.get()
-    if run is not None:
-        if run.repeated:
-            return False
-        run.orders += 1
+    if run is None:
+        return True
+    if run.repeated:
+        return False
+    run.orders += 1  # before anything is awaited: from here on the run is not retried
+    if run.use_up is not None:
+        try:
+            await run.use_up()
+        except BaseException:
+            run.orders -= 1
+            raise
     return True
 
 

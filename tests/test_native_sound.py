@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -15,8 +16,8 @@ import discord
 from src.config.schema import Config
 from src.discord.housekeeping import Housekeeping
 from src.discord.native_tools import sound as layer
-from src.scheduler.scheduler import NonRetryableScheduleError
-from src.tools.execution_outcome import ToolFailure, order_evidence
+from src.scheduler.scheduler import NonRetryableScheduleError, Scheduler
+from src.tools.execution_outcome import OrderEvidence, ToolFailure, order_evidence
 from src.tools.recovery import UNSAFE_TO_RETRY
 from src.tools.risk_classifier import RiskLevel, classify_tool
 from src.tools.sound import SoundError, service
@@ -371,6 +372,116 @@ async def test_an_agent_left_from_a_run_that_is_repeated_orders_nothing(
     if max_retries:
         await run(action="workflow", steps=[VOICE], max_retries=max_retries, retry_count=1)
         assert len(openai.saved["one"]) == 1
+
+
+@pytest.fixture
+def scheduler(bot, tmp_path, monkeypatch):
+    """The real one with its file. Called a second time it is Odin's next start."""
+    monkeypatch.setattr(Scheduler, "_compute_retry_at",
+                        lambda _self, _schedule: datetime.now(UTC).isoformat())
+
+    def start() -> Scheduler:
+        scheduler = Scheduler(str(tmp_path / "schedules.json"))
+        scheduler._callback = bot.scheduled_events._on_scheduled_task
+        return scheduler
+
+    return start
+
+
+@pytest.fixture
+def report(bot):
+    """What scheduled runs post. While ``may_end`` is clear, a run waits in its report."""
+    report = SimpleNamespace(begun=asyncio.Event(), may_end=asyncio.Event())
+    report.may_end.set()
+    channel = FakeChannel(id=777)
+
+    async def send(*_args, **_kwargs):
+        report.begun.set()
+        await report.may_end.wait()
+
+    channel.send = send
+    bot.get_channel = lambda _id: channel
+    return report
+
+
+NEW_TIME = "2099-01-01T08:00:00"
+
+
+@pytest.mark.parametrize("edit, next_run", [
+    ({"max_retries": 0}, None), ({"channel_id": "778"}, None),
+    ({"run_at": f"{NEW_TIME}+00:00"}, NEW_TIME),
+])
+async def test_an_edit_while_a_run_orders_does_not_start_it_again(
+    openai, scheduler, report, edit, next_run,
+):
+    timer = scheduler()
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1,
+                          run_at=(datetime.now(UTC) - timedelta(seconds=2)).isoformat())
+    report.may_end.clear()
+    run = asyncio.create_task(timer._tick())
+    await asyncio.wait_for(report.begun.wait(), 10)
+    await timer.update(row["id"], **edit)
+    report.may_end.set()
+    await run
+    await timer._tick()
+    assert len(openai.saved["one"]) == 1
+    [kept] = timer.list_all()
+    assert (kept.get("next_run") or "")[:19] == (next_run or "")
+
+
+@pytest.mark.parametrize("timing", [
+    {"cron": "0 8 * * *"}, {"trigger": {"source": "generic", "event": "voice"}}])
+async def test_a_retry_that_ordered_does_not_start_again_with_odin(
+    openai, scheduler, report, timing,
+):
+    timer = scheduler()
+    row = await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1, **timing)
+    openai.fail["create_voice"] = [SoundError("The limit of OpenAI Sound is reached.")]
+    await timer.run_now(row["id"])
+    assert timer.list_all()[0]["retry_at"] and not openai.saved["one"]
+    report.begun.clear()
+    report.may_end.clear()
+    await timer._tick(wait=False)
+    await asyncio.wait_for(report.begun.wait(), 10)
+    await timer.stop()
+    report.may_end.set()
+    timer = scheduler()
+    [kept] = timer.list_all()
+    await timer._tick()
+    assert len(openai.saved["one"]) == 1
+    assert kept.get("next_run") == row.get("next_run")  # the next regular run is still to come
+
+
+async def test_an_order_that_was_refused_leaves_the_retry(openai, scheduler, report):
+    timer = scheduler()
+    await timer.add("Voice", "workflow", "777", steps=[VOICE], max_retries=1,
+                    run_at=(datetime.now(UTC) - timedelta(seconds=2)).isoformat())
+    openai.fail["create_voice"] = [SoundError("The limit of OpenAI Sound is reached.")]
+    await timer._tick()
+    assert not openai.saved["one"]
+    await timer._tick()
+    assert len(openai.saved["one"]) == 1 and timer.list_all() == []
+
+
+async def test_no_order_goes_out_before_its_run_is_marked_as_used_up(bot, openai):
+    marked = asyncio.Event()
+    run = OrderEvidence(use_up=marked.wait)
+    token = order_evidence.set(run)
+    try:
+        both = [asyncio.create_task(call(bot, *RAIN.values())) for _ in range(2)]
+        async with asyncio.timeout(10):
+            while run.orders < 2:
+                await asyncio.sleep(0.01)
+        assert openai.orders() == []
+        marked.set()
+        await asyncio.gather(*both)
+        assert len(openai.orders()) == 2
+        run.use_up = AsyncMock(side_effect=OSError("no space left"))
+        with pytest.raises(OSError):
+            await call(bot, *RAIN.values())
+        assert len(openai.orders()) == run.orders == 2
+    finally:
+        order_evidence.reset(token)
 
 
 async def test_a_scheduled_run_that_ordered_nothing_keeps_its_retries(run, openai):

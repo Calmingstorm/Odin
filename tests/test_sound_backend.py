@@ -185,13 +185,17 @@ async def _gateway_waited_too_long(_request):
     return web.Response(status=408)
 
 
+async def _accepted_without_a_receipt(_request):
+    return web.Response(status=202)
+
+
 async def _no_answer(_request):
     return web.Response(body=b": ping\n\n", content_type="text/event-stream")
 
 
 @pytest.mark.parametrize("answer, words", [
     (_hang_up, "was lost"), (_bad_gateway, "HTTP 502"), (_gateway_waited_too_long, "HTTP 408"),
-    (_no_answer, "no answer")])
+    (_accepted_without_a_receipt, "HTTP 202"), (_no_answer, "no answer")])
 @pytest.mark.parametrize("function, sent", [("extend_audio", True), ("get_audio_result", False)])
 async def test_only_an_order_without_an_answer_may_have_been_carried_out(
     service, backend, answer, words, function, sent,
@@ -216,11 +220,12 @@ async def _answer(response):
     (refused("Upstream timeout.", "internal", 504), False),
     (refused("Upstream timeout.", "resource_exhausted", 503), False),
     (refused("Upstream timeout.", "not_found", 499), False),
-    (refused("Upstream timeout.", "deadline_exceeded", None, retryable=False), False),
-    (refused("Upstream timeout.", "unknown", None), False),
+    (refused("Upstream timeout.", "deadline_exceeded", None), False),
+    (refused("Upstream timeout.", "unknown", None, retryable=False), False),
+    (refused("Upstream timeout.", "unknown", None, code="invalid_response"), False),
     (_rpc_error(-32603), False), (_rpc_error(-32000), False),
     # Refusals like the service has sent them, and calls that were never run.
-    (refused("Upstream timeout.", "unknown", None, retryable=False), True),
+    (refused("Upstream timeout.", "unknown", None, code="invalid_transcript"), True),
     (refused("Upstream timeout.", "failed_precondition", 200), True),
     (refused("Upstream timeout.", "not_found", 404), True),
     ({"isError": True, "content": [{"type": "text", "text": "Upstream timeout."}],

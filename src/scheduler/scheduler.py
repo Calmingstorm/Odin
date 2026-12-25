@@ -232,9 +232,17 @@ WEBHOOK_MAX_URL_LEN = 2048
 WEBHOOK_MAX_BODY_LEN = 1_000_000  # 1 MB
 REMOVED_TRIGGER_SOURCES = frozenset({"discord_reaction", "discord_message", "grafana"})
 
-_execution_admission: ContextVar[tuple[object, str, str] | None] = ContextVar(
+_execution_admission: ContextVar[tuple[Scheduler, str, str] | None] = ContextVar(
     "scheduler_execution_admission", default=None
 )
+
+
+async def use_up_run(schedule: dict) -> None:
+    """The run going on now is about to order something from outside: nothing may start it
+    again, neither its retry after a restart nor its due time after an edit."""
+    admitted = _execution_admission.get()
+    if admitted is not None:
+        await admitted[0]._use_up(schedule)
 
 
 def _reject_multiple_timing_modes(
@@ -408,6 +416,22 @@ class Scheduler:
                     await self._publish(candidate)
                     schedule["run_started_at"] = started
                     return
+
+    async def _use_up(self, schedule: dict) -> None:
+        async with self._lock:
+            candidate = copy.deepcopy(self._schedules)
+            for current in candidate:
+                if current.get("id") != schedule.get("id"):
+                    continue
+                # Only what this run was started for: an edit may have set a new time.
+                spent = [key for key in ("retry_at", "next_run")
+                         if key in current and current[key] == schedule.get(key)
+                         and (key == "retry_at" or schedule.get("one_time"))]
+                for key in spent:
+                    del current[key]
+                if spent:
+                    await self._publish(candidate)
+                return
 
     async def _admit_reserved_execution(self, schedule: dict) -> bool:
         """Fence queued work against acknowledged CRUD before effects start.

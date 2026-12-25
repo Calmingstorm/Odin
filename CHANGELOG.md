@@ -25,7 +25,7 @@ switch it on, and nothing else changes. No migration is needed.
   - **Large files:** a WAV over the chat's limit (about 54 seconds on Discord) is posted as an MP3. That needs FFmpeg 6.1
     or newer and bubblewrap, as voice notes do; without them Odin names the saved file.
   - An order OpenAI accepted is never sent a second time automatically: a scheduled run that ordered something is not
-    repeated by its retries. If posting fails, the clip can be fetched again.
+    started again by a retry, an edit or a restart. If posting fails, the clip can be fetched again.
   - OpenAI has no public interface for this. Odin uses the one of ChatGPT's own Sound plugin, which OpenAI can change.
 
 ### Upgrade notes

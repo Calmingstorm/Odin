@@ -47,6 +47,7 @@ class Clip:
 
 
 _COLUMNS = ", ".join(column.name for column in fields(Clip))
+_CLIP_ROW = f" INTO clips ({_COLUMNS}) VALUES ({', '.join('?' for _ in fields(Clip))})"
 
 
 def new_id() -> str:
@@ -57,9 +58,9 @@ class ClipLibrary:
     def __init__(self, directory: Path = DIRECTORY) -> None:
         self.directory = directory
         self._lock = threading.Lock()
-        # Rows still to be written. What could not be is written at the next use of the
-        # list: it may be the only record of a clip that was ordered.
-        self._unwritten: dict[str, Clip] = {}
+        # Rows still to be written, by statement and ID. What could not be is written at the
+        # next use of the list: it may be the only record of something that was ordered.
+        self._unwritten: dict[tuple[str, str], tuple] = {}
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -74,15 +75,26 @@ class ClipLibrary:
                     "NOT NULL, speech INTEGER NOT NULL, voice TEXT NOT NULL, seconds REAL NOT "
                     "NULL, gain REAL NOT NULL, digest TEXT NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS voices (id TEXT PRIMARY KEY, account TEXT)")
-                for clip in self._unwritten.values():
-                    self._put(db, "INSERT OR REPLACE", clip)
+                for (statement, _id), row in self._unwritten.items():
+                    db.execute(statement, row)
                 yield db
             self._unwritten.clear()
 
+    def _write(self, statement: str, *rows: tuple) -> None:
+        with self._lock:
+            self._unwritten |= {(statement, row[0]): row for row in rows}
+        self.catch_up()
+
+    def catch_up(self) -> None:
+        """Write what is left over."""
+        if self._unwritten:
+            with self._db():
+                pass
+
     @staticmethod
-    def _put(db: sqlite3.Connection, insert: str, clip: Clip) -> None:
-        row = [json.dumps(value) if isinstance(value, tuple) else value for value in astuple(clip)]
-        db.execute(f"{insert} INTO clips ({_COLUMNS}) VALUES ({', '.join('?' * len(row))})", row)
+    def _row(clip: Clip) -> tuple:
+        return tuple(json.dumps(value) if isinstance(value, tuple) else value
+                     for value in astuple(clip))
 
     @staticmethod
     def _clip(row: tuple) -> Clip:
@@ -94,13 +106,10 @@ class ClipLibrary:
     def add(self, clip: Clip) -> None:
         """A new row. Never takes the place of a clip that already has this ID."""
         with self._db() as db:
-            self._put(db, "INSERT", clip)
+            db.execute("INSERT" + _CLIP_ROW, self._row(clip))
 
     def save(self, clip: Clip) -> None:
-        with self._lock:
-            self._unwritten[clip.id] = clip
-        with self._db():
-            pass
+        self._write("INSERT OR REPLACE" + _CLIP_ROW, self._row(clip))
 
     def get(self, clip_id: str) -> Clip | None:
         with self._db() as db:
@@ -117,9 +126,8 @@ class ClipLibrary:
 
     def own_voices(self, account: str | None, voice_ids: list[str]) -> None:
         """Remember which login a saved voice belongs to: no other one can use it."""
-        with self._db() as db:
-            db.executemany("INSERT OR REPLACE INTO voices (id, account) VALUES (?, ?)",
-                           [(voice, account) for voice in voice_ids])
+        self._write("INSERT OR REPLACE INTO voices (id, account) VALUES (?, ?)",
+                    *((voice, account) for voice in voice_ids))
 
     def voice_owner(self, voice_id: str) -> str | None:
         with self._db() as db:

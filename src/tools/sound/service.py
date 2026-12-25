@@ -27,6 +27,7 @@ MAX_SECONDS = 180.0
 _POLL_SECONDS = 5.0
 _WAIT_SECONDS = 240.0  # a tool call has 300 s by default
 _CATALOG_SECONDS = 3600.0
+_CATCH_UP_SECONDS = 5.0
 _VOICE = re.compile(r"voice_[A-Za-z0-9_-]+")
 
 
@@ -142,8 +143,15 @@ class SoundStudio:
         self._get_config = get_config
         self._get_workspace = get_workspace
         self._catalog: tuple[float, list[Voice]] = (0.0, [])
+        self._catching_up: asyncio.Task | None = None
 
     async def close(self) -> None:
+        if self._catching_up is not None:
+            self._catching_up.cancel()
+        try:
+            await asyncio.to_thread(self._library.catch_up)
+        except (OSError, sqlite3.Error) as error:
+            log.warning("sound: the clip list lacks what was made last (%s)", type(error).__name__)
         await self._backend.close()
 
     def _check(self) -> None:
@@ -166,7 +174,7 @@ class SoundStudio:
     async def _order(self, function: str, arguments: dict[str, Any],
                      account: str | None = None) -> Reply:
         """Send an order, once. A scheduled run is not started over after it."""
-        if not order_begins():
+        if not await order_begins():
             raise SoundError("The scheduled run this belongs to failed and is being repeated, so "
                              "nothing was ordered here.")
         try:
@@ -190,6 +198,18 @@ class SoundStudio:
             await asyncio.to_thread(write, *what)
         except (OSError, sqlite3.Error) as error:
             log.warning("sound: the clip list cannot be written now (%s)", type(error).__name__)
+            if self._catching_up is None or self._catching_up.done():
+                self._catching_up = asyncio.create_task(self._catch_up())
+
+    async def _catch_up(self) -> None:
+        """Write what the list still lacks as soon as it can be, also if nobody uses it."""
+        pause = _CATCH_UP_SECONDS
+        while True:
+            await asyncio.sleep(pause)
+            try:
+                return await asyncio.to_thread(self._library.catch_up)
+            except (OSError, sqlite3.Error):
+                pause = min(pause * 2, 300.0)
 
     # --- clips -------------------------------------------------------------
 

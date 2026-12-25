@@ -336,6 +336,25 @@ async def test_a_clip_ordered_while_the_list_was_busy_is_in_it_afterwards(
     assert ClipLibrary(studio._library.directory).get(clip.id).ready
 
 
+@pytest.mark.parametrize("shutdown", [False, True], ids=["a little later", "at the shutdown"])
+async def test_what_was_ordered_is_written_down_also_when_nobody_asks_for_it(
+    studio, openai, monkeypatch, shutdown,
+):
+    first = await studio.make(order())
+    monkeypatch.setattr(library, "_BUSY_SECONDS", 0.01)
+    monkeypatch.setattr(service, "_CATCH_UP_SECONDS", 60.0 if shutdown else 0.01)
+    with closing(sqlite3.connect(studio._library.directory / "clips.sqlite3")) as other:
+        openai.before = lambda _function: (
+            other.in_transaction or other.execute("BEGIN IMMEDIATE"))
+        voice = await studio.save_voice("A calm man.", "Good evening.")
+    if shutdown:
+        await studio.close()
+        assert openai.closed
+    else:
+        await asyncio.wait_for(studio._catching_up, 10)
+    assert ClipLibrary(studio._library.directory).voice_owner(voice) == first.account
+
+
 async def _stopped(studio, openai):
     openai.fail["generate_audio"] = [asyncio.CancelledError()]
     with pytest.raises(asyncio.CancelledError):

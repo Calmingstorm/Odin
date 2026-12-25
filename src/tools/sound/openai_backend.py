@@ -68,24 +68,24 @@ _SAYS_NO = _LIMITED | {
     "invalid_argument", "failed_precondition", "out_of_range", "not_found", "already_exists",
     "permission_denied", "unauthenticated", "unimplemented",
 }
-_GAVE_UP = frozenset({
-    "internal", "unavailable", "deadline_exceeded", "timeout", "aborted", "cancelled", "data_loss",
-})
+# Reasons it gives for not taking an order, also under the category "unknown".
+_WHY_NOT = frozenset({"invalid_transcript", "voice_required"})
 _BAD_CALL = frozenset({-32700, -32600, -32601, -32602})  # JSON-RPC: the call was never run
 
 
-def _gateway_gave_up(status: int) -> bool:
-    """What stands before a service answers like this also when an order went through."""
-    return status >= 500 or status in (408, 499)
+def _turned_down(status: int) -> bool:
+    """Whether an HTTP status rules out that anything was made. A 408 or 499 does not: it
+    comes from something in front of the service that stopped waiting for it."""
+    return 400 <= status < 500 and status not in (408, 499)
 
 
 def _no_order(detail: dict, category: str) -> bool:
-    """Whether the service's error says that it turned the order down before making anything."""
+    """Whether the service's error says that it turned the order down before making anything.
+    "Not retryable" does not say that: it is just as true of an order that went through."""
     status = detail.get("upstream_status")
     if isinstance(status, int) and status >= 400:
-        return not _gateway_gave_up(status)
-    return category in _SAYS_NO or (
-        detail.get("retryable") is False and category not in _GAVE_UP)
+        return _turned_down(status)
+    return category in _SAYS_NO or str(detail.get("code")) in _WHY_NOT
 
 
 def _told(text: object, refused: bool) -> str:
@@ -299,7 +299,7 @@ class OpenAISoundBackend:
         if status in (401, 403):
             return _LoginRefusedError(
                 f"OpenAI Sound does not accept this ChatGPT login (HTTP {status}).")
-        return SoundError(f"OpenAI Sound answered HTTP {status}.", sent=_gateway_gave_up(status))
+        return SoundError(f"OpenAI Sound answered HTTP {status}.", sent=not _turned_down(status))
 
     @staticmethod
     async def _read_answer(resp: aiohttp.ClientResponse, call_id: int) -> dict | None:
