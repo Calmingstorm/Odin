@@ -311,7 +311,7 @@ const outsideFrame = () => {
     const line = args.closest('.output-inline-summary');
     range.setStartAfter(args);
     range.setEndAfter(line.lastChild);
-    if (innerWidth >= 1280 && range.toString().trim() && range.getBoundingClientRect().right > line.getBoundingClientRect().right + 1) found.add('the arguments of a log line push its result out of view');
+    if (range.toString().trim() && range.getBoundingClientRect().right > line.getBoundingClientRect().right + 1) found.add('the arguments of a log line push its result out of view');
   }
   // The last button of a row is no use beyond the edge of its table. On a phone wide tables may scroll, the list of schedules doesn't.
   for (const button of app.querySelectorAll('.table-responsive td .btn')) {

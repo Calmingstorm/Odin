@@ -434,15 +434,6 @@ input[type="checkbox"]:disabled:not(.toggle-switch input) { cursor: not-allowed;
   .output-event-row button { line-height: 28px; min-width: 24px; }
 }
 
-@media (max-width: 600px) {
-  .output-event-row:has(.output-compact-warning) {
-    display: grid;
-    grid-template-columns: minmax(0, auto) minmax(2ch, 1fr);
-  }
-  .output-event-row .output-compact-warning { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
-  .output-event-row:has(.output-compact-warning) .output-event-heading { max-width: 100%; }
-}
-
 /* Six switches plus the disclosure need more than a tablet's content lane. */
 .discord-guild-header .rounded-full { flex: none; }
 @media (max-width: 1100px) {

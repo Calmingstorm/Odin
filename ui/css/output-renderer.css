@@ -58,6 +58,11 @@
   .output-event-heading .log-ts { max-width: 8ch; overflow: hidden; }
   .output-event-heading .log-compact-action { max-width: 10ch; }
   .output-inline-summary .log-compact-agent { max-width: 10ch; }
+  /* Beside the heading only two or three letters of the summary would fit: it gets a line of its own, after a warning if there is one. */
+  .output-event-row { flex-wrap: wrap; row-gap: 0; padding-bottom: .25rem; }
+  .output-event-heading { flex-basis: 100%; max-width: 100%; }
+  .output-summary-separator { display: none; }
+  .output-inline-summary .log-compact-arguments { max-width: 30%; }
 }
 @media (max-width: 360px) {
   .output-event-row, .output-event-heading { gap: .25rem; }

@@ -36,8 +36,8 @@ to a wide screen. No settings change or migration is needed.
   attach, the box, Stop and send share one row.
 - **Schedules:** an error in the run history is no longer cut short on the page, and on a phone all buttons of a schedule
   fit.
-- **Logs:** the activity timeline has readable times, its bars start on one line, and from tablet width on the result of
-  a tool stays in view beside its arguments.
+- **Logs:** the activity timeline has readable times, and its bars start on one line. In Live Tail the result of a tool
+  stays in view beside its arguments; on a phone it has a line of its own.
 - **Section tabs:** in a narrow window the open tab could be out of sight. It now moves into view, and the edges fade
   while there are more tabs.
 - **LLM Config:** the warning about the auxiliary model stood below the account, as if the account had a problem. It is

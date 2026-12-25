@@ -101,6 +101,8 @@ async function assertInlineControls(page, row, label) {
       position: controls ? getComputedStyle(controls).position : 'static',
       overflow: getComputedStyle(summary).overflow, ellipsis: getComputedStyle(summary).textOverflow };
   });
+  // On a phone the summary has a line of its own below the controls, so nothing separates the two.
+  const ownLine = page.viewportSize().width <= 600;
   assert.equal(state.opacity, '1', `${label}: controls painted without hover/focus`);
   assert.equal(state.position, 'static', `${label}: controls occupy normal flow`);
   assert.deepEqual(state.headingOrder, ['log-ts', 'log-level', ...(state.action ? ['log-compact-action', 'output-control-separator'] : []), 'output-compact-actions', ...(state.hasSummary ? ['output-summary-separator'] : [])]);
@@ -114,7 +116,8 @@ async function assertInlineControls(page, row, label) {
     assert.equal(separator.text, ' — ', `${label}: em dash has a space on either side`);
     assert.equal(separator.sharedStyle, true, `${label}: em dash shares the pipe's styling`);
     assert.equal(separator.inButton, false, `${label}: em dash never forms part of a button label`);
-    assert.ok(separator.width > 0 && separator.left >= state.actions.right && separator.right <= state.summary.left, `${label}: em dash occupies its own space after controls and before summary: ${JSON.stringify(state)}`);
+    if (ownLine) assert.equal(separator.width, 0, `${label}: no em dash between two lines`);
+    else assert.ok(separator.width > 0 && separator.left >= state.actions.right && separator.right <= state.summary.left, `${label}: em dash occupies its own space after controls and before summary: ${JSON.stringify(state)}`);
   }
   for (const separator of [...state.separators, ...state.summarySeparators]) {
     assert.equal(separator.hidden, 'true', `${label}: separator is decorative for assistive technology`);
@@ -125,14 +128,15 @@ async function assertInlineControls(page, row, label) {
     }, separator.dim), `${label}: separator uses the dim text token`);
   }
   assert.ok(state.summary.width > 0, `${label}: summary has a remaining-width lane: ${JSON.stringify(state)}`);
-  assert.ok(state.actions.right <= state.summary.left, `${label}: controls never overlap/cover the summary: ${JSON.stringify(state)}`);
+  if (ownLine) assert.ok(state.summary.top >= state.actions.bottom && state.summary.width >= state.event.width * 0.7, `${label}: the summary has its own line: ${JSON.stringify(state)}`);
+  else assert.ok(state.actions.right <= state.summary.left, `${label}: controls never overlap/cover the summary: ${JSON.stringify(state)}`);
   assert.ok(state.summary.right <= state.event.right + 1, `${label}: summary truncates at the right edge`);
   assert.ok(state.event.right <= page.viewportSize().width, `${label}: compact row stays inside viewport`);
   assert.equal(state.overflow, 'hidden');
   assert.equal(state.ellipsis, 'ellipsis');
   for (const button of state.buttons) {
     assert.ok(button.visible && button.hit, `${label}: text control is visible and hit-testable without hover`);
-    assert.ok(button.left >= state.event.left && button.right <= state.summary.left, `${label}: each control stays in the left block`);
+    assert.ok(button.left >= state.event.left && button.right <= (ownLine ? state.event.right + 1 : state.summary.left), `${label}: each control stays in the left block`);
     assert.ok(button.top >= state.event.top && button.bottom <= state.event.bottom + 1, `${label}: controls stay on the event line`);
     assert.equal(button.border, '0px', `${label}: no button border`);
     assert.equal(button.background, 'rgba(0, 0, 0, 0)', `${label}: no button background, including pressed Wrap`);
