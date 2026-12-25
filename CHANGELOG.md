@@ -24,11 +24,13 @@ switch it on, and nothing else changes. No migration is needed.
   - **Loudness:** clips are raised to a normal volume, since OpenAI's speech and quiet sounds arrive very quiet.
   - **Large files:** a WAV over the chat's limit (about 54 seconds on Discord) is posted as an MP3. That needs FFmpeg 6.1
     or newer and bubblewrap, as voice notes do; without them Odin names the saved file.
-  - An order OpenAI accepted is never sent a second time automatically, also not by a schedule's retries. If posting fails,
-    the clip can be fetched again.
+  - An order OpenAI accepted is never sent a second time automatically: a scheduled run that ordered something is not
+    repeated by its retries. If posting fails, the clip can be fetched again.
   - OpenAI has no public interface for this. Odin uses the one of ChatGPT's own Sound plugin, which OpenAI can change.
 
 ### Upgrade notes
+- `generate_audio` and `audio_library` are now names of built-in tools, also while Sound is off. If you have a skill of your
+  own with one of these names, rename it: it no longer loads.
 - `numpy` is now named as a dependency. It was already installed with every Odin, through `fastembed`.
 
 ## [4.43.0] - 2026-12-24

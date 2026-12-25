@@ -20,8 +20,9 @@ LINK = "https://files.oaiusercontent.com/raw/one?sig=SIGNATURE"
 class Pool:
     """The shared login pool, as far as this client uses it."""
 
-    def __init__(self, count: int = 2, *, broken: tuple[int, ...] = ()) -> None:
-        self.count, self.broken = count, broken
+    def __init__(self, count: int = 2, *, broken: tuple[int, ...] = (),
+                 nameless: tuple[int, ...] = ()) -> None:
+        self.count, self.broken, self.nameless = count, broken, nameless
 
     def is_configured(self) -> bool:
         return self.count > 0
@@ -34,10 +35,11 @@ class Pool:
     async def token_for(self, index: int):
         if index in self.broken:
             raise RuntimeError("signed out")
-        return f"token-{index}", f"account-{index}"
+        return f"token-{index}", None if index in self.nameless else f"account-{index}"
 
     def describe_accounts(self) -> list[dict]:
-        return [{"index": index, "key": opaque_account_key(f"account-{index}"),
+        return [{"index": index, "key": None if index in self.nameless
+                 else opaque_account_key(f"account-{index}"),
                  "is_current": index == 0, "configured": True} for index in range(self.count)]
 
 
@@ -157,7 +159,7 @@ async def test_all_logins_turned_away_is_reported_after_one_try_each(service, ba
     service.answers = [web.Response(status=429), web.Response(status=429)]
     with pytest.raises(SoundError, match="limit of OpenAI Sound is reached") as caught:
         await backend(Pool()).call("generate_audio", {})
-    assert caught.value.refused and not caught.value.sent and len(service.seen) == 2
+    assert not caught.value.sent and len(service.seen) == 2
 
 
 @pytest.mark.parametrize("answer", [
@@ -170,22 +172,39 @@ async def test_a_refused_order_goes_to_no_other_login(service, backend, answer):
     assert len(service.seen) == 1
 
 
-async def test_a_connection_lost_after_sending_is_not_repeated(service, backend):
-    async def hang_up(request):
-        request.transport.close()
-        return web.Response()
-
-    service.answers = [hang_up]
-    with pytest.raises(SoundError, match="was lost") as caught:
-        await backend(Pool()).call("extend_audio", {})
-    assert caught.value.sent and len(service.seen) == 1
+async def _hang_up(request):
+    request.transport.close()
+    return web.Response()
 
 
-async def test_an_answer_that_ends_without_a_result_counts_as_sent(service, backend):
-    service.answers = [web.Response(body=b": ping\n\n", content_type="text/event-stream")]
-    with pytest.raises(SoundError, match="no answer") as caught:
-        await backend(Pool()).call("generate_audio", {})
-    assert caught.value.sent
+async def _bad_gateway(_request):
+    return web.Response(status=502)
+
+
+async def _no_answer(_request):
+    return web.Response(body=b": ping\n\n", content_type="text/event-stream")
+
+
+@pytest.mark.parametrize("answer, words", [
+    (_hang_up, "was lost"), (_bad_gateway, "HTTP 502"), (_no_answer, "no answer")])
+@pytest.mark.parametrize("function, sent", [("extend_audio", True), ("get_audio_result", False)])
+async def test_only_an_order_without_an_answer_may_have_been_carried_out(
+    service, backend, answer, words, function, sent,
+):
+    service.answers = [answer]
+    with pytest.raises(SoundError, match=words) as caught:
+        await backend(Pool()).call(function, {})
+    assert caught.value.sent is sent and len(service.seen) == 1
+
+
+async def test_a_login_that_cannot_be_named_again_is_not_used(service, backend):
+    """Its clips could be asked for with another login later, or continued by it."""
+    service.answers = [made()]
+    reply = await backend(Pool(2, nameless=(0,))).call("generate_audio", {})
+    assert reply.account == opaque_account_key("account-1")
+    with pytest.raises(SoundError, match="cannot tell its ChatGPT logins apart"):
+        await backend(Pool(2, nameless=(0, 1))).call("generate_audio", {})
+    assert [headers["Authorization"] for headers, _ in service.seen] == ["Bearer token-1"]
 
 
 async def test_a_service_that_is_not_there_was_never_sent_an_order(
@@ -225,8 +244,21 @@ async def test_a_refusal_shows_the_services_words_without_ids_and_links(service,
         "file-abcdefgh1234 sediment://file_00000000abcd", "content_policy")]
     with pytest.raises(SoundError) as caught:
         await backend(Pool()).call("generate_audio", {})
-    assert caught.value.refused and caught.value.category == "content_policy"
+    assert not caught.value.sent and caught.value.category == "content_policy"
     assert str(caught.value) == "OpenAI Sound refused: This prompt was blocked. See and."
+
+
+async def test_a_refusal_never_names_the_login(service, backend, caplog):
+    service.answers = [refused(
+        "Account 123e4567-e89b-12d3-a456-426614174000 (jane.doe+x@mail.example.com, "
+        "user-AbCdEf123456, account-223e4567-e89b-12d3-a456-426614174000) can't use "
+        "user-friendly names: 181 > maximum 180.",
+        "permission_denied")]
+    with pytest.raises(SoundError) as caught:
+        await backend(Pool()).call("generate_audio", {})
+    assert str(caught.value) == (
+        "OpenAI Sound refused: Account (, , ) can't use user-friendly names: 181 > maximum 180.")
+    assert "example.com" not in caplog.text and "4266" not in caplog.text
 
 
 async def test_a_protocol_error_is_a_refusal(service, backend):

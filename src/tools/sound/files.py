@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import struct
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -105,8 +106,9 @@ def write_wav(path: Path, wav: Wav) -> str:
         "<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(wav.pcm), b"WAVE", b"fmt ", 16, 1, wav.channels,
         wav.rate, wav.rate * stride, stride, 16, b"data", len(wav.pcm))
     path.parent.mkdir(mode=0o700, exist_ok=True)
-    part = path.with_name(f".{path.name}.part")
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    # Its own temporary file: the same clip may be fetched twice at once.
+    part = path.with_name(f".{path.name}.{secrets.token_hex(4)}.part")
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with open(fd, "wb") as out:
             out.write(header)

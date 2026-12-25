@@ -396,12 +396,14 @@ works at once.
 - **Files:** every clip is saved as a WAV in the folder `sound` of the local workspace
   (`tools.local_working_dir`) and deleted after 30 days. Posted files stay in the chat.
   Everyone who may use the tools can list and continue the clips of this Odin.
-- **Size:** a WAV over the chat's limit (10 MB, about 54 seconds, or more on a boosted
-  Discord server) is posted as an MP3. That needs what [voice notes](chat-audio.md) need,
-  FFmpeg 6.1 or newer and bubblewrap; without them the reply names the saved file.
-- **No double orders:** an order OpenAI accepted is never sent again automatically, also
-  not by a schedule's retries. A clip that could not be fetched or posted stays in the
-  list, and `audio_library` gets it again.
+- **Size:** a WAV over the chat's limit is posted as an MP3. Discord takes 10 MB (about
+  54 seconds), more on a boosted server; a web chat takes 25 MB. The MP3 needs what
+  [voice notes](chat-audio.md) need, FFmpeg 6.1 or newer and bubblewrap; without them the
+  reply names the saved file.
+- **No double orders:** an order OpenAI accepted is never sent again automatically. A
+  scheduled run that ordered something is therefore not repeated by its retries when a
+  later step fails; it runs again at its next time. A clip that could not be fetched or
+  posted stays in the list, and `audio_library` gets it again.
 - **Saved voices** stay in the ChatGPT account that made them. Odin cannot delete them.
 - OpenAI offers no public interface for this. Odin uses the one of ChatGPT's own Sound
   plugin, which OpenAI can change at any time.

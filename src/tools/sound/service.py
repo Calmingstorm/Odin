@@ -6,6 +6,7 @@ import asyncio
 import base64
 import math
 import re
+import sqlite3
 import time
 import unicodedata
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ...odin_log import get_logger
+from ..execution_outcome import mark_order_placed
 from .files import Wav, WavError, join, read_unchanged, read_wav, write_wav
 from .library import Clip, ClipLibrary, new_id
 from .openai_backend import OpenAISoundBackend, RemoteFile, Reply, SoundError
@@ -161,6 +163,34 @@ class SoundStudio:
             raise SoundError(f"There is no place to save audio: {error}") from None
         return str(directory / f"{file_name(description)}-{clip_id}.wav")
 
+    async def _order(self, function: str, arguments: dict[str, Any],
+                     account: str | None = None) -> Reply:
+        """Send an order, once. A scheduled run is not started over after it."""
+        placed = True  # also when we are stopped while waiting for the answer
+        try:
+            return await self._backend.call(function, arguments, account=account)
+        except SoundError as error:
+            placed = error.sent
+            raise
+        finally:
+            if placed:
+                mark_order_placed()
+
+    async def _list(self, use: Callable[..., Any], *what: Any) -> Any:
+        """Use the clip list before anything is ordered: without it nothing is."""
+        try:
+            return await asyncio.to_thread(use, *what)
+        except (OSError, sqlite3.Error) as error:
+            raise SoundError(f"The clip list cannot be used ({type(error).__name__}), so nothing "
+                             "was done.") from None
+
+    async def _remember(self, write: Callable[..., None], *what: Any) -> None:
+        """Note what was made. It exists by now, so a failure here must not hide it."""
+        try:
+            await asyncio.to_thread(write, *what)
+        except (OSError, sqlite3.Error) as error:
+            log.warning("sound: the clip list could not be written (%s)", type(error).__name__)
+
     # --- clips -------------------------------------------------------------
 
     async def make(self, order: Order) -> Clip:
@@ -190,28 +220,29 @@ class SoundStudio:
                     "Speech needs a voice: find one with audio_library, action voices, and give "
                     "its ID as voice. Nothing was ordered.")
             function = "extend_audio"  # the service speaks "after" a voice
-            account = await asyncio.to_thread(self._library.voice_owner, order.voice)
+            account = await self._list(self._library.voice_owner, order.voice)
             arguments["voice_id"] = order.voice
         elif order.voice:
             raise SoundError("Give the words to speak as script. Nothing was ordered.")
 
+        clip = Clip(clip_id, time.time(), account, (), order.description, path, speech, voice)
+        await self._list(self._library.add, clip)
         started = time.monotonic()
         try:
-            reply = await self._backend.call(function, arguments, account=account)
+            reply = await self._order(function, arguments, account)
         except SoundError as error:
             if error.sent:
                 raise SoundError(
-                    f"{error} The clip may have been made, but it cannot be fetched. "
-                    "Order it again if it is still needed.") from None
+                    f"{error} The clip may have been made, but it cannot be fetched. A new order "
+                    "would make another one.", sent=True) from None
             if error.category == "not_found" and order.voice:
                 raise SoundError(f"{error} Check the voice ID with audio_library.") from None
             raise
         task = reply.task
         if task is None:
-            raise SoundError("OpenAI Sound answered without a clip.")
-        clip = Clip(clip_id, time.time(), reply.account, (*tasks, task), order.description, path,
-                    speech, voice)
-        await asyncio.to_thread(self._library.save, clip)
+            raise SoundError("OpenAI Sound answered without a clip.", sent=True)
+        clip = replace(clip, account=reply.account, tasks=(*tasks, task))
+        await self._remember(self._library.save, clip)
         try:
             clip = await self._keep(clip, reply, before, started + _WAIT_SECONDS)
         except SoundError as error:
@@ -249,7 +280,7 @@ class SoundStudio:
         return base, before, latest.continuation
 
     async def _find(self, clip_id: str) -> Clip:
-        clip = await asyncio.to_thread(self._library.get, clip_id)
+        clip = await self._list(self._library.get, clip_id)
         if clip is None:
             raise SoundError(f"There is no clip {clip_id!r}. audio_library, action clips, "
                              "lists them.")
@@ -263,10 +294,12 @@ class SoundStudio:
             copy = await asyncio.to_thread(read_unchanged, Path(clip.path), clip.digest)
             if copy is not None:
                 return clip
+            clip = replace(clip, digest="")  # what is at its path now is not the clip
         return await self._keep(clip)
 
     async def clips(self) -> list[Clip]:
-        return await asyncio.to_thread(self._library.clips)
+        self._check()
+        return await self._list(self._library.clips)
 
     async def _result(self, task: str, account: str | None) -> Reply:
         return await self._backend.call("get_audio_result", {"task_id": task}, account=account)
@@ -296,7 +329,7 @@ class SoundStudio:
             raise SoundError(
                 f"Clip {clip.id} could not be saved here ({error.strerror}).") from None
         clip = replace(clip, seconds=audio.seconds, gain=gain, digest=digest)
-        await asyncio.to_thread(self._library.save, clip)
+        await self._remember(self._library.save, clip)
         return clip
 
     async def _parts(self, clip: Clip, tasks: tuple[str, ...]) -> tuple[Wav, float]:
@@ -354,7 +387,7 @@ class SoundStudio:
                 break
             page = {**page, "after": after}
         if found:
-            await asyncio.to_thread(
+            await self._remember(
                 self._library.own_voices, account, [voice.id for voice in found])
         return found
 
@@ -363,7 +396,7 @@ class SoundStudio:
         self._check()
         clip_id = new_id()
         path = await self._new_path(clip_id, "voice sample")
-        account = await asyncio.to_thread(self._library.voice_owner, voice_id)
+        account = await self._list(self._library.voice_owner, voice_id)
         reply = await self._backend.call(
             "get_voice", {"voice_id": voice_id, "include_preview": True}, account=account)
         return await self._keep_sample(reply, Clip(
@@ -384,25 +417,25 @@ class SoundStudio:
 
         try:
             return await asyncio.to_thread(save)
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, sqlite3.Error) as error:
             raise SoundError(f"The sample could not be saved ({type(error).__name__}).") from None
 
     async def save_voice(self, description: str, script: str) -> str:
         """Make and keep a voice. The service cannot delete one for us, so this is asked once."""
         self._check()
         try:
-            reply = await self._backend.call(
+            reply = await self._order(
                 "create_voice", {"description": description, "script_hint": _lines(script)})
         except SoundError as error:
             if error.sent:
                 raise SoundError(f"{error} The voice may have been saved: look with audio_library, "
-                                 "action voices, before trying again.") from None
+                                 "action voices, before trying again.", sent=True) from None
             raise
         found = _VOICE.search(str(reply.data.get("voice_id") or "")) or _VOICE.search(reply.text)
         if found is None:
             raise SoundError("OpenAI Sound gave no voice ID. Look with audio_library, action "
-                             "voices, before trying again.")
-        await asyncio.to_thread(self._library.own_voices, reply.account, [found.group(0)])
+                             "voices, before trying again.", sent=True)
+        await self._remember(self._library.own_voices, reply.account, [found.group(0)])
         return found.group(0)
 
 

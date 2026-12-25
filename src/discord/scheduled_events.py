@@ -25,6 +25,7 @@ import discord
 from ..odin_log import get_logger
 from ..scheduler.scheduler import NonRetryableScheduleError
 from ..tools import ToolResult
+from ..tools.execution_outcome import OrderEvidence, order_evidence
 from ..tools.nested_payload import validate_nested_payload
 from ..tools.output_authorization import request_host_authorizer, tool_scope_allows
 from ..tools.output_delivery import DeliveredOutput
@@ -51,13 +52,12 @@ log = get_logger("discord")
 # #809). A failed one ends its scheduled run without a replay by the schedule's
 # retries, as before, when these failures read as successes: a search engine's
 # refusal does not clear within a retry delay, and a browser action, list change,
-# skill change or knowledge import may already have taken effect. The sound tools
-# are here for the same reason: a clip whose delivery failed was made, and a replay
-# would order it again. The schedule runs again at its next regular time.
+# skill change or knowledge import may already have taken effect. The schedule
+# runs again at its next regular time.
 FAILURES_NOT_REPLAYED = frozenset({
     "web_search", "browser_click", "browser_fill", "browser_evaluate", "manage_list",
     "create_skill", "edit_skill", "delete_skill", "enable_skill", "disable_skill",
-    "export_skill", "skill_status", "bulk_ingest_knowledge", "generate_audio", "audio_library",
+    "export_skill", "skill_status", "bulk_ingest_knowledge",
 })
 
 # Disk and memory probe for the infrastructure digest, by the target's declared
@@ -653,10 +653,25 @@ class ScheduledEventHandlers:
         if not channel_id:
             raise RuntimeError(f"Scheduled task {schedule['id']} has no channel_id")
 
-        with self._destination(schedule) as channel:
-            if not channel:
-                raise RuntimeError(f"Scheduled task channel {channel_id} not found")
-            await self._deliver_scheduled_task(schedule, channel)
+        orders = OrderEvidence()
+        token = order_evidence.set(orders)
+        try:
+            with self._destination(schedule) as channel:
+                if not channel:
+                    raise RuntimeError(f"Scheduled task channel {channel_id} not found")
+                await self._deliver_scheduled_task(schedule, channel)
+        except NonRetryableScheduleError:
+            raise
+        except Exception as error:
+            if not orders.placed:
+                raise
+            # A retry starts from the first step and would order the same thing again.
+            raise NonRetryableScheduleError(
+                f"{str(error).rstrip('. ')}. This run had already ordered something from an "
+                "outside service, so it is not repeated automatically."
+            ) from error
+        finally:
+            order_evidence.reset(token)
 
     async def _deliver_scheduled_task(self, schedule: dict, channel) -> None:
         if schedule["action"] == "digest":

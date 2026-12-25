@@ -24,6 +24,24 @@ def mark_dispatch_uncertain() -> None:
         evidence.uncertain = True
 
 
+@dataclass
+class OrderEvidence:
+    placed: bool = False
+
+
+order_evidence: ContextVar[OrderEvidence | None] = ContextVar(
+    "tool_order_evidence", default=None
+)
+
+
+def mark_order_placed() -> None:
+    """An outside service made, or may have made, something for us: starting over orders again."""
+    evidence = order_evidence.get()
+    if evidence is not None:
+        # Agents and tool tasks started in this run inherit the same object.
+        evidence.placed = True
+
+
 class ToolFailure(str):
     """A backward-compatible string with a trusted failure contract."""
 

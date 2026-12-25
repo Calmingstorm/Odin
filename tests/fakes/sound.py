@@ -67,7 +67,7 @@ class FakeSound:
     def _get_audio_result(self, login: str, arguments: dict) -> Reply:
         task = arguments["task_id"]
         if task not in self.audio or self.audio[task][0] != login:
-            raise SoundError("OpenAI Sound refused: not found.", refused=True, category="not_found")
+            raise SoundError("OpenAI Sound refused: not found.", category="not_found")
         return self._clip(login, task)
 
     def _clip(self, login: str, task: str) -> Reply:

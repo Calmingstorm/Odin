@@ -28,7 +28,8 @@ class Clip:
     id: str
     created: float
     account: str | None = field(repr=False)
-    # The service's task for each part, in order. Empty: a saved voice sample.
+    # The service's task for each part, in order. Empty: a voice sample, or an order that
+    # brought no clip. Neither is listed.
     tasks: tuple[str, ...] = field(repr=False)
     description: str
     path: str
@@ -75,11 +76,18 @@ class ClipLibrary:
         values["speech"] = bool(values["speech"])
         return Clip(**values)
 
+    def add(self, clip: Clip) -> None:
+        """A new row. Never takes the place of a clip that already has this ID."""
+        self._write("INSERT", clip)
+
     def save(self, clip: Clip) -> None:
+        self._write("INSERT OR REPLACE", clip)
+
+    def _write(self, insert: str, clip: Clip) -> None:
         row = [json.dumps(value) if isinstance(value, tuple) else value for value in astuple(clip)]
         with self._db() as db:
-            db.execute(f"INSERT OR REPLACE INTO clips ({_COLUMNS}) "
-                       f"VALUES ({', '.join('?' * len(row))})", row)
+            db.execute(f"{insert} INTO clips ({_COLUMNS}) VALUES ({', '.join('?' * len(row))})",
+                       row)
 
     def get(self, clip_id: str) -> Clip | None:
         with self._db() as db:

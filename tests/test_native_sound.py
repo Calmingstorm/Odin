@@ -15,9 +15,8 @@ import discord
 from src.config.schema import Config
 from src.discord.housekeeping import Housekeeping
 from src.discord.native_tools import sound as layer
-from src.discord.scheduled_events import FAILURES_NOT_REPLAYED
 from src.scheduler.scheduler import NonRetryableScheduleError
-from src.tools.execution_outcome import ToolFailure
+from src.tools.execution_outcome import ToolFailure, order_evidence
 from src.tools.recovery import UNSAFE_TO_RETRY
 from src.tools.risk_classifier import RiskLevel, classify_tool
 from src.tools.sound import SoundError, service
@@ -121,12 +120,51 @@ async def test_a_wav_over_the_chats_limit_is_posted_as_mp3(use, monkeypatch):
     assert [name for name, _ in channel.files] == ["soft-rain.mp3"]
 
 
-async def test_direct_messages_and_web_chats_get_discords_basic_limit(use, monkeypatch):
+async def test_a_web_chat_has_its_own_limit_and_a_direct_message_discords_basic_one(
+    use, monkeypatch,
+):
     monkeypatch.setattr(layer, "DEFAULT_FILE_SIZE_LIMIT_BYTES", 5000)
     monkeypatch.setattr(layer, "wav_to_mp3", AsyncMock(return_value=b"ID3"))
-    web = _WebChannel("chat")
+    direct, web = Channel(), _WebChannel("chat")
+    await use("generate_audio", direct)
     await use("generate_audio", web)
-    assert [item["filename"] for item in web.captured_files] == ["soft-rain.mp3"]
+    assert layer.WEB_FILE_BYTES == 25 * 1024 ** 2
+    assert [name for name, _ in direct.files] == ["soft-rain.mp3"]
+    assert [item["filename"] for item in web.captured_files] == ["soft-rain.wav"]
+    monkeypatch.setattr(layer, "WEB_FILE_BYTES", 5000)
+    await use("generate_audio", web)
+    assert web.captured_files[-1]["filename"] == "soft-rain.mp3"
+
+
+async def test_an_edited_copy_is_never_posted_as_the_clip(use, openai, monkeypatch):
+    made = await use("generate_audio", post=False)
+    path = Path(made.output.split(": home:")[1])
+    path.write_bytes(b"RIFF somebody else's audio")
+    openai.slow, channel = 1, Channel()
+    clip = made.output.split()[1].rstrip(":")
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_WAIT_SECONDS", -1.0)
+        later = await use("audio_library", channel, action="get_clip", clip=clip, post=True)
+    assert "still being made" in later.output and channel.files == []
+    again = await use("audio_library", channel, action="get_clip", clip=clip, post=True)
+    [(_, data)] = channel.files
+    assert again.ok and data == path.read_bytes() and b"somebody" not in data
+    assert len(openai.orders()) == 1
+
+
+@pytest.mark.parametrize("tool, function, fields", [
+    ("generate_audio", "generate_audio", {}),
+    ("audio_library", "create_voice",
+     {"action": "save_voice", "description": "A calm man.", "script": "Good evening."}),
+])
+async def test_an_order_without_an_answer_has_an_unknown_outcome(
+    use, openai, tool, function, fields,
+):
+    openai.fail[function] = [SoundError("The connection was lost.", sent=True),
+                             SoundError("OpenAI Sound refused: no.")]
+    lost, refused = await use(tool, Channel(), **fields), await use(tool, Channel(), **fields)
+    assert isinstance(lost, ToolFailure) and lost.uncertain_outcome and "may have been" in lost
+    assert isinstance(refused, ToolFailure) and not refused.uncertain_outcome
 
 
 @pytest.mark.parametrize("channel", [Channel(limit=5000), Channel(refuse=(500,))],
@@ -155,7 +193,7 @@ async def test_a_web_chat_that_has_answered_is_refused_before_an_order(use, open
 
 
 async def test_problems_are_failures_in_plain_words(use, openai):
-    openai.fail["generate_audio"] = [SoundError("OpenAI Sound refused: no.", refused=True)]
+    openai.fail["generate_audio"] = [SoundError("OpenAI Sound refused: no.")]
     for fields, words in (({}, "refused: no."), ({"seconds": 0}, "seconds from 0.1 to 180"),
                           ({"script": "Hi"}, "Speech needs a voice")):
         result = await use("generate_audio", Channel(), **fields)
@@ -244,22 +282,54 @@ def test_the_tools_exist_only_when_switched_on(tmp_path, monkeypatch):
         assert NAMES & {tool["name"] for tool in catalog.merged_definitions()} == visible
 
 
-def test_no_automatic_second_order_anywhere():
-    assert NAMES <= UNSAFE_TO_RETRY and NAMES <= FAILURES_NOT_REPLAYED
+def test_an_order_is_not_repeated_by_the_executor_and_costs_like_an_image():
+    assert NAMES <= UNSAFE_TO_RETRY
     assert {classify_tool(name, {}).level for name in NAMES} == {RiskLevel.MEDIUM}
 
 
-async def test_a_schedules_retry_does_not_order_again(bot, openai):
-    channel = FakeChannel(id=777)
-    channel.send = AsyncMock(side_effect=discord.HTTPException(
-        SimpleNamespace(status=500, reason="down"), "down"))
-    bot.get_channel = lambda _id: channel
-    with pytest.raises(NonRetryableScheduleError, match="generate_audio failed"):
-        await bot.scheduled_events._on_scheduled_task(schedule(
-            action="workflow", max_retries=2, steps=[
-                {"tool_name": "generate_audio",
-                 "tool_input": {"description": "Rain", "seconds": 1}}]))
-    assert len(openai.orders()) == 1
+RAIN = {"tool_name": "generate_audio",
+        "tool_input": {"description": "Rain", "seconds": 1, "post": False}}
+VOICE = {"tool_name": "audio_library", "tool_input": {
+    "action": "save_voice", "description": "A calm man.", "script": "Good evening."}}
+FAILS = {"tool_name": "no_such_tool", "tool_input": {}}
+
+
+@pytest.fixture
+def run(bot):
+    """One scheduled run; ``chat`` False makes every post fail."""
+    async def run(chat: bool = True, **fields):
+        channel = FakeChannel(id=777)
+        if not chat:
+            channel.send = AsyncMock(side_effect=discord.HTTPException(
+                SimpleNamespace(status=500, reason="down"), "down"))
+        bot.get_channel = lambda _id: channel
+        await bot.scheduled_events._on_scheduled_task(schedule(max_retries=2, **fields))
+
+    return run
+
+
+@pytest.mark.parametrize("fields", [
+    {"steps": [RAIN], "chat": False},
+    {"steps": [RAIN, FAILS]},
+    {"steps": [VOICE, FAILS]},
+    {"steps": [{**RAIN, "tool_input": {**RAIN["tool_input"], "post": True},
+                "on_failure": "continue"}], "chat": False},
+    {"action": "check", **RAIN, "chat": False},
+], ids=["the report cannot be posted", "a later step fails", "a voice was saved",
+        "posting the clip fails too", "a single scheduled call"])
+async def test_a_scheduled_run_that_ordered_is_not_started_over(run, openai, fields):
+    with pytest.raises(NonRetryableScheduleError):
+        await run(**{"action": "workflow", **fields})
+    assert len(openai.orders()) + len(openai.saved["one"]) == 1
+    assert order_evidence.get() is None  # the next run starts without a record
+
+
+async def test_a_scheduled_run_that_ordered_nothing_keeps_its_retries(run, openai):
+    openai.fail["generate_audio"] = [SoundError("The limit of OpenAI Sound is reached.")]
+    with pytest.raises(RuntimeError) as caught:
+        await run(action="workflow", steps=[RAIN])
+    assert not isinstance(caught.value, NonRetryableScheduleError)
+    await run(action="workflow", steps=[RAIN])  # a run that works raises nothing
 
 
 async def test_the_timer_cleans_up_and_survives_a_broken_list(tmp_path, monkeypatch):

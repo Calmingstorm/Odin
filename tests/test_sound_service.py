@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.tools.execution_outcome import OrderEvidence, order_evidence
 from src.tools.sound import (
     ClipLibrary,
     Order,
@@ -211,7 +212,7 @@ async def test_a_clip_that_cannot_be_fetched_is_not_lost(studio, openai):
 
 async def test_an_order_that_fails_later_can_be_ordered_again(studio, openai):
     """The service took the order and then says no: get_clip must not forbid a new one."""
-    refusal = SoundError("OpenAI Sound refused: unavailable.", refused=True, category="internal")
+    refusal = SoundError("OpenAI Sound refused: unavailable.", category="internal")
     openai.slow, openai.fail["get_audio_result"] = 1, [refusal] * 3
     with pytest.raises(SoundError, match="could not be fetched. It is ordered: try .* before"):
         await studio.make(order())
@@ -223,6 +224,22 @@ async def test_an_order_that_fails_later_can_be_ordered_again(studio, openai):
     with pytest.raises(SoundError, match="could not be fetched. Nothing was ordered.$"):
         await studio.make(order(continue_clip=clip.id))
     assert (await studio.make(order())).ready and len(openai.orders()) == 2
+
+
+@pytest.mark.parametrize("spoil", [Path.unlink, lambda path: path.write_bytes(b"edited")],
+                         ids=["deleted", "edited"])
+async def test_what_is_at_the_clips_path_is_not_taken_for_the_clip(
+    studio, openai, monkeypatch, spoil,
+):
+    clip = await studio.make(order())
+    original = Path(clip.path).read_bytes()
+    spoil(Path(clip.path))
+    openai.slow = 1
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_WAIT_SECONDS", -1.0)
+        assert not (await studio.clip(clip.id)).ready
+    assert (await studio.clip(clip.id)).ready and Path(clip.path).read_bytes() == original
+    assert len(openai.orders()) == 1
 
 
 async def test_a_clip_the_service_no_longer_has(studio, openai):
@@ -259,13 +276,76 @@ async def test_an_answer_that_is_no_audio_names_the_clip(studio, openai, monkeyp
 async def test_a_lost_connection_is_told_and_the_order_is_not_repeated(studio, openai):
     openai.fail["generate_audio"] = [SoundError("The connection to OpenAI Sound was lost.",
                                                 sent=True)]
-    with pytest.raises(SoundError, match="may have been made, but it cannot be fetched"):
+    with pytest.raises(SoundError, match="may have been made, but it cannot be fetched") as lost:
         await studio.make(order())
-    assert len(openai.orders()) == 1 and await studio.clips() == []
+    assert lost.value.sent and len(openai.orders()) == 1 and await studio.clips() == []
+
+
+async def test_without_a_working_list_nothing_is_ordered(studio, openai, tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "clips.sqlite3").write_bytes(b"this is no database " * 100)
+    for fields in ({}, {"script": "Hello.", "voice": "voice_vc_old"},
+                   {"continue_clip": "snd_abcdef"}):
+        with pytest.raises(SoundError, match="list cannot be used .*, so nothing was done"):
+            await studio.make(order(**fields))
+    assert openai.asked == []
+
+
+async def test_a_clip_never_takes_the_place_of_another(studio, openai, monkeypatch):
+    first = await studio.make(order())
+    monkeypatch.setattr(service, "new_id", lambda: first.id)
+    with pytest.raises(SoundError, match="so nothing was done"):
+        await studio.make(order(description="Something else"))
+    assert await studio.clip(first.id) == first and len(openai.orders()) == 1
+
+
+async def test_a_list_that_breaks_after_the_order_does_not_cost_the_clip(
+    studio, openai, monkeypatch,
+):
+    def broken(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(studio._library, "save", broken)
+    monkeypatch.setattr(studio._library, "own_voices", broken)
+    clip = await studio.make(order())
+    assert clip.ready and Path(clip.path).is_file() and len(openai.orders()) == 1
+    assert await studio.save_voice("A calm man.", "Good evening.") == "voice_own_1"
+
+
+async def _stopped(studio, openai):
+    openai.fail["generate_audio"] = [asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        await studio.make(order())
+
+
+async def _lost(studio, openai):
+    openai.fail["create_voice"] = [SoundError("lost", sent=True)]
+    with pytest.raises(SoundError):
+        await studio.save_voice("A calm man.", "Good evening.")
+
+
+async def _by_an_agent(studio, openai):
+    await asyncio.create_task(studio.make(order()))
+
+
+@pytest.mark.parametrize("ordering", [_stopped, _lost, _by_an_agent])
+async def test_a_run_knows_that_it_ordered_and_looking_is_no_order(studio, openai, ordering):
+    run = OrderEvidence()
+    token = order_evidence.set(run)
+    try:
+        openai.fail["generate_audio"] = [SoundError("OpenAI Sound refused: no.")]
+        with pytest.raises(SoundError):
+            await studio.make(order())
+        await studio.voices(), await studio.try_voice("voice_vc_old"), await studio.clips()
+        assert not run.placed
+        await ordering(studio, openai)
+        assert run.placed
+    finally:
+        order_evidence.reset(token)
 
 
 async def test_an_unknown_voice_gets_a_hint_and_other_refusals_stay_as_they_are(studio, openai):
-    refusal = SoundError("OpenAI Sound refused: unavailable.", refused=True, category="not_found")
+    refusal = SoundError("OpenAI Sound refused: unavailable.", category="not_found")
     openai.fail["extend_audio"] = [refusal]
     with pytest.raises(SoundError, match="Check the voice ID"):
         await studio.make(order(script="Hello.", voice="voice_vc_none"))
@@ -286,6 +366,9 @@ async def test_no_place_to_save_or_a_switched_off_tool_means_no_order(openai, tm
             get_workspace=lambda workspace=workspace: str(workspace))
         with pytest.raises(SoundError, match=reason):
             await studio.make(order())
+        if reason == "switched off":  # a saved schedule may still ask for the list
+            with pytest.raises(SoundError, match=reason):
+                await studio.clips()
     assert openai.asked == [] and not (tmp_path / "data").exists()
 
 

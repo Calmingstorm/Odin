@@ -17,6 +17,7 @@ import discord
 from ...async_utils import to_thread_settled
 from ...audio.encode import wav_to_mp3
 from ...odin_log import get_logger
+from ...sessions.reply_files import MAX_FILE_BYTES as WEB_FILE_BYTES
 from ...tools.execution_outcome import ToolFailure
 from ...tools.result_validator import ToolResult
 from ...tools.sound import (
@@ -41,6 +42,14 @@ def _text(inp: dict, name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _size_limit(channel) -> int:
+    """The largest file this chat takes."""
+    if callable(getattr(type(channel), "can_deliver_files", None)):
+        return WEB_FILE_BYTES
+    limit = getattr(getattr(channel, "guild", None), "filesize_limit", None)
+    return limit if isinstance(limit, int) else DEFAULT_FILE_SIZE_LIMIT_BYTES
+
+
 def _page(rows: list, after: str, size: int) -> tuple[list, int]:
     """(the rows from ``after`` on, how many come before them)."""
     start = int(after) if after.isdecimal() else 0
@@ -61,7 +70,7 @@ class SoundTools:
             order = Order.read(inp)
             clip = await self.studio.make(order)
         except SoundError as error:
-            return ToolFailure(str(error))
+            return ToolFailure(str(error), uncertain_outcome=error.sent)
         made = f"Made {clip.id}: {clip.seconds:.1f} seconds"
         if order.continue_clip:
             made += f", {order.continue_clip} and {order.seconds:.1f} new seconds"
@@ -97,7 +106,7 @@ class SoundTools:
                 return ToolFailure(
                     "Unknown action. Use voices, try_voice, save_voice, clips or get_clip.")
         except SoundError as error:
-            return ToolFailure(str(error))
+            return ToolFailure(str(error), uncertain_outcome=error.sent)
         return await self._delivered(message, clip, post, told, "audio_library")
 
     async def _voices(self, search: str, after: str) -> str:
@@ -171,9 +180,7 @@ class SoundTools:
 
     async def _post(self, channel, clip: Clip) -> str:
         """The WAV, or an MP3 where the WAV is over the chat's limit. Returns the file name."""
-        limit = getattr(getattr(channel, "guild", None), "filesize_limit", None)
-        if not isinstance(limit, int):
-            limit = DEFAULT_FILE_SIZE_LIMIT_BYTES  # direct messages; the same for web chats
+        limit = _size_limit(channel)
         path, name = Path(clip.path), file_name(clip.description)
         data = await to_thread_settled(path.read_bytes)
         if len(data) <= limit:

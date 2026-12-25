@@ -55,14 +55,17 @@ _NEVER_SENT: tuple[type[Exception], ...] = (
 
 _TASK = re.compile(r"\b(?:ag|audiogen)_[0-9a-f]{32}\b")
 _PRIVATE = re.compile(
-    r"\s*Task ID:\s*\S+|(?:https?|sediment)://\S+|\b(?:ag|audiogen|file)[-_][0-9A-Za-z]{8,}\b",
+    r"\s*Task ID:\s*\S+|(?:https?|sediment)://\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b(?:ag|audiogen|file|user|org|account|acct)[-_](?=[\w-]*\d)[\w-]{8,}"
+    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     re.IGNORECASE,
 )
 
 
 def _refused(text: object) -> str:
-    """The service's own words as one sentence of ours, without its links and IDs."""
-    words = " ".join(_PRIVATE.sub("", str(text)).split())[:400].rstrip(" .")
+    """The service's own words as one sentence of ours: they say what to change in the
+    order. Its links and IDs, mail addresses and account IDs are taken out."""
+    words = " ".join(_PRIVATE.sub("", str(text)[:4000]).split())[:400].rstrip(" .")
     return f"OpenAI Sound refused: {words or 'no reason given'}."
 
 
@@ -78,15 +81,13 @@ def _service_link(url: str) -> bool:
 class SoundError(Exception):
     """What went wrong, in words that can be shown.
 
-    ``sent`` means the request may have reached the service, so an order may have
-    been carried out. ``refused`` means the service answered no.
+    ``sent`` means an order may have been carried out although no answer says so.
+    ``category`` is the service's own name for a refusal.
     """
 
-    def __init__(self, message: str, *, sent: bool = False, refused: bool = False,
-                 category: str = "") -> None:
+    def __init__(self, message: str, *, sent: bool = False, category: str = "") -> None:
         super().__init__(message)
         self.sent = sent
-        self.refused = refused
         self.category = category
 
 
@@ -105,7 +106,7 @@ class RemoteFile:
 class Reply:
     """One answer, and the login (as our own opaque key) that owns what it names."""
 
-    account: str | None
+    account: str
     content: list[dict] = field(repr=False)
     data: dict = field(repr=False)
 
@@ -181,8 +182,11 @@ class OpenAISoundBackend:
             headers["ChatGPT-Account-Id"] = account_id
         return headers
 
-    async def _logins(self, only: str | None) -> AsyncIterator[tuple[str | None, str, str | None]]:
-        """(opaque key, token, account ID): the one named, else chat's own and then the rest."""
+    async def _logins(self, only: str | None) -> AsyncIterator[tuple[str, str, str | None]]:
+        """(opaque key, token, account ID): the one named, else chat's own and then the rest.
+
+        A login without a key is left out: nobody could say later that a clip is its own.
+        """
         pool = self._get_auth()
         if pool is None or not pool.is_configured():
             raise SoundError("OpenAI Sound needs a ChatGPT login, and there is none.")
@@ -195,9 +199,12 @@ class OpenAISoundBackend:
                 raise SoundError("No ChatGPT login is working right now.") from None
             key = opaque_account_key(account_id)
             tried.add(key)
-            yield key, token, account_id
+            if key:
+                yield key, token, account_id
         for row in pool.describe_accounts():
-            if not row["configured"] or row["key"] in tried or (only and row["key"] != only):
+            if not (row["configured"] and row["key"]) or row["key"] in tried:
+                continue
+            if only and row["key"] != only:
                 continue
             try:
                 token, account_id = await pool.token_for(row["index"])
@@ -205,7 +212,7 @@ class OpenAISoundBackend:
                 continue
             # The pool may have been reloaded meanwhile: go by the login itself.
             key = opaque_account_key(account_id)
-            if key != row["key"]:
+            if not key or key != row["key"]:
                 continue
             tried.add(key)
             yield key, token, account_id
@@ -221,11 +228,16 @@ class OpenAISoundBackend:
                 return await self._ask(function, arguments, key, self._headers(token, account_id))
             except _LoginRefusedError as error:
                 refusal = error
+            except SoundError as error:
+                error.sent = error.sent and function in _ORDERS  # looking something up is no order
+                raise
         raise refusal or SoundError(
-            "The ChatGPT login that made this is no longer connected to Odin."
+            "The ChatGPT login that made this is no longer connected to Odin." if account else
+            "Odin cannot tell its ChatGPT logins apart right now (its log says why), so nothing "
+            "made with them could be found again."
         )
 
-    async def _ask(self, function: str, arguments: dict[str, Any], key: str | None,
+    async def _ask(self, function: str, arguments: dict[str, Any], key: str,
                    headers: dict[str, str]) -> Reply:
         self._calls += 1
         call_id = self._calls
@@ -256,12 +268,12 @@ class OpenAISoundBackend:
     @staticmethod
     def _http_error(status: int) -> SoundError:
         if status == 429:
-            return _LoginRefusedError(
-                "The limit of OpenAI Sound is reached (HTTP 429).", refused=True)
+            return _LoginRefusedError("The limit of OpenAI Sound is reached (HTTP 429).")
         if status in (401, 403):
             return _LoginRefusedError(
-                f"OpenAI Sound does not accept this ChatGPT login (HTTP {status}).", refused=True)
-        return SoundError(f"OpenAI Sound answered HTTP {status}.", refused=True)
+                f"OpenAI Sound does not accept this ChatGPT login (HTTP {status}).")
+        # A gateway in front of the service answers 5xx also when the order went through.
+        return SoundError(f"OpenAI Sound answered HTTP {status}.", sent=status >= 500)
 
     @staticmethod
     async def _read_answer(resp: aiohttp.ClientResponse, call_id: int) -> dict | None:
@@ -306,12 +318,12 @@ class OpenAISoundBackend:
         return answer(b"\n".join(event) if event else b"".join(whole))
 
     @staticmethod
-    def _reply(message: dict, key: str | None) -> Reply:
+    def _reply(message: dict, key: str) -> Reply:
         result = message.get("result")
         if not isinstance(result, dict):
             error = message.get("error")
             words = error.get("message") if isinstance(error, dict) else ""
-            raise SoundError(_refused(words), refused=True)
+            raise SoundError(_refused(words))
         content = [part for part in result.get("content") or [] if isinstance(part, dict)]
         data = result.get("structuredContent")
         reply = Reply(key, content, data if isinstance(data, dict) else {})
@@ -323,7 +335,7 @@ class OpenAISoundBackend:
         limited = detail.get("upstream_status") == 429 or category in (
             "resource_exhausted", "rate_limited")
         kind = _LoginRefusedError if limited else SoundError
-        raise kind(_refused(detail.get("message") or reply.text), refused=True, category=category)
+        raise kind(_refused(detail.get("message") or reply.text), category=category)
 
     async def fetch(self, file: RemoteFile) -> bytes:
         """The audio behind a signed link. The link is the permission: no login goes along."""
