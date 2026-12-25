@@ -74,16 +74,20 @@ export function formatDuration(seconds) {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
-/** Truncate with ellipsis. */
+/** Shorten a text for a preview. It ends after a whole word, unless one long word fills the space. */
 export function truncate(str, n = 200) {
   const s = String(str ?? '');
-  return s.length > n ? s.slice(0, n) + '…' : s;
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n);
+  const wordEnd = /\s/.test(s[n]) ? n : cut.search(/\s\S*$/);
+  return (wordEnd > n / 2 ? cut.slice(0, wordEnd) : cut).replace(/[\s.,;:]+$/, '') + '…';
 }
 
-/** Truncate a multi-line block with an explicit marker (for <pre> output). */
-export function truncateBlock(str, n = 5000) {
-  const s = String(str ?? '');
-  return s.length > n ? s.slice(0, n) + '\n... (truncated)' : s;
+/** What an audit entry is about: its tool, or the request of a web action. */
+export function auditLabel(entry) {
+  if (entry.tool_name || entry.tool) return entry.tool_name || entry.tool;
+  if (entry.type === 'web_action' && entry.method && entry.path) return `${entry.method} ${entry.path}`;
+  return entry.type ? entry.type.replace(/_/g, ' ') : '—';
 }
 
 /** Escape HTML entities for safe interpolation into v-html content. */
@@ -100,6 +104,12 @@ export function escapeHtml(s) {
 export function fmtNum(n) {
   if (n == null || !isFinite(n)) return '—';
   return Number(n).toLocaleString();
+}
+
+/** A number with its noun: "1 entry", "1,204 entries". */
+export function counted(n, one, many = one + 's') {
+  const value = Number(n) || 0;
+  return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
 /** Compact token count: 1500  to  "1.5k", 950  to  "950". */

@@ -1511,6 +1511,7 @@ textarea.hm-input {
   margin-bottom: var(--hm-space-3);
 }
 .dash-panel-title {
+.dash-panel-header > .icon-btn { margin-block: -0.5rem; }
   font-size: var(--hm-text-sm);
   font-weight: 600;
   color: var(--hm-text-muted);
@@ -1670,9 +1671,11 @@ textarea.hm-input {
   color: var(--hm-text-dim);
   padding-left: 1.25rem;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 90%;
+  overflow-wrap: anywhere;
+}
+/* Without a mouse there is no tooltip with the rest of the text. */
+@media (hover: none) {
+  .dash-agent-goal, .dash-error-msg { -webkit-line-clamp: 10; }
 }
 
 /* ================================================================
