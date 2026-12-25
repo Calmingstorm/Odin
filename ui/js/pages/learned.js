@@ -4,7 +4,7 @@
 import { api } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { formatTs } from '../utils.js';
+import { counted, formatTs } from '../utils.js';
 import { computed, onMounted, ref } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -17,7 +17,7 @@ export default {
         <div>
           <h1 class="text-xl font-semibold">Learned Context</h1>
           <p class="text-xs text-gray-500 mt-1" v-if="meta">
-            {{ entries.length }} entries | Last reflection: {{ formatTs(meta.last_reflection) }}
+            {{ counted(entries.length, 'entry', 'entries') }} | Last reflection: {{ formatTs(meta.last_reflection) }}
           </p>
         </div>
         <button @click="fetchEntries" class="btn btn-ghost text-xs" :disabled="loading">
@@ -231,7 +231,7 @@ export default {
       entries, meta, loading, error, filterCat, editing, editContent,
       categories, catCounts, filtered,
       learningEnabled, configReady, configError, savingConfig,
-      catBadge, formatTs, entryUrl, startEdit, saveEdit, deleteEntry, fetchEntries,
+      catBadge, counted, formatTs, entryUrl, startEdit, saveEdit, deleteEntry, fetchEntries,
       fetchLearningConfig, setLearningEnabled,
     };
   },

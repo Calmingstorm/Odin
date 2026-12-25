@@ -11,6 +11,7 @@ import ToolOutput from '../tool-output.js';
 import LogRecord from '../log-record.js';
 import { appendLogEntry, groupLogEntries, parseLogEntry, serializeLogRecord } from '../log-records.js';
 import { DiscordIdentity } from '../discord-identity.js';
+import { counted } from '../utils.js';
 
 
 const LOG_LEVELS = ['INFO', 'WARNING', 'ERROR'];
@@ -44,10 +45,10 @@ export default {
         <div>
           <h1 class="text-xl font-semibold">Logs</h1>
           <p class="text-xs text-gray-500 mt-0.5" v-if="mode === 'live' && logs.length > 0">
-            {{ filteredLogs.length.toLocaleString() }} / {{ logs.length.toLocaleString() }} entries
+            {{ filteredLogs.length.toLocaleString() }} / {{ counted(logs.length, 'entry', 'entries') }}
           </p>
           <p class="text-xs text-gray-500 mt-0.5" v-if="mode === 'search' && searchResults.length > 0">
-            {{ searchResults.length.toLocaleString() }} results
+            {{ counted(searchResults.length, 'result') }}
           </p>
         </div>
         <div class="flex flex-wrap gap-2 items-center">
@@ -179,7 +180,7 @@ export default {
             <span class="ws-indicator" :class="'ws-' + wsState"></span>
             {{ wsStateLabel }}
           </div>
-          <span class="font-mono">{{ filteredLogs.length.toLocaleString() }} / {{ logs.length.toLocaleString() }} records</span>
+          <span class="font-mono">{{ filteredLogs.length.toLocaleString() }} / {{ counted(logs.length, 'record') }}</span>
           <span v-if="paused" class="badge badge-warning">Paused ({{ pauseBuffer.length }} buffered)</span>
           <span v-if="pauseDropped" class="badge badge-warning">{{ pauseDropped }} paused records dropped (retention limit)</span>
           <span v-if="timeRange" class="badge badge-info">{{ timeRangeLabel }}</span>
@@ -199,7 +200,7 @@ export default {
             </div>
             <template v-if="groupByTurn">
               <section v-for="group in groupedLogs" :key="group.key" class="mb-3 min-w-0" data-log-group>
-                <h2 class="text-sm font-semibold text-gray-300 break-all">{{ group.title }} · {{ group.count }} records</h2>
+                <h2 class="text-sm font-semibold text-gray-300 break-all">{{ group.title }} · {{ counted(group.count, 'record') }}</h2>
                 <section v-for="section in group.sections" :key="section.key" class="pl-3 border-l border-gray-700 min-w-0" data-log-agent>
                   <h3 class="text-xs text-gray-400 mt-2 break-all">{{ section.title }}<span v-if="section.parentId"> · parent {{ section.parentId }}</span><span v-if="section.rootId"> · root {{ section.rootId }}</span></h3>
                   <log-record v-for="entry in section.entries" :key="entry.id" :entry="entry" @copy="copyLine" />
@@ -1028,7 +1029,7 @@ export default {
     });
 
     return {
-      mode,
+      mode, counted,
       // Live mode
       logs, paused, autoScroll, levelFilter, textFilter, useRegex, groupByTurn, groupedLogs,
       subscribed, wsState, wsStateLabel, logContainer, filteredLogs, pauseBuffer, pauseDropped,

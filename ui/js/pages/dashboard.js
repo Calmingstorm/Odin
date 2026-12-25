@@ -5,7 +5,7 @@
 import { api, ws } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { formatTime, formatDuration } from '../utils.js';
+import { auditLabel, counted, formatTime, formatDuration } from '../utils.js';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 
@@ -116,12 +116,12 @@ export default {
                 <div class="dash-agent-top">
                   <span class="dash-agent-dot" :class="'dash-agent-' + a.status"></span>
                   <span class="dash-agent-label">{{ a.label }}</span>
-                  <span class="dash-agent-iters">{{ a.iteration_count }} iters</span>
+                  <span class="dash-agent-iters">{{ counted(a.iteration_count, 'iteration') }}</span>
                 </div>
-                <div class="dash-agent-goal">{{ a.goal }}</div>
+                <div class="dash-agent-goal" :title="a.goal">{{ a.goal }}</div>
                 <div class="dash-agent-meta">
                   <span>{{ formatDuration(a.runtime_seconds) }}</span>
-                  <span v-if="(a.tools_used_count ?? 0) > 0" class="dash-agent-tools">{{ a.tools_used_count }} tools</span>
+                  <span v-if="(a.tools_used_count ?? 0) > 0" class="dash-agent-tools">{{ counted(a.tools_used_count, 'tool') }}</span>
                 </div>
               </div>
             </div>
@@ -148,7 +148,7 @@ export default {
                    class="dash-activity-item"
                    :class="{ 'flash-new': a._isNew, 'item-enter': a._isNew }">
                 <span class="dash-activity-dot" :class="a.error ? 'dot-error' : 'dot-ok'"></span>
-                <span class="dash-activity-tool">{{ a.tool_name }}</span>
+                <span class="dash-activity-tool">{{ auditLabel(a) }}</span>
                 <span class="dash-activity-time">{{ formatTime(a.timestamp) }}</span>
               </div>
             </div>
@@ -193,10 +193,10 @@ export default {
                 <div v-for="(e, i) in errors" :key="i" class="dash-error-item">
                   <div class="dash-error-top">
                     <span class="text-red-400"><odin-icon name="warning" :size="16" /></span>
-                    <span class="dash-error-tool">{{ e.tool_name }}</span>
+                    <span class="dash-error-tool">{{ auditLabel(e) }}</span>
                     <span class="dash-error-time">{{ formatTime(e.timestamp) }}</span>
                   </div>
-                  <div v-if="e.error" class="dash-error-msg">{{ e.error }}</div>
+                  <div v-if="e.error" class="dash-error-msg" :title="e.error">{{ e.error }}</div>
                 </div>
               </div>
             </div>
@@ -253,7 +253,7 @@ export default {
         {
           label: 'Tools', value: s.tool_count ?? 0,
           icon: 'wrench', iconColor: 'text-purple-400',
-          sub: `${s.skill_count ?? 0} skills`, subColor: 'text-gray-500',
+          sub: counted(s.skill_count, 'skill'), subColor: 'text-gray-500',
         },
         {
           label: 'Loops', value: s.loop_count ?? 0,
@@ -556,7 +556,7 @@ export default {
     });
 
     return {
-      status, loading, error, uptime, uptimeRingOffset, stats,
+      auditLabel, counted, status, loading, error, uptime, uptimeRingOffset, stats,
       healthIndicators,
       activity, activityLoading, newEventCount,
       errors, errorsLoading, errorsError,

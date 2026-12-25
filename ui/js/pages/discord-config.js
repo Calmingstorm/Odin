@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { DiscordUserCombobox, discordMemberDisplayName } from '../discord-user-combobox.js';
 import { guildBehaviorValue } from '../discord-config-policy.js';
+import { counted } from '../utils.js';
 
 // Settings read live by running turns or arriving messages: a global save sends
 // each only when it was edited here, and a refresh rebases each independently.
@@ -146,7 +147,7 @@ export default {
               </div>
               <div>
                 <span class="text-white font-medium text-break">{{ guild.name }}</span>
-                <span class="text-gray-500 text-xs ml-2 whitespace-nowrap">{{ guild.member_count }} members</span>
+                <span class="text-gray-500 text-xs ml-2 whitespace-nowrap">{{ counted(guild.member_count, 'member') }}</span>
               </div>
             </div>
             <div class="discord-guild-controls flex flex-wrap items-center gap-4 whitespace-nowrap">
@@ -614,7 +615,7 @@ export default {
     onUnmounted(() => { if (connectionPoll !== null) window.clearInterval(connectionPoll); connectionPoll = null; });
 
     return {
-      guilds, loading, error, expanded, globalDraft, globalSaving, globalError, globalArrayInputs, globalMembers, globalListEditors, globalChanged,
+      counted, guilds, loading, error, expanded, globalDraft, globalSaving, globalError, globalArrayInputs, globalMembers, globalListEditors, globalChanged,
       guildEnabled, guildMention, guildBots, channelMention, channelBots, guildLiveUpdates, channelLiveUpdates, guildAutoSteer, channelAutoSteer, guildAutoSteerEveryone, channelAutoSteerEveryone, hasOverride, toggleGuild,
       fetchAll, fetchGuilds, setGuildConfig, setChannelConfig, clearOverride, mutationPending, globalItemLabel, addGlobalItem, removeGlobalItem, saveGlobalDefaults,
       connection, connectionState, connectionToken, connectionTokenDirty, connectionBusy, connectionError, saveDiscordCredentials, connectDiscord, detachDiscord,

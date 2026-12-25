@@ -7,6 +7,7 @@ import { createServer } from 'vite';
 
 const key = 'sample_' + 'long_identifier_'.repeat(3);
 const longToken = 'x'.repeat(200);
+const longError = longToken + ' A sample line of text.'.repeat(120);
 const user = '100000000000000001';
 const channel = { id: 'example-channel', name: key, category: 'Demonstration', effective: { enabled: true } };
 const loop = { id: 'example-loop', status: 'completed', goal: longToken, mode: 'notify',
@@ -15,9 +16,10 @@ const agent = { id: 'example', label: 'Sample', status: 'running', goal: longTok
 const trace = { message_id: 'sample', user_content: longToken, final_response: longToken,
   iterations: [{ iteration: 0, tool_calls: [{ name: longToken, input: longToken }] }] };
 const fixtures = {
-  '/api/config': { discord: {}, logging: { level: 'INFO' } },
+  '/api/config': { discord: {}, logging: { level: 'INFO', sample: longToken } },
   '/api/config/meta': { status: { persistence_error: longToken },
-    fields: [{ path: 'logging.level', type: 'string', sensitivity: 'public', label: 'Log level' }] },
+    fields: [{ path: 'logging.level', type: 'string', sensitivity: 'public', label: 'Log level', apply_mode: 'restart', pending_restart: true },
+      { path: 'logging.sample', type: 'string', sensitivity: 'public', label: 'Sample text' }] },
   '/api/discord/guilds': [{ id: 'example-guild', name: key, member_count: 500, channels: [channel] }],
   '/api/discord/members': [{ id: user, display_name: key, username: 'sample' }],
   '/api/sessions': [{ channel_id: key, message_count: 123, last_user_id: user, has_summary: true }],
@@ -35,9 +37,17 @@ const fixtures = {
   '/api/skills': [{ name: key, status: 'loaded', description: longToken, execution_count: 1000, code: 'pass' },
     { name: 'sample', status: 'error', error: longToken }],
   '/api/mcp/status': { enabled: true, servers: [{ name: 'sample', transport: 'stdio', last_error: longToken, env_keys: ['SAMPLE_SETTING'] }] },
-  '/api/resource-usage': { sessions: { active_count: 12, per_session: [], persist_dir: {} }, knowledge: {}, trajectories: {} },
+  '/api/resource-usage': { storage_total_mb: 888888.88,
+    sessions: { active_count: 12, total_tokens: 88888888, total_messages: 88888, persist_dir: { total_mb: 8.88 },
+      per_session: [{ channel_id: key, tokens: 88888888, messages: 88888, has_summary: true }] },
+    knowledge: { available: true, chunk_count: 88888, db_file: { total_mb: 88.88 }, sources: [{ source: longToken, chunks: 88888, uploader: 'Example' }] },
+    trajectories: {} },
   '/api/usage': { work: { settled_turns: 88888, accepted_generations: 888888, input_tokens: { total: 8888888888 },
-    output_tokens: { total: 888888888 }, reasoning_tokens: 888888888, recorded_processing_ms: 888888888 } },
+    output_tokens: { total: 888888888 }, reasoning_tokens: 888888888, recorded_processing_ms: 888888888 },
+    activity: [{ surface: 'scheduled', outcome: 'completed', count: 88888, duration_ms: 888888888 }],
+    serving: [{ provider: 'openai_compatible', model: 'sample-model-with-a-long-name', effort: 'medium', generations: 88888, input_tokens: 8888888888,
+      output_tokens: 888888888, reasoning_tokens: 888888888, reasoning_generations_reported: 88888, duration_ms: 888888888 }],
+    tools: [{ tool_name: 'sample_backend_tool', executions: 88888, errors: 8888, error_rate_percent: 10.5, avg_duration_ms: 88888 }] },
   '/api/agents/model': { model: 'auto', auto_model_allowlist: ['compat:sample-model-with-a-long-name'] },
   '/api/llm/status': { codex: { enabled: true }, openai_compatible: { enabled: true, model: 'sample' },
     auxiliary: { enabled: false, unavailable_reason: longToken } },
@@ -107,6 +117,10 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
     if (path === '/api/codex/device-poll') return new Promise(() => {});
     throw new Error('Unexpected setup request');
   };
+  if (name === 'config') {
+    api.put = async () => responses['/api/config'];
+    api.post = async () => { throw new Error('${longError}'); };
+  }
   const pages = import.meta.glob('/ui/js/pages/*.js');
   const { default: Page } = await pages['/ui/js/pages/' + name + '.js']();
   createApp({ render: () => h(KeepAlive, null, { default: () => h(Page) }) })
@@ -134,6 +148,18 @@ const searchLogs = async page => {
   await page.getByText('Search History', { exact: true }).click();
   await page.getByText('Search', { exact: true }).click();
 };
+const click = (...selectors) => async page => {
+  for (const selector of selectors) await page.locator(selector).first().click();
+};
+const editConfig = async page => {
+  await page.locator('#cfgc-field-logging-sample-input').fill(longToken + 'y');
+  await page.locator('button:visible:text-matches("^Review( |$)(?!settings)")').first().click();
+};
+const failRestart = async page => {
+  await editConfig(page);
+  await page.locator('.cfgc-review-footer .btn-primary').click();
+  await page.locator('.cfgc-restart-dialog .btn-primary').click();
+};
 const readError = (name, path) => [name, '.error-state', null, '.error-state p', path];
 const cases = [
   // Page, ready selector, optional action, long-token container, GET to fail.
@@ -142,11 +168,21 @@ const cases = [
   ['chat', '.chat-bubble-text', null, '.chat-bubble-text'],
   ['resources', 'button:text-is("Storage")'],
   ['tools', '.tl-state-unavailable', '.tl-tool-card:has(.tl-state-unavailable)', '.tl-tool-detail-desc'],
+  ['tools', '.hm-table tbody tr', click('[aria-label="Table view"]', 'tr:has-text("sample_backend_tool")'), 'td[colspan]'],
+  ['resources', 'td:has-text("88,888")', null],
+  ['resources', 'td:has-text("88,888")', click('button:text-is("Knowledge")'), 'td'],
+  ['sessions', '.modal-content', click('.session-card .btn-danger')],
+  ['knowledge', '.modal-content', click('.kb-tree-actions .btn-danger')],
+  ['memory', '.modal-content', click('.mem-tree-header', '.mem-tree-entry .btn-danger')],
+  ['skills', '.modal-content', click('.sk-action-delete')],
+  ['api-tokens', '.modal-content', click('td button:text-is("Edit")')],
+  ['config', '.cfgc-review-tray', editConfig, '.cfgc-review-values span'],
+  ['config', '.cfgc-restart-dialog [role=alert]', failRestart, '.cfgc-restart-dialog [role=alert]'],
   ['knowledge', '.kb-tree-actions', lookup('Search knowledge base...', longToken), '.kb-search-result .badge'],
   ['memory', '.mem-tree-entry', '.mem-tree-header', '.mem-tree-value'],
   ['skills', '.sk-card-runs', null, '.sk-card-desc'],
   ['learned', '[aria-label="Edit entry"]', null, '.hm-card p'],
-  ['usage', '.stat-card'],
+  ['usage', 'td:has-text("88,888")'],
   ['execution', 'details[open]', 'summary', 'span:text-matches("^agent ")'],
   ['agents', '.ag-detail-text', '.ag-card-body', '.ag-card-goal'],
   ['processes', '.toggle-switch', null, '.hm-card div[title]'],
@@ -173,7 +209,7 @@ const cases = [
   ['api-tokens', 'td button:text-is("Edit")', null, '.hm-card[role=alert] li'],
   ['mcp-servers', '.mcp-configured-secrets button', '[title="Edit server"]', '.mcp-server-message p'],
   ['mcp-servers', '.mcp-tool-error', '.mcp-tools-toggle', '.mcp-tool-error', '/api/mcp/servers/sample/tools'],
-  ['llm-config', '.modal-content button:text-is("Down")', 'button:text-is("Configure agent allowlist")', '.hm-card .text-yellow-400'],
+  ['llm-config', '.modal-content button:text-is("Down")', 'button:text-is("Configure agent allowlist")', '.llm-aux-problem'],
   ['hosts', '.hm-card.text-red-400', null, '.hm-card.text-red-400', '/api/hosts'],
   ['dashboard', '.dash-agent-goal', null, '.dash-error-msg'],
   ['personality', '#personality-preset', null, 'span.text-red-400', '/api/personality'],
@@ -184,8 +220,8 @@ const cases = [
   readError('host-access', '/api/host-access'),
   readError('memory', '/api/memory'),
 ];
-// Window widths from tablet to wide desktop. Phones have their own, stricter pass below.
-const wide = (process.env.LAYOUT_WIDTHS || '768,900,1100,1280,1440,1733,1920').split(',').map(Number);
+// Window widths from phone to wide desktop. The narrowest phone has its own, stricter pass below.
+const wide = (process.env.LAYOUT_WIDTHS || '390,600,768,900,1100,1280,1440,1733,1920').split(',').map(Number);
 // Text and controls stay inside their own frame: the card, badge, button or cell around them.
 // Something that scrolls, or that shortens a line with an ellipsis, owns what is inside it.
 const outsideFrame = () => {
@@ -243,6 +279,23 @@ const outsideFrame = () => {
       inspect([el.getBoundingClientRect()], el.parentElement, `${label(el)} "${(el.innerText || el.placeholder || '').trim().slice(0, 30)}"`);
     }
   }
+  // Two values side by side in a table must not read as one.
+  for (const row of app.querySelectorAll('tr')) {
+    if (!shown(row)) continue;
+    const cells = [...row.cells].map(cell => {
+      const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      const edges = [];
+      while (texts.nextNode()) {
+        if (!texts.currentNode.data.trim() || !shown(texts.currentNode.parentElement)) continue;
+        range.selectNodeContents(texts.currentNode);
+        edges.push(range.getBoundingClientRect());
+      }
+      return { text: cell.innerText.trim().slice(0, 20), left: Math.min(...edges.map(e => e.left)), right: Math.max(...edges.map(e => e.right)) };
+    }).filter(cell => cell.text);
+    cells.slice(1).forEach((cell, i) => {
+      if (cell.left - cells[i].right < 8) found.add(`"${cells[i].text}" and "${cell.text}" run together`);
+    });
+  }
   for (const icon of app.querySelectorAll('.odin-icon')) {
     const text = [...icon.parentElement.childNodes].find(node => node.nodeType === 3 && node.data.trim());
     if (!text || !shown(icon) || getComputedStyle(icon.parentElement).flexDirection === 'column') continue;
@@ -266,6 +319,14 @@ const outOfReach = () => {
     const name = (typeof el.className === 'string' && el.className.trim().split(/\s+/)[0]) || el.tagName;
     if (/hidden|clip/.test(css.overflowY) && css.webkitLineClamp === 'none' && box.height > innerHeight / 2) found.add(`${hidden}px of ${name} can't be scrolled to`);
     if (/auto|scroll/.test(css.overflowY) && box.width > innerWidth / 2 && el.clientHeight < 240 && hidden > 240) found.add(`${name} is left with ${el.clientHeight}px for ${el.scrollHeight}px`);
+  }
+  // A dialog stands over the page: scrolling the page doesn't bring its buttons back.
+  for (const button of document.querySelectorAll('[role=dialog] button')) {
+    const { top, bottom, width } = button.getBoundingClientRect();
+    if (!width || (top >= 0 && bottom <= innerHeight)) continue;
+    let scroller = button.parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    if (!scroller?.closest('[role=dialog], .modal-overlay, .cfgc-review-overlay')) found.add(`"${button.innerText.trim()}" can't be reached in its dialog`);
   }
   return [...found];
 };
@@ -317,8 +378,6 @@ try {
         if (!node.data.includes(token)) continue;
         const el = node.parentElement;
         if (el.closest('.table-responsive, .output-body, [aria-label="Log output"], .log-line')) continue;
-        // The dashboard intentionally shows single-line summaries.
-        if (el.matches('.dash-agent-goal, .dash-error-msg') && getComputedStyle(el).textOverflow === 'ellipsis') continue;
         range.selectNodeContents(node);
         const lines = [...range.getClientRects()];
         for (let box = el; box && box !== document.body; box = box.parentElement) {
@@ -361,10 +420,17 @@ try {
   const queue = [...cases];
   await Promise.all([1, 2, 3].map(async () => {
     const page = await openPage();
-    while (queue.length) await visit(page, queue.shift());
+    while (queue.length) {
+      const state = queue.shift();
+      try {
+        await visit(page, state);
+      } catch (error) {
+        failures.push(`${state[0]} (${state[4] || state[1]}) wasn't reached: ${error.message.slice(0, 200)}`);
+      }
+    }
   }));
   assert.equal(failures.length, 0, failures.join('\n'));
-  console.log(`layout-browser: ${cases.length} states across ${new Set(cases.map(([name]) => name)).size} views fit from 360 to ${wide.at(-1)}px`);
+  console.log(`layout-browser: ${cases.length} states across ${new Set(cases.map(([name]) => name)).size} views fit from 360 to ${Math.max(...wide)}px`);
 } finally {
   await browser?.close();
   await server.close();

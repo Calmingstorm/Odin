@@ -6,6 +6,7 @@ import { api, ws } from '../api.js';
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useActiveClock } from '../active-clock.js';
 import { DiscordIdentity } from '../discord-identity.js';
+import { truncate } from '../utils.js';
 
 
 const FILTER_PRESETS = [
@@ -295,7 +296,7 @@ export default {
                             {{ formatTimestamp(m.timestamp) }}
                           </span>
                         </div>
-                        <div class="whitespace-pre-wrap break-words text-gray-200 text-sm">{{ truncateContent(m.content) }}</div>
+                        <div class="whitespace-pre-wrap break-words text-gray-200 text-sm">{{ m.content }}</div>
                       </div>
                     </div>
                   </div>
@@ -317,7 +318,7 @@ export default {
                         {{ formatTimestamp(m.timestamp) }}
                       </span>
                     </div>
-                    <div class="whitespace-pre-wrap break-words text-gray-200 session-msg-content">{{ truncateContent(m.content) }}</div>
+                    <div class="whitespace-pre-wrap break-words text-gray-200 session-msg-content">{{ m.content }}</div>
                   </div>
                   <div v-if="detail.error" class="text-red-400 text-sm" role="alert">{{ detail.error }}</div>
                   <div v-else-if="detail.messages && detail.messages.length === 0" class="text-gray-500 text-sm">No messages in this session</div>
@@ -520,10 +521,7 @@ export default {
 
     function threadSummary(thread) {
       const userMsg = thread.find(m => m.role === 'user');
-      if (userMsg && userMsg.content) {
-        const text = userMsg.content.slice(0, 120);
-        return text.length < userMsg.content.length ? text + '...' : text;
-      }
+      if (userMsg && userMsg.content) return truncate(userMsg.content, 120);
       return '(no user message)';
     }
 
@@ -632,12 +630,6 @@ export default {
       if (role === 'user') return 'text-cyan-400';
       if (role === 'assistant') return 'text-indigo-400';
       return 'text-gray-500';
-    }
-
-    function truncateContent(content) {
-      if (!content) return '';
-      if (content.length > 2000) return content.slice(0, 2000) + '\n... (truncated)';
-      return content;
     }
 
     async function runFtsSearch() {
@@ -926,7 +918,7 @@ export default {
       // Methods
       formatAge, formatTimestamp, formatFullTimestamp,
       messageClass, threadMsgClass, roleBadge, roleDotClass, roleLabelClass,
-      truncateContent, threadSummary,
+      threadSummary,
       fetchSessions, retry, toggleSession,
       toggleSelect, toggleSelectAll,
       confirmClear, clearSession,

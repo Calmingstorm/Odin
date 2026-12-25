@@ -10,6 +10,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watc
 import { collectApplyDetails } from '../config-apply-details.js';
 import { HEALTH_FILTERS } from '../config-health.js';
 import { findVerticalScrollOwner } from '../config-scroll-owner.js';
+import { counted } from '../utils.js';
 
 const CATEGORY_GROUPS = [
   { key: 'core', label: 'Core', icon: 'sliders', sections: ['timezone', 'logging', 'permissions', 'graceful_degradation'] },
@@ -151,7 +152,7 @@ export default {
           <div class="cfgc-eyebrow">System settings</div>
           <h1 class="text-xl font-semibold">Configuration center</h1>
           <p class="cfgc-page-summary" v-if="config">
-            {{ sectionCount }} sections · {{ fieldCount }} settings · revision {{ meta?.revision || 'unavailable' }}
+            {{ counted(sectionCount, 'section') }} · {{ counted(fieldCount, 'setting') }} · revision {{ meta?.revision || 'unavailable' }}
           </p>
         </div>
         <div class="cfgc-header-actions">
@@ -278,7 +279,7 @@ export default {
                 <span class="cfgc-category-icon"><odin-icon :name="category.icon" :size="16" /></span>
                 <span class="cfgc-category-copy">
                   <span>{{ category.label }}</span>
-                  <small>{{ categoryStats(category).fields }} settings</small>
+                  <small>{{ counted(categoryStats(category).fields, 'setting') }}</small>
                 </span>
                 <span class="cfgc-category-counts" aria-hidden="true">
                   <span v-if="categoryStats(category).modified" class="modified">{{ categoryStats(category).modified }}M</span>
@@ -1667,7 +1668,7 @@ export default {
     });
 
     return {
-      mailProtocol, mailAction, mailPasswords, mailBusy, mailResults,
+      counted, mailProtocol, mailAction, mailPasswords, mailBusy, mailResults,
       listenerState, listenerConsent, listenerCredential, listenerSaving, listenerMessage, listenerError, listenerStatusError,
       listenerChoiceChanged, listenerStatusTone, listenerStatusLabel, listenerAuthorizationCopy,
       listenerConfiguredSourceCopy, listenerRunningCopy, saveListenerConsent,
