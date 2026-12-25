@@ -2567,7 +2567,7 @@ ${d.text}`:d.text).join(`
                       @click="toggleExpand(t.name)" @keydown.enter="toggleExpand(t.name)" @keydown.space.prevent="toggleExpand(t.name)">
                     <td class="font-mono text-sm">
                       <span class="tool-expand-icon text-gray-600 mr-1" aria-hidden="true"><odin-icon :name="expanded[t.name] ? 'chevronUp' : 'chevronDown'" :size="13" /></span>
-                      <span class="inline-block max-w-full"><template v-for="(part, n) in pieces(t.name)" :key="n">{{ part }}<wbr /></template></span>
+                      <span class="inline-block max-w-full"><template v-for="(part, n) in pieces(t.name)" :key="n">{{ part }}<wbr /></template></span>{{ ' ' }}
                       <span v-if="stateBadge(t)" :class="['tl-state-badge', 'tl-state-' + t.state]">{{ stateBadge(t) }}</span>
                     </td>
                     <td class="text-gray-400 text-sm mobile-hide"><template v-for="(part, n) in pieces(truncate(t.description, 100))" :key="n">{{ part }}<wbr /></template></td>

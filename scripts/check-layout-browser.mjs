@@ -35,7 +35,7 @@ const fixtures = {
     ({ category, key: category + key, content: longToken, user_id: user })) },
   '/api/tools': [],
   '/api/tools/builtins': { global_enabled: true, tools: [{ name: 'sample_backend_tool', state: 'unavailable', description: longToken },
-    ...['run_command', 'generate_image', 'spawn_agent'].map(name => ({ name, state: 'enabled', enabled: true, description: 'A sample description of this tool. '.repeat(4) }))] },
+    ...['run_command', 'generate_image', 'spawn_agent'].map(name => ({ name, state: name === 'generate_image' ? 'disabled' : 'enabled', enabled: name !== 'generate_image', description: 'A sample description of this tool. '.repeat(4) }))] },
   '/api/skills': [{ name: key, status: 'loaded', description: longToken, execution_count: 1000, code: 'pass' },
     { name: 'sample', status: 'error', error: longToken }],
   '/api/mcp/status': { enabled: true, servers: [{ name: 'sample', transport: 'stdio', last_error: longToken, env_keys: ['SAMPLE_SETTING'] }] },
@@ -357,6 +357,10 @@ const outsideFrame = () => {
     if (!text || !shown(icon) || getComputedStyle(icon.parentElement).flexDirection === 'column') continue;
     range.selectNodeContents(text);
     if (icon.getBoundingClientRect().bottom <= range.getBoundingClientRect().top + 2) found.add(`the icon stands above its label "${text.data.trim()}" in ${label(icon.parentElement)}`);
+  }
+  for (const badge of app.querySelectorAll('.badge, .tl-state-badge')) {
+    const box = badge.getBoundingClientRect(), before = badge.previousElementSibling?.getBoundingClientRect();
+    if (before?.width && box.width && before.top < box.bottom && before.bottom > box.top && Math.abs(box.left - before.right) < 3) found.add(`the badge "${badge.innerText.trim()}" touches what stands before it`);
   }
   if ([...app.querySelectorAll('.toggle-switch input')].some(input => getComputedStyle(input).opacity !== '0')) found.add('the native checkbox shows through a switch');
   const main = document.querySelector('.hm-main');
