@@ -168,7 +168,7 @@ export default {
                     {{ t.default_host || 'policy' }}
                   </td>
                   <td class="text-gray-400 text-xs">
-                    {{ t.allowed_tools && t.allowed_tools.length ? t.allowed_tools.length + ' tools' : 'tier default' }}
+                    {{ t.allowed_tools && t.allowed_tools.length ? t.allowed_tools.length + (t.allowed_tools.length === 1 ? ' tool' : ' tools') : 'tier default' }}
                   </td>
                   <td>
                     <span class="text-xs px-1.5 py-0.5 rounded"

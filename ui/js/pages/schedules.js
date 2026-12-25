@@ -406,7 +406,7 @@ export default {
                   </button>
                   <button @click="doDelete(s.id)" class="btn btn-danger text-xs"
                           :disabled="deletingId === s.id">
-                    {{ deletingId === s.id ? '...' : 'Del' }}
+                    {{ deletingId === s.id ? '...' : 'Delete' }}
                   </button>
                 </div>
               </td>

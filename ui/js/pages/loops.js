@@ -5,7 +5,7 @@
 import { api, ws } from '../api.js';
 import { toast } from '../toast.js';
 import { confirmDialog } from '../confirm.js';
-import { formatAge, formatDuration, formatTokens, formatTs } from '../utils.js';
+import { counted, formatAge, formatDuration, formatTokens, formatTs } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
 import { createDetailController } from '../detail-state.js';
@@ -251,7 +251,7 @@ export default {
                   <span v-if="turn.is_error" class="badge badge-danger">error</span>
                 </header>
                 <div class="loop-detail-turn-meta">
-                  <span>{{ turn.tools_used?.length || 0 }} tools</span>
+                  <span>{{ counted(turn.tools_used?.length, 'tool') }}</span>
                   <span>{{ formatTokens((turn.total_input_tokens || 0) + (turn.total_output_tokens || 0)) }} tokens</span>
                   <span v-if="turn.total_duration_ms > 0">{{ formatDuration(turn.total_duration_ms / 1000) }}</span>
                   <span><template v-if="turn.provider">{{ turn.provider }} / </template>{{ turn.model || 'unknown model' }}<template v-if="turn.reasoning_effort"> / {{ turn.reasoning_effort }}</template></span>
@@ -511,7 +511,7 @@ export default {
       detail, detailId, detailLoading, detailError, copied,
       totalIterations, runningCount,
       statusDotClass, statusBadge, modeBadge,
-      formatAge, formatDuration, formatTs, formatTokens,
+      counted, formatAge, formatDuration, formatTs, formatTokens,
       openDetail, closeDetail, copyText,
       fetchLoops, doCreate, doStop, doRestart,
     };

@@ -61,7 +61,7 @@ export default {
             <span class="text-gray-500">Metadata</span><pre class="output-body output-wrapped">{{ metadataText }}</pre>
           </div>
           <div v-if="entry.events" class="log-compact-lifecycle">
-            <span class="text-gray-500">Retained lifecycle evidence ({{ lifecycle.length }} events)</span>
+            <span class="text-gray-500">Retained lifecycle evidence ({{ lifecycle.length }} {{ lifecycle.length === 1 ? 'event' : 'events' }})</span>
             <div v-for="(event, index) in lifecycle" :key="index">{{ event.type }} · {{ event.timestamp }} {{ event.status }}</div>
           </div>
         </template>

@@ -3,7 +3,7 @@
  * Searchable tool execution audit log with filters and pagination
  */
 import { api } from '../api.js';
-import { formatTs, truncateBlock } from '../utils.js';
+import { auditLabel, counted, formatTs } from '../utils.js';
 import { computed, onMounted, ref } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -113,7 +113,7 @@ export default {
         <span class="empty-state-hint">Try adjusting your filters or wait for tool executions to appear</span>
       </div>
       <div v-else>
-        <div class="text-xs text-gray-500 mb-2">Showing {{ entries.length }} entries</div>
+        <div class="text-xs text-gray-500 mb-2">Showing {{ counted(entries.length, 'entry', 'entries') }}</div>
         <div class="table-responsive">
         <table class="hm-table">
           <thead>
@@ -132,7 +132,7 @@ export default {
                 role="button" tabindex="0" :aria-expanded="expandedIdx === i" style="cursor:pointer;"
                 :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
               <td class="text-xs text-gray-400 font-mono whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
-              <td class="font-mono text-xs">{{ entryLabel(e) }}</td>
+              <td class="font-mono text-xs">{{ auditLabel(e) }}</td>
               <td class="text-xs text-gray-400 mobile-hide"><discord-identity v-if="e.user_id" :user-id="e.user_id" :fallback-label="entryUser(e)" />{{ !e.user_id ? (entryUser(e) || '—') : '' }}</td>
               <td class="text-xs text-gray-400 font-mono mobile-hide">{{ entryHost(e) || '—' }}</td>
               <td class="text-xs text-gray-400 mobile-hide">
@@ -151,7 +151,7 @@ export default {
               <td colspan="6" class="!p-0">
                 <div class="m-2 hm-card">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-sm font-medium font-mono">{{ entryLabel(entries[expandedIdx]) }}</span>
+            <span class="text-sm font-medium font-mono">{{ auditLabel(entries[expandedIdx]) }}</span>
             <button @click="expandedIdx = null" class="btn btn-ghost text-xs">Close</button>
           </div>
 
@@ -162,7 +162,7 @@ export default {
 
           <div v-if="entryOutput(entries[expandedIdx])">
             <div class="text-gray-400 text-xs mb-1">Output</div>
-            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ truncateBlock(formatDetail(entryOutput(entries[expandedIdx])), 5000) }}</pre>
+            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 overflow-x-auto font-mono max-h-60 overflow-y-auto whitespace-pre-wrap break-all">{{ formatDetail(entryOutput(entries[expandedIdx])) }}</pre>
           </div>
 
           <div v-if="entries[expandedIdx].error" class="mt-2">
@@ -273,12 +273,6 @@ export default {
 
     // Read the fields the audit logger writes (result_summary, detail, user_name,
     // tool_input.host, method + path); keep the older names as fallbacks.
-    function entryLabel(e) {
-      if (e.tool_name || e.tool) return e.tool_name || e.tool;
-      if (e.type === 'web_action' && e.method && e.path) return `${e.method} ${e.path}`;
-      return '—';
-    }
-
     function entryUser(e) {
       return e.user_name || e.user || e.actor || '';
     }
@@ -320,8 +314,8 @@ export default {
 
     return {
       entries, loading, error, expandedIdx, filters,
-      formatTs, formatDetail, truncateBlock, toggleExpand, clearFilters, fetchAudit,
-      entryLabel, entryUser, entryHost, entryOutput,
+      formatTs, formatDetail, auditLabel, counted, toggleExpand, clearFilters, fetchAudit,
+      entryUser, entryHost, entryOutput,
       verifying, verifyResult, verifyError, verifyIntegrity, segmentOk, segmentText,
     };
   },

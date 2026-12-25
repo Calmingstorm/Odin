@@ -9,7 +9,7 @@ import { computed, onMounted, ref } from 'vue';
 
 /** Category mapping for tools — groups tools by functional area */
 const TOOL_CATEGORIES = [
-  { id: 'system', label: 'System & Commands', icon: 'terminal', match: n => /^(run_command|run_script|read_file|apply_patch|list_directory|search_files|manage_process|file_|post_file)/.test(n) },
+  { id: 'system', label: 'System & Commands', icon: 'terminal', match: n => /^(run_command|run_script|read_file|apply_patch|list_directory|search_files|manage_process|file_|post_file|computer_)/.test(n) },
   { id: 'devops', label: 'DevOps & Infrastructure', icon: 'server', match: n => /^(http_probe)/.test(n) },
   { id: 'agents', label: 'Agents & Orchestration', icon: 'bot', match: n => /^(spawn_agent|send_to_agent|wait_for_agents|get_agent_results|kill_agent|list_agents|report_to_parent)/.test(n) },
   { id: 'workflow', label: 'Workflows & Tasks', icon: 'workflow', match: n => /^(delegate_task|cancel_task|list_tasks|schedule_|start_loop|stop_loop|list_loops|delete_schedule|list_schedules|update_schedule|parse_time)/.test(n) },
@@ -17,9 +17,9 @@ const TOOL_CATEGORIES = [
   { id: 'knowledge', label: 'Knowledge & Search', icon: 'book', match: n => /^(search_knowledge|ingest_|knowledge_|search_history|search_audit|bulk_ingest|delete_knowledge|list_knowledge)/.test(n) },
   { id: 'discord', label: 'Discord & Admin', icon: 'message', match: n => /^(send_|add_reaction|create_poll|purge_|discord_|embed_|read_channel|set_permission)/.test(n) },
   { id: 'skills', label: 'Skills', icon: 'puzzle', match: n => /^(create_skill|edit_skill|delete_skill|enable_skill|disable_skill|install_skill|export_skill|skill_status|invoke_skill|list_skills)/.test(n) },
-  { id: 'memory', label: 'Memory & State', icon: 'brain', match: n => /^(memory_manage|list_manage)/.test(n) },
-  { id: 'ai', label: 'AI & Generation', icon: 'sparkles', match: n => /^(generate_|analyze_|vision_)/.test(n) },
-  { id: 'integrations', label: 'Integrations', icon: 'link', match: n => /^mcp_/.test(n) },
+  { id: 'memory', label: 'Memory & State', icon: 'brain', match: n => /^(memory_manage|manage_list)/.test(n) },
+  { id: 'ai', label: 'AI & Generation', icon: 'sparkles', match: n => /^(generate_|analyze_|vision_|audio_)/.test(n) },
+  { id: 'integrations', label: 'Integrations', icon: 'link', match: n => /^(mcp_|email_)/.test(n) },
   { id: 'other', label: 'Other Tools', icon: 'wrench', match: () => true },
 ];
 
@@ -121,7 +121,7 @@ export default {
                   <div class="tl-tool-usage">
                     <span v-if="stats[t.name]" class="tl-tool-usage-count">{{ stats[t.name].toLocaleString() }}</span>
                     <span v-else class="tl-tool-usage-zero">\u2014</span>
-                    <span class="tl-tool-usage-label">uses</span>
+                    <span class="tl-tool-usage-label">{{ stats[t.name] === 1 ? 'use' : 'uses' }}</span>
                   </div>
                   <label v-if="t.source === 'builtin'" class="tl-tool-switch" @click.stop @keydown.space.stop @keydown.enter.stop>
                     <span class="tl-tool-switch-label">Enabled for model</span>

@@ -24,7 +24,7 @@ export default {
       <p v-if="ready && effectiveUnknown" class="page-lede mb-3">Some startup values are unknown; absence of a pending flag does not prove those settings are active.</p>
       <form v-if="ready" @submit.prevent="openReview">
         <details v-for="group in groups" :key="group.label" class="computer-disclosure" :open="group.label === 'General'">
-          <summary>{{ group.label }} <span>{{ group.entries.length }} settings</span></summary>
+          <summary>{{ group.label }} <span>{{ group.entries.length }} {{ group.entries.length === 1 ? 'setting' : 'settings' }}</span></summary>
         <fieldset :disabled="locked || loading || saving || reviewing || uncertain" class="computer-provisioning-fields">
           <legend class="sr-only">{{ group.label }} settings</legend>
           <div v-for="field in group.entries" :key="field.path" class="computer-provisioning-field">

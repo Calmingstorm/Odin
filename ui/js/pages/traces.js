@@ -3,7 +3,7 @@
  * Browse and inspect full tool-chain trajectories with timings and outputs
  */
 import { api } from '../api.js';
-import { formatTs, formatTokens, truncateBlock } from '../utils.js';
+import { counted, formatTs, formatTokens, truncate } from '../utils.js';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { DiscordIdentity } from '../discord-identity.js';
 
@@ -98,8 +98,8 @@ export default {
             </label>
           </div>
           <div>
-            <span class="text-gray-400 text-xs block mb-1">Filters</span>
-            <div class="flex gap-2">
+            <span class="text-gray-400 text-xs block">Filters</span>
+            <div class="flex items-center gap-2 min-h-[38px]">
               <label class="flex items-center gap-1 text-xs text-gray-400 cursor-pointer">
                 <input type="checkbox" v-model="filters.errors_only" @change="fetchTraces" class="rounded" />
                 Errors only
@@ -130,7 +130,7 @@ export default {
             </select>
             </label>
           </div>
-          <div class="flex items-end">
+          <div class="flex items-end pb-1">
             <button @click="fetchTraces" class="btn btn-primary text-xs">Search</button>
           </div>
         </div>
@@ -249,7 +249,7 @@ export default {
                       Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                     </div>
                     <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
-                         :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
+                         :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ formatJSON(resultBody(tr)) }}</pre>
                   </div>
                 </div>
               </div>
@@ -259,7 +259,7 @@ export default {
           <!-- Final response -->
           <div v-if="singleTrace.final_response" class="mb-3">
             <div class="text-gray-400 text-xs mb-1">Final Response</div>
-            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ truncateBlock(singleTrace.final_response, 5000) }}</pre>
+            <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ singleTrace.final_response }}</pre>
           </div>
 
           <context-assembly-panel
@@ -292,8 +292,8 @@ export default {
         </div>
         <div v-else>
           <div class="text-xs text-gray-500 mb-2">
-            Showing {{ entries.length }} traces
-            <span v-if="totalSaved > 0">({{ totalSaved }} total saved)</span>
+            Showing {{ counted(entries.length, 'trace') }}
+            <span v-if="totalSaved > 0">({{ totalSaved }} saved since Odin started)</span>
           </div>
 
           <!-- Trace list table -->
@@ -317,8 +317,8 @@ export default {
                     :class="expandedIdx === i ? 'bg-gray-800/50' : ''">
                   <td class="text-xs text-gray-400 font-mono whitespace-nowrap">{{ formatTs(e.timestamp) }}</td>
                   <td class="text-xs"><discord-identity v-if="e.user_id" :user-id="e.user_id" />{{ !e.user_id ? (e.user_name || '\u2014') : '' }}</td>
-                  <td class="text-xs text-gray-400 mobile-hide" style="max-width:200px;">
-                    <span v-if="e.user_content" class="truncate block">{{ e.user_content.slice(0, 60) }}{{ e.user_content.length > 60 ? '...' : '' }}</span>
+                  <td class="trace-message text-xs text-gray-400 mobile-hide">
+                    <span v-if="e.user_content">{{ truncate(e.user_content, 90) }}</span>
                     <span v-else class="badge badge-info" :title="'No user message recorded for this ' + (e.source || 'api') + ' turn'">{{ e.source || 'api' }}</span>
                   </td>
                   <td>
@@ -380,7 +380,7 @@ export default {
 
               <!-- Iteration timeline -->
               <div v-if="entries[expandedIdx].iterations && entries[expandedIdx].iterations.length > 0" class="mb-3">
-                <div class="text-gray-400 text-xs mb-2">Tool Chain ({{ entries[expandedIdx].iterations.length }} iterations)</div>
+                <div class="text-gray-400 text-xs mb-2">Tool Chain ({{ counted(entries[expandedIdx].iterations.length, 'iteration') }})</div>
                 <div class="space-y-2">
                   <div v-for="(it, idx) in entries[expandedIdx].iterations" :key="idx"
                        class="border border-gray-700 rounded p-3 hover:border-gray-600 transition-colors">
@@ -431,7 +431,7 @@ export default {
                           Result: <span class="font-mono" :class="tr.error ? 'text-red-400' : 'text-green-400'">{{ resultName(tr, it, tri) }}</span><span v-if="tr.truncated" class="text-gray-500"> (truncated)</span>
                         </div>
                         <pre class="p-2 rounded text-xs font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all"
-                             :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ truncateBlock(formatJSON(resultBody(tr)), 5000) }}</pre>
+                             :class="tr.error ? 'bg-red-950/30 text-red-300' : 'bg-gray-900 text-gray-300'">{{ formatJSON(resultBody(tr)) }}</pre>
                       </div>
                     </div>
                   </div>
@@ -441,7 +441,7 @@ export default {
               <!-- Final response -->
               <div v-if="entries[expandedIdx].final_response">
                 <div class="text-gray-400 text-xs mb-1">Final Response</div>
-                <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ truncateBlock(entries[expandedIdx].final_response, 5000) }}</pre>
+                <pre class="p-2 rounded bg-gray-900 text-xs text-gray-300 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{{ entries[expandedIdx].final_response }}</pre>
               </div>
 
               <context-assembly-panel
@@ -646,7 +646,7 @@ export default {
     return {
       files, entries, loading, error, expandedIdx, singleTrace,
       messageIdQuery, selectedFile, totalSaved, filters, expandedIterations,
-      formatTs, formatDuration, formatTokens, formatJSON, truncateBlock, resultBody, resultName,
+      counted, truncate, formatTs, formatDuration, formatTokens, formatJSON, resultBody, resultName,
       toggleExpand, toggleIteration, isIterationExpanded,
       clearFilters, fetchFiles, fetchTraces, lookupMessage,
     };

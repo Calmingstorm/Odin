@@ -116,7 +116,7 @@ export default {
                   :class="scope.name === 'global' ? 'memory-scope-global' : 'memory-scope-user'">
               {{ scope.name }}
             </span>
-            <span class="badge badge-info text-xs">{{ scope.count }} keys</span>
+            <span class="badge badge-info text-xs">{{ scope.count }} {{ scope.count === 1 ? 'key' : 'keys' }}</span>
             <input type="checkbox" class="memory-checkbox ml-auto"
                    :checked="isScopeAllSelected(scope.name)"
                    :aria-label="'Select all keys in ' + scope.name"
@@ -146,7 +146,7 @@ export default {
                       {{ copied === scope.name + '/' + entry.key ? 'Copied!' : 'Copy' }}
                     </button>
                     <button @click="startEdit(scope.name, entry.key, entry.value)" class="btn btn-ghost text-xs" :disabled="entry.failed">Edit</button>
-                    <button @click="confirmDelete(scope.name, entry.key)" class="btn btn-danger text-xs">Del</button>
+                    <button @click="confirmDelete(scope.name, entry.key)" class="btn btn-danger text-xs">Delete</button>
                   </div>
                 </div>
                 <div v-if="editingKey === scope.name + '/' + entry.key" class="mem-tree-edit">
@@ -189,7 +189,7 @@ export default {
         <div class="modal-content">
           <h3 id="mem-bulk-delete-title" class="text-lg font-semibold mb-2">Bulk Delete</h3>
           <p class="text-gray-400 text-sm mb-4">
-            Delete <span class="font-semibold text-gray-200">{{ selectedCount }}</span> selected entries? This cannot be undone.
+            Delete <span class="font-semibold text-gray-200">{{ selectedCount }}</span> selected {{ selectedCount === 1 ? 'entry' : 'entries' }}? This cannot be undone.
           </p>
           <div class="flex gap-2 justify-end">
             <button @click="showBulkDelete = false" class="btn btn-ghost">Cancel</button>

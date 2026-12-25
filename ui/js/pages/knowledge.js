@@ -3,7 +3,7 @@
  * Visual chunk browser with tree view, search highlighting, ingest/delete
  */
 import { api } from '../api.js';
-import { truncate, escapeHtml, formatTs } from '../utils.js';
+import { counted, truncate, escapeHtml, formatTs } from '../utils.js';
 import { toast } from '../toast.js';
 import { computed, onMounted, ref } from 'vue';
 
@@ -142,7 +142,7 @@ export default {
               </span>
               <span class="kb-tree-icon"><odin-icon name="file" :size="17" /></span>
               <span class="kb-tree-name">{{ s.source || s.name || s }}</span>
-              <span class="badge badge-info text-xs">{{ s.chunks || 0 }} chunks</span>
+              <span class="badge badge-info text-xs">{{ counted(s.chunks, 'chunk') }}</span>
               <span v-if="s.uploader" class="badge badge-warning text-xs">{{ s.uploader }}</span>
               <div class="kb-tree-actions">
                 <button @click.stop="doReingest(s.source || s.name || s)"
@@ -174,7 +174,7 @@ export default {
               </div>
               <div v-else-if="sourceChunks[s.source || s.name || s]" class="kb-chunk-list">
                 <div class="kb-chunk-header">
-                  <span class="text-gray-400 text-xs">{{ sourceChunks[s.source || s.name || s].length }} chunks</span>
+                  <span class="text-gray-400 text-xs">{{ counted(sourceChunks[s.source || s.name || s].length, 'chunk') }}</span>
                   <span class="text-gray-600 text-xs">Ingested: {{ formatTs(s.ingested_at) }}</span>
                 </div>
                 <div v-for="chunk in sourceChunks[s.source || s.name || s]" :key="chunk.chunk_id"
@@ -185,7 +185,7 @@ export default {
                      @keydown.space.prevent="selectedChunk = selectedChunk === chunk.chunk_id ? null : chunk.chunk_id">
                   <div class="kb-chunk-item-header">
                     <span class="kb-chunk-index">#{{ chunk.chunk_index }}</span>
-                    <span class="kb-chunk-chars">{{ chunk.char_count }} chars</span>
+                    <span class="kb-chunk-chars">{{ counted(chunk.char_count, 'char') }}</span>
                     <div class="kb-chunk-bar">
                       <div class="kb-chunk-bar-fill" :style="{ width: chunkBarWidth(chunk, s.source || s.name || s) + '%' }"></div>
                     </div>
@@ -372,14 +372,14 @@ export default {
         const result = await api.post('/api/knowledge', { source, content });
         const wasNotStored = result.outcome === 'duplicate' || result.outcome === 'conflict';
         if (result.outcome === 'unchanged') {
-          ingestSuccess.value = `Already stored unchanged: "${source}" (${result.chunks} chunks)`;
+          ingestSuccess.value = `Already stored unchanged: "${source}" (${counted(result.chunks, 'chunk')})`;
           ingestSource.value = '';
           ingestContent.value = '';
         } else if (wasNotStored) {
           ingestNoticeType.value = 'warning';
           ingestSuccess.value = result.message || result.status;
         } else if (Number.isInteger(result.chunks) && result.chunks > 0) {
-          ingestSuccess.value = `Ingested ${result.chunks} chunks from "${source}"`;
+          ingestSuccess.value = `Ingested ${counted(result.chunks, 'chunk')} from "${source}"`;
           ingestSource.value = '';
           ingestContent.value = '';
         } else {
@@ -411,8 +411,8 @@ export default {
           message: wasNotStored
             ? (result.message || result.status)
             : result.outcome === 'unchanged'
-              ? `Already stored unchanged (${result.chunks} chunks)`
-              : `Re-ingested ${result.chunks || 0} chunks`,
+              ? `Already stored unchanged (${counted(result.chunks, 'chunk')})`
+              : `Re-ingested ${counted(result.chunks, 'chunk')}`,
         };
         if (!wasNotStored) {
           delete sourceChunks.value[source];
@@ -459,7 +459,7 @@ export default {
       deleteTarget, deleting,
       expanded, sourceChunks, chunkErrors, loadingChunks, selectedChunk,
       totalChunks, uploaderCount,
-      truncate, formatTs, highlightTerms, chunkBarWidth,
+      counted, truncate, formatTs, highlightTerms, chunkBarWidth,
       fetchSources, toggleSource, doSearch, clearSearch,
       doIngest, doReingest, confirmDelete, doDelete,
     };

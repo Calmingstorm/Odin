@@ -3,7 +3,7 @@
  * All component health at a glance: Codex, SSH hosts, DB, knowledge, etc.
  */
 import { api } from '../api.js';
-import { formatTime } from '../utils.js';
+import { counted, formatTime } from '../utils.js';
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { useRequestOwner } from '../request-owner.js';
 
@@ -22,6 +22,9 @@ const OVERALL_COLORS = {
   degraded: 'text-yellow-400',
   unhealthy: 'text-red-400',
 };
+
+/** Names as people write them; any other component is shown in title case. */
+const COMPONENT_NAMES = { compat: 'OpenAI-compatible', mcp: 'MCP Servers', ssh_hosts: 'SSH Hosts' };
 
 export default {
   template: `
@@ -136,7 +139,7 @@ export default {
               <div class="health-meta-row">
                 <span class="text-xs text-gray-500">Vector search:</span>
                 <span class="text-xs" :class="c.metadata.vector_search ? 'text-green-400' : 'text-yellow-400'">
-                  {{ c.metadata.vector_search ? 'enabled' : 'FTS only' }}
+                  {{ c.metadata.vector_search ? 'enabled' : 'full-text only' }}
                 </span>
               </div>
             </div>
@@ -145,7 +148,7 @@ export default {
             <div v-if="c.name === 'sessions' && c.metadata" class="health-card-meta">
               <div class="health-meta-row">
                 <span class="text-xs text-gray-500">Active:</span>
-                <span class="text-xs">{{ c.metadata.count || 0 }} session(s)</span>
+                <span class="text-xs">{{ counted(c.metadata.count, 'session') }}</span>
               </div>
               <div class="health-meta-row">
                 <span class="text-xs text-gray-500">Tokens:</span>
@@ -159,7 +162,7 @@ export default {
             <!-- Generic count metadata for scheduler/loops/agents -->
             <div v-if="(c.name === 'scheduler' || c.name === 'loops' || c.name === 'agents') && c.metadata" class="health-card-meta">
               <div v-for="(val, key) in c.metadata" :key="key" class="health-meta-row">
-                <span class="text-xs text-gray-500">{{ key }}:</span>
+                <span class="text-xs text-gray-500">{{ formatName(key) }}:</span>
                 <span class="text-xs">{{ val }}</span>
               </div>
             </div>
@@ -211,7 +214,7 @@ export default {
     }
 
     function formatName(name) {
-      return name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      return COMPONENT_NAMES[name] || name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     }
 
     function formatTime(ts) {
@@ -288,7 +291,7 @@ export default {
       data, hasData, loading, error, refreshing, components,
       overallColor, overallIcon, overallLabel,
       statusColor, statusIcon, badgeClass, circuitColor,
-      formatName, formatTime, formatNumber,
+      counted, formatName, formatTime, formatNumber,
       fetchHealth, retry,
     };
   },
