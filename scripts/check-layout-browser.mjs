@@ -23,19 +23,21 @@ const fixtures = {
   '/api/sessions': [{ channel_id: key, message_count: 123, last_user_id: user, has_summary: true }],
   '/api/auth/session': { channel_id: key },
   [`/api/sessions/${key}`]: { summary: longToken, messages: [{ role: 'user', content: longToken }] },
-  '/api/knowledge': [{ source: key, chunks: 100, uploader: 'Example' }],
+  '/api/knowledge': [{ source: key, chunks: 100, uploader: 'Example', preview: 'A sample line of text.\n\n'.repeat(6) }],
   '/api/knowledge/search': [{ source: longToken, content: 'Sample match', score: 0.9, chunk_index: 1 }],
   '/api/memory': { global: { keys: [key], count: 1 } },
   '/api/memory/global': { entries: { [key]: longToken } },
   '/api/learned': { entries: ['correction', 'preference', 'operational', 'other'].map(category =>
     ({ category, key: category + key, content: longToken, user_id: user })) },
   '/api/tools': [],
-  '/api/tools/builtins': { global_enabled: true, tools: [{ name: 'sample_backend_tool', state: 'unavailable', description: longToken }] },
+  '/api/tools/builtins': { global_enabled: true, tools: [{ name: 'sample_backend_tool', state: 'unavailable', description: longToken },
+    ...['run_command', 'generate_image', 'spawn_agent'].map(name => ({ name, state: 'enabled', enabled: true, description: 'A sample description of this tool. '.repeat(4) }))] },
   '/api/skills': [{ name: key, status: 'loaded', description: longToken, execution_count: 1000, code: 'pass' },
     { name: 'sample', status: 'error', error: longToken }],
   '/api/mcp/status': { enabled: true, servers: [{ name: 'sample', transport: 'stdio', last_error: longToken, env_keys: ['SAMPLE_SETTING'] }] },
   '/api/resource-usage': { sessions: { active_count: 12, per_session: [], persist_dir: {} }, knowledge: {}, trajectories: {} },
-  '/api/usage': { work: { settled_turns: 100, input_tokens: { total: 888888888 } } },
+  '/api/usage': { work: { settled_turns: 88888, accepted_generations: 888888, input_tokens: { total: 8888888888 },
+    output_tokens: { total: 888888888 }, reasoning_tokens: 888888888, recorded_processing_ms: 888888888 } },
   '/api/agents/model': { model: 'auto', auto_model_allowlist: ['compat:sample-model-with-a-long-name'] },
   '/api/llm/status': { codex: { enabled: true }, openai_compatible: { enabled: true, model: 'sample' },
     auxiliary: { enabled: false, unavailable_reason: longToken } },
@@ -55,7 +57,9 @@ const fixtures = {
   '/api/audit/verify': { valid: false, first_bad_file: longToken },
   '/api/trajectories/search/query': { results: [trace] },
   '/api/trajectories/message/sample': { entry: { ...trace, message_id: longToken } },
-  '/api/health/components': { overall: 'degraded', components: [{ name: 'sample', status: 'degraded', detail: longToken }] },
+  '/api/health/components': { overall: 'degraded', components: [{ name: 'sample', status: 'degraded', detail: longToken },
+    { name: 'ssh_hosts', status: 'ok', detail: 'Sample', metadata: { hosts: [{ alias: 'samplehost', ssh_user: 'samplehost', address: '192.0.2.100', os: 'linux' }] } },
+    { name: 'sample_2', status: 'ok' }, { name: 'sample_3', status: 'ok' }] },
   '/api/governor/stats': { recent_blocks: [{ risk: 'sample', reason: 'Example', command: longToken }] },
   '/api/startup/diagnostics': { results: [{ name: 'Example', detail: longToken }] },
   '/api/computer': { available: false, state: 'unavailable', recovery: { status: 'example', reason: longToken } },
@@ -75,7 +79,8 @@ const server = await createServer({
   server: { host: '127.0.0.1', port: 0, watch: null },
 });
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body><main class="hm-main"><div class="page-viewport"><div class="section-panel" id="app"></div></div></main>
+<body><div class="app-shell"><aside class="hm-sidebar"></aside>
+<main class="hm-main"><div class="page-viewport"><div class="section-panel" id="app"></div></div></main></div>
 <script type="module">
   import '/ui/css/fonts.css';
   import '/ui/css/tailwind.css';
@@ -112,7 +117,7 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
     agent_id: 'example', agent_label: '${longToken}', tool_input: { command: '${longToken}' } });
 </script></body></html>`;
 server.middlewares.use(async (request, response, next) => {
-  if (!request.url.startsWith('/__mobile.html?')) return next();
+  if (!request.url.startsWith('/__layout.html?')) return next();
   response.setHeader('Content-Type', 'text/html');
   response.end(await server.transformIndexHtml(request.url, html));
 });
@@ -136,7 +141,7 @@ const cases = [
   ['sessions', '.sess-summary-banner', page => page.locator('.session-card [role=button]').first().press('Enter'), '.sess-summary-banner'],
   ['chat', '.chat-bubble-text', null, '.chat-bubble-text'],
   ['resources', 'button:text-is("Storage")'],
-  ['tools', '.tl-state-unavailable', '.tl-tool-card', '.tl-tool-detail-desc'],
+  ['tools', '.tl-state-unavailable', '.tl-tool-card:has(.tl-state-unavailable)', '.tl-tool-detail-desc'],
   ['knowledge', '.kb-tree-actions', lookup('Search knowledge base...', longToken), '.kb-search-result .badge'],
   ['memory', '.mem-tree-entry', '.mem-tree-header', '.mem-tree-value'],
   ['skills', '.sk-card-runs', null, '.sk-card-desc'],
@@ -179,6 +184,93 @@ const cases = [
   readError('host-access', '/api/host-access'),
   readError('memory', '/api/memory'),
 ];
+// Window widths from tablet to wide desktop. Phones have their own, stricter pass below.
+const wide = (process.env.LAYOUT_WIDTHS || '768,900,1100,1280,1440,1733,1920').split(',').map(Number);
+// Text and controls stay inside their own frame: the card, badge, button or cell around them.
+// Something that scrolls, or that shortens a line with an ellipsis, owns what is inside it.
+const outsideFrame = () => {
+  const app = document.querySelector('#app');
+  const found = new Set();
+  const painted = color => color !== 'transparent' && !/, 0\)$/.test(color);
+  const framed = css => (parseFloat(css.borderRightWidth) > 0 && painted(css.borderRightColor))
+    || (parseFloat(css.borderTopLeftRadius) > 0 && painted(css.backgroundColor));
+  const label = el => (typeof el.className === 'string' && el.className.trim().split(/\s+/).slice(0, 2).join('.')) || el.tagName.toLowerCase();
+  const inspect = (rects, start, what) => {
+    for (let box = start; box && box !== app; box = box.parentElement) {
+      const css = getComputedStyle(box);
+      if (/absolute|fixed/.test(css.position) || /auto|scroll/.test(css.overflowX)) return;
+      if (css.display === 'inline' && !framed(css)) continue;
+      const frame = box.getBoundingClientRect();
+      const sideways = rects.some(r => r.right > frame.right + 1 || r.left < frame.left - 1);
+      if (css.overflowX !== 'visible') {
+        if (sideways && css.textOverflow !== 'ellipsis' && css.webkitLineClamp === 'none') found.add(`${what} cut off by ${label(box)}`);
+        return;
+      }
+      if (!framed(css)) continue;
+      if (sideways) found.add(`${what} runs out of ${label(box)}`);
+      else if (rects.some(r => r.bottom > frame.bottom + 4 || r.top < frame.top - 4)) found.add(`${what} runs over the edge of ${label(box)}`);
+      return;
+    }
+  };
+  const shown = el => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && el.getBoundingClientRect().width > 1.5;
+  const walker = document.createTreeWalker(app, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  while (walker.nextNode()) {
+    const el = walker.currentNode.parentElement;
+    if (!walker.currentNode.data.trim() || /^(OPTION|SCRIPT|STYLE)$/.test(el.tagName) || !shown(el)) continue;
+    range.selectNodeContents(walker.currentNode);
+    const lines = [...range.getClientRects()];
+    inspect(lines, el, `"${walker.currentNode.data.trim().slice(0, 40)}"`);
+    let clip = el;
+    while (clip !== app && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
+    const { overflowY, webkitLineClamp } = getComputedStyle(clip);
+    const edge = clip.getBoundingClientRect().bottom;
+    // A fade over the last line says that there is more. Without one the cut looks broken.
+    const fades = getComputedStyle(clip, '::after').backgroundImage.includes('gradient');
+    if (/hidden|clip/.test(overflowY) && webkitLineClamp === 'none' && !fades
+      && lines.some(line => Math.min(edge - line.top, line.bottom - edge) > line.height / 4)) found.add(`a line of text is cut through in ${label(clip)}`);
+    // Long identifiers may break anywhere. A number or an ordinary word may not.
+    for (const word of walker.currentNode.data.matchAll(/(?<![^\s"'(])[\w.,:%~$@]{2,20}(?![^\s"')])/g)) {
+      range.setStart(walker.currentNode, word.index);
+      range.setEnd(walker.currentNode, word.index + word[0].length);
+      const parts = [...range.getClientRects()].filter(part => part.width > 0.5);
+      if (parts.some(part => part.top > parts[0].top + 4)) found.add(`"${word[0]}" is broken in the middle in ${label(el)}`);
+    }
+  }
+  for (const el of app.querySelectorAll('*')) {
+    if (!shown(el) || /absolute|fixed|sticky/.test(getComputedStyle(el).position)) continue;
+    if (/^(BUTTON|INPUT|SELECT|TEXTAREA|IMG|TABLE)$/.test(el.tagName) || framed(getComputedStyle(el))) {
+      inspect([el.getBoundingClientRect()], el.parentElement, `${label(el)} "${(el.innerText || el.placeholder || '').trim().slice(0, 30)}"`);
+    }
+  }
+  for (const icon of app.querySelectorAll('.odin-icon')) {
+    const text = [...icon.parentElement.childNodes].find(node => node.nodeType === 3 && node.data.trim());
+    if (!text || !shown(icon) || getComputedStyle(icon.parentElement).flexDirection === 'column') continue;
+    range.selectNodeContents(text);
+    if (icon.getBoundingClientRect().bottom <= range.getBoundingClientRect().top + 2) found.add(`the icon stands above its label "${text.data.trim()}" in ${label(icon.parentElement)}`);
+  }
+  if ([...app.querySelectorAll('.toggle-switch input')].some(input => getComputedStyle(input).opacity !== '0')) found.add('the native checkbox shows through a switch');
+  const main = document.querySelector('.hm-main');
+  if (main.scrollWidth > main.clientWidth + 1 || document.scrollingElement.scrollWidth > innerWidth) found.add('the page scrolls sideways');
+  return [...found];
+};
+// At real laptop window sizes every page keeps a usable, reachable working area.
+const windows = [[1366, 768], [1440, 900], [1920, 950]];
+const outOfReach = () => {
+  const found = new Set();
+  for (const el of document.querySelectorAll('.hm-main, .hm-main *')) {
+    const css = getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    const hidden = el.scrollHeight - el.clientHeight;
+    if (hidden < 12 || box.width < 60 || css.display === 'none' || !el.innerText?.trim()) continue;
+    const name = (typeof el.className === 'string' && el.className.trim().split(/\s+/)[0]) || el.tagName;
+    if (/hidden|clip/.test(css.overflowY) && css.webkitLineClamp === 'none' && box.height > innerHeight / 2) found.add(`${hidden}px of ${name} can't be scrolled to`);
+    if (/auto|scroll/.test(css.overflowY) && box.width > innerWidth / 2 && el.clientHeight < 240 && hidden > 240) found.add(`${name} is left with ${el.clientHeight}px for ${el.scrollHeight}px`);
+  }
+  return [...found];
+};
+// Styles reach their final values one frame after they load or the window changes.
+const settle = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 const failures = [];
 let browser;
 try {
@@ -187,20 +279,24 @@ try {
   const executablePath = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(path => path && fs.existsSync(path));
   browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
-  const page = await browser.newPage({ viewport: { width: 360, height: 800 }, reducedMotion: 'reduce' });
-  page.setDefaultTimeout(5000);
-  page.on('pageerror', error => { console.error(error); failures.push(error.message); });
-  await page.route('**/*', route => {
-    const url = new URL(route.request().url());
-    return route.request().method() === 'GET' && url.origin === origin && !url.pathname.startsWith('/api/')
-      ? route.continue() : route.abort();
-  });
-  for (const [name, ready, open, scope, fail] of cases) {
-    await page.goto(`${origin}/__mobile.html?page=${name}&fail=${fail || ''}`);
+  const openPage = async () => {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 }, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', error => { console.error(error); failures.push(error.message); });
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      return route.request().method() === 'GET' && url.origin === origin && !url.pathname.startsWith('/api/')
+        ? route.continue() : route.abort();
+    });
+    return page;
+  };
+  const visit = async (page, [name, ready, open, scope, fail]) => {
+    await page.goto(`${origin}/__layout.html?page=${name}&fail=${fail || ''}`);
     if (typeof open === 'function') await open(page);
     else if (open) await page.locator(open).first().click();
     await page.locator(ready).first().waitFor();
     if (scope) await page.locator(scope).filter({ hasText: longToken }).first().waitFor();
+    await settle(page);
     const problems = await page.evaluate(async token => {
       await document.fonts.ready;
       const errors = [];
@@ -248,9 +344,27 @@ try {
       if (width < 150) problems.push(`model name squeezed into ${width}px`);
     }
     if (problems.length) failures.push(`${name} (${fail || ready}): ${problems.join(', ')}`);
-  }
+    const seen = new Map();
+    for (const width of wide) {
+      await page.setViewportSize({ width, height: 900 });
+      await settle(page);
+      for (const problem of await page.evaluate(outsideFrame)) seen.set(problem, [...(seen.get(problem) || []), width]);
+    }
+    for (const [problem, widths] of seen) failures.push(`${name} (${fail || ready}) at ${widths.join(', ')}: ${problem}`);
+    for (const [width, height] of windows) {
+      await page.setViewportSize({ width, height });
+      await settle(page);
+      for (const problem of await page.evaluate(outOfReach)) failures.push(`${name} (${fail || ready}) at ${width}x${height}: ${problem}`);
+    }
+    await page.setViewportSize({ width: 360, height: 800 });
+  };
+  const queue = [...cases];
+  await Promise.all([1, 2, 3].map(async () => {
+    const page = await openPage();
+    while (queue.length) await visit(page, queue.shift());
+  }));
   assert.equal(failures.length, 0, failures.join('\n'));
-  console.log(`mobile-layout-browser: ${cases.length} states across ${new Set(cases.map(([name]) => name)).size} views fit at 360px`);
+  console.log(`layout-browser: ${cases.length} states across ${new Set(cases.map(([name]) => name)).size} views fit from 360 to ${wide.at(-1)}px`);
 } finally {
   await browser?.close();
   await server.close();
