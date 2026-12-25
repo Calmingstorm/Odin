@@ -31,9 +31,9 @@
 .output-inline-summary { flex: 1 1 4ch; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .output-inline-summary > span { margin-right: .5rem; }
 .output-inline-summary .log-compact-agent, .output-inline-summary .log-compact-arguments { display: inline-block; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
-.output-inline-summary .log-compact-arguments { max-width: 32ch; }
+.output-inline-summary .log-compact-arguments { display: inline; }
 .output-compact-outcome { color: var(--hm-text-muted); }
-.output-compact-warning { color: var(--hm-warning); white-space: nowrap; flex: 0 1 auto; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.output-compact-warning { color: var(--hm-warning); white-space: nowrap; flex: 0 1 auto; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .output-warning-short { display: none; }
 .output-compact-warning-detail { color: var(--hm-warning); overflow-wrap: anywhere; }
 .output-compact-envelope-detail { color: var(--hm-text-muted); overflow-wrap: anywhere; }
@@ -57,7 +57,7 @@
   .output-event-heading { font-size: .6875rem; }
   .output-event-heading .log-ts { max-width: 8ch; overflow: hidden; }
   .output-event-heading .log-compact-action { max-width: 10ch; }
-  .output-inline-summary .log-compact-arguments, .output-inline-summary .log-compact-agent { max-width: 10ch; }
+  .output-inline-summary .log-compact-agent { max-width: 10ch; }
 }
 @media (max-width: 360px) {
   .output-event-row, .output-event-heading { gap: .25rem; }

@@ -173,7 +173,7 @@ const cases = [
   ['api-tokens', 'td button:text-is("Edit")', null, '.hm-card[role=alert] li'],
   ['mcp-servers', '.mcp-configured-secrets button', '[title="Edit server"]', '.mcp-server-message p'],
   ['mcp-servers', '.mcp-tool-error', '.mcp-tools-toggle', '.mcp-tool-error', '/api/mcp/servers/sample/tools'],
-  ['llm-config', '.modal-content button:text-is("Down")', 'button:text-is("Configure agent allowlist")', '.hm-card .text-yellow-400'],
+  ['llm-config', '.modal-content button:text-is("Down")', 'button:text-is("Configure agent allowlist")', '.llm-aux-problem'],
   ['hosts', '.hm-card.text-red-400', null, '.hm-card.text-red-400', '/api/hosts'],
   ['dashboard', '.dash-agent-goal', null, '.dash-error-msg'],
   ['personality', '#personality-preset', null, 'span.text-red-400', '/api/personality'],
