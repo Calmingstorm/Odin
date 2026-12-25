@@ -473,6 +473,8 @@ _TOOL_RISK_MAP: dict[str, RiskLevel] = {
     "email_read": RiskLevel.LOW,
     "email_list_recent": RiskLevel.LOW,
     "generate_image": RiskLevel.MEDIUM,
+    "generate_audio": RiskLevel.MEDIUM,
+    "audio_library": RiskLevel.MEDIUM,
     "ingest_document": RiskLevel.MEDIUM,
     "bulk_ingest_knowledge": RiskLevel.MEDIUM,
     "delete_knowledge": RiskLevel.HIGH,

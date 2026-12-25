@@ -80,6 +80,7 @@ from .native_tools.channel_ops import ChannelOpsTools
 from .native_tools.knowledge import KnowledgeTools
 from .native_tools.media import MediaTools
 from .native_tools.scheduling import SchedulingTools
+from .native_tools.sound import SoundTools
 from .prompts import PromptBuilder
 from .scheduled_events import ScheduledEventHandlers, ScheduledEventsDeps
 from .scheduled_report import (
@@ -749,6 +750,7 @@ class BotComponents:
     knowledge_tools: KnowledgeTools
     channel_ops_tools: ChannelOpsTools
     media_tools: MediaTools
+    sound_tools: SoundTools
     delivery: ResponseDelivery
     completion_classifier: CompletionClassifier
     turn_recorder: TurnRecorder
@@ -855,6 +857,21 @@ def build_components(bot, services: BotServices) -> BotComponents:
         return serving.provider if serving.client is not None else None
 
     services.tool_executor.audio_provider = audio_provider
+    # OpenAI Sound rides the live Codex pool. Its clip list is in the data directory;
+    # the audio files are in the local workspace, where Odin's commands can use them.
+    from ..tools.sound import ClipLibrary, OpenAISoundBackend, SoundStudio
+
+    sound_tools = SoundTools(
+        studio=SoundStudio(
+            backend=OpenAISoundBackend(
+                get_auth=lambda: getattr(llm_gateway.codex_client, "auth", None)),
+            library=ClipLibrary(),
+            get_config=lambda: bot.config,
+            get_workspace=services.tool_executor._ensure_local_workspace,
+        ),
+        tool_executor=services.tool_executor,
+    )
+
     tool_catalog = ToolCatalog(
         get_config=lambda: bot.config,
         skill_manager=services.skill_manager,
@@ -865,6 +882,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
         # desired hot-saved config. Never advertise an unavailable backend.
         get_email_config=lambda: services.tool_executor._email_config,
         get_audio_provider=audio_provider,
+        sound_available=sound_tools.studio.available,
     )
     # A live provider switch must rebuild the tool registry so provider-gated
     # tools (native image gen is Codex-only) reappear/disappear immediately.
@@ -934,6 +952,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
             "knowledge": knowledge_tools,
             "channel_ops": channel_ops_tools,
             "media": media_tools,
+            "sound": sound_tools,
             "computer": computer,
         },
         skill_manager=services.skill_manager,
@@ -1143,6 +1162,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
         knowledge_tools=knowledge_tools,
         channel_ops_tools=channel_ops_tools,
         media_tools=media_tools,
+        sound_tools=sound_tools,
         delivery=delivery,
         completion_classifier=completion_classifier,
         turn_recorder=turn_recorder,
@@ -1386,6 +1406,12 @@ async def shutdown_services(bot) -> None:
             await _image_backend.close()
         except Exception:
             log.exception("Error closing image backend")
+    _sound = getattr(_components, "sound_tools", None)
+    if _sound is not None:
+        try:
+            await _sound.studio.close()
+        except Exception:
+            log.exception("Error closing sound backend")
 
     # Shut down Playwright browser
     browser = getattr(bot, "browser_manager", None)

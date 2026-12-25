@@ -914,6 +914,11 @@ FIELDS: dict[str, FieldSpec] = {
                 "live_read",
                 "Read from the tool catalogue, which the generic save invalidates.",
             ),
+            Consumer(
+                "generate_audio and audio_library tool visibility",
+                "live_read",
+                "Read at every request, together with whether a login is there.",
+            ),
         ),
     ),
     "openai_codex.model": FieldSpec(

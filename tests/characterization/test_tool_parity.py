@@ -30,7 +30,7 @@ from src.tools.registry import (
     invalidate_tool_defs_cache,
 )
 
-# The exact TOOLS order (68 tools). A failure here means
+# The exact TOOLS order (70 tools). A failure here means
 # a tool was added, removed, renamed, or REORDERED — all of which are
 # out of scope for RFC-004 and must be deliberate, reviewed changes.
 EXPECTED_TOOL_ORDER = [
@@ -47,7 +47,7 @@ EXPECTED_TOOL_ORDER = [
     "read_channel", "add_reaction", "create_poll", "manage_process", "manage_list",
     "analyze_image", "analyze_audio", "start_loop", "stop_loop", "list_loops", "spawn_agent",
     "send_to_agent", "list_agents", "kill_agent", "get_agent_results", "wait_for_agents",
-    "http_probe", "generate_image", "validate_action",
+    "http_probe", "generate_image", "generate_audio", "audio_library", "validate_action",
     "email_send", "email_search", "email_read", "email_list_recent",
     "get_tool_output",
 ]
@@ -132,6 +132,9 @@ EXPECTED_TOOL_HASHES = {
     "wait_for_agents": "0c3332bec54626bf",
     "http_probe": "96d48f83a43142a8",  # B1: wire header records, not arbitrary-key object
     "generate_image": "e9347378f7e4ccbb",
+    # OpenAI Sound. The texts were chosen in live runs: did the model pick the tool?
+    "generate_audio": "08ea70a841eb99bf",
+    "audio_library": "bd1e4ac8e23a7cfb",
     "validate_action": "30730425312ab5f3",  # #655: describe launchd targets/states
     "email_send": "1282279440e34e6f",
     "email_search": "3a7584b725d1c134",
@@ -152,7 +155,7 @@ def _canonical_hash(tool_def: dict) -> str:
 class TestToolParity:
     def test_exact_names_and_order(self):
         actual = [t["name"] for t in TOOLS]
-        assert len(actual) == len(EXPECTED_TOOL_ORDER) == 68
+        assert len(actual) == len(EXPECTED_TOOL_ORDER) == 70
         missing = set(EXPECTED_TOOL_ORDER) - set(actual)
         added = set(actual) - set(EXPECTED_TOOL_ORDER)
         assert not missing and not added, (
@@ -183,12 +186,14 @@ class TestBackendGatedVisibility:
     the LLM keeps calling tools that can only fail. Previously untested;
     pinned during RFC-004 soak at Aaron's request (2026-07-06).
 
-    Gated groups: the four email tools (need email.enabled) and generate_image
-    (needs native Codex image generation).
+    Gated groups: the four email tools (need email.enabled), generate_image
+    (needs native Codex image generation) and the two sound tools (need a
+    ChatGPT login; both states are in tests/test_native_sound.py).
     """
 
     GATED = {"email_send", "email_search", "email_read", "analyze_audio",
-             "email_list_recent", "generate_image", "browser_screenshot", "browser_read_page",
+             "email_list_recent", "generate_image", "generate_audio", "audio_library",
+             "browser_screenshot", "browser_read_page",
              "browser_read_table", "browser_click", "browser_fill", "browser_evaluate"}
 
     @staticmethod

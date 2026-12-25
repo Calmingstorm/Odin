@@ -275,7 +275,7 @@ class TestListCancelTasks:
         task.channel = SimpleNamespace(id=42)
         t._channel_state.background_tasks["T1"] = task
         owners = {k: MagicMock() for k in (
-            "agents", "channel_ops", "media", "scheduling", "knowledge", "memory",
+            "agents", "channel_ops", "media", "sound", "scheduling", "knowledge", "memory",
             "skills", "permissions")}
         owners["agents"] = t
         dispatcher = NativeToolDispatcher(owners=owners, skill_manager=MagicMock(),

@@ -39,6 +39,7 @@ const TOOL_ICONS = {
   read_file: 'file', apply_patch: 'edit', list_directory: 'folder',
   search_knowledge: 'search', ingest_document: 'book',
   generate_image: 'image', analyze_image: 'eye',
+  generate_audio: 'music', audio_library: 'music',
   analyze_pdf: 'file', browser_screenshot: 'globe',
   manage_process: 'sliders',
 };

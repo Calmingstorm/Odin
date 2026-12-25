@@ -283,6 +283,8 @@ TOOL_STATUS_LABELS: dict[str, str] = {
     "create_poll": "Creating a poll",
     "purge_messages": "Purging messages",
     "generate_image": "Bothering the GPU",
+    "generate_audio": "Making some noise",
+    "audio_library": "Auditioning voices",
     "manage_list": "Managing a list",
     "set_permission": "Adjusting permissions",
 }

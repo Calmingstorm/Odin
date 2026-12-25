@@ -377,6 +377,34 @@ rather than following your chat model, so changing the chat model (Sol/Terra/…
 never alters image generation. The native backend and route are recorded in the
 audit log, queryable via `search_audit`, not shown in the tool's reply.
 
+## Sound
+
+`generate_audio` makes music without singing, ambience, sound effects and speech with
+OpenAI Sound: up to 180 seconds a clip, and an earlier clip can be continued.
+`audio_library` searches the ready-made voices, saves new ones and finds earlier clips.
+
+There is nothing to set up. Both use the **ChatGPT login of `openai_codex`** (no separate
+key; OpenAI's limits for Sound on that plan apply) and exist only while that login is
+connected and `openai_codex.enabled` is on. The chat model itself can come from any
+provider. Each of the two can be switched off on the Tools page, like
+[every built-in tool](#disabling-built-in-tools).
+
+- **Files:** every clip is saved as a WAV in the folder `sound` of the local workspace
+  (`tools.local_working_dir`) and deleted after 30 days. Posted files stay in the chat.
+  Everyone who may use the tools can list and continue the clips of this Odin.
+- **Size:** a WAV over the chat's limit is posted as an MP3. Discord takes 10 MB (about
+  54 seconds), more on a boosted server; a web chat takes 25 MB. The MP3 needs what
+  [voice notes](chat-audio.md) need, FFmpeg 6.1 or newer and bubblewrap; without them the
+  reply names the saved file.
+- **No double orders:** an order OpenAI accepted is never sent again automatically. A
+  scheduled run that ordered something is therefore not started again, not by its retries
+  when a later step fails, nor by an edit or a restart of Odin while it runs; the schedule
+  goes on at its next time. A clip that could not be fetched or posted stays in the list,
+  and `audio_library` gets it again.
+- **Saved voices** stay in the ChatGPT account that made them. Odin cannot delete them.
+- OpenAI offers no public interface for this. Odin uses the one of ChatGPT's own Sound
+  plugin, which OpenAI can change at any time.
+
 ## Web Management UI
 
 **Set a strong, private `web.api_token` before starting or exposing the service.**

@@ -1,6 +1,7 @@
 """Code-owned outcome provenance, never inferred from handler output bytes."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -22,6 +23,53 @@ def mark_dispatch_uncertain() -> None:
         # Nested transport tasks inherit this invocation's evidence object.
         # The next attempt installs a distinct object, never a global flag.
         evidence.uncertain = True
+
+
+@dataclass
+class OrderEvidence:
+    """What one scheduled run ordered from outside services. Agents and tasks started in the
+    run share the object, also when they outlive it."""
+
+    # Only a recurring schedule's retry needs a durable guard around dispatch.
+    mark_retry: Callable[[OrderEvidence], Awaitable[None]] | None = None
+    orders: int = 0  # sent and not refused, answered or not
+    refused: bool = False
+    repeated: bool = False  # the run failed and starts over: the rest of it orders nothing
+
+
+order_evidence: ContextVar[OrderEvidence | None] = ContextVar(
+    "tool_order_evidence", default=None
+)
+
+
+async def order_begins() -> bool:
+    """Call it before an order is sent. False: the run starts over and will order this itself."""
+    run = order_evidence.get()
+    if run is None:
+        return True
+    if run.repeated:
+        return False
+    run.orders += 1  # before anything is awaited: from here on the run is not retried
+    if run.mark_retry is not None:
+        try:
+            await run.mark_retry(run)
+        except BaseException:
+            run.orders -= 1
+            raise
+        if run.repeated:  # the scheduler stopped while we waited for its lock
+            run.orders -= 1
+            return False
+    return True
+
+
+async def order_refused() -> None:
+    """The service turned the order down before it made anything."""
+    run = order_evidence.get()
+    if run is not None:
+        run.orders -= 1
+        run.refused = True
+        if not run.orders and run.mark_retry is not None:
+            await run.mark_retry(run)
 
 
 class ToolFailure(str):

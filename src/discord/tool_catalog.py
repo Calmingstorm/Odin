@@ -20,6 +20,8 @@ from ..tools.pdf_library import pdf_library_installed
 
 log = get_logger("tools")
 
+_SOUND_TOOLS = frozenset({"generate_audio", "audio_library"})
+
 
 class ToolCatalog:
     def __init__(
@@ -32,6 +34,7 @@ class ToolCatalog:
         get_usage_rollup: Callable | None = None,
         get_email_config: Callable | None = None,
         get_audio_provider: Callable[[], str | None] | None = None,
+        sound_available: Callable[[], bool] | None = None,
     ) -> None:
         self.get_config = get_config
         self.computer_available = computer_available
@@ -39,6 +42,7 @@ class ToolCatalog:
         self.get_usage_rollup = get_usage_rollup
         self.get_email_config = get_email_config
         self.get_audio_provider = get_audio_provider
+        self.sound_available = sound_available
         # Published MCP tool definitions (MCP campaign P3). None keeps the
         # catalog MCP-free; the provider returns ONLY tools satisfying the
         # publication predicate, and every publication transition invalidates
@@ -58,7 +62,7 @@ class ToolCatalog:
         from ..tools.command_shell import apply_shell_contracts
 
         if self.cached is not None:
-            tools = self._audio_filter(self.cached)
+            tools = self._live_filter(self.cached)
             return apply_shell_contracts(tools, config.tools.command_shell)
         builtin = get_tool_definitions(command_shell=None)
         computer_cfg = getattr(config, "computer", None)
@@ -100,9 +104,10 @@ class ToolCatalog:
             builtin = [t for t in builtin if t["name"] not in operator_disabled]
         # Filter out tools that require unconfigured backends
         hidden = self.backend_hidden_names(config)
-        # Audio routing is live and also consumer-specific. Do not cache
-        # that decision in the shared main/agent/loop catalog.
-        hidden.discard("analyze_audio")
+        # Audio routing is live and also consumer-specific, and a ChatGPT login
+        # comes and goes without a config save. Do not cache those decisions in
+        # the shared main/agent/loop catalog.
+        hidden -= {"analyze_audio", *_SOUND_TOOLS}
         if hidden:
             builtin = [t for t in builtin if t["name"] not in hidden]
         # Per-spawn agent model/effort catalogue: expose each axis's field +
@@ -130,17 +135,23 @@ class ToolCatalog:
                     merged.append(mcp_def)
         if cache_result:
             self.cached = merged
-        return apply_shell_contracts(self._audio_filter(merged), config.tools.command_shell)
+        return apply_shell_contracts(self._live_filter(merged), config.tools.command_shell)
 
     def audio_available(self) -> bool:
         from ..audio import enabled
 
         return enabled(self.get_audio_provider() if self.get_audio_provider is not None else None)
 
-    def _audio_filter(self, definitions: list[dict]) -> list[dict]:
-        if self.audio_available():
-            return definitions
-        return [tool for tool in definitions if tool["name"] != "analyze_audio"]
+    def _live_hidden_names(self) -> set[str]:
+        """What is hidden right now, asked at every request."""
+        hidden = set() if self.audio_available() else {"analyze_audio"}
+        if self.sound_available is None or not self.sound_available():
+            hidden |= _SOUND_TOOLS
+        return hidden
+
+    def _live_filter(self, definitions: list[dict]) -> list[dict]:
+        hidden = self._live_hidden_names()
+        return [tool for tool in definitions if tool["name"] not in hidden]
 
     def backend_hidden_names(self, config=None) -> set[str]:
         """Built-ins hidden because their backend is not configured or their
@@ -149,9 +160,7 @@ class ToolCatalog:
         to the historical inline filters."""
         if config is None:
             config = self.get_config()
-        hidden: set[str] = set()
-        if not self.audio_available():
-            hidden.add("analyze_audio")
+        hidden = self._live_hidden_names()
         email = self.get_email_config() if self.get_email_config else getattr(config, "email", None)
         if not email or not email.enabled:
             hidden.update({"email_send", "email_search", "email_read", "email_list_recent"})

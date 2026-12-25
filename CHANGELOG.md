@@ -4,6 +4,35 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.44.0] - 2026-12-25
+
+Odin can make sound: music, ambience, effects and speech, with the ChatGPT login he already uses. No migration is needed.
+
+### Added
+- **Sound (`generate_audio`, `audio_library`):** OpenAI Sound as two tools. Odin describes what to hear and posts the
+  finished file, up to 180 seconds a clip: music without singing, ambience, sound effects and speech. It uses the ChatGPT
+  login of the chat, so there is no key to add; OpenAI's limits for Sound on that plan apply. Both tools are there while a
+  ChatGPT login is connected, whichever provider the chat model comes from, and each can be switched off on the Tools page
+  like any other.
+  - **Longer clips:** an earlier clip can be continued, spoken ones in the same voice. The result is one file with the old
+    and the new part.
+  - **Voices:** about 200 ready-made ones, found by describing them ("calm older man"), or a new one made from a
+    description. A new voice stays in the ChatGPT account and cannot be deleted from Odin.
+  - **Parts for a mix or a video** can be saved without posting them. Every clip is kept for 30 days in the folder `sound`
+    of the local workspace.
+  - **Loudness:** clips are raised to a normal volume, since OpenAI's speech and quiet sounds arrive very quiet.
+  - **Large files:** a WAV over the chat's limit (about 54 seconds on Discord) is posted as an MP3. That needs FFmpeg 6.1
+    or newer and bubblewrap, as voice notes do; without them Odin names the saved file.
+  - An order OpenAI accepted is never sent a second time automatically: a scheduled run that ordered something is not
+    started again by a retry, an edit or a restart. If posting fails, the clip can be fetched again.
+  - OpenAI has no public interface for this. Odin uses the one of ChatGPT's own Sound plugin, which OpenAI can change.
+
+### Upgrade notes
+- If a ChatGPT login is connected, Odin has the two new tools right after the update.
+- `generate_audio` and `audio_library` are now names of built-in tools, also without a ChatGPT login or while they are
+  switched off. If you have a skill of your own with one of these names, rename it: it no longer loads.
+- `numpy` is now named as a dependency. It was already installed with every Odin, through `fastembed`.
+
 ## [4.43.0] - 2026-12-24
 
 Twelve issues: reminders that arrive in web chats, files and live progress there, mail passwords on the Config page, and

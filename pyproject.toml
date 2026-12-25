@@ -21,6 +21,8 @@ dependencies = [
     "regex>=2024.11.6",
     "croniter>=2.0.0",
     "fastembed>=0.8.0",
+    # Joining and raising generated audio. fastembed brings it on every install anyway.
+    "numpy>=1.26",
     "sqlite-vec>=0.1.0",
     # Native image output must be fully decoded before it can be delivered.
     "Pillow>=12.3,<13",

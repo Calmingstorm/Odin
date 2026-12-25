@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,6 +22,7 @@ from croniter import CroniterBadDateError, croniter
 
 from ..odin_log import get_logger
 from ..sessions.reply_files import owns_reply_channel
+from ..tools.execution_outcome import OrderEvidence, order_evidence
 from ..web.schedule_delivery import current_grant, public_schedule, validate_destination
 from .history import ScheduleHistory
 
@@ -353,6 +355,9 @@ class Scheduler:
         # double-firing when a manual run_now overlaps a tick, a duplicate
         # webhook arrives, or (defensively) two scheduler loops tick at once.
         self._in_flight: set[str] = set()
+        # The running revision plus delivery-only edits. A refused order may
+        # keep its backoff across those, but never across Reset or new work.
+        self._delivery_identity: dict[str, tuple] = {}
         # Of those, the ones a tick started (not run_now or a trigger).
         self._scheduled_runs: set[str] = set()
         # Fired executions running beside the loop. A slow action no longer
@@ -381,6 +386,11 @@ class Scheduler:
         )
 
     def _resolve_interrupted_run(self, schedule: dict) -> bool:
+        ordering = schedule.pop("_ordering_retry_at", None)
+        if ordering and ordering == schedule.get("retry_at"):
+            # The order may have gone through. Keep the next cron slot or trigger.
+            schedule.pop("retry_at")
+            return True
         started = schedule.pop("run_started_at", None)
         if not started or not self._tracks_run_start(schedule):
             return False
@@ -403,6 +413,26 @@ class Scheduler:
                     await self._publish(candidate)
                     schedule["run_started_at"] = started
                     return
+
+    async def _mark_ordering_retry(
+        self, sid: str, retry_at: str, orders: OrderEvidence,
+    ) -> None:
+        """Guard only this retry across a restart, until all orders are refused."""
+        async with self._lock:
+            if orders.mark_retry is None:
+                return  # a leftover agent, after the run has settled
+            candidate = copy.deepcopy(self._schedules)
+            for current in candidate:
+                if current.get("id") != sid or current.get("retry_at") != retry_at:
+                    continue
+                if bool(orders.orders) == (current.get("_ordering_retry_at") == retry_at):
+                    return
+                if orders.orders:
+                    current["_ordering_retry_at"] = retry_at
+                else:
+                    current.pop("_ordering_retry_at", None)
+                await self._publish(candidate)
+                return
 
     async def _admit_reserved_execution(self, schedule: dict) -> bool:
         """Fence queued work against acknowledged CRUD before effects start.
@@ -1142,6 +1172,7 @@ class Scheduler:
                     s["retry_count"] = 0
                     s["last_error"] = None
                     s["last_error_at"] = None
+                    s.pop("_ordering_retry_at", None)
                     if s.pop("retry_at", None) and s.get("one_time"):
                         # The retry masked the original due slot. Don't expose
                         # it to the tick again, or cancel a future slot after
@@ -1313,6 +1344,7 @@ class Scheduler:
                 # New timing supersedes any retry, including a malformed
                 # retry_at that caused this schedule to be quarantined.
                 target.pop("retry_at", None)
+                target.pop("_ordering_retry_at", None)
                 target.pop("inert_reason", None)
                 target.pop("run_started_at", None)
 
@@ -1377,12 +1409,15 @@ class Scheduler:
             # future retries, but an elapsed retry is spent and quarantined.
             if resumed and not target.get("one_time"):
                 target.pop("retry_at", None)
+                target.pop("_ordering_retry_at", None)
 
             target["_revision"] = original.get("_revision", 0) + 1
             # Descriptive edits preserve outcomes; execution-affecting edits
             # supersede the old run's retry/completion policy.
-            if any(target.get(key) != original.get(key) for key in
-                   set(target) | set(original) if key not in {"description", "_revision"}):
+            changed = {key for key in set(target) | set(original)
+                       if key not in {"description", "_revision"}
+                       and target.get(key) != original.get(key)}
+            if changed:
                 target["_execution_revision"] = original.get("_execution_revision", 0) + 1
             # Resuming admits future effects, so it is an admission boundary
             # just like creation. Pausing remains available while disconnected.
@@ -1391,6 +1426,11 @@ class Scheduler:
             candidate = list(self._schedules)
             candidate[target_index] = target
             await self._publish(candidate)
+            if (
+                changed <= {"channel_id", "web_chat", "report_format"}
+                and self._delivery_identity.get(schedule_id) == self._execution_identity(original)
+            ):
+                self._delivery_identity[schedule_id] = self._execution_identity(target)
             self._wake.set()
             log.info("Updated schedule %s", schedule_id)
             return public_schedule(target)
@@ -1621,6 +1661,7 @@ class Scheduler:
                 self._gate_reservations.pop(reservation, None)
             return False
         self._in_flight.add(sid)
+        orders = OrderEvidence()
         if scheduled:
             self._scheduled_runs.add(sid)
         try:
@@ -1639,17 +1680,31 @@ class Scheduler:
                     return False
             elif self._tracks_run_start(schedule):
                 await self._mark_run_started(schedule)
-            if not (scheduled and schedule.get("retry_at")):
+            retry_at = schedule.get("retry_at")
+            if not (scheduled and retry_at):
                 # Not a retry of an earlier run, so it has all its retries:
                 # one run that used them up must not leave later ones without.
                 schedule["retry_count"] = 0
             identity = self._execution_identity(schedule)
+            self._delivery_identity[sid] = identity
+            # Snapshot both times before failure handling mutates its copy. A
+            # retry can mask a spent one-time slot, not a future appointment.
+            due = schedule.get("next_run") if schedule.get("one_time") else None
+            if due:
+                slot = self._parse_persisted_time(due)
+                started = self._parse_persisted_time(schedule.get("last_run"))
+                if slot is None or started is None or slot > started:
+                    due = None
+            if retry_at and not schedule.get("one_time"):
+                orders.mark_retry = partial(self._mark_ordering_retry, sid, retry_at)
             nonce = uuid.uuid4().hex
             self._active_execution_nonces.add(nonce)
             token = _execution_admission.set((self, sid, nonce))
+            evidence_token = order_evidence.set(orders)
             try:
                 await self._execute_and_record_inner(schedule)
             finally:
+                order_evidence.reset(evidence_token)
                 _execution_admission.reset(token)
                 self._active_execution_nonces.discard(nonce)
             async with self._lock:
@@ -1659,7 +1714,7 @@ class Scheduler:
                         continue
                     if current.get("run_started_at") == schedule.get("run_started_at"):
                         current.pop("run_started_at", None)
-                    if self._execution_identity(current) != identity:
+                    if not self._settle_orders(current, schedule, identity, orders, retry_at, due):
                         await self._publish(candidate)
                         break
                     for key in ("last_run", "consecutive_failures", "retry_count",
@@ -1675,15 +1730,54 @@ class Scheduler:
                             current.pop("next_run", None)
                     await self._publish(candidate)
                     break
+                orders.mark_retry = None
             return True
         finally:
+            if orders.mark_retry is not None:
+                # Interrupted before settlement: an unmarked retry can still
+                # fire. Its leftover agents must not race it or mark a later run.
+                orders.repeated = True
+                orders.mark_retry = None
             if reservation is not None:
                 self._gate_reservations.pop(reservation, None)
+            self._delivery_identity.pop(sid, None)
             self._in_flight.discard(sid)
             self._scheduled_runs.discard(sid)
             # Re-evaluate a due retry, or a slot that came due during this
             # run, once the in-flight owner releases it.
             self._wake.set()
+
+    def _settle_orders(
+        self, current: dict, result: dict, identity: tuple, orders: OrderEvidence,
+        retry_at: str | None, due: str | None,
+    ) -> bool:
+        """Under _lock, decide who may order. Return whether to apply the run's result."""
+        revision = self._execution_identity(current)
+        if revision[0] != identity[0]:
+            return False  # deleted and replaced
+        if retry_at and current.get("_ordering_retry_at") == retry_at:
+            current.pop("_ordering_retry_at")
+        # A timed-out agent may have ordered during failure reporting. Even an
+        # edit must not revive this run, or a retry expose its masked due slot.
+        same_retry = retry_at and current.get("retry_at") == retry_at
+        same_slot = due and current.get("one_time") and current.get("next_run") == due
+        if orders.orders:
+            result.pop("retry_at", None)
+            if same_retry:
+                current.pop("retry_at")
+            if same_slot:
+                current.pop("next_run")
+        elif orders.refused and result.get("last_error"):
+            # A move of the report alone must not lose the backoff (or reset
+            # an exhausted retry budget). Reset, pause and new timing still win.
+            identity = self._delivery_identity[current["id"]]
+        if revision != identity:
+            orders.repeated = not (orders.orders or current.get("paused")) and bool(
+                same_retry or same_slot
+            )
+            return False
+        orders.repeated = bool(result.get("retry_at"))
+        return True
 
     async def _restore_unstarted_reservation(
         self, schedule: dict, reservation: str | None, *, preserve_next_run: bool = False
@@ -1747,6 +1841,12 @@ class Scheduler:
             )
         except Exception as e:
             duration_ms = int((time.monotonic() - start) * 1000)
+            orders = order_evidence.get()
+            if orders and orders.orders and not isinstance(e, NonRetryableScheduleError):
+                e = NonRetryableScheduleError(
+                    f"{str(e).rstrip('. ')}. This run had already ordered something from an "
+                    "outside service, so it is not repeated automatically."
+                )
             retry_attempt = (
                 0
                 if isinstance(e, NonRetryableScheduleError)
@@ -1920,7 +2020,7 @@ class Scheduler:
                 if schedule.get("paused"):
                     continue
                 if (
-                    schedule.get("run_started_at")
+                    (schedule.get("run_started_at") or schedule.get("_ordering_retry_at"))
                     and schedule.get("id") not in self._in_flight
                 ):
                     if self._resolve_interrupted_run(schedule):

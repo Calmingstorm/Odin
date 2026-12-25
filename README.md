@@ -66,8 +66,8 @@ during setup, which can take a few minutes. Optional computer-use support has
 distribution-specific requirements; see [the packaging handoff](docs/computer-use/PACKAGING.md).
 
 ```bash
-curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.43.0_amd64.deb
-sudo apt install ./odin_4.43.0_amd64.deb
+curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.44.0_amd64.deb
+sudo apt install ./odin_4.44.0_amd64.deb
 # then open http://127.0.0.1:3000/ui/ and follow the guided setup
 ```
 
@@ -184,7 +184,7 @@ The current release's static built-in tool registry is assembled from ordered de
 | Browser and web | web search and fetch, screenshots, rendered page and table reads, clicks, form entry, JavaScript evaluation |
 | Knowledge and state | history and audit search, knowledge ingestion and retrieval, memory, lists |
 | Skills | create, edit, invoke, import, export, inspect, enable, disable, and delete skills |
-| Communication and media | Discord operations, email, PDF and image analysis, image generation, [voice notes and audio analysis](docs/chat-audio.md) |
+| Communication and media | Discord operations, email, PDF and image analysis, image generation, [music, sound effects and speech](docs/configuration.md#sound), [voice notes and audio analysis](docs/chat-audio.md) |
 
 The complete catalog is defined in [`src/tools/registry.py`](src/tools/registry.py) and [`src/tools/defs/`](src/tools/defs/), and rendered with every parameter in the [tool reference](https://calmingstorm.github.io/Odin/reference/tools) on the developer hub, alongside the [REST API reference](https://calmingstorm.github.io/Odin/reference/api) and an [architecture guide](https://calmingstorm.github.io/Odin/architecture).
 
