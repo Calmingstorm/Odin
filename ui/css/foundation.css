@@ -172,6 +172,7 @@ kbd { padding: 2px 5px; color: #818b99; background: #090c11; border: 1px solid #
 .btn-ghost { border-color: var(--hm-border); background: rgba(255,255,255,.015); }
 .btn-ghost:hover { border-color: #394251; background: rgba(255,255,255,.04); }
 .hm-input { min-height: 38px; background: #090c11; border-color: #2a3240; }
+input[type="date"], input[type="datetime-local"] { color-scheme: dark; }
 .hm-input:hover { border-color: #36404f; }
 .hm-input:focus { border-color: var(--hm-accent); box-shadow: 0 0 0 3px rgba(197,139,50,.1); }
 
@@ -421,9 +422,6 @@ input[type="checkbox"]:disabled:not(.toggle-switch input) { cursor: not-allowed;
   .hm-table td button:not(.btn, .row-expander) { min-height: 32px; min-width: 32px; }
   .host-access-table select { min-height: 36px; }
 
-  .logs-timeline-chart { height: auto; overflow-x: auto; align-items: flex-start; }
-  .logs-timeline-bar-wrap { min-width: 4rem; }
-  .logs-timeline-label { font-size: .65rem; }
   .output-event-row button { line-height: 28px; min-width: 24px; }
 }
 

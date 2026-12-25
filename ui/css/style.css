@@ -1299,17 +1299,18 @@ textarea.hm-input {
 .logs-timeline-chart {
   display: flex;
   gap: 2px;
-  align-items: flex-end;
-  height: 48px;
+  align-items: flex-start;
+  overflow-x: auto;
 }
 .logs-timeline-bar-wrap {
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 2px;
   cursor: pointer;
-  min-width: 0;
+  /* One label every three bars, including space for the AM/PM suffix. */
+  min-width: 1.5rem;
 }
 .logs-timeline-bar {
   width: 100%;
@@ -1333,12 +1334,9 @@ textarea.hm-input {
 .logs-tl-warning { background: rgba(234, 179, 8, 0.6); }
 .logs-tl-info { background: rgba(59, 130, 246, 0.4); }
 .logs-timeline-label {
-  font-size: 0.5rem;
-  color: var(--hm-text-dim);
+  font-size: var(--hm-text-sm);
+  color: var(--hm-text-muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
 }
 
 /* ================================================================

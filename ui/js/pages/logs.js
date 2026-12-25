@@ -50,15 +50,15 @@ export default {
             {{ searchResults.length.toLocaleString() }} results
           </p>
         </div>
-        <div class="flex gap-2 items-center">
+        <div class="flex flex-wrap gap-2 items-center">
           <!-- Mode toggle -->
-          <div class="flex rounded overflow-hidden border border-gray-700">
+          <div class="flex rounded overflow-hidden border border-gray-700 whitespace-nowrap">
             <button @click="mode = 'live'" class="px-3 py-1 text-xs"
-                    :class="mode === 'live' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700'">
+                    :class="mode === 'live' ? 'btn-primary' : 'btn-ghost'">
               Live Tail
             </button>
             <button @click="switchToSearch" class="px-3 py-1 text-xs"
-                    :class="mode === 'search' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700'">
+                    :class="mode === 'search' ? 'btn-primary' : 'btn-ghost'">
               Search History
             </button>
           </div>
@@ -245,29 +245,24 @@ export default {
         <div class="bg-gray-800 rounded p-3 mb-3">
           <div class="flex gap-3 flex-wrap items-end">
             <!-- Level -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Level
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Level
               <select v-model="searchLevel" class="hm-select text-xs" style="min-width:100px;">
                 <option value="all">All</option>
                 <option value="error">Errors only</option>
                 <option value="info">Info only</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Tool name -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Tool
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Tool
               <select v-model="searchTool" class="hm-select text-xs" style="min-width:140px;">
                 <option value="">Any tool</option>
                 <option v-for="t in (searchStats ? searchStats.tools || [] : [])" :key="t" :value="t">{{ t }}</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Time range quick select -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Time range
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Time range
               <select v-model="searchTimePreset" @change="applySearchTimePreset" class="hm-select text-xs" style="min-width:130px;">
                 <option value="">Custom / All</option>
                 <option value="last_5m">Last 5 min</option>
@@ -277,40 +272,31 @@ export default {
                 <option value="last_24h">Last 24 hours</option>
                 <option value="last_7d">Last 7 days</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Start time -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">From
+            <label class="flex flex-col gap-1 text-xs text-gray-500">From
               <input v-model="searchStart" type="datetime-local" class="hm-input text-xs" style="min-width:170px;" />
-              </label>
-            </div>
+            </label>
 
             <!-- End time -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">To
+            <label class="flex flex-col gap-1 text-xs text-gray-500">To
               <input v-model="searchEnd" type="datetime-local" class="hm-input text-xs" style="min-width:170px;" />
-              </label>
-            </div>
+            </label>
 
             <!-- Keyword -->
-            <div class="flex flex-col gap-1 flex-1" style="min-width:150px;">
-              <label class="text-xs text-gray-500">Keyword
+            <label class="flex flex-col gap-1 flex-1 text-xs text-gray-500" style="min-width:150px;">Keyword
               <input v-model="searchKeyword" type="text" class="hm-input text-xs"
                      placeholder="Search text..."
                      @keyup.enter="runSearch" />
-              </label>
-            </div>
+            </label>
 
             <!-- Limit -->
-            <div class="flex flex-col gap-1">
-              <label class="text-xs text-gray-500">Limit
+            <label class="flex flex-col gap-1 text-xs text-gray-500">Limit
               <select v-model.number="searchLimit" class="hm-select text-xs" style="min-width:80px;">
                 <option v-for="l in searchLimits" :key="l" :value="l">{{ l }}</option>
               </select>
-              </label>
-            </div>
+            </label>
 
             <!-- Search button -->
             <button @click="runSearch" class="btn btn-primary text-xs self-end"
