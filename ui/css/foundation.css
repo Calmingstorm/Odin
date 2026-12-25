@@ -351,6 +351,8 @@ kbd { padding: 2px 5px; color: #818b99; background: #090c11; border: 1px solid #
 .hm-card { padding: 1rem; border-radius: var(--hm-radius-lg); }
 .hm-card > h2:first-child, .hm-card > h3:first-child { color: #e5e8ee; }
 .table-responsive { border: 1px solid var(--hm-border-subtle); border-radius: var(--hm-radius-lg); background: rgba(6,8,12,.24); }
+.metrics-table :is(th, td) { padding-inline: .5rem; }
+.metrics-table .text-right { white-space: nowrap; }
 .hm-table { width: 100%; border-collapse: collapse; }
 .hm-table th { height: 38px; padding: 0 12px; white-space: nowrap; }
 .hm-table td { padding: 10px 12px; vertical-align: middle; }

@@ -21,8 +21,8 @@ export default {
             <div class="skeleton skeleton-text" style="width:200px;margin-bottom:0;"></div>
           </div>
         </div>
-        <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
-          <div v-for="n in 10" :key="n" class="hm-card text-center">
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div v-for="n in 9" :key="n" class="hm-card text-center">
             <div class="skeleton skeleton-stat"></div>
             <div class="skeleton skeleton-text" style="width:60%;margin:0.25rem auto 0;"></div>
           </div>

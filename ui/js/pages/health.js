@@ -32,7 +32,7 @@ export default {
           <div class="skeleton skeleton-text" style="width:200px;"></div>
           <div class="skeleton skeleton-text" style="width:300px;"></div>
         </div>
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           <div v-for="n in 8" :key="n" class="hm-card" style="padding:1rem;">
             <div class="skeleton skeleton-text" style="width:80%;"></div>
             <div class="skeleton skeleton-text" style="width:60%;"></div>
@@ -94,10 +94,12 @@ export default {
                  class="health-card-meta">
               <div class="text-xs text-gray-500 mb-1">Configured hosts:</div>
               <div v-for="h in c.metadata.hosts" :key="h.alias" class="health-host-item">
-                <span class="health-host-dot"
-                      :class="h.pool_connected === true ? 'dot-connected' : (h.pool_connected === false ? 'dot-idle' : 'dot-unknown')"></span>
-                <span class="text-xs">{{ h.alias }}</span>
-                <span class="text-xs text-gray-500">{{ h.ssh_user }}@{{ h.address }}</span>
+                <span class="inline-flex items-center gap-1.5 text-xs">
+                  <span class="health-host-dot"
+                        :class="h.pool_connected === true ? 'dot-connected' : (h.pool_connected === false ? 'dot-idle' : 'dot-unknown')"></span>
+                  <span class="text-break">{{ h.alias }}</span>
+                </span>
+                <span class="text-xs text-gray-500 text-break">{{ h.ssh_user }}@{{ h.address }}</span>
                 <span class="text-xs text-gray-600">({{ h.os }})</span>
               </div>
               <div v-if="c.metadata.pool_enabled" class="text-xs text-gray-500 mt-1">

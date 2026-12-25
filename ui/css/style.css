@@ -1344,6 +1344,18 @@ textarea.hm-input {
 /* ================================================================
    STAT CARDS
    ================================================================ */
+.usage-summary { container-type: inline-size; }
+.usage-totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Leave room for grouped ten-digit totals, including an estimate prefix. */
+@container (min-width: 44rem) {
+  .usage-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 89rem) {
+  .usage-totals { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@container (max-width: 24rem) {
+  .usage-totals .stat-card { padding-inline: .5rem; }
+}
 .stat-card {
   position: relative;
   overflow: hidden;
@@ -3535,6 +3547,7 @@ a:focus-visible {
 }
 .health-host-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
   padding: 2px 0;
