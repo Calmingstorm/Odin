@@ -388,7 +388,7 @@ class Scheduler:
     def _resolve_interrupted_run(self, schedule: dict) -> bool:
         ordering = schedule.pop("_ordering_retry_at", None)
         if ordering and ordering == schedule.get("retry_at"):
-            # The order may have gone through. Keep the next cron slot or trigger.
+            # The retry may have had effects. Keep the next cron slot or trigger.
             schedule.pop("retry_at")
             return True
         started = schedule.pop("run_started_at", None)
@@ -454,6 +454,21 @@ class Scheduler:
                     current["run_started_at"] = started
                     await self._publish(candidate)
                     schedule["run_started_at"] = started
+                elif (
+                    current["id"] in self._scheduled_runs and not current.get("one_time")
+                    and schedule.get("retry_at") and current.get("retry_at") == schedule["retry_at"]
+                ):
+                    # Arm the existing restart guard only after admission. An explicit
+                    # refusal can still clear it through _mark_ordering_retry.
+                    current["_ordering_retry_at"] = current["retry_at"]
+                    try:
+                        await self._publish(candidate)
+                    except asyncio.CancelledError:
+                        # _publish finishes its write before surfacing cancellation.
+                        # The callback never started, so the retry is still due.
+                        current.pop("_ordering_retry_at")
+                        await self._publish(candidate)
+                        raise
                 return True
             return False
 
@@ -1159,7 +1174,7 @@ class Scheduler:
         return [public_schedule(s) for s in self._schedules]
 
     def is_running(self, schedule_id: str) -> bool:
-        """Include replay-safe actions and retries, which have no durable start marker."""
+        """Include replay-safe actions, which have no durable start marker."""
         return schedule_id in self._in_flight
 
     async def reset_failures(self, schedule_id: str) -> dict | None:
@@ -1761,12 +1776,15 @@ class Scheduler:
         # edit must not revive this run, or a retry expose its masked due slot.
         same_retry = retry_at and current.get("retry_at") == retry_at
         same_slot = due and current.get("one_time") and current.get("next_run") == due
-        if orders.orders:
+        if orders.orders or not result.get("last_error"):
             result.pop("retry_at", None)
             if same_retry:
                 current.pop("retry_at")
             if same_slot:
                 current.pop("next_run")
+            # A successful run spent its slot even if an edit owns the new policy.
+            if revision != identity:
+                return False
         elif orders.refused and result.get("last_error"):
             # A move of the report alone must not lose the backoff (or reset
             # an exhausted retry budget). Reset, pause and new timing still win.
