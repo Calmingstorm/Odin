@@ -194,7 +194,7 @@ def test_validate_host_details_accepts_clean_values_and_rejects_unsafe_input(mon
         ("-bad", {}),
         ("build", {"address": "host name"}),
         ("build", {"address": "example.invalid", "ssh_user": "-root"}),
-        ("build", {"address": "example.invalid", "os": "windows"}),
+        ("build", {"address": "example.invalid", "os": "beos"}),
         ("build", {"address": "example.invalid", "port": True}),
         ("build", {"address": "example.invalid", "trust_mode": "none"}),
     ):
