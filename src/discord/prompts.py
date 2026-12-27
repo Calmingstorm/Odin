@@ -24,6 +24,7 @@ from collections.abc import Callable
 from ..llm.secret_scrubber import scrub_output_secrets
 from ..llm.system_prompt import build_chat_system_prompt, build_system_prompt
 from ..odin_log import get_logger
+from ..tools.windows_host import runs_windows
 
 log = get_logger("discord")
 
@@ -98,6 +99,8 @@ class PromptBuilder:
             description = scrub_output_secrets(str(getattr(host, "description", "")))
             description = " ".join(description.splitlines()).strip()[:200]
             endpoint = f"{host.ssh_user}@{host.address}"
+            if runs_windows(host):
+                endpoint += " [Windows; shell=PowerShell 5.1]"
             rendered[alias] = f"{endpoint} — {description}" if description else endpoint
         self.cached_hosts[key] = rendered
         return rendered

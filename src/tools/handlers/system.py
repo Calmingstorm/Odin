@@ -24,6 +24,8 @@ from ..input_defaults import default_if_empty
 from ..process_manager import MAX_POLL_WAIT_SECONDS
 from ..result_validator import trim_output
 from ..tool_text import _ERROR_RESULT_PREFIXES, _truncate_lines
+from ..windows_host import runs_windows
+from ..windows_host.calls import script_call
 from .deps import HandlerBase, HandlerDeps
 
 # The names Node runs as a script. It loads script.json as data instead.
@@ -101,6 +103,8 @@ class SystemTools(HandlerBase):
                 return "Error: 'host' is required for run_script."
         if not script:
             return "Error: 'script' is required for run_script."
+        if runs_windows(self._resolve_host(host)):
+            return await self._run_script_on_windows(inp, host, script)
         interpreter = inp.get("interpreter", "bash")
 
         allowed, denial, governor_note = self._govern_command(script, host)
@@ -156,7 +160,27 @@ class SystemTools(HandlerBase):
             f'{interpreter} "$TMPF" 2>&1; EXIT=$?; '
             f'rm -f "$TMPF"; exit $EXIT'
         )
+        return await self._execute_script(host, address, ssh_user, script, cmd, governor_note)
 
+    async def _run_script_on_windows(
+        self, inp: dict, host: str, script: str
+    ) -> str | tuple[str, int]:
+        """``run_script`` on a Windows PC: PowerShell unless another interpreter is named."""
+        interpreter = default_if_empty(inp.get("interpreter"), "powershell")
+        kind = "command" if interpreter == "powershell" else "script"
+        allowed, denial, governor_note = self._govern_command(script, host, kind=kind)
+        if not allowed:
+            return denial
+        try:
+            call = script_call(interpreter, script, default_if_empty(inp.get("filename"), ""))
+        except ValueError as error:
+            return ToolFailure(str(error))
+        address, ssh_user, _os = self._resolve_host(host)
+        return await self._execute_script(host, address, ssh_user, script, call, governor_note)
+
+    async def _execute_script(
+        self, host: str, address: str, ssh_user: str, script: str, cmd: str, governor_note: str
+    ) -> str | tuple[str, int]:
         # Stream output if enabled for this tool
         on_output = None
         finish_cb = None
@@ -483,9 +507,9 @@ class SystemTools(HandlerBase):
             # once here for policy, once inside registry.write under the
             # process's own locks — so a rebind between the two is still caught.
             record = registry.output_info(int(pid))
-            allowed, denial, _ = self._govern_command(
-                text, (record.host_alias or record.host) if record else None,
-            )
+            alias = (record.host_alias or record.host) if record else None
+            typed = {"kind": "input"} if alias and runs_windows(self._resolve_host(alias)) else {}
+            allowed, denial, _ = self._govern_command(text, alias, **typed)
             if not allowed:
                 return denial, 1
             result = await registry.write(int(pid), text, authorized=authorized)

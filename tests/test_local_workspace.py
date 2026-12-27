@@ -1776,6 +1776,16 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
         "argv-form ssh-keyscan/ssh-keygen/ssh enrollment probes with validated endpoint fields "
         "and fixed commands; no user shell command or relative workspace path"
     ),
+    "src/tools/windows_host/transport.py": (
+        "argv-form ssh to a Windows PC: the remote line is a fixed loader or PowerShell text, "
+        "the rest travels over its input; no local shell, command or path"
+    ),
+    "src/tools/windows_host/on_pc/run_once.py": (
+        "never in Odin's process: sent to a Windows PC, where it starts that PC's PowerShell"
+    ),
+    "src/tools/windows_host/on_pc/apart.py": (
+        "never in Odin's process: sent to a Windows PC, where a job starts its own keeper"
+    ),
     "src/tools/mcp/transport_stdio.py": (
         "operator-configured MCP server process, not a user command; spawns "
         "with an allowlisted env, an owned process group, and an explicit "
@@ -1980,7 +1990,7 @@ def test_wiring_hardcoded_state_paths_are_all_covered(tmp_path: Path) -> None:
 _CLASSIFIED_COMMAND_CALLERS: dict[tuple[str, str], str] = {
     # --- opt in: arbitrary user-supplied command text -----------------------
     ("src/tools/handlers/system.py", "_handle_run_command"): "WORKSPACE",
-    ("src/tools/handlers/system.py", "_handle_run_script"): "WORKSPACE",
+    ("src/tools/handlers/system.py", "_execute_script"): "WORKSPACE",  # run_script
     ("src/tools/handlers/system.py", "_run_one"): "WORKSPACE",  # run_command_multi
     # CONDITIONAL: forwards run_bundle's per-check decision — command
     # checks opt in, fixed-shape probes keep process cwd (round 11).

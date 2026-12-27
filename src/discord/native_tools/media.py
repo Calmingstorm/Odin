@@ -22,6 +22,8 @@ from ...async_utils import to_thread_settled
 from ...odin_log import get_logger
 from ...tools.execution_outcome import ToolFailure
 from ...tools.text_content import media_type
+from ...tools.windows_host import runs_windows
+from ...tools.windows_host.windows_read import file_name, read_windows_file
 
 log = get_logger("discord")
 
@@ -248,7 +250,9 @@ class MediaTools:
                     from ...tools.ssh import read_binary_file
 
                     file_bytes, read_error = await lease.run(
-                        lambda: read_binary_file(
+                        lambda: read_windows_file(target, path, max_bytes=_POST_FILE_MAX_BYTES + 1)
+                        if runs_windows(target)
+                        else read_binary_file(
                             address,
                             path,
                             max_bytes=25 * 1024 * 1024 + 1,
@@ -279,7 +283,7 @@ class MediaTools:
                 "Discord limit is 25 MB."
             )
 
-        filename = os.path.basename(path)
+        filename = file_name(path) if runs_windows(target) else os.path.basename(path)
         try:
             file = discord.File(io.BytesIO(file_bytes), filename=filename)
             await _send_file(message.channel, file, content=caption or None)
@@ -402,7 +406,9 @@ class MediaTools:
                 from ...tools.ssh import read_binary_file
 
                 image_bytes, read_error = await lease.run(
-                    lambda: read_binary_file(
+                    lambda: read_windows_file(target, path, max_bytes=_ANALYZE_IMAGE_MAX_BYTES)
+                    if runs_windows(target)
+                    else read_binary_file(
                         address,
                         path,
                         max_bytes=_ANALYZE_IMAGE_MAX_BYTES,

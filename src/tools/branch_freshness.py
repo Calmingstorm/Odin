@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from ..odin_log import get_logger
+from .windows_host.calls import ps_quote
 
 log = get_logger("branch_freshness")
 
@@ -148,6 +149,25 @@ class FreshnessStats:
 _LEADING_CD = re.compile(r"""\s*cd\s+(?:--\s+)?('[^']*'|"[^"]*"|[^\s;&|'"]+)\s*(?:&&|;)""")
 
 
+_LEADING_CD_WINDOWS = re.compile(
+    r"""\s*(?:cd|chdir|sl|pushd|Set-Location|Push-Location)\s+(?:-(?:Literal)?Path\s+)?"""
+    r"""('[^']*'|"[^"]*"|[^\s;&|'"]+)[ \t]*(?:;|\r?\n)""",
+    re.IGNORECASE,
+)
+
+
+def command_directory_on_windows(command: str) -> str | None:
+    """``command_directory`` for PowerShell text, where a backslash is part of a path."""
+    match = _LEADING_CD_WINDOWS.match(command)
+    if not match:
+        return None
+    target = match.group(1)
+    expanding = "" if target[0] == "'" else ("$`" if target[0] == '"' else "$`~*?[({,@")
+    if any(c in target for c in expanding):
+        return None
+    return target.strip("'\"") or None
+
+
 def command_directory(command: str) -> str | None:
     """The directory a test command changes into first (``cd DIR && ...``).
 
@@ -178,6 +198,7 @@ async def check_branch_freshness(
     timeout: int = FRESHNESS_CHECK_TIMEOUT,
     *,
     directory: str | None = None,
+    windows: bool = False,
 ) -> BranchStatus:
     """Check if the test's branch is behind its configured upstream.
 
@@ -188,8 +209,12 @@ async def check_branch_freshness(
     counted as up to date.
     """
     prefix = f"cd -- {shlex.quote(directory)} && " if directory else ""
+    if windows and directory:
+        prefix = f"Set-Location -LiteralPath {ps_quote(directory)} -ErrorAction Stop; "
 
     async def git(command: str) -> tuple[int, str]:
+        if windows:
+            command = command.replace("2>/dev/null", "2>$null")
         return await exec_fn(address, prefix + command, ssh_user)
 
     branch = "unknown"
