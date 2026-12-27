@@ -122,7 +122,7 @@ never follows links or junctions.
 | `http` | Windows' own `curl.exe` |
 | `port` | a TCP connection from the PC |
 | `service` | the service's name or display name, in systemctl's words (`active`, `inactive`) |
-| `process` | the command line; the image name where Windows hides the command line |
+| `process` | the command line, in any letter case; the image name where Windows hides the command line. What Odin itself runs there for a call doesn't count |
 | `log_absent`, `log_present` | the Application and System event logs; `unit=NAME:PATTERN` names the event provider |
 
 ### Limits and upgrades

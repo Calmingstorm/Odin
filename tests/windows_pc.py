@@ -172,6 +172,13 @@ class WindowsPc:
         if self.runs:
             code, text = self.runs.pop(0)
             return say(code, f"\n{marker[0]}\n{text}" if marker else text)
+        if self.opens:
+            line, asked, _ = line.partition(";exit $LASTEXITCODE")
+            if not asked:  # PowerShell itself answers 1, whatever a program's exit code was
+                return ["sh", "-c", '"$@" || exit 1', "sh", *self._program_for(line, marker)]
+        return self._program_for(line, marker)
+
+    def _program_for(self, line: str, marker: re.Match[str] | None) -> list[str]:
         if line.startswith("powershell.exe "):  # no Python there
             text = base64.b64decode(re.search(r"FromBase64String\('+([^']+)'", line)[1]).decode()
             request = {"marker": marker[0], "text": text, "watch": False}

@@ -7,8 +7,9 @@ else. So this drives the same tools a chat uses, from this checkout, against a P
 
 It needs that key to be accepted there and the PC to be in ``--known-hosts``. Everything it
 writes is in one new folder in the PC's temporary folder, which it removes at the end. It uses
-no Odin service, no settings and no data of an install. ``--only`` runs some groups, and
-``--as no-python`` runs them as if the PC had no Python.
+no Odin service, no settings and no data of an install. ``--only`` runs some groups.
+``--as no-python`` runs them as if the PC had no Python, and ``--as opens-powershell`` as if its
+SSH server opened PowerShell instead of cmd.
 """
 
 from __future__ import annotations
@@ -65,6 +66,15 @@ class Checks:
         if not ok:
             raise RuntimeError(output)
         return output
+
+    async def validate(self, *checks: dict) -> dict[str, str]:
+        said = await self.executor.validation_tools._handle_validate_action(
+            {"checks": list(checks), "default_host": PC, "format": "json"})
+        return {item["name"]: item["status"] for item in json.loads(said)["checks"]}
+
+    async def is_running(self, pattern: str) -> bool:
+        said = await self.validate(dict(type="process", target=pattern, name="process"))
+        return said["process"] == "pass"
 
     def path(self, name: str) -> str:
         return f"{self.folder}\\{name}"
@@ -123,6 +133,10 @@ async def commands(c: Checks) -> None:
             "At line:3 char:1"),
         one("quotes, $ and here-strings", "@'\nit's \"quoted\" $HOME\n'@", True,
             "it's \"quoted\" $HOME"),
+        one("a text of named blocks", "param($a = 'one')\nbegin { $a } process { 'two' }\n"
+            "end { 'three'; cmd /c exit 7 } # the last", False, "one\ntwo\nthree", "(exit 7)"),
+        one("named blocks that end well", "begin { cmd /c exit 7 } process { 'fine' }",
+            True, "fine"),
     )
 
 
@@ -330,6 +344,9 @@ async def jobs(c: Checks) -> None:
     pid = await job(f"'started'; powershell -NoProfile -Command Start-Sleep {mark}; 'never'")
     await asyncio.sleep(3)
     running, there = await on(pid, "poll"), await _left(c, mark)
+    c.check("jobs: a process check finds the job's program, and not our own text around it",
+            await c.is_running(f"start-sleep {mark}") and await c.is_running("powershell")
+            and not await c.is_running("odin_python|-I -S -B -c"))
     said = await on(pid, "kill")
     after = await on(pid, "poll")
     c.check("jobs: a running job shows what it printed", "status=running" in running
@@ -422,20 +439,22 @@ async def web(c: Checks) -> None:
         dict(type="port", target="127.0.0.1:9", name="port closed", timeout_seconds=5),
         dict(type="service", target="EventLog", name="service active"),
         dict(type="service", target="no-such-service", name="service missing"),
-        dict(type="process", target="svchost", name="process present"),
+        dict(type="process", target="SvcHost.EXE", name="process present"),
+        dict(type="process", target="csrss", name="process with a hidden command line"),
         dict(type="process", target="no-such-process-[0-9]x", name="process absent"),
+        dict(type="process", target="-I -S -B -c|NonInteractive|__odin", name="process of our own"),
         dict(type="log_absent", target="unlikely text 7f3a", name="log absent"),
         dict(type="log_present", target="unlikely text 7f3a", name="log present"),
         dict(type="command", target="cmd /c exit 0", name="command"),
     ]
-    ok, output = await c.executor.validation_tools._handle_validate_action(
-        {"checks": checks, "default_host": PC, "format": "json"}), None
-    seen = {item["name"]: item["status"] for item in json.loads(ok)["checks"]}
+    seen = await c.validate(*checks)
     c.check("web: every kind of check gives the right verdict", seen == {
         "http answers": "pass", "http refused": "fail", "port open": "pass", "port closed": "fail",
         "service active": "pass", "service missing": "fail", "process present": "pass",
-        "process absent": "fail", "log absent": "pass", "log present": "fail", "command": "pass",
-    }, ok)
+        "process with a hidden command line": "pass", "process absent": "fail",
+        "process of our own": "fail", "log absent": "pass", "log present": "fail",
+        "command": "pass",
+    }, seen)
     ok, output = await c.tool("http_probe", url=url)
     c.check("web: GET", ok and "GET /a?b=1" in output, output)
     await server
@@ -509,7 +528,8 @@ async def main() -> int:
     options.add_argument("--key", required=True, type=Path)
     options.add_argument("--known-hosts", type=Path, default=Path("~/.ssh/known_hosts"))
     options.add_argument("--only", help=f"comma-separated: {', '.join(GROUPS)}")
-    options.add_argument("--as", dest="pretend", choices=("no-python",), default="")
+    options.add_argument(
+        "--as", dest="pretend", choices=("no-python", "opens-powershell"), default="")
     given = options.parse_args()
     user, _, address = given.pc.rpartition("@")
     began = time.monotonic()
@@ -531,6 +551,10 @@ async def main() -> int:
         if given.pretend == "no-python":
             facts = dataclasses.replace(facts, python="", version="")
             transport.pc_facts = functools.partial(_always, facts)
+        elif given.pretend == "opens-powershell" and not facts.opens_powershell:
+            facts = dataclasses.replace(facts, opens_powershell=True)
+            transport.pc_facts = functools.partial(_always, facts)
+            transport._line = functools.partial(_through_powershell, transport._line)
         checks = Checks(executor, "", facts)
         name = f"odin-check-{secrets.token_hex(4)}"
         checks.folder = (await checks.run(
@@ -556,6 +580,12 @@ async def main() -> int:
 
 async def _always(facts, *_args):
     return facts
+
+
+def _through_powershell(line, *call):
+    """What a SSH server that opens PowerShell makes of the line, started from cmd here."""
+    made = line(*call)
+    return made if isinstance(made, str) else (f'powershell.exe -c "{made[0]}"', made[1])
 
 
 if __name__ == "__main__":

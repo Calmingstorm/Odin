@@ -27,7 +27,8 @@ import pytest
 
 from src.tools import process_manager
 from src.tools.http_probe_ops import build_http_probe_command
-from src.tools.windows_host import calls
+from src.tools.post_validation import Check
+from src.tools.windows_host import calls, transport, windows_validate
 from src.tools.windows_host.calls import NothingStarted, script_call
 
 ON_PC = Path(calls.__file__).parent / "on_pc"
@@ -273,3 +274,28 @@ def test_what_a_command_is_started_with(on_pc, tmp_path, monkeypatch):
     assert "-NonInteractive" in argv and "$__odin='C:\\it''s'" in argv[-1]
     assert '"' not in argv[-1] and "\n" not in argv[-1]
     assert "-NonInteractive" not in once.powershell_argv(request, "C:\\", typed=True)
+
+
+def test_a_process_check_knows_odins_own_programs(on_pc, monkeypatch):
+    """By their command lines, as they really are: two ways to run a call, two opening shells."""
+    monkeypatch.setattr(on_pc.run_once, "powershell", lambda: "powershell.exe")
+
+    def powershell(**options):
+        request = calls.powershell_call("node server.js").request
+        return " ".join(on_pc.run_once.powershell_argv(request, "C:\\job", **options))
+
+    def ours(line):
+        return any(all(text in line for text in texts) for texts in windows_validate.OURS)
+
+    lines = [
+        transport._line(transport.PcFacts(python, "3.14.2", "5.1", opens), "node server.js", "m")[0]
+        for python in ("C:\\python.exe", "") for opens in (False, True)]
+    lines += [powershell(), transport.LOOK_LINE, f'C:\\python.exe -I -S -B -c "{transport._TRY}"']
+    assert all(ours(line.replace(" ", "  ", 1)) for line in lines)  # so cmd passes it on
+    assert not ours("powershell.exe -NoProfile -NonInteractive -File C:\\backup.ps1")
+    assert not ours("C:\\python.exe -I -S -B C:\\server.py")
+    job = powershell(typed=True)  # counts by its name: "python" stands in our part of it
+    assert not ours(job) and windows_validate.OUR_VARIABLES in job and "python" in job
+    probe = windows_validate.windows_probe(Check(type="process", target="python"))
+    for text in {text for texts in windows_validate.OURS for text in texts}:
+        assert f"$line.Contains({calls.ps_quote(text)})" in probe

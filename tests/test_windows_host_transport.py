@@ -111,10 +111,15 @@ async def test_lines_arrive_while_the_command_runs(pc, target):
     assert seen[1][1] - seen[0][1] > 0.3
 
 
-async def test_a_ssh_server_that_opens_powershell(monkeypatch, target):
-    pc = WindowsPc(monkeypatch, opens=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+@pytest.mark.parametrize("python", [PYTHON, ""])
+async def test_a_ssh_server_that_opens_powershell(monkeypatch, target, python):
+    pc = WindowsPc(
+        monkeypatch, python=python,
+        opens=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
     assert await run(target, "echo ok") == (0, "ok\n")
-    assert pc.lines[0].startswith(f"& '{PYTHON}' -I -S -B -c '")
+    assert await run(target, "echo no; exit 7") == (7, "no\n")
+    begins = f"& '{PYTHON}' -I -S -B -c '" if python else "powershell.exe -NoLogo "
+    assert pc.lines[0].startswith(begins) and '"' not in pc.lines[0]
 
 
 # --- An end that isn't the command's own ------------------------------------------------------

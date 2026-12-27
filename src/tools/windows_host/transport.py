@@ -101,6 +101,7 @@ module.main(sent["request"], again)
 # Which Python can run our programs: python.org's first, the newest first, and only one that
 # starts and has what they import. Registered ones (PEP 514), then PATH. Never one from the
 # Microsoft Store: its programs see a private copy of the user's AppData.
+_TRY = "import ctypes,json,subprocess,sys;print(*sys.version_info[:3],sep=chr(46))"
 _LOOK = r"""$ProgressPreference='SilentlyContinue'
 $ErrorActionPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -115,7 +116,7 @@ $other=$key.PSParentPath -notmatch '\\PythonCore\\'
 if($exe){[pscustomobject]@{exe=$exe;age=$age;other=$other}}}}
 $exes=@($all|Sort-Object other,age|ForEach-Object exe)
 $exes+=@(Get-Command python.exe,python3.exe -All -CommandType Application|ForEach-Object Source)
-$test='import ctypes,json,subprocess,sys;print(*sys.version_info[:3],sep=chr(46))'
+$test='""" + _TRY + r"""'
 $python='';$version=''
 $exes=$exes|Where-Object{$_ -notlike '*\WindowsApps\*' -and (Test-Path -LiteralPath $_)}
 foreach($exe in @($exes|Select-Object -Unique -First 8)){
@@ -198,6 +199,8 @@ def _known_facts(target: HostTarget) -> PcFacts | None:
 
 def _line(facts: PcFacts, call: str, marker: str) -> tuple[str, bytes] | str:
     """The command line and the input for one call, or why it can't be made."""
+    # By itself PowerShell answers 1 for every exit code of a program that failed.
+    ends = ";exit $LASTEXITCODE" if facts.opens_powershell else ""
     if facts.python:
         if not isinstance(call, WindowsCall):
             call = powershell_call(call)
@@ -208,7 +211,10 @@ def _line(facts: PcFacts, call: str, marker: str) -> tuple[str, bytes] | str:
         loader = _LOADER.encode("ascii")
         boot = f"-I -S -B -c '{_BOOT}'" if facts.opens_powershell else f'-I -S -B -c "{_BOOT}"'
         python = f"& {ps_quote(facts.python)}" if facts.opens_powershell else f'"{facts.python}"'
-        return f"{python} {boot}", b"%08d%s%08d%s" % (len(loader), loader, len(sent), sent)
+        return (
+            f"{python} {boot}{ends}",
+            b"%08d%s%08d%s" % (len(loader), loader, len(sent), sent),
+        )
     if isinstance(call, WindowsCall):
         return needs_python("this")
     text = base64.b64encode(call.encode("utf-8", "surrogatepass")).decode("ascii")
@@ -219,7 +225,7 @@ def _line(facts: PcFacts, call: str, marker: str) -> tuple[str, bytes] | str:
     quoted = ps_quote(words) if facts.opens_powershell else f'"{words}"'
     line = (
         "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass "
-        f"-Command {quoted}"
+        f"-Command {quoted}{ends}"
     )
     if len(line) > _LINE_LIMIT:
         return needs_python("a command this long")

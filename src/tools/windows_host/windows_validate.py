@@ -7,10 +7,10 @@ Each prints exactly what the Linux probe prints, so the evaluation stays one cod
 * ``service``: the service named (or display-named) in systemctl's words (``active``,
   ``inactive``, ``activating``, ``deactivating``); a missing service is ``inactive``, and a
   service this user can't read says so instead of claiming a state.
-* ``process``: command lines matched case-sensitively, as pgrep -f does; ``PRESENT``,
-  ``ABSENT``, or ``PROCESS_CHECK_ERROR``. Windows shows a user only some command lines, so a
-  process whose command line is hidden is matched by its image name; ``-EncodedCommand``
-  payloads aren't text and aren't matched.
+* ``process``: command lines, matched in any case, since names have none on Windows;
+  ``PRESENT``, ``ABSENT``, or ``PROCESS_CHECK_ERROR``. Windows shows a user only some command
+  lines, so a process whose command line stays hidden is matched by its image name;
+  ``-EncodedCommand`` payloads aren't text and aren't matched. ``OURS`` is left out.
 * ``log_absent``/``log_present``: the Event Log stands in for the journal (Application and
   System, ``unit=`` naming the event provider), lines matched case-sensitively within the
   window, then ``LOG_READ_OK``; an invalid pattern is ``LOG_CHECK_ERROR``.
@@ -19,9 +19,18 @@ Each prints exactly what the Linux probe prints, so the evaluation stays one cod
 from __future__ import annotations
 
 from .calls import ps_quote
+from .transport import _BOOT, _TRY, LOOK_LINE
 
 # Seconds a check gets on top of its own limit for PowerShell to start.
 POWERSHELL_START = 4
+# What Odin itself runs on the PC, for this and for other calls, by the texts that stand
+# together in a command line: the program that relays a call or keeps a job, a command's
+# PowerShell, the look at what the PC has and the Python it tries, each with the shell the SSH
+# server opened for it. A process check leaves them out. A job's PowerShell has only our
+# variables: a check may be about the job, so it counts by its name.
+OUR_VARIABLES = "$__odin_"
+_LOOK_OPTIONS = LOOK_LINE.partition(" ")[2][:400]  # cmd adds a space behind the program's name
+OURS = ((_BOOT,), ("-NonInteractive", OUR_VARIABLES), (_LOOK_OPTIONS,), (_TRY,))
 
 
 def windows_probe(check) -> str | None:
@@ -62,16 +71,28 @@ def windows_probe(check) -> str | None:
             "'ContinuePending' { 'activating' } 'StopPending' { 'deactivating' } "
             "'PausePending' { 'deactivating' } default { 'inactive' } }")
     if t == "process":
+        ours = " -or ".join(
+            "(" + " -and ".join(f"$line.Contains({ps_quote(text)})" for text in texts) + ")"
+            for texts in OURS
+        )
+        # A process that is starting or ending has no command line for a moment, one of ours
+        # too. So a name alone counts only when the same process still has none a little later.
         return (
             f"$p = {ps_quote(target)}\n"
+            "$look = { Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {\n"
+            "  $line = [string]$_.CommandLine\n"
+            f"  if (($_.ProcessId -eq $PID) -or {ours}) {{ return $false }}\n"
+            f"  if (-not $line -or $line.Contains({ps_quote(OUR_VARIABLES)})) {{\n"
+            "    $line = $_.Name }\n"
+            "  ($line -replace ' -EncodedCommand [A-Za-z0-9+/=]+', '') -match $p } }\n"
             "try {\n"
             "  [void][regex]::new($p)\n"
-            "  $m = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {\n"
-            "    if ($_.ProcessId -eq $PID) { return $false }\n"
-            "    $line = $_.Name\n"
-            "    if ($_.CommandLine) {\n"
-            "      $line = $_.CommandLine -replace ' -EncodedCommand [A-Za-z0-9+/=]+', '' }\n"
-            "    $line -cmatch $p })\n"
+            "  $m = @(& $look)\n"
+            "  if ($m.Count -and -not @($m | Where-Object CommandLine).Count) {\n"
+            "    $seen = @($m.ProcessId)\n"
+            "    Start-Sleep -Milliseconds 500\n"
+            "    $m = @(& $look | Where-Object {\n"
+            "      $_.CommandLine -or $seen -contains $_.ProcessId }) }\n"
             "  if ($m.Count) { 'PRESENT' } else { 'ABSENT' }\n"
             "} catch { \"PROCESS_CHECK_ERROR $($_.Exception.Message)\" }")
     if t in ("log_absent", "log_present"):

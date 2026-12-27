@@ -29,19 +29,25 @@ OPENING = (
 # counts the command's own lines, and no execution policy applies to it. It is read once by
 # itself first, so that a syntax error is about the command alone. The exit code follows
 # bash -c, the status of the last command: $? is that of the command's own last statement, and
-# a program that failed left its exit code. Two exceptions:
+# a program that failed left its exit code. It is asked right behind that statement: at the
+# end of the text, or in the last of its named blocks (begin, process, end). Two exceptions:
 # - A program that succeeds but writes a warning makes $? false when its error output is
 #   redirected (2>&1). The last error is that warning then.
 # - ssh passes on only the last 8 bits of an exit code (256 would read as success) and means a
 #   lost connection by 255, so those are named and answered as 1.
 RUN = (
-    "try{[void][ScriptBlock]::Create($__odin_text)}"
+    "try{$__odin_ast=[ScriptBlock]::Create($__odin_text).Ast}"
     "catch{$_.Exception.InnerException.Message;exit 1};"
-    ". ([ScriptBlock]::Create($__odin_text+[char]10+'if(-not $?){$__odin_code=$global:LASTEXITCODE;"
+    "$__odin_last=(@($__odin_ast.EndBlock,$__odin_ast.ProcessBlock,$__odin_ast.BeginBlock)"
+    "-ne $null)[0];$__odin_at=$__odin_text.Length;"
+    "if($__odin_last -and -not $__odin_last.Unnamed){$__odin_at=$__odin_last.Extent.EndOffset-1};"
+    ". ([ScriptBlock]::Create($__odin_text.Insert($__odin_at,"
+    "[string][char]10+'if(-not $?){$__odin_code=$global:LASTEXITCODE;"
     "if(-not $__odin_code){"
     "if($Error[0].FullyQualifiedErrorId -like ''NativeCommandError*''){exit 0};exit 1};"
     "if($__odin_code -lt 0 -or $__odin_code -gt 254){"
-    "''[Windows exit code {0} (0x{0:X8})]'' -f $__odin_code;exit 1};exit $__odin_code};exit 0'))"
+    "''[Windows exit code {0} (0x{0:X8})]'' -f $__odin_code;exit 1};exit $__odin_code};exit 0'"
+    "+[char]10)))"
 )
 
 # A program on PATH that isn't one of the Microsoft Store's stand-ins, as $exe.
