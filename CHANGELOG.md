@@ -4,6 +4,15 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.45.1] - 2026-12-27
+
+One correction to a tool description. No settings change or migration is needed.
+
+### Fixed
+- **`apply_patch` on Windows PCs:** Odin picks a tool by its description, and this one still named only Linux and macOS.
+  It now names Windows too: the files have to be on one of that PC's own fixed NTFS drives. Patches on Windows hosts
+  already worked in 4.45.0, and how a patch is applied has not changed on any system.
+
 ## [4.45.0] - 2026-12-26
 
 Odin can work on a Windows PC over SSH. Linux and macOS hosts and Odin's own machine are reached exactly as before. No
