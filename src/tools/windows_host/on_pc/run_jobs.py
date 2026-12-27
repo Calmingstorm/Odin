@@ -25,6 +25,7 @@ if sys.platform != "win32":
 
 import _winapi
 import base64
+import contextlib
 import ctypes
 import functools
 import json
@@ -107,8 +108,9 @@ def answer(**value) -> None:
 
 
 def start(request: dict, again, folder: Folder) -> None:
-    """Answers when the command runs, or when it is certain that nothing does."""
-    reason = "the job did not start in time"
+    """Answers when the command runs, or when nothing does (any more). ``started`` is then false
+    only if the command never began: ending it doesn't undo what it has done."""
+    keeper, reason = None, "the job did not start in time"
     try:
         os.mkdir(folder.path)
         os.mkdir(folder("in"))
@@ -126,14 +128,17 @@ def start(request: dict, again, folder: Folder) -> None:
             if over:
                 break
             time.sleep(0.05)
-        keeper.kill()  # and with it whatever it had started
-        keeper.wait()
-        with open(folder("error"), encoding="utf-8", errors="replace") as errors:
-            reason = (errors.read().strip().splitlines() or [reason])[-1]
     except OSError as error:
         reason = str(error)
+    if keeper is not None:
+        keeper.kill()  # and with it whatever it had started
+        keeper.wait()
+        with contextlib.suppress(OSError), open(
+                folder("error"), encoding="utf-8", errors="replace") as errors:
+            reason = (errors.read().strip().splitlines() or [reason])[-1]
+    began = os.path.exists(folder("began"))
     shutil.rmtree(folder.path, ignore_errors=True)
-    answer(started=False, error=reason)
+    answer(started=None if began else False, error=reason)
     sys.exit(1)
 
 
@@ -208,8 +213,15 @@ def keep(request: dict, folder: Folder) -> None:
     read, write = _winapi.CreatePipe(None, PIPE_BYTES)
     stdin = msvcrt.open_osfhandle(read, os.O_RDONLY)  # stays open here: typing never fails
     job = Job(job_name(request["token"]))
-    process = job.start(powershell_argv(request, folder.path, typed=True), stdin=stdin,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    with open(folder("began"), "wb"):
+        pass  # from here on the command may have done something, whatever fails next
+    try:
+        process = job.start(powershell_argv(request, folder.path, typed=True), stdin=stdin,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError:
+        with contextlib.suppress(OSError):
+            patiently(os.remove, folder("began"))  # Windows did not let it run
+        raise
     began = time.monotonic()
     output = Output(folder, process.stdout.fileno())
     threading.Thread(target=feed, daemon=True, args=(

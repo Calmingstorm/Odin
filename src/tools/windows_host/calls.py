@@ -190,16 +190,17 @@ def job_call(
     )
 
 
-def refused_start(output: str) -> str | None:
-    """Why a job was certainly not started, from the answer to ``start``."""
+def failed_start(output: str) -> tuple[str, bool] | None:
+    """From the answer to ``start``: why the job doesn't run, and whether its command can have
+    begun before it was ended. None when the PC has not said so."""
     if isinstance(output, NothingStarted):
-        return output
+        return output, False
     try:
         said = json.loads(output.strip().splitlines()[-1])
     except (IndexError, ValueError):
         return None
-    if isinstance(said, dict) and said.get("started") is False:
-        return str(said.get("error"))
+    if isinstance(said, dict) and said.get("started", True) in (False, None):
+        return str(said.get("error")), said["started"] is None
     return None
 
 

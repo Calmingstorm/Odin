@@ -52,11 +52,12 @@ def test_a_script_file_gets_a_plain_name(interpreter, given, name):
 
 
 def test_what_an_answer_to_start_proves():
-    assert calls.refused_start(NothingStarted("no way in")) == "no way in"
-    said = json.dumps({"started": False, "error": "no such folder"})
-    assert calls.refused_start(f"a warning\n{said}\n") == "no such folder"
+    assert calls.failed_start(NothingStarted("no way in")) == ("no way in", False)
+    for started, began in ((False, False), (None, True)):
+        said = json.dumps({"started": started, "error": "no such folder"})
+        assert calls.failed_start(f"a warning\n{said}\n") == ("no such folder", began)
     for unclear in ("", "\n", "Traceback", '{"started": true}', '{"pid": 7}', "[]", "7"):
-        assert calls.refused_start(unclear) is None
+        assert calls.failed_start(unclear) is None
 
 
 # --- A web check: curl gets the same arguments through its input ------------------------------

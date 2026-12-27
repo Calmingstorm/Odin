@@ -6,6 +6,7 @@ A real relay stands in for ssh, and this interpreter for the PC's Python; see ``
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ import pytest
 
 from src.tools.command_shell import CommandUnavailable
 from src.tools.execution_outcome import DispatchEvidence, dispatch_evidence
+from src.tools.result_capture import result_capture
 from src.tools.ssh_pool import SSHConnectionPool
 from src.tools.windows_host import calls, transport
 from src.tools.windows_host.calls import NothingStarted, WindowsCall, WindowsRead
@@ -143,6 +145,32 @@ async def test_a_lost_connection_may_have_run_the_command_and_is_not_repeated(
     assert (code, output) == (255, "begun\n") and isinstance(output, CommandUnavailable)
     assert not isinstance(output, NothingStarted)
     assert evidence.uncertain and len(pc.lines) == 1
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize(("ending", "code"), [
+    ("", 0), ("exit 3", 3), ("exit 255", 255), ("sleep 30", 1)])
+async def test_a_long_greeting_and_a_long_answer(
+    pc, target, tmp_path, evidence, ending, code, whole
+):
+    """Their middle, where the answer begins, is cut out of a long output."""
+    pc.banner = "".join(f"line {number} of the greeting\n" for number in range(400))
+    seen = []
+
+    async def on_output(text):
+        seen.append(text)
+
+    text = f"echo ran >> {tmp_path}/runs; seq 1 4000; {ending}"
+    with result_capture() if whole else contextlib.nullcontext():
+        got, output = await run(target, text, on_output=on_output, attempts=3,
+                                timeout=2 if ending == "sleep 30" else 20)
+    assert (tmp_path / "runs").read_text() == "ran\n" and len(pc.lines) == 1
+    assert got == code and not isinstance(output, NothingStarted)
+    assert evidence.uncertain is (code in (255, 1))
+    assert output.startswith("1\n2\n") and "greeting" not in output
+    assert seen == [f"{number}\n" for number in range(1, 4001)]
+    assert ("(output truncated)" in output) is not whole
+    assert ("timed out" in output) is (ending == "sleep 30")
 
 
 async def test_a_connection_cut_before_the_first_answer_is_not_repeated(pc, target, evidence):

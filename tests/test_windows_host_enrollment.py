@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,7 +21,7 @@ KEY = "ssh-ed25519 " + base64.b64encode(b"windows-host-key").decode()
 PC = {"address": "pc.test", "ssh_user": "ops", "os": "windows"}
 
 
-@pytest.mark.parametrize("user", ["ops", "Zoë Müller", "OFFICE\\ops", "a.b-c_1", "用户"])
+@pytest.mark.parametrize("user", ["ops", "Zoë Müller", "OFFICE/ops", "a.b-c_1", "用户"])
 def test_windows_account_names(user):
     assert validate_host_details("pc", {**PC, "ssh_user": user})["ssh_user"] == user
     if user != "ops" and user != "a.b-c_1":
@@ -30,12 +31,20 @@ def test_windows_account_names(user):
 
 @pytest.mark.parametrize("wrong", [
     {"ssh_user": "-oProxyCommand"}, {"ssh_user": "a\\b\\c"}, {"ssh_user": "a;b"},
-    {"ssh_user": "a\nb"}, {"ssh_user": "a@b"}, {"os": "win"}, {"address": "127.0.0.1"},
-    {"address": "localhost"},
+    {"ssh_user": "/ops"}, {"ssh_user": "-a/ops"},
+    {"ssh_user": "a\nb"}, {"ssh_user": "a@b"}, {"os": "win"},
+    {"address": "127.0.0.1"}, {"address": "localhost"},
 ])
 def test_details_that_are_refused(wrong):
     with pytest.raises(HostTrustError):
         validate_host_details("pc", {**PC, **wrong})
+
+
+def test_a_domain_account_is_written_as_ssh_takes_it():
+    user = validate_host_details("pc", {**PC, "ssh_user": "OFFICE\\ops"})["ssh_user"]
+    asked = subprocess.run(["ssh", "-F", "none", "-G", f"{user}@pc.test"],
+                           capture_output=True, text=True, timeout=10)
+    assert {"user OFFICE/ops", "hostname pc.test"} <= set(asked.stdout.splitlines())
 
 
 async def _tested(monkeypatch, tmp_path, code, output):
@@ -73,6 +82,7 @@ async def test_the_test_says_whether_python_is_there(monkeypatch, tmp_path):
     (127, b"sh: 1: powershell.exe: not found", "Windows PowerShell did not answer"),
     (0, b"", "Windows PowerShell did not answer"),
     (0, b"\nodin-host-test linux\n", "Windows PowerShell did not answer"),
+    (0, b"\nodin-host-test windows\n", "Windows PowerShell did not answer"),
     (1, _facts(), "Windows PowerShell did not answer"),
 ])
 async def test_a_pc_that_doesnt_pass(monkeypatch, tmp_path, code, output, said):

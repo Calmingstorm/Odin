@@ -1,12 +1,13 @@
 """Rates a command for a Windows PC, in place of the POSIX rules that rate one for Linux.
 
-The reader is Odin Desktop's, so the two apps rate a Windows command alike (multi-line
-@'...'@ texts are new here). It knows literal command names, quotes, comments, pipes, blocks,
-subexpressions and encoded shell commands of Windows PowerShell 5.1 and cmd. It doesn't
-resolve aliases or functions a command defines, computed names, or what a program does; a
-program it doesn't know isn't refused for that. It reads at most 256 KiB, 16 levels and 4,096
-parts, and calls what it can't read critical. What follows from a rating (the block settings,
-the admin override, strict hosts) is Odin's own policy, unchanged.
+The rules are Odin Desktop's, so the two apps rate a Windows command alike; how PowerShell text
+is split into its commands (``_PowerShell``) is new here. It knows literal command names,
+quotes, comments, pipes, blocks, subexpressions, assignments and encoded shell commands of
+Windows PowerShell 5.1 and cmd. It doesn't resolve aliases or functions a command defines,
+computed names, or what a program does; a program it doesn't know isn't refused for that. It
+reads at most 256 KiB, 16 levels and 4,096 parts, and calls what it can't read critical. What
+follows from a rating (the block settings, the admin override, strict hosts) is Odin's own
+policy, unchanged.
 """
 # ruff: noqa: E501
 from __future__ import annotations
@@ -40,6 +41,7 @@ from ..risk_classifier import (
 MAX_SOURCE = 256 * 1024
 MAX_DEPTH = 16
 MAX_SEGMENTS = 4096
+UNREADABLE = "the command can't be read: a quote or bracket is missing, or it is too long"
 _RANK = {level: index for index, level in enumerate(RiskLevel)}
 _ALIASES = {
     "rm": "remove-item", "ri": "remove-item", "del": "remove-item",
@@ -62,8 +64,28 @@ _ROOT = re.compile(r"^(?:(?:\\\\\?\\)?[a-z]:[\\/](?:\*(?:\.\*)?)?|[\\/](?:\*(?:\
 _METADATA = re.compile(r"169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal|100\.100\.100\.200|fd00:ec2::254", re.I)
 
 
+# PowerShell takes a word processor's quotes and dashes for the plain ones.
+_SINGLE, _DOUBLE = "'\u2018\u2019\u201a\u201b", '"\u201c\u201d\u201e'
+_DASHES = "-\u2013\u2014\u2015"
 # @' or @" at the end of a line begins a text that ends at a line starting with '@ or "@.
-_HERE_STRING = re.compile(r"@(['\"])[ \t]*\r?\n")
+_HERE_STRING = re.compile(rf"@([{_SINGLE}{_DOUBLE}])[ \t]*\r?\n")
+_BRACED_NAME = re.compile(r"\$\{((?:[^}`]|`.)+)\}", re.DOTALL)
+_AS_IT_IS = re.compile(r"--%(?=\s)((?:[^\r\n|\"]|\"[^\r\n\"]*\"?)*)")
+_PLAIN = re.compile(rf"[^\s`$@#<>&|;(){{}}={_SINGLE}{_DOUBLE}]+")
+_QUOTED = {
+    (_SINGLE, False): re.compile(rf"[^{_SINGLE}]+"), (_SINGLE, True): re.compile(r"[^\n]+"),
+    (_DOUBLE, False): re.compile(rf"[^{_DOUBLE}`$]+"), (_DOUBLE, True): re.compile(r"[^\n`$]+"),
+}
+# A statement that begins with one of these is an expression, and "=" in it assigns.
+_EXPRESSION = "$@[({" + _SINGLE + _DOUBLE
+_TAKES_A_STATEMENT = {"return", "throw", "exit"}
+# Behind the last bracket of these the next statement may begin without a separator.
+_BLOCK_WORDS = {
+    "begin", "catch", "class", "data", "do", "dynamicparam", "else", "elseif", "end", "enum",
+    "filter", "finally", "for", "foreach", "function", "if", "process", "switch", "trap", "try",
+    "until", "while", "workflow",
+}
+_NUMBER = re.compile(r"(?i)0x[\da-f]+|[\d.]+[a-z]{0,2}")
 
 
 class _BoundError(ValueError):
@@ -81,20 +103,210 @@ class _Segment:
     words: list[_Word] = field(default_factory=list)
     upstream: _Segment | None = None
     called: bool = False
+    assigns: bool | None = None  # whether "=" is an assignment in it; None until it begins
+
+
+@dataclass
+class _Bracket:
+    """An open bracket: what ends it, and what goes on behind it."""
+
+    closer: str
+    segment: _Segment
+    text: list[str] | None
+    quoted: bool
+    quote: tuple[str, bool] | None
+    values: bool  # "@{": each statement in it is "key = statement"
 
 
 def _facts(level=RiskLevel.LOW, reason="no risky patterns detected", category="risk", exfil=False):
     return CommandFacts(RiskAssessment(level, reason), category, exfil, level, exfil)
 
 
-def _segments(source: str, shell="powershell", depth=0) -> list[_Segment]:
-    if len(source) > MAX_SOURCE or depth > MAX_DEPTH:
-        raise _BoundError
+class _PowerShell:
+    """Finds the commands in PowerShell text, wherever a statement can stand: in brackets and
+    blocks, in "$(...)" within a text, behind "=", ``return`` and ``foreach ($x in``. Text that
+    PowerShell itself would refuse for a missing quote or bracket raises ``_BoundError``."""
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+        self.found: list[_Segment] = []
+        self.open: list[_Bracket] = []
+        self.segment = _Segment()
+        self.text: list[str] | None = None  # the word that is being read
+        self.quoted = False
+        self.quote: tuple[str, bool] | None = None  # the open quote's kind; True for @"..."@
+
+    def segments(self) -> list[_Segment]:
+        index = 0
+        while index < len(self.source):
+            index = self._in_quotes(index) if self.quote else self._outside(index)
+        if self.quote or self.open:
+            raise _BoundError
+        self._end_statement()
+        return self.found
+
+    def _add(self, text: str) -> None:
+        if self.text is None:
+            self.text = []
+            if text[:1] and text[0] in _DASHES:
+                text = "-" + text[1:]
+        self.text.append(text)
+
+    def _end_word(self) -> None:
+        if self.text is None:
+            return
+        word, segment = _Word("".join(self.text), self.quoted), self.segment
+        self.text, self.quoted = None, False
+        segment.words.append(word)
+        if word.quoted or segment.called:
+            return
+        name = word.value.lower()
+        if (len(segment.words) == 1 and not segment.assigns and name in _TAKES_A_STATEMENT
+                or len(segment.words) == 2 and segment.assigns and name == "in"):
+            self._begin_again()
+
+    def _begin_again(self) -> None:
+        """What was read stands before a statement, which begins now."""
+        self.text, self.quoted = None, False
+        self.segment = _Segment(upstream=self.segment.upstream)
+
+    def _end_statement(self, pipe: bool = False) -> None:
+        self._end_word()
+        ended = self.segment
+        if ended.words:
+            self.found.append(ended)
+        if len(self.found) > MAX_SEGMENTS:
+            raise _BoundError
+        key = not pipe and bool(self.open) and self.open[-1].values
+        self.segment = _Segment(upstream=ended if pipe else None, assigns=key or None)
+
+    def _open(self, closer: str, values: bool = False) -> None:
+        self.open.append(_Bracket(
+            closer, self.segment, self.text, self.quoted, self.quote, values))
+        if sum(bracket.quote is not None for bracket in self.open[-MAX_DEPTH - 1:]) > MAX_DEPTH:
+            raise _BoundError
+        self.segment = _Segment(assigns=values or None)
+        self.text, self.quoted, self.quote = None, False, None
+
+    def _close(self, closer: str) -> None:
+        self._end_statement()
+        if not self.open or self.open[-1].closer != closer:
+            raise _BoundError
+        last = self.open.pop()
+        self.segment, self.text, self.quoted, self.quote = (
+            last.segment, last.text, last.quoted, last.quote)
+        words = {word.value.lower() for word in self.segment.words[:2] if not word.quoted}
+        if self.segment.upstream is None and (
+                words & _BLOCK_WORDS if closer == "}" else words == {"param"}):
+            self._end_statement()
+            return
+        apart = self.text is None and not self.quote and not self.segment.assigns
+        self._add("$expression")
+        if apart:
+            self._end_word()
+
+    def _in_quotes(self, index: int) -> int:
+        assert self.quote is not None
+        source, (kind, here) = self.source, self.quote
+        char, behind = source[index], source[index + 1:index + 2]
+        if kind is _DOUBLE and char == "`":
+            self._add(behind)
+            return index + 2
+        if kind is _DOUBLE and char + behind == "$(":
+            self._open(")")
+            return index + 2
+        if here and char == "\n" and behind and behind in kind and source[index + 2:index + 3] == "@":
+            self.quote = None
+            return index + 3
+        if not here and char in kind:
+            if behind and behind in kind:
+                self._add(char)
+                return index + 2
+            self.quote = None
+            return index + 1
+        run = _QUOTED[self.quote].match(source, index)
+        self._add(run[0] if run else char)
+        return run.end() if run else index + 1
+
+    def _outside(self, index: int) -> int:
+        source, segment = self.source, self.segment
+        char, behind = source[index], source[index + 1:index + 2]
+        if char == "`":
+            if behind in ("\r", "\n"):
+                return index + (3 if source.startswith("\r\n", index + 1) else 2)
+            self._add(behind)
+            return index + 2
+        if char + behind == "<#":
+            end = source.find("#>", index + 2)
+            if end < 0:
+                raise _BoundError
+            return end + 2
+        if char == "#" and (self.text is None or segment.assigns or not segment.words and (
+                self.quoted or _NUMBER.fullmatch("".join(self.text)))):
+            while index < len(source) and source[index] not in "\r\n":
+                index += 1
+            return index
+        if char in ";\r\n|":
+            self._end_statement(char == "|")
+            return index + 1
+        if char.isspace():
+            self._end_word()
+            return index + 1
+        if char in ")}":
+            self._close(char)
+            return index + 1
+        first = self.text is None and not segment.words and not segment.called
+        if char == "&" or first and char == "." and behind and (
+                behind.isspace() or behind in _EXPRESSION):
+            if first:
+                segment.called, segment.assigns = True, False
+            elif self.text and self.text[-1][-1:] == ">":
+                self._add(char)  # 2>&1
+            else:
+                self._end_statement()
+            return index + 1
+        if segment.assigns is None:
+            segment.assigns = char in _EXPRESSION
+        if char == "=" and segment.assigns:
+            self._begin_again()
+            return index + 1
+        if char in "({" or char == "@" and behind and behind in "({":
+            if not segment.assigns:
+                self._end_word()
+            opener = behind if char == "@" else char
+            self._open(")" if opener == "(" else "}", values=char + behind == "@{")
+            return index + (2 if char == "@" else 1)
+        if char + behind == "$(":
+            self._open(")")
+            return index + 2
+        if char + behind == "${":
+            name = _BRACED_NAME.match(source, index)
+            if not name:
+                raise _BoundError
+            self._add("$" + name[1])
+            return name.end()
+        if here := _HERE_STRING.match(source, index):
+            self._add("")
+            self.quoted, self.quote = True, (_SINGLE if here[1] in _SINGLE else _DOUBLE, True)
+            return here.end() - 1
+        if char in _SINGLE or char in _DOUBLE:
+            self._add("")
+            self.quoted, self.quote = True, (_SINGLE if char in _SINGLE else _DOUBLE, False)
+            return index + 1
+        if self.text is None and segment.words and not segment.assigns and (
+                rest := _AS_IT_IS.match(source, index)):
+            segment.words += [_Word(word.strip('"')) for word in rest[1].split()]
+            return rest.end()
+        run = _PLAIN.match(source, index)
+        self._add(run[0] if run else char)
+        return run.end() if run else index + 1
+
+
+def _cmd_segments(source: str) -> list[_Segment]:
     result = []
     current = _Segment()
     word: list[str] = []
-    started = quoted = False
-    quote = None
+    started = quoted = quote = False
     index = 0
 
     def finish_word():
@@ -115,110 +327,75 @@ def _segments(source: str, shell="powershell", depth=0) -> list[_Segment]:
 
     while index < len(source):
         char = source[index]
-        literal = quote in {"'", "\n'@"}
-        if shell == "powershell" and not quote and (here := _HERE_STRING.match(source, index)):
-            quote = f"\n{here[1]}@"
-            started = quoted = True
-            index = here.end() - 1
-            continue
-        if shell == "powershell" and not literal and source.startswith("$(", index):
-            end, nesting, inner = index + 2, 1, None
-            while end < len(source) and nesting:
-                c = source[end]
-                if c == "`" and inner != "'":
-                    end += 2
-                    continue
-                if inner:
-                    if c == inner:
-                        inner = None
-                elif c in "\"'":
-                    inner = c
-                elif c == "(":
-                    nesting += 1
-                elif c == ")":
-                    nesting -= 1
-                end += 1
-            if nesting:
-                raise _BoundError
-            result.extend(_segments(source[index + 2:end - 1], shell, depth + 1))
-            word.append("$expression")
-            started = True
-            index = end
-            continue
-        if char == ("^" if shell == "cmd" else "`") and not literal and index + 1 < len(source):
+        if char == "^" and index + 1 < len(source):
             if source[index + 1] not in "\r\n":
                 word.append(source[index + 1])
                 started = True
             index += 2
             continue
-        if quote:
-            if source.startswith(quote, index):
-                if quote == "'" and shell == "powershell" and source[index:index + 2] == "''":
-                    word.append("'")
-                    index += 2
-                    continue
-                index += len(quote)
-                quote = None
-                continue
-            word.append(char)
-            index += 1
-            continue
-        if shell == "powershell" and source.startswith("<#", index):
-            end = source.find("#>", index + 2)
-            if end < 0:
-                raise _BoundError
-            index = end + 2
-            continue
-        if shell == "powershell" and char == "#" and not started:
-            end = source.find("\n", index)
-            index = len(source) if end < 0 else end
-            continue
-        if char in ('"', "'") and (shell != "cmd" or char == '"'):
-            quote = char
+        index += 1
+        if char == '"':
+            quote = not quote
             started = quoted = True
+        elif quote:
+            word.append(char)
         elif char in ";|&\n\r{}()":
-            if char == "&" and current.words and current.words[-1].value == "=":
-                current.called = True
-                index += 1
-                continue
-            if char == "&" and started and word and word[-1] == "=":
-                finish_word()
-                current.words[-1].value = current.words[-1].value[:-1]
-                current.words.append(_Word("="))
-                current.called = True
-                index += 1
-                continue
-            if char == "&" and not current.words and not started:
-                current.called = True
-            else:
-                finish(char == "|")
+            finish(char == "|")
         elif char.isspace():
             finish_word()
         else:
             word.append(char)
             started = True
-        index += 1
     if quote:
         raise _BoundError
     finish()
-    if len(result) > MAX_SEGMENTS:
-        raise _BoundError
     return result
 
 
-def _launch_segment(segment: _Segment, shell: str):
-    if segment.words and shell == "powershell":
-        words = segment.words
-        if len(words) >= 3 and words[0].value.startswith("$") and words[1].value == "=":
-            segment = _Segment(words=words[2:], upstream=segment.upstream, called=segment.called)
-        elif len(words) >= 2 and re.fullmatch(r"\$[\w:]+=[^=].*", words[0].value):
-            segment = _Segment(words=[_Word(words[0].value.split("=", 1)[1]), *words[1:]],
-                               upstream=segment.upstream, called=segment.called)
-    return segment
+def _segments(source: str, shell="powershell", depth=0) -> list[_Segment]:
+    if len(source) > MAX_SOURCE or depth > MAX_DEPTH:
+        raise _BoundError
+    return _cmd_segments(source) if shell == "cmd" else _PowerShell(source).segments()
+
+
+def _behind_cmd_words(words: list[_Word]) -> list[_Word]:
+    """The command that ``if``, ``else``, ``for ... do``, ``call`` or ``start`` runs."""
+    said, at = [word.value.lower() for word in words] + [""] * 3, 0
+    while at < len(words):
+        name, then = said[at].lstrip("@"), at + 1
+        if name == "if":
+            while said[then] in {"/i", "not"}:
+                then += 1
+            test, operator = said[then:then + 2]
+            if test in {"exist", "defined", "errorlevel", "cmdextversion"} or test.endswith("=="):
+                then += 2
+            elif "==" in test:
+                then += 1
+            elif operator in {"==", "equ", "neq", "lss", "leq", "gtr", "geq"}:
+                then += 3
+            elif operator.startswith("=="):
+                then += 2
+        elif name == "start":
+            if then < len(words) and words[then].quoted:
+                then += 1  # the window's title
+            while said[then].startswith("/"):
+                then += 2 if said[then] in {"/d", "/node", "/affinity"} else 1
+        elif name not in {"else", "do", "call"}:
+            break
+        at = then
+    return words[at:]
+
+
+def _cmd_line(args: list[str]) -> str:
+    """The text ``cmd /c`` gets: PowerShell puts the quotes back around what has a space."""
+    if len(args) == 1:
+        return args[0]
+    return " ".join(f'"{arg}"' if not arg or " " in arg and '"' not in arg else arg for arg in args)
 
 
 def _head(segment: _Segment, shell: str):
-    segment = _launch_segment(segment, shell)
+    if shell == "cmd":
+        segment = _Segment(words=_behind_cmd_words(segment.words))
     if not segment.words or segment.words[0].quoted and not segment.called and shell != "cmd":
         return "", []
     name = segment.words[0].value.lower().replace("/", "\\").rsplit("\\", 1)[-1]
@@ -235,6 +412,11 @@ def _head(segment: _Segment, shell: str):
     elif shell != "cmd":
         name = _ALIASES.get(name, name)
     return name, [w.value for w in segment.words[1:]]
+
+
+def _launched(segment: _Segment, shell: str) -> str:
+    words = _behind_cmd_words(segment.words) if shell == "cmd" else segment.words
+    return words[0].value
 
 
 def _param(args, name, minimum=2):
@@ -285,7 +467,7 @@ def _scan(command, shell="powershell", depth=0):
                         destination = args[i + 1]
             if destination and re.search(r"https?://", text, re.I):
                 downloads.add(ntpath.normpath(destination).casefold())
-        if downloads and (name and ntpath.normpath(_launch_segment(segment, shell).words[0].value).casefold() in downloads
+        if downloads and (name and ntpath.normpath(_launched(segment, shell)).casefold() in downloads
                           or name in {"powershell", "pwsh"} and any(ntpath.normpath(a).casefold() in downloads for a in args)
                           or name in {"invoke-expression", "start-process", "python", "python3", "node", "wscript", "cscript"} and any(ntpath.normpath(a).casefold() in downloads for a in args)):
             add(RiskLevel.CRITICAL, "downloaded script execution", "remote_execution", True)
@@ -295,7 +477,7 @@ def _scan(command, shell="powershell", depth=0):
             if name == "cmd":
                 for i, arg in enumerate(lower):
                     if arg in {"/c", "/k"}:
-                        nested, nested_shell = " ".join(args[i + 1:]), "cmd"
+                        nested, nested_shell = _cmd_line(args[i + 1:]), "cmd"
                         break
                     if arg.startswith(("/c", "/k")) and len(arg) > 2:
                         nested, nested_shell = " ".join([args[i][2:], *args[i + 1:]]), "cmd"
@@ -435,7 +617,7 @@ def assess_command(command: str) -> CommandFacts:
     try:
         return _scan(command)[0]
     except _BoundError:
-        return _facts(RiskLevel.CRITICAL, "Windows command recognition bound or malformed quoting")
+        return _facts(RiskLevel.CRITICAL, UNREADABLE)
 
 
 def assess_input(text: str) -> CommandFacts:

@@ -81,7 +81,8 @@ reached through its own OpenSSH server. Odin installs nothing there.
    `winget install -e --id Python.Python.3.14`. Python from the Microsoft Store can't be
    used: Windows gives its programs a private copy of the user's AppData folder.
 3. **Odin's key.** Add the host under **System → Hosts** with the operating system
-   **Windows**. The page shows the command that installs the key. An administrator's keys
+   **Windows**. A domain account is `DOMAIN\user`, which the page then shows as `DOMAIN/user`.
+   The page shows the command that installs the key. An administrator's keys
    are in one file for all of them, so for such an account it needs PowerShell opened as
    administrator. To compare the host key, run
    `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub` on the PC.
@@ -110,8 +111,9 @@ longer commands are refused with the command that installs Python.
 ### Files
 
 Paths are full Windows paths: `C:\folder\file` or `\\server\share\file`. `read_file` also reads
-UTF-16 text, which Windows PowerShell writes by default. `apply_patch` keeps the line ends of a
-file and never follows links or junctions.
+UTF-16 text, which Windows PowerShell writes by default. `apply_patch` works on the PC's own
+NTFS drives, not on a network share or an exFAT stick. It keeps the line ends of a file and
+never follows links or junctions.
 
 ### Validation
 

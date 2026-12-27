@@ -23,6 +23,7 @@ from src.tools.branch_freshness import command_directory_on_windows
 from src.tools.bulkhead import BulkheadFullError
 from src.tools.handlers import audio_source
 from src.tools.output_delivery import delivery_scope
+from src.tools.skill_context import SkillContext
 from src.tools.windows_host.transport import forget
 from src.tools.windows_host.windows_read import answer, read_request, read_windows_file
 from tests import windows_pc
@@ -380,6 +381,15 @@ async def test_a_job_that_certainly_did_not_start(pc, tools, job, why):
     assert [r["operation"] for r in pc.requests] == ["start"] * (why != "no python")
 
 
+async def test_a_job_the_pc_has_ended_may_have_begun(pc, tools, job):
+    job["start"] = (1, json.dumps({"started": None, "error": "the disk is full"}))
+    result = await manage(tools, action="start", host="pc", command="Get-Date")
+    assert not result.ok and "outcome_unknown=true" in result.output
+    assert "the disk is full. It was ended, but it may have begun" in result.output
+    assert [r["operation"] for r in pc.requests] == ["start"]
+    assert not tools._process_registry._processes
+
+
 async def test_a_start_with_no_clear_answer_is_ended(pc, tools, job):
     job["start"] = (1, "Traceback: something else")
     result = await manage(tools, action="start", host="pc", command="Get-Date")
@@ -393,6 +403,39 @@ async def test_what_is_typed_into_a_job_need_not_be_a_command(pc, tools, job):
     pid = int(started.output.split("(PID ")[1].split(")")[0])
     assert not tools._govern_command("it's done", "pc")[0]  # as a command it can't be read
     assert (await manage(tools, action="write", pid=pid, input_text="it's done")).ok
+
+
+# --- What a skill may read ---------------------------------------------------------------------
+
+async def skill_reads(tools, host, path):
+    """Both ways a skill has to read a file."""
+    context = SkillContext(tools, "a_skill", requester_id="42")
+    said = [await context.read_file(host, path),
+            await context.execute_tool("read_file", {"host": host, "path": path})]
+    assert said[0] == said[1]
+    return said[0]
+
+
+@pytest.mark.parametrize("path", [
+    r"C:\app\config.yaml", "C:/app/config.yaml", "C:/app/CONFIG.YML", r"C:\app\.env.local",
+    r"c:\Users\ops\.SSH\notes", r"C:\app\config.yaml::$DATA", r"C:\app\config.yaml. .",
+    r"C:\app\CONFIG~1.YAM", r"C:\Users\ops\SSH~1\notes", r"\\nas\share\Credentials.json",
+    "//nas/share/Credentials.json", r"\\?\C:\app\config.yaml", r"C:\Users\ops\.kube\config",
+])
+async def test_a_skills_limits_hold_however_windows_spells_the_name(pc, tools, path):
+    assert await skill_reads(tools, "pc", path) == f"Access denied: '{path}' is a restricted path."
+    assert not pc.argv
+
+
+async def test_a_skill_reads_other_files_there_and_linux_keeps_its_rule(pc, tools, tmp_path):
+    (tmp_path / "file").write_text("hello\n")
+    for path in (r"C:\app\my.config.yaml.txt", r"C:\Users\ops\notes~old.txt", "C:/env/a.txt"):
+        pc.files[path] = str(tmp_path / "file")
+        assert "hello" in await skill_reads(tools, "pc", path)
+    for path in ("//srv/app/CONFIG.YML", "/srv/app/.ENV", "/srv/CONFIG~1.YAM", "/srv/.env:a"):
+        pc.runs = [(0, "")] * 2
+        assert "restricted path" not in await skill_reads(tools, "linux", path)
+    assert "restricted path" in await skill_reads(tools, "linux", "/srv/app/config.yml")
 
 
 # --- What Odin is told, and scheduled digests -------------------------------------------------

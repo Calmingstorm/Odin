@@ -1,6 +1,7 @@
 """How a command for a Windows PC is rated. Every command here is only read, never run.
 
-The cases are Odin Desktop's, so that the two apps keep rating a Windows command alike.
+The cases up to "What Odin asks" are Odin Desktop's, so that the two apps keep rating a Windows
+command alike.
 """
 # ruff: noqa: E501
 from __future__ import annotations
@@ -487,3 +488,69 @@ def test_the_block_settings_apply_as_everywhere(settings, caller, command, allow
     result = win.check_for_windows(governor, "command", command, **caller)
     assert result.allowed is allowed
     assert governor.stats.get_summary()["blocked"] == int(not allowed)
+
+
+# --- Where a command can stand. PowerShell 5.1's own parser reads all of these the same way -----
+
+RUN = "python tool.py"
+
+
+@pytest.mark.parametrize("command", [
+    "$x={}", "$x = {}", "$x ={}", "$x= {}", "$x += {}", "$x+={}", "$x +={}", "[string]$x={}",
+    "[string] $x = {}", "$env:A= {}", "${{a b}} = {}", "${{a}}={}", "$x = $y = {}", "$x=$y={}",
+    "$a, $b = {}", "$x.y = {}", "$x[(0)] = {}", "$x['a b']= {}", "($x) = {}", "[A.B]::C={}",
+    "$x =\n{}", "$x = `\r\n{}", "$x = & {}", "$x=& {}", "return {}", "throw {}", "exit {}",
+    "function f {{ return $x= {} }}", "foreach ($i in {}) {{ 1 }}", "@{{ a = {} }}", "@{{a=1;'b c'={}}}",
+    "@{{ a = @{{ b= {} }} }}", ". {}", ".'python' tool.py", "& \u201cpython\u201d tool.py",
+    "if (1) {{ 1 }} {}", "function f {{ 1 }} {}", "param($a) {}", "Get-Item({})", "$x[({})]",
+    "\u201c$({})\u201d", "@\u201c\n$({})\n\u201d@", "$x = 5 #(\n{}", "Write-Output --% ( '\n{}",
+])
+def test_a_command_is_found_wherever_it_can_stand(command):
+    assert classify(command.format(RUN)) == RiskAssessment(RiskLevel.HIGH, "arbitrary script execution")
+    strict = Governor(host_overrides={"pc": "strict"})
+    assert not strict.check(command.format(RUN), host="pc").allowed
+
+
+@pytest.mark.parametrize("command", [
+    "Get-Date (", "(Get-Date", "Get-Date )", "{ Get-Date", "Get-Date }", "(Get-Date}", "@(1", "@{ a = 1",
+    "\u201cGet-Date", "\u2018Get-Date", "Write-Output 'it\u2019s done'", "${a b = 1", "\"$(Get-Date\"",
+])
+def test_text_powershell_would_refuse_is_critical(command):
+    assert classify(command) == RiskAssessment(RiskLevel.CRITICAL, win.UNREADABLE)
+
+
+@pytest.mark.parametrize("command", [
+    "Write-Output 'python tool.py'", "Write-Output \u201cit\u2019s python tool.py\u201d", "$x = 'python' + ' tool.py'",
+    "Write-Output python = tool.py", "Write-Output a=python", "@{ python = 5 }", "$x -eq 'python'",
+    "Write-Output [", "Write-Output `(", "findstr --% a (python \" | b", "$x='a'#(", "$x=5#don't", "# (python",
+    "Write-Output \u2018a)\u2019", "@'\n( python tool.py\n'@", "\"`$(python tool.py)\"", "'$(python tool.py)'",
+])
+def test_the_same_words_as_plain_text(command):
+    assert classify(command) == RiskAssessment(RiskLevel.LOW, "no risky patterns detected")
+
+
+@pytest.mark.parametrize("command", [
+    "git push (Get-Item a) --force origin main", "git push `\r\n --force", "git push @(1) --force",
+])
+def test_what_stands_behind_a_bracket_belongs_to_the_same_command(command):
+    assert win.detect_unconditional_git_force_push(command)
+
+
+@pytest.mark.parametrize("command", [
+    "if exist a b.txt & python tool.py", "if exist a.txt python tool.py", "if not defined A python tool.py",
+    "if /i not a==b python tool.py", "if a == b python tool.py", "if %A% equ 1 (echo a) else python tool.py",
+    "for %i in (1 2) do python tool.py", "for %i in (1 2) do @if errorlevel 1 call python tool.py",
+    "start python tool.py", "start /min /d C:\\a python tool.py", "@call python tool.py",
+])
+def test_what_cmds_own_words_run(command):
+    assert classify(f"cmd /c '{command}'") == RiskAssessment(RiskLevel.HIGH, "arbitrary script execution")
+    assert classify(f"cmd /c '{command.replace('python tool.py', 'echo python')}'").level == RiskLevel.LOW
+
+
+@pytest.mark.parametrize("command", [
+    'cmd /c start "" python tool.py', 'cmd /c start "My title" python tool.py', "cmd /c start",
+    'cmd /c "C:\\Program Files\\Python314\\python.exe" tool.py',
+])
+def test_cmd_gets_its_words_with_their_quotes(command):
+    runs = "python" in command
+    assert classify(command).level == (RiskLevel.HIGH if runs else RiskLevel.LOW)

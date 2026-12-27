@@ -34,7 +34,7 @@ from ..odin_log import get_logger
 from .input_defaults import default_if_empty
 from .ssh import is_connect_stage_failure
 from .windows_host import runs_windows
-from .windows_host.calls import job_call, refused_start
+from .windows_host.calls import failed_start, job_call
 from .workspace import WorkspaceError, workspace_env
 
 if TYPE_CHECKING:
@@ -2330,9 +2330,19 @@ class ProcessRegistry:
                 f"Failed to start process: could not connect to {lease.target.alias}; "
                 f"nothing was started, so retrying is safe: {output.strip()[:500]}"
             )
-        if windows and code != 0 and (reason := refused_start(output)):
-            lease.release()
-            return f"Failed to start process: {reason[:1000]}"
+        failed = failed_start(output) if windows and code != 0 else None
+        if failed is not None:
+            reason, began = failed
+            if not began:
+                lease.release()
+                return f"Failed to start process: {reason[:1000]}"
+            # The PC has ended it, and with it everything it had started.
+            retained = self._retain_failed_remote_start(agent_start, lease, root, token)
+            self._resolve_failed_remote_start(agent_start, retained, lease, "stopped")
+            return (
+                f"Failed to start process: {reason[:1000]}. It was ended, but it may have begun; "
+                "outcome unknown outcome_unknown=true"
+            )
         if code != 0 or not identity_ok:
             retained = self._retain_failed_remote_start(agent_start, lease, root, token)
             cleaned = await self._teardown_unsettled_remote(lease, root, token)

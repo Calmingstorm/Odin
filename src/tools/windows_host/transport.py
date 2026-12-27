@@ -31,6 +31,7 @@ from ...llm.backoff import compute_backoff
 from ...odin_log import get_logger
 from ..command_shell import CommandUnavailable
 from ..execution_outcome import mark_dispatch_uncertain
+from ..result_capture import result_capture
 from ..ssh import (
     _KEEPALIVE_TIMEOUT_LINE,
     OutputCallback,
@@ -438,13 +439,15 @@ async def _run(
         if read is not None:
             code, output = await _receive(proc, read, timeout, marker)
         else:
-            code, output = await _read_lines_with_callback(
-                proc, timeout, _AfterMarker(marker, on_output or ignore),
-                single_deadline=True, settled_cleanup=True,
-            )
+            # Whole: the middle of a long output is cut out, and the marker could be there.
+            with result_capture():
+                code, output = await _read_lines_with_callback(
+                    proc, timeout, _AfterMarker(marker, on_output or ignore),
+                    single_deadline=True, settled_cleanup=True,
+                )
         timed_out = isinstance(output, CommandUnavailable)
         before, started, answer = output.partition(f"\n{marker}\n")
-        text = (answer if started else before).replace("\r\n", "\n")
+        text = _truncate_output((answer if started else before).replace("\r\n", "\n"))
         if timed_out:
             return code, CommandUnavailable(text.lstrip("\n")), True
         if code == 255 and not _KEEPALIVE_TIMEOUT_LINE.search(output) and master is not None:

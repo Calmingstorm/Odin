@@ -30,7 +30,7 @@ from pathlib import Path
 from src.config.schema import ToolHost, ToolsConfig
 from src.tools.executor import ToolExecutor
 from src.tools.hosts import HostEnrollmentManager, HostRegistry
-from src.tools.windows_host import transport
+from src.tools.windows_host import calls, transport
 from src.tools.windows_host.calls import ps_quote
 
 PC = "pc"
@@ -116,7 +116,8 @@ async def commands(c: Checks) -> None:
         one("a program's exit code", "cmd /c exit 7", False, "(exit 7)"),
         one("an exit code over 255", "cmd /c exit 256", False, "(exit 1)", "exit code 256 "),
         one("a cmdlet that fails", "Get-Item C:\\no\\such\\file", False, "no\\such\\file"),
-        one("a syntax error names itself only", "if (", False, "Missing condition"),
+        one("a syntax error names itself only", "1 +", False, "a value expression following"),
+        one("a missing bracket is said before it is sent", "if (", False, "a quote or bracket"),
         one("the status is the last command's", "cmd /c exit 3; 'fine'", True, "fine"),
         one("an error message has the command's own line", "1\n2\nGet-Item C:\\nope", False,
             "At line:3 char:1"),
@@ -374,6 +375,29 @@ $s.Write($a,0,$a.Length);if($t -notmatch '^HEAD'){{$s.Write($b,0,$n)}};$c.Close(
 $l.Stop()"""
 
 
+async def unreported_jobs(c: Checks) -> None:
+    """A job that can't be reported is ended, and only one whose command ran may have done
+    something. Runs alone, because it changes the program the PC gets."""
+    real = calls.program
+    fails = '    raise OSError(28, "No space left on device")\n'
+    try:
+        for began, before in (
+            (False, '    with open(folder("began"), "wb"):\n'),
+            (True, '    folder.save("ready.json", {\n'),
+        ):
+            text = real("run_jobs").replace(before, "    time.sleep(3)\n" + fails + before)
+            calls.program = lambda name, text=text: text if name == "run_jobs" else real(name)
+            mark = ps_quote(c.path(f"began-{began}.txt"))
+            command = f"'x' | Set-Content {mark}; Start-Sleep 50"
+            ok, output = await c.tool("manage_process", action="start", command=command)
+            there = (await c.run(f"Test-Path {mark}")).strip() == "True"
+            c.check(f"jobs: a start that fails {'after' if began else 'before'} the command began",
+                    not ok and "No space left" in output and there is began
+                    and ("outcome_unknown=true" in output) is began, (output, there))
+    finally:
+        calls.program = real
+
+
 @group
 async def web(c: Checks) -> None:
     port = 20000 + secrets.randbelow(20000)
@@ -518,6 +542,8 @@ async def main() -> int:
             ):
                 if isinstance(result, BaseException):
                     checks.check("a group ended early", False, result)
+            if "jobs" in wanted and facts.python:
+                await unreported_jobs(checks)
         finally:
             await checks.run(f"Remove-Item -LiteralPath '{checks.folder}' -Recurse -Force")
             if executor.ssh_pool is not None:

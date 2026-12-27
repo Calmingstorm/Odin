@@ -35,7 +35,7 @@ _HOSTNAME_RE = re.compile(
 )
 _USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 # A Windows account may have a space or an accent in its name, and a domain before it.
-_WINDOWS_USER_RE = re.compile(r"^(?:[\w.-]+\\)?\w(?:[\w. -]*\w)?$")
+_WINDOWS_USER_RE = re.compile(r"^(?:\w[\w.-]*/)?\w(?:[\w. -]*\w)?$")
 _FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{20,64}$")
 _CANDIDATE_TTL = 15 * 60
 _SCAN_TIMEOUT = 12.0
@@ -71,7 +71,11 @@ def validate_host_details(alias: Any, body: Mapping[str, Any]) -> dict[str, Any]
             raise HostTrustError("address is not a valid hostname or IP address")
     ssh_user = _clean_line(body.get("ssh_user", "root"), "ssh_user", 64, required=True)
     host_os = _clean_line(body.get("os", "linux"), "os", 16, required=True).lower()
-    user_re = _WINDOWS_USER_RE if host_os == "windows" else _USER_RE
+    user_re = _USER_RE
+    if host_os == "windows":
+        user_re = _WINDOWS_USER_RE
+        # Windows' SSH server takes DOMAIN/user too; ssh itself refuses a backslash there.
+        ssh_user = ssh_user.replace("\\", "/")
     if not user_re.fullmatch(ssh_user) or ssh_user.startswith("-"):
         raise HostTrustError("ssh_user is invalid")
     if host_os not in {"linux", "macos", "windows"}:
@@ -429,7 +433,7 @@ class HostEnrollmentManager:
         else:
             probe = _PROBE_LINE.search(output)
             observed = probe[1].decode() if probe else ""
-            ok = code == 0 and observed == candidate.os
+            ok = code == 0 and observed == candidate.os != "windows"
             facts = None
             if candidate.os == "windows" and code == 0:
                 facts = parse_facts(output.decode("utf-8", "replace"))
