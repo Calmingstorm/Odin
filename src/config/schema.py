@@ -175,8 +175,8 @@ class ToolHost(NumericConfig):
     address: str
     ssh_user: str = "root"
     # Kept deliberately open at config-load time.  Older releases accepted
-    # arbitrary strings here; the admin control plane enforces linux/macos on
-    # every mutation without making an existing installation unbootable.
+    # arbitrary strings here; the admin control plane enforces linux/macos/
+    # windows on every mutation without making an existing installation unbootable.
     os: str = "linux"
     port: int = Field(default=22, strict=True, ge=1, le=65535)
     description: str = ""

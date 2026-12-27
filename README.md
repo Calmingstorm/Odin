@@ -66,8 +66,8 @@ during setup, which can take a few minutes. Optional computer-use support has
 distribution-specific requirements; see [the packaging handoff](docs/computer-use/PACKAGING.md).
 
 ```bash
-curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.44.1_amd64.deb
-sudo apt install ./odin_4.44.1_amd64.deb
+curl -LO https://github.com/Calmingstorm/Odin/releases/latest/download/odin_4.45.0_amd64.deb
+sudo apt install ./odin_4.45.0_amd64.deb
 # then open http://127.0.0.1:3000/ui/ and follow the guided setup
 ```
 
@@ -361,9 +361,10 @@ migration or config rewrite. Host Access remains a separate authorization
 policy, and `tools.default_host` is the explicit fallback for omitted-host
 system work; mapping order is never treated as policy.
 
-Linux and macOS targets use platform-specific validation probes. See
-[managed-host compatibility](docs/managed-host-platforms.md) for patch-runner
-requirements, launchd targets, log evidence, and SSH trust filenames.
+Targets can be Linux, macOS or Windows. Linux and macOS use platform-specific validation
+probes, and a Windows PC runs commands in PowerShell. See
+[managed-host compatibility](docs/managed-host-platforms.md) for what a Windows PC needs,
+patch-runner requirements, launchd targets, log evidence, and SSH trust filenames.
 
 The Codex model selectors include `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`,
 `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, and `gpt-6-luna`

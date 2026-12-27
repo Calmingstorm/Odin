@@ -18,6 +18,8 @@ from ...error_presentation import sanitize_error_text
 from ...llm.secret_scrubber import scrub_output_secrets
 from ..ssh import is_local_address
 from ..ssh_options import known_hosts_option
+from ..windows_host.calls import ps_quote
+from ..windows_host.transport import INSTALL_PYTHON, LOOK_LINE, PcFacts, parse_facts
 from .registry import deterministic_host_id
 from .trust import (
     HostCandidate,
@@ -32,10 +34,13 @@ _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$"
 )
 _USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
+# A Windows account may have a space or an accent in its name, and a domain before it.
+_WINDOWS_USER_RE = re.compile(r"^(?:\w[\w.-]*/)?\w(?:[\w. -]*\w)?$")
 _FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{20,64}$")
 _CANDIDATE_TTL = 15 * 60
 _SCAN_TIMEOUT = 12.0
 _TEST_TIMEOUT = 15.0
+_WINDOWS_TEST_TIMEOUT = 30.0  # PowerShell starts slowly there the first time
 _PROBE_LINE = re.compile(rb"^odin-host-test (\w+)\r?$", re.MULTILINE)
 
 
@@ -65,11 +70,18 @@ def validate_host_details(alias: Any, body: Mapping[str, Any]) -> dict[str, Any]
         if not _HOSTNAME_RE.fullmatch(address):
             raise HostTrustError("address is not a valid hostname or IP address")
     ssh_user = _clean_line(body.get("ssh_user", "root"), "ssh_user", 64, required=True)
-    if not _USER_RE.fullmatch(ssh_user) or ssh_user.startswith("-"):
-        raise HostTrustError("ssh_user is invalid")
     host_os = _clean_line(body.get("os", "linux"), "os", 16, required=True).lower()
-    if host_os not in {"linux", "macos"}:
-        raise HostTrustError("os must be 'linux' or 'macos'")
+    user_re = _USER_RE
+    if host_os == "windows":
+        user_re = _WINDOWS_USER_RE
+        # Windows' SSH server takes DOMAIN/user too; ssh itself refuses a backslash there.
+        ssh_user = ssh_user.replace("\\", "/")
+    if not user_re.fullmatch(ssh_user) or ssh_user.startswith("-"):
+        raise HostTrustError("ssh_user is invalid")
+    if host_os not in {"linux", "macos", "windows"}:
+        raise HostTrustError("os must be 'linux', 'macos' or 'windows'")
+    if host_os == "windows" and is_local_address(address):
+        raise HostTrustError("os 'windows' is for a PC reached over SSH, not Odin's own computer")
     port = body.get("port", 22)
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise HostTrustError("port must be an integer between 1 and 65535")
@@ -373,6 +385,8 @@ class HostEnrollmentManager:
                 "Darwin) platform=macos;; *) platform=unknown;; esac; "
                 "printf '\\nodin-host-test %s\\n' \"$platform\""
             )
+            if candidate.os == "windows":
+                remote = LOOK_LINE
             argv = [
                 "ssh",
                 "-i",
@@ -408,7 +422,9 @@ class HostEnrollmentManager:
             ]
         output = b""
         try:
-            code, output = await _run_argv(argv, _TEST_TIMEOUT)
+            code, output = await _run_argv(
+                argv, _WINDOWS_TEST_TIMEOUT if candidate.os == "windows" else _TEST_TIMEOUT
+            )
         except TimeoutError:
             result = {
                 "ok": False, "checked_at": time.time(), "platform": "",
@@ -417,8 +433,15 @@ class HostEnrollmentManager:
         else:
             probe = _PROBE_LINE.search(output)
             observed = probe[1].decode() if probe else ""
-            ok = code == 0 and observed == candidate.os
-            if ok:
+            ok = code == 0 and observed == candidate.os != "windows"
+            facts = None
+            if candidate.os == "windows" and code == 0:
+                facts = parse_facts(output.decode("utf-8", "replace"))
+            if facts is not None:
+                ok, observed, detail = True, "windows", _windows_detail(facts)
+            elif candidate.os == "windows" and code != 255:
+                detail = f"Windows PowerShell did not answer: {_ssh_reason(output)}"
+            elif ok:
                 detail = "authentication and platform verified"
             elif code == 0 and probe:
                 detail = sanitized_diagnostic(
@@ -527,6 +550,16 @@ class HostEnrollmentManager:
                 del self._candidate_trust[path]
 
 
+def _windows_detail(facts: PcFacts) -> str:
+    verified = "authentication and platform verified"
+    if facts.python:
+        return f"{verified}: PowerShell {facts.powershell}, Python {facts.version}"
+    return (
+        f"{verified}, but no Python was found there. Without it only short commands and file "
+        f"reads work, and a cancelled command keeps running. To install it: {INSTALL_PYTHON}"
+    )
+
+
 async def public_key_info(private_key_path: str) -> dict[str, str]:
     path = Path(private_key_path)
     if not path.exists():
@@ -540,6 +573,11 @@ async def public_key_info(private_key_path: str) -> dict[str, str]:
         "fingerprint": fingerprint_public_key(key),
         "authorized_keys_command": authorized_keys_command(key),
         "permissions": "~/.ssh permissions must be 0700 and authorized_keys 0600",
+        "windows_authorized_keys_command": windows_authorized_keys_command(key),
+        "windows_permissions": (
+            "Run it in PowerShell on the PC, signed in as this user. For an administrator, "
+            "open PowerShell with 'Run as administrator'"
+        ),
     }
 
 
@@ -550,6 +588,20 @@ def authorized_keys_command(public_key: str) -> str:
         f"grep -qxF {shlex.quote(key)} ~/.ssh/authorized_keys || "
         f"printf '%s\\n' {shlex.quote(key)} >> ~/.ssh/authorized_keys; "
         "chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys"
+    )
+
+
+def windows_authorized_keys_command(public_key: str) -> str:
+    """The same for Windows' SSH server, in PowerShell. It reads an administrator's keys from
+    one file for all of them, and only while nobody else can change that file."""
+    return (
+        f"$k={ps_quote(normalize_public_key(public_key))}; $f=\"$HOME\\.ssh\\authorized_keys\"; "
+        "$admin=(whoami /groups) -match 'S-1-5-32-544'; "
+        "if($admin){$f=\"$env:ProgramData\\ssh\\administrators_authorized_keys\"}; "
+        "$null=New-Item -ItemType Directory -Force (Split-Path $f); "
+        "if(-not(Test-Path $f)){$null=New-Item $f}; "
+        "if($admin){icacls $f /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5-18:F'}; "
+        "if(@(Get-Content $f) -cnotcontains $k){[IO.File]::AppendAllText($f,\"`n$k`n\")}"
     )
 
 

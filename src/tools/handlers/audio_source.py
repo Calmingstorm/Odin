@@ -24,6 +24,8 @@ from ..output_delivery import delivery_scope
 from ..output_retention import RetentionError
 from ..retained_files import read_retained_file, retained_filename
 from ..safe_fetch import BlockedAddressError, ResponseTooLargeError, SafeFetchError, safe_fetch
+from ..windows_host import runs_windows
+from ..windows_host.windows_read import file_name, path_problem
 from .binary_regular import HOST_AUDIO_MAX_BYTES, read_regular_binary
 
 if TYPE_CHECKING:
@@ -50,8 +52,11 @@ def _is_blank(value: object) -> bool:
     return isinstance(value, str) and not value.strip()
 
 
-def validate_audio_args(inp: dict) -> str:
-    """Validate the complete request with no I/O; return the selected source kind."""
+def validate_audio_args(inp: dict, *, windows: bool = False) -> str:
+    """Validate the complete request with no I/O; return the selected source kind.
+
+    ``windows``: the named host is a Windows PC.
+    """
     if inp.keys() - (_SOURCES | _OPTIONS):
         raise ValueError("Unknown analyze_audio argument.")
     sources = {key for key in inp.keys() & _SOURCES if not _is_blank(inp[key])}
@@ -66,7 +71,10 @@ def validate_audio_args(inp: dict) -> str:
         if (not isinstance(value, str) or len(value) > 8192
                 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
             raise ValueError(f"Invalid audio source argument: {key}.")
-    if source == "host" and (not PurePosixPath(inp["path"]).is_absolute()
+    if source == "host" and windows:
+        if problem := path_problem(inp["path"]):
+            raise ValueError(f"Use an absolute regular-file path on the managed host: {problem}.")
+    elif source == "host" and (not PurePosixPath(inp["path"]).is_absolute()
                               or not PurePosixPath(inp["path"]).name):
         raise ValueError("Use an absolute regular-file path on the managed host.")
     if source == "url":
@@ -193,7 +201,7 @@ async def prepare_audio(executor: ToolExecutor, inp: dict, source: str) -> Audio
     async def read_and_prepare() -> AudioEvidence:
         path = inp["path"]
         data = await read_regular_binary(lease.target, path)
-        filename = PurePosixPath(path).name
+        filename = file_name(path) if runs_windows(lease.target) else PurePosixPath(path).name
         return await _prepare_source(
             executor, inp, source, (data, filename, mimetypes.guess_type(filename)[0] or ""),
         )

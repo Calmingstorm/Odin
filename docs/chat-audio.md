@@ -27,8 +27,8 @@ See [installation requirements](install.md#optional-audio-input).
 ## Listening again or selecting a passage
 
 The read-only `analyze_audio` tool takes **one** source: an authorized managed
-host and absolute regular-file path (Linux with procfs or macOS, Python 3 on
-remote hosts), a direct public HTTPS media URL without redirects, a scoped `clip`
+host and absolute regular-file path (Linux with procfs, macOS or Windows; Python 3
+on remote Linux and macOS hosts), a direct public HTTPS media URL without redirects, a scoped `clip`
 from chat, or an `attachment` entry cursor ending in `:0` from a retained
 file manifest. It never records a microphone. For example:
 

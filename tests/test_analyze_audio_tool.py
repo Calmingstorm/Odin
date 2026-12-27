@@ -442,7 +442,7 @@ async def test_remote_host_streams_bytes_with_cap_and_trusted_ssh(monkeypatch, h
 async def test_remote_host_with_unsupported_os_fails_before_ssh(monkeypatch):
     spawn = AsyncMock()
     monkeypatch.setattr(binary_regular.asyncio, "create_subprocess_exec", spawn)
-    with pytest.raises(ValueError, match="Linux or macOS"):
+    with pytest.raises(ValueError, match="Linux, macOS or Windows"):
         await binary_regular.read_regular_binary(SimpleNamespace(local=False, os="other"), "/s.wav")
     spawn.assert_not_awaited()
 
