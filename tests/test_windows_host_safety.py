@@ -504,6 +504,17 @@ RUN = "python tool.py"
     "@{{ a = @{{ b= {} }} }}", ". {}", ".'python' tool.py", "& \u201cpython\u201d tool.py",
     "if (1) {{ 1 }} {}", "function f {{ 1 }} {}", "param($a) {}", "Get-Item({})", "$x[({})]",
     "\u201c$({})\u201d", "@\u201c\n$({})\n\u201d@", "$x = 5 #(\n{}", "Write-Output --% ( '\n{}",
+    "[CmdletBinding()] param() {}", "[A()]param(){}", "function f {{ [A()][B(1)] param($a) {} }}",
+    "[Flags()] [A(')')] enum E {{ B }} {}", "[A()]\nclass C {{ }} {}", "configuration c {{ }} {}",
+    "do {{ 1 }} while (0) {}", "do {{ 1 }}\nuntil (1){}", "$x = do {{ 1 }} while (0) {}", "break a {}",
+    ":a while (0)\n{{ 1 }} {}", "$x[\n0\n] = {}", "$x['a]b'][0]; {}",
+    # Blocks, names and brackets on a later line than their keyword.
+    "if (1)\n{{ 1 }} {}", "function\r\nf {{ 1 }} {}", "param # (\n($a) {}", "else\n{{ 1 }}{}",
+    "do\n{{ 1 }}\nwhile\n(0) {}", "try {{ 1 }} catch [A],\n[B] {{ 1 }} {}", "switch\n-file a {{ 1 {{ 1 }} }} {}",
+    "if\n(1) {{ 1 }}. 'python' tool.py", "param\n($a).'python' tool.py", "catch a\n($x) = {}",
+    "$x =\n\n# (\n{}", "@{{ a =\n{} }}", "Get-Date |\n\n{}", "$x.\ny = {}", "$x. y = {}", "[A]:: b = {}",
+    # What a line ends with, in quotes or not, is no reason to read on.
+    "'Files:'\n{}", "\"Done with $x.\"\n{}", "\"$(1):\" # .\r\n{}", "@'\na:\n'@\n{}", "[int]5.\n{}", "Write-Output a.\n{}",
 ])
 def test_a_command_is_found_wherever_it_can_stand(command):
     assert classify(command.format(RUN)) == RiskAssessment(RiskLevel.HIGH, "arbitrary script execution")
@@ -514,6 +525,7 @@ def test_a_command_is_found_wherever_it_can_stand(command):
 @pytest.mark.parametrize("command", [
     "Get-Date (", "(Get-Date", "Get-Date )", "{ Get-Date", "Get-Date }", "(Get-Date}", "@(1", "@{ a = 1",
     "\u201cGet-Date", "\u2018Get-Date", "Write-Output 'it\u2019s done'", "${a b = 1", "\"$(Get-Date\"",
+    "[string", "$a = @(1,2); $a[0", "$a]", "if ($a[0) { 1 }",
 ])
 def test_text_powershell_would_refuse_is_critical(command):
     assert classify(command) == RiskAssessment(RiskLevel.CRITICAL, win.UNREADABLE)
@@ -524,6 +536,9 @@ def test_text_powershell_would_refuse_is_critical(command):
     "Write-Output python = tool.py", "Write-Output a=python", "@{ python = 5 }", "$x -eq 'python'",
     "Write-Output [", "Write-Output `(", "findstr --% a (python \" | b", "$x='a'#(", "$x=5#don't", "# (python",
     "Write-Output \u2018a)\u2019", "@'\n( python tool.py\n'@", "\"`$(python tool.py)\"", "'$(python tool.py)'",
+    "$x -match '[a'", "\"$x[0\"", "Get-Item a[", "$x[$y[0]].z", "[int[]]$x = 1, 2", "cmd /c 'echo {python tool.py}'",
+    "cmd /c 'echo Step 1; python tool.py'", "cmd /c 'echo a,python'", "cmd /c 'echo a=python'",
+    "$x.\npython", "(Get-Date). 'python'", "@{ a = 1 }.'python'", "$x.y5 -is [int] -and 5kb", "'a' > python",
 ])
 def test_the_same_words_as_plain_text(command):
     assert classify(command) == RiskAssessment(RiskLevel.LOW, "no risky patterns detected")
@@ -531,6 +546,7 @@ def test_the_same_words_as_plain_text(command):
 
 @pytest.mark.parametrize("command", [
     "git push (Get-Item a) --force origin main", "git push `\r\n --force", "git push @(1) --force",
+    "function f\n{ 1 }\ngit push (1) --force", "if (1)\n{ 1 }\n\ngit push { 1 } --force", "end\ngit push (1) --force",
 ])
 def test_what_stands_behind_a_bracket_belongs_to_the_same_command(command):
     assert win.detect_unconditional_git_force_push(command)
@@ -541,6 +557,7 @@ def test_what_stands_behind_a_bracket_belongs_to_the_same_command(command):
     "if /i not a==b python tool.py", "if a == b python tool.py", "if %A% equ 1 (echo a) else python tool.py",
     "for %i in (1 2) do python tool.py", "for %i in (1 2) do @if errorlevel 1 call python tool.py",
     "start python tool.py", "start /min /d C:\\a python tool.py", "@call python tool.py",
+    ";,= python tool.py", "echo a & =python tool.py", "if 1==1 ;python tool.py",
 ])
 def test_what_cmds_own_words_run(command):
     assert classify(f"cmd /c '{command}'") == RiskAssessment(RiskLevel.HIGH, "arbitrary script execution")
@@ -549,7 +566,7 @@ def test_what_cmds_own_words_run(command):
 
 @pytest.mark.parametrize("command", [
     'cmd /c start "" python tool.py', 'cmd /c start "My title" python tool.py', "cmd /c start",
-    'cmd /c "C:\\Program Files\\Python314\\python.exe" tool.py',
+    'cmd /c "C:\\Program Files\\Python314\\python.exe" tool.py', "cmd /c 'python;tool.py'", "cmd /c 'python=tool.py'",
 ])
 def test_cmd_gets_its_words_with_their_quotes(command):
     runs = "python" in command

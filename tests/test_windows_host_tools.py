@@ -421,6 +421,9 @@ async def skill_reads(tools, host, path):
     r"c:\Users\ops\.SSH\notes", r"C:\app\config.yaml::$DATA", r"C:\app\config.yaml. .",
     r"C:\app\CONFIG~1.YAM", r"C:\Users\ops\SSH~1\notes", r"\\nas\share\Credentials.json",
     "//nas/share/Credentials.json", r"\\?\C:\app\config.yaml", r"C:\Users\ops\.kube\config",
+    r"C:\Users\ops\.kube\.\config", r"C:\Users\ops\.kube\x\..\config", r"C:\ops\.kube\\config",
+    "C:/ops/.kube/./config", r"C:\ops\.kube\x\.. \config", r"C:\ops\...\a.txt", r"C:\ops\. .\a.txt",
+    r"C:\ops\.ssh\..\.ssh\notes",
 ])
 async def test_a_skills_limits_hold_however_windows_spells_the_name(pc, tools, path):
     assert await skill_reads(tools, "pc", path) == f"Access denied: '{path}' is a restricted path."
@@ -429,7 +432,8 @@ async def test_a_skills_limits_hold_however_windows_spells_the_name(pc, tools, p
 
 async def test_a_skill_reads_other_files_there_and_linux_keeps_its_rule(pc, tools, tmp_path):
     (tmp_path / "file").write_text("hello\n")
-    for path in (r"C:\app\my.config.yaml.txt", r"C:\Users\ops\notes~old.txt", "C:/env/a.txt"):
+    for path in (r"C:\app\my.config.yaml.txt", r"C:\Users\ops\notes~old.txt", "C:/env/a.txt",
+                 r"C:\app\.\x\..\a.txt", r"C:\app\.kube\..\config", r"C:\app\.kube\a\config"):
         pc.files[path] = str(tmp_path / "file")
         assert "hello" in await skill_reads(tools, "pc", path)
     for path in ("//srv/app/CONFIG.YML", "/srv/app/.ENV", "/srv/CONFIG~1.YAM", "/srv/.env:a"):

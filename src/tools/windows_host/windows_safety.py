@@ -72,17 +72,21 @@ _HERE_STRING = re.compile(rf"@([{_SINGLE}{_DOUBLE}])[ \t]*\r?\n")
 _BRACED_NAME = re.compile(r"\$\{((?:[^}`]|`.)+)\}", re.DOTALL)
 _AS_IT_IS = re.compile(r"--%(?=\s)((?:[^\r\n|\"]|\"[^\r\n\"]*\"?)*)")
 _PLAIN = re.compile(rf"[^\s`$@#<>&|;(){{}}={_SINGLE}{_DOUBLE}]+")
+_PLAIN_IN_EXPRESSION = re.compile(rf"[^\s`$@#<>&|;(){{}}=\[\]{_SINGLE}{_DOUBLE}]+")
 _QUOTED = {
     (_SINGLE, False): re.compile(rf"[^{_SINGLE}]+"), (_SINGLE, True): re.compile(r"[^\n]+"),
     (_DOUBLE, False): re.compile(rf"[^{_DOUBLE}`$]+"), (_DOUBLE, True): re.compile(r"[^\n`$]+"),
 }
 # A statement that begins with one of these is an expression, and "=" in it assigns.
 _EXPRESSION = "$@[({" + _SINGLE + _DOUBLE
-_TAKES_A_STATEMENT = {"return", "throw", "exit"}
-# Behind the last bracket of these the next statement may begin without a separator.
-_BLOCK_WORDS = {
-    "begin", "catch", "class", "data", "do", "dynamicparam", "else", "elseif", "end", "enum",
-    "filter", "finally", "for", "foreach", "function", "if", "process", "switch", "trap", "try",
+_TAKES_A_STATEMENT = {"return", "throw", "exit", "in"}
+_TAKES_A_LABEL = {"break", "continue"}
+# These begin a part of a script block; anywhere else they are names of commands.
+_BLOCK_PARTS = {"begin", "dynamicparam", "end", "process"}
+# Behind any bracket of these the next statement, or their own block, needs no separator.
+_KEYWORDS = _BLOCK_PARTS | {
+    "catch", "class", "configuration", "data", "do", "else", "elseif", "enum", "filter", "finally",
+    "for", "foreach", "function", "if", "parallel", "param", "sequence", "switch", "trap", "try",
     "until", "while", "workflow",
 }
 _NUMBER = re.compile(r"(?i)0x[\da-f]+|[\d.]+[a-z]{0,2}")
@@ -103,7 +107,10 @@ class _Segment:
     words: list[_Word] = field(default_factory=list)
     upstream: _Segment | None = None
     called: bool = False
-    assigns: bool | None = None  # whether "=" is an assignment in it; None until it begins
+    assigns: bool | None = None  # whether it is an expression, where "=" assigns; None: not begun
+    square: int = 0  # how many "[" are open in an expression
+    last: str = ""  # what an expression ends with so far: a character outside quotes, or a quote
+    keyword: bool = False  # it is, or goes on with, a statement that a keyword began
 
 
 @dataclass
@@ -124,8 +131,10 @@ def _facts(level=RiskLevel.LOW, reason="no risky patterns detected", category="r
 
 class _PowerShell:
     """Finds the commands in PowerShell text, wherever a statement can stand: in brackets and
-    blocks, in "$(...)" within a text, behind "=", ``return`` and ``foreach ($x in``. Text that
-    PowerShell itself would refuse for a missing quote or bracket raises ``_BoundError``."""
+    blocks, in "$(...)" within a text, behind "=", ``return`` and ``foreach ($x in``. A statement
+    needs no separator before it: it also begins with a word behind an expression, which can't
+    go on with one, and behind the brackets of a keyword. Text that PowerShell itself would
+    refuse for a missing quote or bracket raises ``_BoundError``."""
 
     def __init__(self, source: str) -> None:
         self.source = source
@@ -158,27 +167,51 @@ class _PowerShell:
         word, segment = _Word("".join(self.text), self.quoted), self.segment
         self.text, self.quoted = None, False
         segment.words.append(word)
-        if word.quoted or segment.called:
+        if word.quoted or segment.called or segment.assigns:
             return
-        name = word.value.lower()
-        if (len(segment.words) == 1 and not segment.assigns and name in _TAKES_A_STATEMENT
-                or len(segment.words) == 2 and segment.assigns and name == "in"):
+        count, name = len(segment.words), word.value.lower()
+        before = segment.words[0].value.lower() if count == 2 else ""
+        if count == 1 and name in _TAKES_A_STATEMENT or before in _TAKES_A_LABEL:
             self._begin_again()
+        elif (count == 1 or before[:1] == ":") and name in _KEYWORDS and not segment.upstream:
+            segment.keyword = True
+
+    def _is_over(self, char: str, behind: str) -> bool:
+        """Whether ``char`` begins a word that can't belong to the expression before it."""
+        segment, apart = self.segment, self.text is None and bool(self.segment.words)
+        if not segment.assigns or segment.square or self._wants_a_name():
+            return False
+        if char == ".":
+            return apart or segment.last == "}" and not (behind.isalpha() or behind == "_")
+        if char.isdigit():
+            return segment.last == "}"
+        return (char.isalpha() or char in "_\\~`") and (apart or segment.last in {")", "]", "}"})
+
+    def _wants_a_name(self) -> bool:
+        """Whether an expression goes on with a name, even in the next line: "$x.", "[A]::"."""
+        return bool(self.segment.assigns) and self.segment.last in {".", ":", ">"}
 
     def _begin_again(self) -> None:
         """What was read stands before a statement, which begins now."""
         self.text, self.quoted = None, False
         self.segment = _Segment(upstream=self.segment.upstream)
 
-    def _end_statement(self, pipe: bool = False) -> None:
+    def _end_statement(self, pipe: bool = False, line: bool = False) -> None:
         self._end_word()
         ended = self.segment
-        if ended.words:
+        if line and not ended.words:
+            return
+        if ended.square:
+            raise _BoundError
+        if ended.words and not ended.assigns:
             self.found.append(ended)
         if len(self.found) > MAX_SEGMENTS:
             raise _BoundError
         key = not pipe and bool(self.open) and self.open[-1].values
-        self.segment = _Segment(upstream=ended if pipe else None, assigns=key or None)
+        # What a keyword began can go on in the next line: its name, brackets and block.
+        goes_on = line and ended.keyword and ended.words[0].value.lower() not in _BLOCK_PARTS
+        self.segment = _Segment(
+            upstream=ended if pipe else None, assigns=key or None, keyword=goes_on)
 
     def _open(self, closer: str, values: bool = False) -> None:
         self.open.append(_Bracket(
@@ -195,13 +228,17 @@ class _PowerShell:
         last = self.open.pop()
         self.segment, self.text, self.quoted, self.quote = (
             last.segment, last.text, last.quoted, last.quote)
-        words = {word.value.lower() for word in self.segment.words[:2] if not word.quoted}
-        if self.segment.upstream is None and (
-                words & _BLOCK_WORDS if closer == "}" else words == {"param"}):
-            self._end_statement()
-            return
+        if last.values or last.text and last.text[-1] != "$expression":
+            closer = ")"  # "@{...}" and "$x.name{...}" are values, no blocks
+        if self.segment.keyword and not self.quote:
+            self.segment.keyword = False
+            if not self.segment.assigns:
+                self._end_statement()
+                return
+            closer = "}"
         apart = self.text is None and not self.quote and not self.segment.assigns
         self._add("$expression")
+        self.segment.last = self.quote[0] if self.quote else closer
         if apart:
             self._end_word()
 
@@ -231,9 +268,12 @@ class _PowerShell:
     def _outside(self, index: int) -> int:
         source, segment = self.source, self.segment
         char, behind = source[index], source[index + 1:index + 2]
+        if char == "`" and behind in ("\r", "\n"):
+            return index + (3 if source.startswith("\r\n", index + 1) else 2)
+        if self._is_over(char, behind):
+            self._begin_again()
+            return index
         if char == "`":
-            if behind in ("\r", "\n"):
-                return index + (3 if source.startswith("\r\n", index + 1) else 2)
             self._add(behind)
             return index + 2
         if char + behind == "<#":
@@ -246,8 +286,8 @@ class _PowerShell:
             while index < len(source) and source[index] not in "\r\n":
                 index += 1
             return index
-        if char in ";\r\n|":
-            self._end_statement(char == "|")
+        if char in ";|" or char in "\r\n" and not segment.square and not self._wants_a_name():
+            self._end_statement(pipe=char == "|", line=char in "\r\n")
             return index + 1
         if char.isspace():
             self._end_word()
@@ -264,9 +304,17 @@ class _PowerShell:
                 self._add(char)  # 2>&1
             else:
                 self._end_statement()
+                self.segment.called, self.segment.assigns = True, False
             return index + 1
+        segment.last = char
         if segment.assigns is None:
             segment.assigns = char in _EXPRESSION
+        if segment.assigns and char in "[]":
+            segment.square += 1 if char == "[" else -1
+            if segment.square < 0:
+                raise _BoundError
+            self._add(char)
+            return index + 1
         if char == "=" and segment.assigns:
             self._begin_again()
             return index + 1
@@ -297,8 +345,10 @@ class _PowerShell:
                 rest := _AS_IT_IS.match(source, index)):
             segment.words += [_Word(word.strip('"')) for word in rest[1].split()]
             return rest.end()
-        run = _PLAIN.match(source, index)
+        run = (_PLAIN_IN_EXPRESSION if segment.assigns else _PLAIN).match(source, index)
         self._add(run[0] if run else char)
+        if run and not char.isdigit():  # "5." is a number
+            segment.last = run[0][-1]
         return run.end() if run else index + 1
 
 
@@ -339,10 +389,10 @@ def _cmd_segments(source: str) -> list[_Segment]:
             started = quoted = True
         elif quote:
             word.append(char)
-        elif char in ";|&\n\r{}()":
+        elif char in "|&\n\r()":
             finish(char == "|")
-        elif char.isspace():
-            finish_word()
+        elif char.isspace() or char in ";," or char == "=" and not current.words:
+            finish_word()  # cmd reads these like a space
         else:
             word.append(char)
             started = True

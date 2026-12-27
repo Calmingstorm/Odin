@@ -156,6 +156,8 @@ def parse_facts(output: str) -> PcFacts | None:
         )
     except (ValueError, AttributeError):
         return None
+    if not re.fullmatch(r"\d+\.\d+", powershell):
+        return None
     shell = re.split(r"[\\/]", opens.lower())[-1]
     return PcFacts(python, version, powershell, shell in {"powershell.exe", "pwsh.exe"})
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -42,9 +41,7 @@ def test_details_that_are_refused(wrong):
 
 def test_a_domain_account_is_written_as_ssh_takes_it():
     user = validate_host_details("pc", {**PC, "ssh_user": "OFFICE\\ops"})["ssh_user"]
-    asked = subprocess.run(["ssh", "-F", "none", "-G", f"{user}@pc.test"],
-                           capture_output=True, text=True, timeout=10)
-    assert {"user OFFICE/ops", "hostname pc.test"} <= set(asked.stdout.splitlines())
+    assert user == "OFFICE/ops"  # ssh refuses a backslash; Windows' SSH server takes both
 
 
 async def _tested(monkeypatch, tmp_path, code, output):
@@ -83,6 +80,7 @@ async def test_the_test_says_whether_python_is_there(monkeypatch, tmp_path):
     (0, b"", "Windows PowerShell did not answer"),
     (0, b"\nodin-host-test linux\n", "Windows PowerShell did not answer"),
     (0, b"\nodin-host-test windows\n", "Windows PowerShell did not answer"),
+    (0, b"\nodin-host-test windows {}\n", "Windows PowerShell did not answer"),
     (1, _facts(), "Windows PowerShell did not answer"),
 ])
 async def test_a_pc_that_doesnt_pass(monkeypatch, tmp_path, code, output, said):

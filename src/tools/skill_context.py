@@ -81,11 +81,15 @@ def is_path_denied(path: str, *, windows: bool = False) -> bool:
     separator, without the dots and spaces at its end, and with a stream's name behind a colon.
     """
     if windows:
-        names = [
-            name.partition(":")[0].rstrip(". ") for name in re.split(r"[\\/]+", path.lower())
-        ]
-        if any(_SHORT_NAME.fullmatch(name) for name in names):
-            return True
+        names: list[str] = []
+        for part in re.split(r"[\\/]+", path.lower()):
+            name = part.partition(":")[0].rstrip(". ")
+            if part == "..":
+                del names[-1:]
+            elif not name and part not in ("", ".") or _SHORT_NAME.fullmatch(name):
+                return True  # which folder or file this is can't be told from the text
+            elif name:
+                names.append(name)
         path = "/".join(names)
     for pat in _DENIED_PATH_PATTERNS:
         if pat.search(path):
