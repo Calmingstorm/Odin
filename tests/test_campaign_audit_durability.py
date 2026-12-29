@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ async def test_failed_open_never_advances_signer(tmp_path):
     logger = AuditLogger(str(path), hmac_key="fixture")
     await logger._persist({"seq": 1})
     predecessor = logger._signer.prev_hmac
-    with patch("src.audit.logger.aiofiles.open", side_effect=OSError("open failure")):
+    with patch("src.audit.logger.open", side_effect=OSError("open failure")):
         await logger._persist({"seq": 2})
     assert logger._signer.prev_hmac == predecessor
     await logger._persist({"seq": 3})
@@ -30,18 +31,18 @@ async def test_uncertain_append_is_preserved_and_quarantined(tmp_path, failure):
     before = path.read_bytes()
 
     class FailingAppend:
-        async def __aenter__(self):
+        def __enter__(self):
             self.handle = path.open("a")
             return self
 
-        async def write(self, line):
+        def write(self, line):
             if failure == "partial":
                 self.handle.write(line[:12])
             if failure in {"write", "partial"}:
                 raise OSError("write outcome uncertain")
             return self.handle.write(line)
 
-        async def flush(self):
+        def flush(self):
             if failure == "flush":
                 raise OSError("flush outcome uncertain")
             self.handle.flush()
@@ -51,14 +52,14 @@ async def test_uncertain_append_is_preserved_and_quarantined(tmp_path, failure):
                 raise OSError("fsync outcome uncertain")
             return self.handle.fileno()
 
-        async def __aexit__(self, *args):
+        def __exit__(self, *args):
             self.handle.close()
             if failure == "close":
                 raise OSError("close outcome uncertain")
 
     callback = AsyncMock()
     logger.set_event_callback(callback)
-    with patch("src.audit.logger.aiofiles.open", return_value=FailingAppend()):
+    with patch("src.audit.logger.open", return_value=FailingAppend()):
         await logger._persist({"seq": 2})
     damaged = path.read_bytes()
     assert damaged.startswith(before)
@@ -135,37 +136,27 @@ async def test_failed_intent_publication_never_starts_append(tmp_path):
 
 
 async def test_cancelled_append_retains_lock_until_worker_settles(tmp_path):
-    import aiofiles
-
     path = tmp_path / "audit.jsonl"
     logger = AuditLogger(str(path), hmac_key="fixture")
     await logger._persist({"seq": 0})
-    entered, release = asyncio.Event(), asyncio.Event()
-    real_open = aiofiles.open
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
 
-    class PausedAppend:
-        async def __aenter__(self):
-            self.context = real_open(path, "a", encoding="utf-8")
-            self.stream = await self.context.__aenter__()
-            return self
+    def paused_open(*args, **kwargs):
+        stream = open(*args, **kwargs)
+        write = stream.write
 
-        async def write(self, line):
-            entered.set()
-            await release.wait()
-            return await self.stream.write(line)
+        def paused_write(line):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+            return write(line)
 
-        async def flush(self):
-            await self.stream.flush()
+        stream.write = paused_write
+        return stream
 
-        def fileno(self):
-            return self.stream.fileno()
-
-        async def __aexit__(self, *args):
-            return await self.context.__aexit__(*args)
-
-    with patch("src.audit.logger.aiofiles.open", side_effect=lambda *a, **k: PausedAppend()):
+    with patch("src.audit.logger.open", side_effect=paused_open):
         first = asyncio.create_task(logger._persist({"seq": 1}))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 10)
         assert logger._repair_marker.exists()
         first.cancel()
         second = asyncio.create_task(logger._persist({"seq": 2}))

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from src import restart
+from src.audit.tool_context import _pending_observers as audit_observers
 from src.runtime_paths import runtime_install_root
 from src.tools.process_manager import AdoptedZombieReaper
 
@@ -182,11 +183,22 @@ def _finalize_loop(loop, zombie_reaper: AdoptedZombieReaper, log) -> str | None:
     try:
         pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
         for task in pending:
-            task.cancel()
+            # Audit observers own accepted writes, including terminal events
+            # still waiting on a start. Drain them under the same deadline.
+            if task not in audit_observers:
+                task.cancel()
         if pending:
+            deadline = loop.time() + _FINALIZE_STEP_TIMEOUT
             done, refused = loop.run_until_complete(
                 asyncio.wait(pending, timeout=_FINALIZE_STEP_TIMEOUT)
             )
+            # Dispatch cancellation itself can submit a final observer.
+            late = {t for t in audit_observers if t.get_loop() is loop and not t.done()}
+            if late and not refused:
+                finished, refused = loop.run_until_complete(
+                    asyncio.wait(late, timeout=max(0, deadline - loop.time()))
+                )
+                done.update(finished)
             for settled in done:
                 if not settled.cancelled():
                     settled.exception()  # retrieve; parity with gather()

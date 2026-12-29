@@ -268,14 +268,14 @@ async def test_cancellation_during_durable_audit_keeps_terminal_pair(tmp_path, b
     original = runner._audit._append_durable
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def append(line):
-        entry = json.loads(line)
+    async def append(batch):
+        entry = batch[0].data
         kind = entry.get("type", "execution")
         target = {"start": "loop_tool_start", "execution": "execution", "terminal": "loop_tool"}
         if kind == target[boundary]:
             entered.set()
             await release.wait()
-        await original(line)
+        await original(batch)
 
     runner._audit._append_durable = append
     task = asyncio.create_task(invoke(runner, proxy, agent))
@@ -531,11 +531,11 @@ async def test_stalled_start_audit_never_blocks_dispatch_completion_or_stop(tmp_
     audit_entered, release_audit, tool_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
     original_append = runner._audit._append_durable
 
-    async def blocked_append(line):
-        if json.loads(line).get("type") == "loop_tool_start":
+    async def blocked_append(batch):
+        if batch[0].data.get("type") == "loop_tool_start":
             audit_entered.set()
             await release_audit.wait()
-        await original_append(line)
+        await original_append(batch)
 
     async def tool(*args):
         tool_entered.set()
