@@ -32,8 +32,10 @@ def fixture(tmp_path, monkeypatch):
 @pytest.mark.parametrize("model", [ASTRA, SOL])
 @pytest.mark.parametrize("voice", [False, True])
 async def test_one_reply_and_explicit_relisten_only(model, voice, fixture):
-    client = CodexChatClient(auth=SimpleNamespace(get_account_id=lambda: "fake"), model=model)
+    auth = SimpleNamespace(get_account_id=lambda: "fake", is_configured=lambda: True)
+    client = CodexChatClient(auth=auth, model=model)
     bot = make_bot(fake_llm=client, config_overrides={
+        "openai_codex": {"enabled": True},
         "llm_provider": {"model": model}, "attachments": {"temp_directory": "workspaces"},
     })
     bot._connection.user = FakeClientUser()
@@ -88,8 +90,10 @@ async def test_one_reply_and_explicit_relisten_only(model, voice, fixture):
 
 @pytest.mark.parametrize("model", [ASTRA, SOL])
 async def test_three_tool_iterations_keep_current_audio_but_not_next_turn(model, fixture):
-    client = CodexChatClient(auth=SimpleNamespace(get_account_id=lambda: "fake"), model=model)
+    auth = SimpleNamespace(get_account_id=lambda: "fake", is_configured=lambda: True)
+    client = CodexChatClient(auth=auth, model=model)
     bot = make_bot(fake_llm=client, config_overrides={
+        "openai_codex": {"enabled": True},
         "llm_provider": {"model": model}, "attachments": {"temp_directory": "workspaces"},
     })
     bot._connection.user = FakeClientUser()

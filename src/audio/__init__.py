@@ -63,7 +63,11 @@ def _codex_route(route: object) -> bool:
         return False
     if isinstance(route, str):
         return route == "codex"
-    return getattr(route, "provider_name", None) == "codex"
+    if getattr(route, "provider_name", None) != "codex":
+        return False
+    # The gateway's live callback also follows in-place logout and client replacement.
+    allowed = getattr(route, "audio_enabled", None)
+    return allowed is None or allowed()
 
 
 def enabled(route: object) -> bool:

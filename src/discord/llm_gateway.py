@@ -298,12 +298,17 @@ class LLMGateway:
             return
         self.subsystem_guard.record_success(f"llm_{provider}")
 
+    def codex_logged_in(self) -> bool:
+        """A configured login, including accounts resting between requests."""
+        pool = getattr(self.codex_client, "auth", None)
+        return self.get_config().openai_codex.enabled and pool is not None and pool.is_configured()
+
     def wire_callbacks(self) -> None:
         """Attach LLM-backed compaction and reflection callbacks using the active provider."""
         codex = self.codex_client
         if codex is not None and hasattr(codex, "audio_enabled"):
             # A pinned generation can outlive a provider switch or pool swap.
-            codex.audio_enabled = lambda: self.active_client is codex
+            codex.audio_enabled = lambda: self.active_client is codex and self.codex_logged_in()
             # The listener records a separate request under audio_listener,
             # not a second charge attributed to the primary model.
             codex.listener_usage = self.cost_tracker

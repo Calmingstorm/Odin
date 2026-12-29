@@ -303,8 +303,12 @@ def test_gateway_rejects_stale_client_and_retention_is_optional(monkeypatch):
     monkeypatch.setattr(store, "configure_audio_store", fail)
     fake = FakeLLM([])
     fake.audio_enabled = lambda: True
-    bot = make_bot(fake_llm=fake)
+    fake.auth = SimpleNamespace(is_configured=lambda: True)
+    bot = make_bot(fake_llm=fake, config_overrides={"openai_codex": {"enabled": True}})
     bot.llm_gateway.wire_callbacks()
     assert fake.audio_enabled()
+    fake.auth.is_configured = lambda: False
+    assert not fake.audio_enabled()
+    fake.auth.is_configured = lambda: True
     bot.llm_gateway.codex_client = FakeLLM([])
     assert not fake.audio_enabled()

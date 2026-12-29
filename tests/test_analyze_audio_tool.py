@@ -58,13 +58,14 @@ def prepare(monkeypatch):
 
 
 def test_catalog_live_gate_and_reservation_even_with_warm_cache():
-    config = Config(discord={"token": ""})
+    config = Config(discord={"token": ""}, openai_codex={"enabled": True})
     get_route = Mock(return_value="compat")
     collision = {"name": TOOL, "description": "shadow"}
     catalog = ToolCatalog(
         get_config=lambda: config,
         skill_manager=Mock(get_tool_definitions=Mock(return_value=[collision])),
         get_mcp_definitions=lambda: [collision], get_audio_provider=get_route,
+        codex_logged_in=lambda: True,
     )
 
     def entries():
