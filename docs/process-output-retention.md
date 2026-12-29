@@ -41,13 +41,15 @@ on that failure path. Ordinary complete-capture newest-50 behavior is unchanged.
 
 ## A remote machine that was restarted
 
-A remote job stores the boot ID of its Linux or macOS host. When a later poll, wait,
-kill or write finds another boot ID there, the job cannot be running any more: it
-settles as failed with the reason `remote machine was restarted`, or with its real exit
-code if it had already ended. It no longer holds a slot or stands in the way of a
-shutdown. Its output stays on that machine, so it can be read as long as the machine
-kept it; many systems empty `/tmp` when they start. A lost connection alone proves
-nothing, and the job stays unknown.
+A remote job stores the boot ID of its Linux or macOS host and a digest of that host's
+machine ID, made for this job alone. When a later poll, wait, kill or write finds the
+same machine with another boot ID, the job cannot be running any more: it settles as
+failed with the reason `remote machine was restarted`, or with its real exit code if it
+had already ended. It no longer holds a slot or stands in the way of a shutdown. Its
+output stays on that machine, so it can be read as long as the machine kept it; many
+systems empty `/tmp` when they start. A lost connection proves nothing, and neither does
+another machine that answers under the same name or one without a machine ID: the job
+stays unknown.
 
 ## Capacity
 
