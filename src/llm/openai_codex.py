@@ -1110,12 +1110,6 @@ class CodexChatClient(ClientLifecycle):
         except Exception:
             log.debug("Codex quota header capture failed (non-fatal)", exc_info=True)
 
-    async def _acquire_auth(self) -> tuple[str, str | None, int]:
-        """Return (access_token, account_id, account_index) for this request."""
-        if isinstance(self.auth, CodexAuthPool):
-            return await self.auth.acquire()
-        return await self.auth.get_access_token(), self.auth.get_account_id(), 0
-
     async def _token_for(self, index: int) -> tuple[str, str | None]:
         """Re-fetch the (token, account_id) pair for a pinned account."""
         if isinstance(self.auth, CodexAuthPool):
