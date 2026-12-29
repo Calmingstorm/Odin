@@ -17,6 +17,7 @@ import shlex
 import zlib
 from pathlib import Path
 
+from ...dns import run_dns
 from ...llm.secret_scrubber import scrub_output_secrets
 from ..windows_host import runs_windows
 from ..windows_host.calls import patch_call
@@ -576,7 +577,7 @@ END {
         if url:
             from ..url_safety import is_url_blocked
 
-            if is_url_blocked(url):
+            if await run_dns(is_url_blocked, url):
                 return "Error: blocked URL (localhost / private IP / cloud-metadata address).", 1
 
         # Structural gating hides this tool when PyMuPDF is missing, but the

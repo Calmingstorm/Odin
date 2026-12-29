@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..dns import run_dns
 from ..odin_log import get_logger
 from .text_content import is_binary
 from .windows_host import runs_windows
@@ -317,7 +318,7 @@ class SkillContext:
         is included unless overridden. Images, videos and any other content that is not text
         (PDFs, archives, audio, Office files) return raw bytes.
         """
-        if is_url_blocked(url):
+        if await run_dns(is_url_blocked, url):
             self._log.warning("Skill attempted blocked URL: %s", url)
             return "Access denied: internal/private URLs are not allowed from skills."
         if self._tracker.http_requests >= MAX_SKILL_HTTP_REQUESTS:
@@ -368,7 +369,7 @@ class SkillContext:
 
         Custom headers can be passed via *headers*.
         """
-        if is_url_blocked(url):
+        if await run_dns(is_url_blocked, url):
             self._log.warning("Skill attempted blocked URL: %s", url)
             return "Access denied: internal/private URLs are not allowed from skills."
         if self._tracker.http_requests >= MAX_SKILL_HTTP_REQUESTS:
