@@ -35,6 +35,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver
 from aiohttp.resolver import DefaultResolver
 
+from ..dns import run_dns, threaded_resolver
 from ..odin_log import get_logger
 from .text_content import bom_encoding, declared_charset, html_encoding
 from .url_safety import (
@@ -103,7 +104,7 @@ class _ValidatingResolver(AbstractResolver):
     """
 
     def __init__(self, allowed_hosts: frozenset[tuple[str, int]] | None = None) -> None:
-        self._inner = DefaultResolver()
+        self._inner = threaded_resolver() or DefaultResolver()
         self._allowed_hosts = allowed_hosts or frozenset()
 
     async def resolve(
@@ -273,7 +274,10 @@ async def safe_fetch(
         auto_decompress=auto_decompress, trust_env=False,
     ) as session:
         for _hop in range(max_redirects + 1):
-            _validate_hop_url(current_url, allowed_urls, resolve_dns=resolve_dns_preflight)
+            if resolve_dns_preflight:
+                await run_dns(_validate_hop_url, current_url, allowed_urls)
+            else:
+                _validate_hop_url(current_url, allowed_urls, resolve_dns=False)
             async with session.request(
                 current_method,
                 current_url,
