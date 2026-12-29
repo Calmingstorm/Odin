@@ -429,7 +429,10 @@ class SoundStudio:
     async def try_voice(self, voice_id: str) -> Clip:
         """The sample of a ready-made voice, saved as a file."""
         self._check()
-        if await self._list(self._library.voice_owner, voice_id) is not None:
+        owner = await self._list(self._library.voice_owner, voice_id)
+        if owner is not None:
+            if owner not in self._backend.accounts():
+                raise SoundError("The ChatGPT login that made this is no longer connected to Odin.")
             raise SoundError(_NO_SAMPLE)
         try:
             ready = await self._ready_voices()
