@@ -242,6 +242,17 @@ class _RecordingLLM(FakeLLM):
         return await super().chat(messages, system, **kwargs)
 
 
+def _make_codex_parity_bot(fake: _RecordingLLM, overrides: dict):
+    # Install the fake before enabling Codex so no real client is constructed.
+    fake.auth = SimpleNamespace(is_configured=lambda: True)
+    bot = make_bot(fake_llm=fake, config_overrides=overrides)
+    bot.config.openai_codex.enabled = True
+    bot.config.image.openai.enabled = False
+    # A login also exposes Sound and agent spawning, absent from the Codex recordings.
+    bot.config.tools.disabled_tools.extend(["generate_audio", "audio_library", "spawn_agent"])
+    return bot
+
+
 def _read_jsonl(path: Path) -> list[dict]:
     if not path.exists():
         return []
@@ -409,11 +420,14 @@ async def _run_case(name: str, provider: str, entry: str, setting: str, patch) -
     overrides["observability"] = {"context_trace": {"enabled": spec.get("trace", False)}}
     if spec.get("durability") is False:
         overrides["turn_state"] = {"enabled": False}
-    bot = make_bot(fake_llm=fake, config_overrides=overrides or None)
-    if provider == "compat":
-        bot.llm_gateway.compatible_client = fake
-    elif provider == "ollama":
-        bot.llm_gateway.ollama_client = fake
+    if provider == "codex":
+        bot = _make_codex_parity_bot(fake, overrides)
+    else:
+        bot = make_bot(config_overrides=overrides)
+        if provider == "compat":
+            bot.llm_gateway.compatible_client = fake
+        elif provider == "ollama":
+            bot.llm_gateway.ollama_client = fake
 
     msg = FakeMessage("check the server please", id=424242)
     if entry == "web":
