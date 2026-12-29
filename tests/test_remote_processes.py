@@ -518,9 +518,12 @@ async def reboot_job(private_ssh_server, tmp_path, monkeypatch, no_lifetime_task
     trust.write_text(f"[127.0.0.1]:{port} {host_key}")
     boot = tmp_path / "boot_id"
     boot.write_text(f"{uuid4()}\n")
+    machine = tmp_path / "machine-id"
+    machine.write_text(uuid4().hex + "\n")
     for name in ("_REMOTE_SUPERVISOR", "_REMOTE_CONTROLLER"):
         source = getattr(process_manager, name)
         source = source.replace("/proc/sys/kernel/random/boot_id", str(boot))
+        source = source.replace("/etc/machine-id", str(machine))
         monkeypatch.setattr(process_manager, name, source)
     monkeypatch.setattr(process_manager, "MAX_LIFETIME_SECONDS", 30)
 
@@ -576,6 +579,31 @@ async def test_remote_reboot_with_surviving_folder(reboot_job, action):
     assert (await _finish_job(root))["exit_code"] == 17
 
 
+async def test_remote_failover_is_not_a_reboot(reboot_job):
+    reg, info, lease, boot, root = reboot_job
+    machine = boot.with_name("machine-id")
+    original_machine, original_boot = machine.read_text(), boot.read_text()
+    boot.write_text(str(uuid4()))
+    machine.write_text(uuid4().hex)
+    # B has no job folder. A's supervisor is still running.
+    hidden = root.with_suffix(".hidden")
+    root.rename(hidden)
+    try:
+        assert "status=unknown outcome_unknown=true" in await reg.poll(-1)
+    finally:
+        hidden.rename(root)
+    # Even a shared folder is not proof of a restart or a safe target.
+    assert "outcome_unknown=true" in await reg.write(-1, "unexpected\n")
+    machine.unlink()
+    assert "outcome_unknown=true" in await reg.kill(-1)
+    assert info.status == "running" and lease.release_count == 0 and reg._active_count() == 1
+    machine.write_text(original_machine)
+    boot.write_text(original_boot)
+    assert original_machine.strip() not in (root / "ready.json").read_text()
+    assert "before-reboot" in await reg.poll(-1)
+    assert (await _finish_job(root))["exit_code"] == 17
+
+
 async def test_remote_reboot_deleted_folder_needs_positive_proof(reboot_job):
     reg, info, lease, boot, root = reboot_job
     assert "before-reboot\n" in await reg.poll(-1)
@@ -623,11 +651,18 @@ async def test_reboot_darwin_restored_evidence(tmp_path, monkeypatch, no_lifetim
     sysctl = tmp_path / "sysctl"
     sysctl.write_text(f'#!/bin/sh\ntest "$*" = "-n kern.bootsessionuuid" && cat {boot}\n')
     sysctl.chmod(0o700)
+    platform_uuid = str(uuid4()).upper()
+    ioreg = tmp_path / "ioreg"
+    ioreg.write_text(f'''#!/bin/sh
+echo '    "IOPlatformUUID" = "{platform_uuid}"'
+''')
+    ioreg.chmod(0o700)
     for name in ("_REMOTE_SUPERVISOR", "_REMOTE_CONTROLLER"):
         source = getattr(process_manager, name)
         ast.parse(source, feature_version=(3, 9))
         source = source.replace('sys.platform', '"darwin"')
         source = source.replace('/usr/sbin/sysctl', str(sysctl))
+        source = source.replace('/usr/sbin/ioreg', str(ioreg))
         monkeypatch.setattr(process_manager, name, source)
 
     async def execute(_target, command, timeout):
@@ -644,6 +679,11 @@ async def test_reboot_darwin_restored_evidence(tmp_path, monkeypatch, no_lifetim
     try:
         await _wait_for_record(root / "exit.json")
         (root / "exit.json").unlink()
+        manifest, = evidence.glob("*.json")
+        record = json.loads(manifest.read_text())
+        assert platform_uuid.lower() not in manifest.read_text().lower()
+        assert "remote_machine_digest" not in record and "remote_boot_id" not in record
+        assert re.fullmatch(r"boot:[0-9a-f-]{36}:[0-9a-f]{64}", record["remote_start_id"])
         restored = ProcessRegistry(remote_exec=execute, retention_dir=evidence)
         assert "read-only" in await restored.kill(-1)
         assert "status=unknown" in await restored.poll(-1, output_lease=_Lease())
@@ -732,15 +772,17 @@ async def test_reboot_rejects_incomplete_or_contradictory_evidence(no_lifetime_t
     async def execute(_target, command, timeout):
         if "nohup" in command:
             return _reply(token=_start_token(command), pid=101, pgid=101, sid=99,
-                          start_id="77", boot_id=original)
+                          start_id="77", boot_id=original, machine_digest="a" * 64)
         return code, json.dumps(reply)
 
     lease = _Lease()
     reg = ProcessRegistry(remote_exec=execute)
     await reg.start_remote(lease, "fixture")
     info = reg._processes[-1]
-    proof = dict(ok=True, status="restarted", token=info.remote_token, boot_id=str(uuid4()))
+    proof = dict(ok=True, status="restarted", token=info.remote_token, boot_id=str(uuid4()),
+                 machine_digest="a" * 64)
     for code, fields in [(1, {}), (0, {"boot_id": original.upper()}), (0, {"boot_id": None}),
+                         (0, {"machine_digest": None}), (0, {"machine_digest": "b" * 64}),
                          (0, {"token": "another job"}), (0, {"unknown": True}),
                          (0, {"exit": {"exit_code": 0}}), (0, {"size": -1})]:
         reply = {**proof, **fields}

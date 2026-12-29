@@ -397,7 +397,7 @@
       "-p",
       "22",
       "ops@linux.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 0, \"limit\": 4000, \"tail\": true}' 2.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 0, \"limit\": 4000, \"tail\": true}' 2.0"
      ],
      "other": [],
      "sent": "",
@@ -427,7 +427,7 @@
       "-p",
       "22",
       "ops@linux.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 3, \"limit\": 4000, \"tail\": false}' 0.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 3, \"limit\": 4000, \"tail\": false}' 0.0"
      ],
      "other": [],
      "sent": "",
@@ -457,7 +457,7 @@
       "-p",
       "22",
       "ops@linux.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> write eWVzCg== 0.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> write eWVzCg== 0.0"
      ],
      "other": [],
      "sent": "",
@@ -487,7 +487,7 @@
       "-p",
       "22",
       "ops@linux.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> kill '' 0.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> kill '' 0.0"
      ],
      "other": [],
      "sent": "",
@@ -613,7 +613,7 @@
       "-o",
       "HostKeyAlias=odin-11111111-2222-4333-8444-555555555555",
       "ops@mac.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 0, \"limit\": 4000, \"tail\": true}' 2.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 0, \"limit\": 4000, \"tail\": true}' 2.0"
      ],
      "other": [],
      "sent": "",
@@ -645,7 +645,7 @@
       "-o",
       "HostKeyAlias=odin-11111111-2222-4333-8444-555555555555",
       "ops@mac.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 3, \"limit\": 4000, \"tail\": false}' 0.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> status '{\"offset\": 3, \"limit\": 4000, \"tail\": false}' 0.0"
      ],
      "other": [],
      "sent": "",
@@ -677,7 +677,7 @@
       "-o",
       "HostKeyAlias=odin-11111111-2222-4333-8444-555555555555",
       "ops@mac.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> write eWVzCg== 0.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> write eWVzCg== 0.0"
      ],
      "other": [],
      "sent": "",
@@ -709,7 +709,7 @@
       "-o",
       "HostKeyAlias=odin-11111111-2222-4333-8444-555555555555",
       "ops@mac.test",
-      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> kill '' 0.0"
+      "exec 2>&1; printf '\\nodin-reply-<token>\\n'; python3 -c 'import base64;expected_boot='\"'\"''\"'\"';expected_machine='\"'\"''\"'\"';settled_restart=False;retention_elapsed=False;exec(compile(base64.b64decode('\"'\"'<program>'\"'\"'),'\"'\"'<odin-remote-controller>'\"'\"','\"'\"'exec'\"'\"'))' /tmp/odin-process-<token> <token> kill '' 0.0"
      ],
      "other": [],
      "sent": "",

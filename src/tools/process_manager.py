@@ -186,8 +186,30 @@ def _boot_uuid(value: object) -> str:
     return ""
 
 
+def _machine_digest(value: object) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else ""
+
+
 # Sent to both ends of the remote job. No wall clocks: sleep is not a reboot.
-_REMOTE_BOOT = inspect.getsource(_boot_uuid) + r'''
+_REMOTE_BOOT = inspect.getsource(_boot_uuid) + inspect.getsource(_machine_digest) + r'''
+def machine_digest(token):
+    # Keep the machine ID on the host and scope its digest to this job.
+    import hmac
+    try:
+        if sys.platform == "darwin":
+            data=subprocess.check_output(["/usr/sbin/ioreg","-rd1","-c","IOPlatformExpertDevice"],stderr=subprocess.DEVNULL,timeout=2)
+            match=re.search(rb'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"',data)
+            value=_boot_uuid(match.group(1).decode("ascii")) if match else ""
+        elif sys.platform.startswith("linux"):
+            with open("/etc/machine-id",encoding="ascii") as handle:
+                value=handle.read().strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}",value) or not value.strip("0"): return ""
+        else:
+            return ""
+        return hmac.digest(value.encode(),token.encode(),"sha256").hex() if value else ""
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return ""
+
 def current_boot():
     try:
         if sys.platform == "darwin":
@@ -239,6 +261,7 @@ def start_id(value):
             return ""
 ready={"token":token,"supervisor_pid":os.getpid(),"pid":pid,"pgid":pgid,"sid":sid,"start_id":start_id(pid)}
 ready["boot_id"]=current_boot()
+ready["machine_digest"]=machine_digest(token)
 tmp=ready_path+".tmp"
 open(tmp,"w").write(json.dumps(ready,separators=(",",":")))
 os.replace(tmp,ready_path)
@@ -333,7 +356,13 @@ expected=globals().get("expected_boot",_boot_uuid(ready.get("boot_id")) if match
 boot=current_boot() if expected else ""
 restarted=bool(boot and boot!=expected)
 settled=globals().get("settled_restart",False)
-proof={"boot_id":boot,"token":token} if restarted else {}
+if restarted or settled:
+    expected_machine=globals().get("expected_machine",_machine_digest(ready.get("machine_digest")) if matched else "")
+    machine=machine_digest(token)
+    if not machine or machine!=expected_machine:
+        emit(ok=False,unknown=True,error="remote process identity is unavailable")
+        raise SystemExit(3)
+proof={"boot_id":boot,"machine_digest":machine,"token":token} if restarted else {}
 if not matched:
     if (restarted or settled) and op!="expire":
         emit(ok=True,status="restarted",gone=True,**proof)
@@ -1627,6 +1656,7 @@ class ProcessInfo:
     remote_sid: int | None = None
     remote_start_id: str = ""
     remote_boot_id: str = ""
+    remote_machine_digest: str = ""
     remote_token: str = ""
     remote_cursor: int = 0
     remote_lease: HostLease | None = field(default=None, repr=False)
@@ -1780,7 +1810,7 @@ class ProcessRegistry:
         # 4.45.1 passes every key to ProcessInfo. Its unused-on-restore
         # remote_start_id accepts this boot identity; a new key would drop the job.
         if info.remote_boot_id:
-            record["remote_start_id"] = "boot:" + info.remote_boot_id
+            record["remote_start_id"] = f"boot:{info.remote_boot_id}:{info.remote_machine_digest}"
         if info.output_tail_masked:
             record["masked_tail"] = base64.b64encode(info.output_tail).decode("ascii")
         path = self._retention_dir / (info.generation + ".json")
@@ -1838,7 +1868,9 @@ class ProcessRegistry:
                 masked_tail = record.pop("masked_tail", None)
                 info = ProcessInfo(command="(retained output)", **record)
                 if info.remote and info.remote_start_id.startswith("boot:"):
-                    info.remote_boot_id = _boot_uuid(info.remote_start_id[5:])
+                    boot, _, machine = info.remote_start_id[5:].partition(":")
+                    info.remote_boot_id = _boot_uuid(boot)
+                    info.remote_machine_digest = _machine_digest(machine)
                     info.remote_start_id = ""
                 if masked_tail is not None:
                     info.output_tail = base64.b64decode(masked_tail, validate=True)
@@ -2454,6 +2486,7 @@ class ProcessRegistry:
             remote_sid=remote_sid,
             remote_start_id=remote_start_id,
             remote_boot_id="" if windows else _boot_uuid(ready.get("boot_id")),
+            remote_machine_digest="" if windows else _machine_digest(ready.get("machine_digest")),
             remote_token=token,
             remote_lease=lease,
             owner_id=owner_id,
@@ -2906,6 +2939,7 @@ class ProcessRegistry:
         execute_controller = (
             "import base64;"
             f"expected_boot={info.remote_boot_id!r};"
+            f"expected_machine={info.remote_machine_digest!r};"
             f"settled_restart={info.termination_reason == _RESTART_REASON!r};"
             f"retention_elapsed={expired!r};"
             f"exec(compile(base64.b64decode({controller!r}),"
@@ -2968,6 +3002,7 @@ class ProcessRegistry:
             return False
         if info.termination_reason != _RESTART_REASON and not (
             info.remote_boot_id and current and current != info.remote_boot_id
+            and info.remote_machine_digest and reply.get("machine_digest") == info.remote_machine_digest
             and reply.get("token") == info.remote_token
         ):
             return False
