@@ -425,16 +425,19 @@ class Scheduler:
             for current in candidate:
                 if current.get("id") != sid or current.get("retry_at") != retry_at:
                     continue
-                if bool(orders.orders) == (current.get("_ordering_retry_at") == retry_at):
+                guard = bool(orders.orders) or (
+                    sid in self._scheduled_runs and orders.other_step_started
+                )
+                if guard == (current.get("_ordering_retry_at") == retry_at):
                     return
-                if orders.orders:
+                if guard:
                     current["_ordering_retry_at"] = retry_at
                 else:
                     current.pop("_ordering_retry_at", None)
                 await self._publish(candidate)
                 return
 
-    async def _admit_reserved_execution(self, schedule: dict) -> bool:
+    async def _admit_reserved_execution(self, schedule: dict, reservation: str) -> bool:
         """Fence queued work against acknowledged CRUD before effects start.
 
         A manual run can override an existing pause, but a new pause changes
@@ -450,10 +453,8 @@ class Scheduler:
                 if current.get("paused") and not schedule.get("paused"):
                     return False
                 if self._tracks_run_start(schedule):
-                    started = datetime.now(UTC).isoformat()
-                    current["run_started_at"] = started
-                    await self._publish(candidate)
-                    schedule["run_started_at"] = started
+                    marker = "run_started_at"
+                    current[marker] = datetime.now(UTC).isoformat()
                 elif (
                     current["id"] in self._scheduled_runs and not current.get("one_time")
                     and current.get("action") not in self.REPLAY_SAFE_ONE_TIME_ACTIONS
@@ -461,15 +462,26 @@ class Scheduler:
                 ):
                     # Arm the existing restart guard only after admission. An explicit
                     # refusal can still clear it through _mark_ordering_retry.
-                    current["_ordering_retry_at"] = current["retry_at"]
-                    try:
-                        await self._publish(candidate)
-                    except asyncio.CancelledError:
-                        # _publish finishes its write before surfacing cancellation.
-                        # The callback never started, so the retry is still due.
-                        current.pop("_ordering_retry_at")
-                        await self._publish(candidate)
-                        raise
+                    marker = "_ordering_retry_at"
+                    current[marker] = current["retry_at"]
+                else:
+                    return True
+                try:
+                    await self._publish(candidate)
+                    epoch = self._gate_reservations[reservation]["epoch"]
+                    if epoch is not None:
+                        snapshot = self._require_connection()
+                        if snapshot.epoch != epoch:
+                            raise ScheduleConnectionUnavailableError(snapshot)
+                except (asyncio.CancelledError, ScheduleConnectionUnavailableError):
+                    # _publish finishes the write even on cancellation. No callback
+                    # began, so undo the marker and reservation under the same lock.
+                    current.pop(marker)
+                    self._rollback_reservation_in_place(current, reservation)
+                    await self._publish(candidate)
+                    raise
+                if marker == "run_started_at":
+                    schedule[marker] = current[marker]
                 return True
             return False
 
@@ -1691,7 +1703,7 @@ class Scheduler:
                     await self._restore_unstarted_reservation(schedule, reservation)
                     raise ScheduleConnectionUnavailableError(snapshot)
             if reservation is not None:
-                if not await self._admit_reserved_execution(schedule):
+                if not await self._admit_reserved_execution(schedule, reservation):
                     await self._restore_unstarted_reservation(schedule, reservation)
                     return False
             elif self._tracks_run_start(schedule):

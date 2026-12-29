@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.scheduler.scheduler import Scheduler
+from src.scheduler.scheduler import ConnectionAvailability, ConnectionReason, Scheduler
 
 
 @pytest.mark.parametrize("edit", [{"max_retries": 0}, {"channel_id": "2"},
@@ -100,12 +100,21 @@ async def test_interrupted_retry_replay_and_regular_timing(tmp_path, timing, act
     assert kept.get("trigger") == row.get("trigger")
 
 
-async def test_cancel_while_publishing_retry_start_keeps_unstarted_retry(tmp_path):
+@pytest.mark.parametrize("interrupt", ["cancel", "reconnect", "disconnect"])
+@pytest.mark.parametrize("timing", [
+    {"run_at": "2000-01-01T00:00:00Z"}, {"trigger": {"source": "github"}},
+])
+async def test_interruption_while_publishing_start_keeps_unstarted_retry(
+    tmp_path, timing, interrupt,
+):
     path = str(tmp_path / "schedules.json")
     scheduler = Scheduler(path)
+    connection = ConnectionAvailability(True, ConnectionReason.AVAILABLE, 1)
+    scheduler.set_connection_state_provider(lambda: connection)
     await scheduler.add("retry", "workflow", "1", steps=[{"tool_name": "get_time"}],
-                        trigger={"source": "github"})
+                        **timing)
     scheduler._schedules[0]["retry_at"] = "2000-01-01T00:00:00Z"
+    before = scheduler.list_all()
     calls = []
 
     async def callback(record):
@@ -113,16 +122,24 @@ async def test_cancel_while_publishing_retry_start_keeps_unstarted_retry(tmp_pat
 
     publish = scheduler._publish
 
-    async def cancel_after_write(candidate):
+    async def interrupt_after_write(candidate):
+        nonlocal connection
         await publish(candidate)
-        if candidate[0].get("_ordering_retry_at"):
-            raise asyncio.CancelledError
+        if candidate[0].get("_ordering_retry_at") or candidate[0].get("run_started_at"):
+            if interrupt == "cancel":
+                raise asyncio.CancelledError
+            if interrupt == "reconnect":
+                connection = ConnectionAvailability(True, ConnectionReason.AVAILABLE, 2)
+            else:
+                connection = ConnectionAvailability(False, ConnectionReason.DISCONNECTED, 1)
 
-    scheduler._publish = cancel_after_write
+    scheduler._publish = interrupt_after_write
     scheduler._callback = callback
     await scheduler._tick()
     assert not calls
     restarted = Scheduler(path)
+    assert restarted.list_all() == before
+    assert await restarted.history.query() == []
     restarted._callback = callback
     await restarted._tick()
     assert len(calls) == 1

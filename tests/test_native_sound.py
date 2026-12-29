@@ -16,6 +16,7 @@ import discord
 from src.discord.housekeeping import Housekeeping
 from src.discord.native_tools import sound as layer
 from src.scheduler.scheduler import Scheduler
+from src.tools import ToolResult
 from src.tools.execution_outcome import OrderEvidence, ToolFailure, order_evidence
 from src.tools.recovery import UNSAFE_TO_RETRY
 from src.tools.risk_classifier import RiskLevel, classify_tool
@@ -515,6 +516,35 @@ async def test_an_interrupted_retry_only_starts_again_after_a_refusal(
         clock.now_utc = datetime.fromisoformat(kept["next_run"])
         await timer._tick()
     assert len(openai.saved["one"]) == 1 + (outcome != "unclear")
+
+
+@pytest.mark.parametrize("refused_first", [True, False])
+async def test_refusal_cannot_replay_another_workflow_step_on_restart(
+    bot, scheduler, report, clock, openai, refused_first,
+):
+    timer = scheduler()
+    row = await timer.add("Mixed", "workflow", "777", steps=[VOICE], max_retries=1,
+                          trigger=TRIGGER)
+    openai.fail["create_voice"] = [SoundError("Refused"), SoundError("Refused")]
+    await timer.run_now(row["id"])
+    clock.now_utc += timedelta(minutes=1)
+    bot.tool_executor.execute = AsyncMock(return_value=ToolResult(
+        output="Sent", ok=True, tool_name="run_command",
+    ))
+    other = {"tool_name": "run_command", "tool_input": {"command": "send-report"}}
+    steps = [{**VOICE, "on_failure": "continue"}, other] if refused_first else [other, VOICE]
+    await timer.update(row["id"], steps=steps)
+    report.begun.clear()
+    report.may_end.clear()
+    await timer._tick(wait=False)
+    await asyncio.wait_for(report.begun.wait(), 5)
+    await timer.stop()
+    report.may_end.set()
+    assert len(openai.asked) == 2
+    bot.tool_executor.execute.assert_awaited_once()
+    await scheduler()._tick()
+    bot.tool_executor.execute.assert_awaited_once()
+    assert len(openai.asked) == 2
 
 
 @pytest.mark.parametrize("timing, event", [

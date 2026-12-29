@@ -35,6 +35,7 @@ class OrderEvidence:
     orders: int = 0  # sent and not refused, answered or not
     refused: bool = False
     repeated: bool = False  # the run failed and starts over: the rest of it orders nothing
+    other_step_started: bool = False  # a refused order cannot vouch for another tool
 
 
 order_evidence: ContextVar[OrderEvidence | None] = ContextVar(
