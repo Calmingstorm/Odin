@@ -8,12 +8,13 @@ The caller validates the complete parsed document before the atomic commit.
 from __future__ import annotations
 
 import io
+from itertools import pairwise
 from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, SingleQuotedScalarString
-from ruamel.yaml.tokens import AliasToken, AnchorToken, BlockEntryToken, FlowEntryToken
+from ruamel.yaml.tokens import AliasToken, AnchorToken, BlockEntryToken, FlowEntryToken, ValueToken
 
 
 def _yaml() -> YAML:
@@ -54,15 +55,40 @@ def _entry(node: Any, key: str) -> tuple[Any, Any]:
     return None, None
 
 
+def _source_nodes(text: str, tokens: list) -> Any:
+    """Locate empty values at their own delimiter, not the next YAML token."""
+    root = _yaml().compose(text)
+    # ruamel marks a bare '-' at the end of the dash, but can put both
+    # marks of an empty mapping value on the NEXT key or after a trailer.
+    # Use the actual colon (allow spaces before it), or the key itself for
+    # a colonless flow entry. Fix the source tree once, including nested rows.
+    colons = {
+        prev.end_mark.index: token.end_mark
+        for prev, token in pairwise(tokens)
+        if isinstance(token, ValueToken)
+    }
+    pending = [root]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node in seen:  # aliases can form cycles
+            continue
+        seen.add(node)
+        if isinstance(node, MappingNode):
+            for key, value in node.value:
+                if _implicit_null(value):
+                    value.start_mark = value.end_mark = colons.get(key.end_mark.index, key.end_mark)
+                else:
+                    pending.append(value)
+        elif isinstance(node, SequenceNode):
+            pending.extend(node.value)
+    return root
+
+
 def _content_end(node: Any) -> int:
     """Exclude comments attached to block containers, including nested ones."""
     if isinstance(node, MappingNode) and not node.flow_style:
-        return max(
-            # Implicit nulls can start AFTER the trailer. The colon is the
-            # last syntax belonging to such an entry, not that null's mark.
-            key.end_mark.index + 1 if _implicit_null(value) else _content_end(value)
-            for key, value in node.value
-        )
+        return max(_content_end(value) for _, value in node.value)
     if isinstance(node, SequenceNode) and not node.flow_style:
         return max(_content_end(value) for value in node.value)
     return int(node.end_mark.index)
@@ -82,8 +108,8 @@ class WebhookTextPatch:
     def _nodes(self) -> tuple[Any, Any, Any, Any]:
         from .persistence import ConfigPersistError
 
-        parser = _yaml()
-        root = parser.compose(self.text)
+        tokens = list(_yaml().scan(self.text))
+        root = _source_nodes(self.text, tokens)
         _, section = _entry(root, "outbound_webhooks")
         key, sequence = _entry(section, "targets")
         # Aliases point at the original node's source marks, not the alias's
@@ -93,7 +119,7 @@ class WebhookTextPatch:
             if any(
                 isinstance(token, (AnchorToken, AliasToken))
                 and start <= token.start_mark.index < end
-                for token in parser.scan(self.text)
+                for token in tokens
             ):
                 raise ConfigPersistError("cannot safely edit anchored webhook config")
         return root, section, key, sequence
@@ -226,8 +252,9 @@ class WebhookTextPatch:
     def _replace_value(self, key: Any, value: Any, replacement: Any) -> None:
         rendered = _render(replacement, flow=True, style=getattr(value, "style", None))
         if _implicit_null(value):
-            position = self.text.index(":", key.end_mark.index) + 1
-            self._splice(position, position, " " + rendered)
+            position = value.end_mark.index
+            prefix = ": " if position == key.end_mark.index else " "
+            self._splice(position, position, prefix + rendered)
             return
         start, end = value.start_mark.index, _content_end(value)
         # Literal/folded scalar spans include their final newline. Preserve the
