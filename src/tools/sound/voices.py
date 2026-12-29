@@ -83,6 +83,8 @@ def find_voices(voices: Sequence[Voice], search: str) -> list[Voice]:
         different.setdefault(voice.id if voice.saved else voice.description, voice)
     voices = list(different.values())
     asked = search.lower()
+    if asked.strip() == "saved":
+        return [voice for voice in voices if voice.saved]
     words = set(_WORD.findall(asked))
     if not words and not _AGE.search(asked):
         return voices

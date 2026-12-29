@@ -995,7 +995,7 @@ Source: [`src/tools/defs/integrations_email.py`](https://github.com/Calmingstorm
 
 **Core:** No
 
-<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Voices and earlier clips of OpenAI Sound. voices: search the ready-made and saved voices. try_voice: save a voice&#x27;s sample as a file. save_voice: make and keep a new voice from a description (it cannot be deleted here). clips: earlier clips. get_clip: fetch an earlier or unfinished clip again.</pre>
+<pre v-pre style="white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;">Voices and earlier clips of OpenAI Sound. voices: search the ready-made and saved voices. try_voice: save a ready-made voice&#x27;s sample as a file. save_voice: make and keep a new voice from a description (it cannot be deleted here). clips: earlier clips. get_clip: fetch an earlier or unfinished clip again.</pre>
 
 <p v-pre><small>[affordances: cost=medium risk=low latency=seconds] (requires: Codex provider active; usable credentials)</small></p>
 

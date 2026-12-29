@@ -191,9 +191,9 @@ TOOLS_SECTION: list[dict] = [
         "name": "audio_library",
         "description": (
             "Voices and earlier clips of OpenAI Sound. voices: search the ready-made and saved "
-            "voices. try_voice: save a voice's sample as a file. save_voice: make and keep a "
-            "new voice from a description (it cannot be deleted here). clips: earlier clips. "
-            "get_clip: fetch an earlier or unfinished clip again."
+            "voices. try_voice: save a ready-made voice's sample as a file. save_voice: make and "
+            "keep a new voice from a description (it cannot be deleted here). clips: earlier "
+            "clips. get_clip: fetch an earlier or unfinished clip again."
         ),
         "input_schema": {
             "type": "object",
