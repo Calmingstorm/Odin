@@ -512,6 +512,73 @@ async def test_the_ready_made_list_is_read_once_and_one_dead_login_hides_nothing
     assert sources.count("voicecaster") == 1
 
 
+_NO_SAMPLE = "A saved voice has no sample. Order a short line with it to hear it."
+_INVALID_PREVIEW = "OpenAI Sound refused: McpServerError: get_voice received invalid arguments."
+
+
+async def test_a_local_save_needs_no_lookup_or_sample_path(studio, openai, tmp_path):
+    voice = await studio.save_voice("A robot", "Beep.")
+    openai.asked.clear()
+    with pytest.raises(SoundError) as caught:
+        await studio.try_voice(voice)
+    assert str(caught.value) == _NO_SAMPLE
+    assert not openai.asked and not (tmp_path / "work/sound").exists()
+    openai.logins = ()
+    with pytest.raises(SoundError, match="needs a ChatGPT login"):
+        await studio.try_voice(voice)
+
+
+async def test_an_unlisted_save_on_another_login_never_requests_a_preview(studio, openai):
+    openai.saved["two"] = {f"voice_{n}": "A robot" for n in range(25)}
+    openai.fail["list_voices"] = [SoundError("catalog unavailable"), SoundError("one down")]
+    with pytest.raises(SoundError) as caught:
+        await studio.try_voice("voice_14")
+    assert str(caught.value) == _NO_SAMPLE
+    assert [(name, login) for name, _, login in openai.asked] == [
+        ("list_voices", None), ("list_voices", "one"),
+        ("list_voices", "two"), ("list_voices", "two")]
+    openai.asked.clear()
+    with pytest.raises(SoundError, match="saved voice"):
+        await studio.try_voice("voice_14")
+    assert not openai.asked
+    await studio.make(order(script="Hello.", voice="voice_14"))
+    assert openai.asked[-1][2] == "two"
+
+
+async def test_ready_made_preview_still_works_without_any_lists(studio, openai):
+    openai.fail["list_voices"] = [SoundError("limit")] * 3
+    assert (await studio.try_voice("voice_vc_old")).seconds == 1.5
+    assert openai.asked[-1] == (
+        "get_voice", {"voice_id": "voice_vc_old", "include_preview": True}, None)
+    openai.fail.clear()
+    await studio.voices()
+    openai.asked.clear()
+    assert (await studio.try_voice("voice_vc_old")).seconds == 1.5
+    assert [name for name, _, _ in openai.asked] == ["get_voice"]
+
+
+async def test_saved_preview_refusal_when_personal_list_is_unavailable(studio, openai):
+    openai.fail["list_voices"] = [SoundError("limit")] * 3
+    openai.fail["get_voice"] = [SoundError(_INVALID_PREVIEW)]
+    openai._get_voice = lambda login, args: service.Reply(login, [], {"description": "A robot"})
+    with pytest.raises(SoundError) as caught:
+        await studio.try_voice("voice_unlisted")
+    assert str(caught.value) == _NO_SAMPLE
+    assert [args for name, args, _ in openai.asked if name == "get_voice"] == [
+        {"voice_id": "voice_unlisted", "include_preview": True}, {"voice_id": "voice_unlisted"}]
+
+
+@pytest.mark.parametrize("reason", ["No login.", "Limit reached.", "Voice catalog lookup failed.",
+                                    _INVALID_PREVIEW])
+async def test_other_preview_refusals_keep_their_own_words(studio, openai, reason):
+    refusal = SoundError(reason)
+    openai.fail["get_voice"] = [refusal, SoundError("Unknown voice.")]
+    with pytest.raises(SoundError) as caught:
+        await studio.try_voice("voice_unknown")
+    assert caught.value is refusal
+    assert len(openai.fail["get_voice"]) == (0 if reason == _INVALID_PREVIEW else 1)
+
+
 async def test_a_voice_sample_is_a_file_and_not_one_of_the_clips(studio, openai):
     sample = await studio.try_voice("voice_vc_old")
     assert sample.seconds == 1.5 and Path(sample.path).name == f"voice-sample-{sample.id}.wav"
@@ -565,6 +632,15 @@ VOICES = [
 def test_a_search_finds_the_right_voice_first(search, first, never):
     found = [voice.id for voice in find_voices(VOICES, search)]
     assert found[0] == first and not never & set(found)
+
+
+def test_only_saved_by_itself_filters_on_ownership_not_description():
+    first, second = Voice("a", "Warm", True), Voice("b", "Warm", True)
+    ready = Voice("c", "Saved by the bell")
+    voices = [ready, first, first, second]
+    assert find_voices(voices, " SaVeD ") == [first, second]
+    assert find_voices(voices, "saved bell") == [ready]
+    assert find_voices([ready], "saved") == []
 
 
 def test_no_search_lists_everything_once_and_nonsense_finds_nothing():

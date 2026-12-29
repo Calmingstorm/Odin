@@ -80,6 +80,18 @@ def use(bot):
     return use
 
 
+async def test_saved_search_and_sample_explanation_without_delivery(use, openai):
+    openai.saved["two"] = {"voice_app": "An alto"}
+    assert await use("audio_library", action="voices", search="saved") == (
+        "Voices 1 to 1 of 1 for 'saved', best first:\nvoice_app (saved): An alto")
+    openai.asked.clear()
+    channel = Channel()
+    result = await use("audio_library", channel, action="try_voice", voice="voice_app", post=True)
+    assert isinstance(result, ToolFailure) and not result.uncertain_outcome
+    assert result == "A saved voice has no sample. Order a short line with it to hear it."
+    assert not channel.files and not openai.asked
+
+
 async def test_a_clip_is_posted_and_the_result_says_where_it_is(use, openai):
     channel = Channel()
     result = await use("generate_audio", channel, post=None)
