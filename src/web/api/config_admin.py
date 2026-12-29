@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import json
 import time
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -47,7 +46,6 @@ from ..api_common import (
     _redact_config,
     _sanitize_error,
     admin_gate,
-    ollama_save_order,
 )
 from ..onboarding import OnboardingCoordinator, OnboardingError
 
@@ -761,23 +759,6 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
                 }
             )
 
-    # A mixed patch queued behind Ollama DNS must keep its place for its
-    # other fields too. Unrelated patches need not queue behind DNS alone.
-    queued_patches = 0
-
-    @asynccontextmanager
-    async def patch_order(updates):
-        nonlocal queued_patches
-        if "ollama" not in updates and not queued_patches:
-            yield
-            return
-        queued_patches += 1
-        try:
-            async with ollama_save_order():
-                yield
-        finally:
-            queued_patches -= 1
-
     @routes.put("/api/config")
     async def update_config(request: web.Request) -> web.Response:
         try:
@@ -876,7 +857,7 @@ def register_discord_config(routes: web.RouteTableDef, bot) -> None:
         # concurrent LLM save can land between the read and the rebind, and the
         # rebind then drops that change from runtime while the leaf-scoped
         # write leaves it on disk — runtime and disk silently disagree.
-        async with patch_order(updates), config_transaction():
+        async with config_transaction():
             # Snapshot before state for diff
             before_config = _redact_config(bot.config.model_dump())
 

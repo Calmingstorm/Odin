@@ -107,17 +107,18 @@ async def test_ollama_saves_follow_submission_order_during_dns(monkeypatch, late
     first = save("/api/llm/ollama/config", {"model": "old", "base_url": url})
     try:
         await asyncio.wait_for(started.wait(), 2)
-        assert not llm_admin.config_transaction().locked()
         assert not gateway.provider_lock.locked()
-        unrelated = save("/api/config", {"timezone": "Europe/Paris"})
-        assert (await asyncio.wait_for(unrelated, 2)).status == 200
-        persist.reset_mock()
         update = {"model": "new"}
         if later == "/api/config":
-            update = {"ollama": update, "timezone": "Europe/London"}
+            update = {
+                "ollama": update,
+                "timezone": "Europe/London",
+                "openai_codex": {"agent_model": "gpt-5.6-terra"},
+            }
         pending = [first, save(later, update)]
         if later == "/api/config":
             # A mixed patch must not be overtaken on its other fields either.
+            pending.append(save("/api/llm/codex/config", {"agent_model": "gpt-5.6-luna"}))
             pending.append(save(later, {"timezone": "UTC"}))
         await asyncio.sleep(0)
     finally:
@@ -126,5 +127,7 @@ async def test_ollama_saves_follow_submission_order_during_dns(monkeypatch, late
     assert all(r.status == 200 for r in responses)
     writes = [dict(c.args[0]) for c in persist.await_args_list]
     assert [w.get(("ollama", "model")) for w in writes[:2]] == ["old", "new"]
-    assert bot.config.timezone == ("UTC" if later == "/api/config" else "Europe/Paris")
+    if later == "/api/config":
+        assert bot.config.openai_codex.agent_model == "gpt-5.6-luna"
+        assert bot.config.timezone == "UTC"
     assert (bot.config.ollama.model, bot.config.ollama.base_url) == ("new", url)
