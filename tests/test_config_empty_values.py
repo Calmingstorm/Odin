@@ -70,6 +70,20 @@ def test_model_pins(tmp_path, case, pins):
         _save(tmp_path, text, keys, {**router, "model_pins": pins})
 
 
+@pytest.mark.parametrize("anchored", ["", " latency"], ids=["blank", "filled"])
+@pytest.mark.parametrize("replace_block", [False, True], ids=["change-effort", "sort-only"])
+def test_anchored_router_value(tmp_path, anchored, replace_block):
+    text = f"""openai_compatible:
+  openrouter:
+    sort: &unset{anchored}
+    reasoning_effort: high
+    data_collection: *unset
+"""
+    router = yaml.safe_load(text)["openai_compatible"]["openrouter"]
+    updated = {"sort": None} if replace_block else {**router, "reasoning_effort": "low"}
+    _save(tmp_path, text, ("openai_compatible", "openrouter"), updated)
+
+
 HOST = "tools:\n  hosts:\n    a:\n      address: 192.0.2.1\n      description:\n      ssh_user: x\n"
 ROW = {"address": "192.0.2.1", "description": None, "ssh_user": "x"}
 
