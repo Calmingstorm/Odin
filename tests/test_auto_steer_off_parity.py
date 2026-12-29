@@ -38,7 +38,6 @@ from tests.fakes import (
     FakeChannel,
     FakeMessage,
     discord_objects,
-    make_bot,
     text_response,
     tool_call_response,
 )
@@ -47,6 +46,7 @@ from tests.test_live_updates_off_parity import (
     _db_rows,
     _digest,
     _freeze_clocks,
+    _make_codex_parity_bot,
     _norm,
     _observe,
     _read_jsonl,
@@ -213,7 +213,7 @@ async def _run_case(name: str, setting: str, patch) -> dict:
         discord_settings["auto_steer"] = setting == "on"
     if discord_settings:
         overrides["discord"] = discord_settings
-    bot = make_bot(fake_llm=fake, config_overrides=overrides)
+    bot = _make_codex_parity_bot(fake, overrides)
     bot._connection.user = _ClientUser()
     bot.channel_state.bot_msg_buffer_delay = 0
     # The next turn's prompt lists the first turn's tool call with its wall
