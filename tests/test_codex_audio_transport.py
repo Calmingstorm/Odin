@@ -19,6 +19,7 @@ from src.llm.codex_auth import CodexAuthPool
 from src.llm.context_budget import estimate_request_tokens, resolve_context_budget
 from src.llm.context_compressor import compress_tool_context, emergency_compress_for_window
 from src.llm.errors import LLMCapacityError, LLMRequestError, LLMTransportError
+from src.llm.model_breaker import ModelCapacityBreaker
 from src.llm.recovery import RecoveryPolicy, generate_with_recovery
 from src.llm.tool_history import settled_call_ids
 from tests.test_codex_reliability import FakeResp, FakeSession, _client, _mem_pool, _sse
@@ -175,6 +176,25 @@ async def test_listener_isolated_and_checkpointed_before_main_retry(tools, answe
     assert "not eleven" not in json.dumps(chat) and "quiet" not in json.dumps(chat)
     assert client.listener_usage.get_by_tool()["audio_listener"]["input_tokens"] == 123
     assert client.listener_usage.get_by_user()["one"]["output_tokens"] == 77
+
+
+async def test_listener_throttle_never_delays_main_model_probe(monkeypatch):
+    breaker = ModelCapacityBreaker(SOL, generation_threshold=1)
+    breaker.record_generation_failure()
+    breaker._opened_at = 0
+    waits = AsyncMock()
+    monkeypatch.setattr("src.llm.codex_throttle.sleep", waits)
+    client, wire = _client_and_wire(
+        FakeResp(429, headers={"Retry-After": "5"}), _ok(), _ok(), auth=_mem_pool(1),
+    )
+    answer = await generate_with_recovery(
+        lambda: client.chat([_user(_clip())], "", model=SOL),
+        policy=RecoveryPolicy(deadline_seconds=120), breaker=breaker,
+    )
+    waits.assert_not_awaited()
+    assert [w["model"] for w in wire] == [listener.ASTRA, SOL]
+    assert "Audio unavailable" in json.dumps(wire[1])
+    assert answer == "answer" and breaker.is_closed
 
 
 async def test_listener_throttle_shares_step_deadline_but_not_main_exclusions(monkeypatch):

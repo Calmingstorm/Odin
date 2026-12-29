@@ -323,7 +323,9 @@ async def _listen(client: CodexChatClient, group: list[tuple[AudioEvidence, bool
             # Listener refusals say nothing about the main model's ready accounts.
             parent = current_route.get()
             route = ThrottleRoute(
-                parent.remaining, step_deadline=parent.deadline, wait_first=parent.wait_first,
+                # Never sleep while the main request holds the only recovery probe.
+                parent.remaining if parent.model is None or parent.model.is_closed else 0,
+                step_deadline=parent.deadline, wait_first=parent.wait_first,
                 cancel_event=parent.cancel_event, observer=parent.observer,
             ) if parent else None
             with throttle_scope(route):
