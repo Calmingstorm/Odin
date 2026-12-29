@@ -171,6 +171,51 @@ def patch_pc(monkeypatch):
     return shim, on_pc.win32
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_nested_patch_rollback_finishes_each_delete_before_its_parent(
+        patch_pc, monkeypatch, blocked):
+    shim, api = patch_pc
+    adapter = sys.modules["odin.windows_dirfd"]
+    registry = types.SimpleNamespace()
+    monkeypatch.setattr(adapter, "_shim", lambda: shim)
+    monkeypatch.setattr(shim, "open", lambda *_: 1)
+    monkeypatch.setitem(sys.modules, "odin.tools.apply_patch", MagicMock())
+    shim._folders[2] = shim.folder(1) / "r"
+    shim._folders[3] = shim.folder(2) / "deep"
+    shim._created.update(str(shim.folder(fd)).lower() for fd in (2, 3))
+    closed = []
+    monkeypatch.setattr(adapter, "os", types.SimpleNamespace(close=closed.append))
+    adapter.msvcrt.get_osfhandle.side_effect = lambda fd: fd + 100
+
+    def delete(handle):
+        if handle == 102 and (blocked or 3 not in closed):
+            raise OSError(errno.ENOTEMPTY, "not empty")
+
+    monkeypatch.setattr(api, "delete_by_handle", delete)
+    # As in the shipped package, the adapter is two levels below its root.
+    monkeypatch.setattr(adapter, "__package__", "odin.desktop.platform")
+    adapter.directory_registry_init(registry, "C:/root", rename_noreplace=None)
+    registry._fds.update({("r",): 2, ("r", "deep"): 3})
+    shim.rmdir("deep", dir_fd=2)
+    if blocked:
+        with pytest.raises(OSError, match="not empty"):
+            shim.rmdir("r", dir_fd=1)
+        assert shim.folder(2).name == "r" and closed == [3]
+        runner = MagicMock()
+        runner._entry_info.side_effect = PermissionError("cannot inspect")
+        for fd in (3, 2):
+            adapter._keep_private(shim, runner, {"parent_fd": fd, "name": "stage",
+                                                 "label": str(fd)}, [])
+        runner._entry_info.assert_called_once_with(2, "stage")
+        assert [label for label, _ in shim.unverified] == ["2"]
+    else:
+        shim.rmdir("r", dir_fd=1)
+        assert closed == [3, 2]
+    for fd in reversed(list(registry._fds.values())):
+        shim.close(fd)
+    assert closed == [3, 2, 1]
+
+
 def assert_rename(buffer, size, flags, name):
     # 64-bit FILE_RENAME_INFORMATION: padded flags, NULL root, byte count, UTF-16 name.
     encoded = str(name).encode("utf-16-le")
