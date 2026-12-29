@@ -18,6 +18,14 @@ _T = TypeVar("_T")
 _DNS_POOL = ThreadPoolExecutor(thread_name_prefix="odin-dns")
 
 
+async def shutdown_dns_pool() -> None:
+    """Join running lookups off-loop, within the executor shutdown deadline."""
+    global _DNS_POOL
+    await asyncio.to_thread(_DNS_POOL.shutdown, cancel_futures=True)
+    # A subsequent application loop in this interpreter starts with no workers.
+    _DNS_POOL = ThreadPoolExecutor(thread_name_prefix="odin-dns")
+
+
 async def run_dns(func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
     """Run a synchronous lookup or URL check, never the subsequent request.
 

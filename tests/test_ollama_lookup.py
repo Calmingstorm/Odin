@@ -6,12 +6,12 @@ import socket
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from aiohttp import web
 
-from src.web.api import llm_admin
+from src.web.api import config_admin, llm_admin
 from tests.test_web_api_llm_admin import _bot, _FakeResp, _FakeSession, _gw
 
 
@@ -73,3 +73,58 @@ async def test_ollama_lookup_keeps_loop_responsive(monkeypatch, path, addresses,
     else:
         assert (response.status, body) == (200, {"models": [{"name": "local"}]})
     assert beats >= 3, "event loop stalled during Ollama DNS lookup"
+
+
+@pytest.mark.parametrize("later", ["/api/llm/ollama/config", "/api/ollama/model", "/api/config"])
+async def test_ollama_saves_follow_submission_order_during_dns(monkeypatch, later):
+    bot = _bot()
+    gateway = _gw(bot)
+    gateway.ollama_client.health_check = AsyncMock(return_value={})
+    routes = web.RouteTableDef()
+    llm_admin.register_provider_config(routes, bot)
+    llm_admin.register_ollama_admin(routes, bot)
+    config_admin.register_discord_config(routes, bot)
+    handlers = {r.path: r.handler for r in routes if r.method in ("PUT", "POST")}
+    persist = AsyncMock(return_value=(None, False))
+    for module in (config_admin, llm_admin):
+        monkeypatch.setattr(module, "persist_config_paths_locked", persist)
+
+    def save(path, body):
+        request = MagicMock(json=AsyncMock(return_value=body))
+        return asyncio.create_task(handlers[path](request))
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def lookup(*args):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    url = "http://slow.test:11434"
+    first = save("/api/llm/ollama/config", {"model": "old", "base_url": url})
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert not llm_admin.config_transaction().locked()
+        assert not gateway.provider_lock.locked()
+        unrelated = save("/api/config", {"timezone": "Europe/Paris"})
+        assert (await asyncio.wait_for(unrelated, 2)).status == 200
+        persist.reset_mock()
+        update = {"model": "new"}
+        if later == "/api/config":
+            update = {"ollama": update, "timezone": "Europe/London"}
+        pending = [first, save(later, update)]
+        if later == "/api/config":
+            # A mixed patch must not be overtaken on its other fields either.
+            pending.append(save(later, {"timezone": "UTC"}))
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    responses = await asyncio.wait_for(asyncio.gather(*pending), 3)
+    assert all(r.status == 200 for r in responses)
+    writes = [dict(c.args[0]) for c in persist.await_args_list]
+    assert [w.get(("ollama", "model")) for w in writes[:2]] == ["old", "new"]
+    assert bot.config.timezone == ("UTC" if later == "/api/config" else "Europe/Paris")
+    assert (bot.config.ollama.model, bot.config.ollama.base_url) == ("new", url)

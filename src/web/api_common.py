@@ -12,6 +12,7 @@ import asyncio
 import re
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 import yaml
 from aiohttp import web
@@ -202,6 +203,14 @@ def _write_env_file(path: Path, content: str) -> None:
 # every registrar (and the composition root) shares ONE lock — the same
 # semantics the old single-closure table provided (RFC-003 P2).
 _codex_creds_lock = asyncio.Lock()
+
+
+_ollama_queues: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakValueDictionary()
+
+
+def ollama_save_order() -> asyncio.Lock:
+    """Queue Ollama writers FIFO before DNS, outside both shared write locks."""
+    return _ollama_queues.setdefault(asyncio.get_running_loop(), asyncio.Lock())
 
 
 def admin_gate(bot):
