@@ -329,6 +329,39 @@ async def test_image_stop_signal_ends_wait_without_resending(tmp_path):
     assert _accounts(backend) == ["a"] and not pool._accounts[0].is_rate_limited()
 
 
+@pytest.mark.parametrize("change", ["stop-during-acquire", "disable-during-wait"])
+async def test_image_rechecks_before_throttle_retry(tmp_path, monkeypatch, change):
+    from src.llm import codex_throttle as throttle
+
+    pool = _real_pool(tmp_path, "a", "b")
+    backend, config = _backend(pool, [_FakeResponse(429, headers={"Retry-After": "1"}), _ok()])
+    if change == "stop-during-acquire":
+        stopped = asyncio.Event()
+        acquire = pool.acquire_ready_for_request
+
+        async def stop(excluded, preferred=None):
+            creds = await acquire(excluded, preferred)
+            stopped.set()
+            return creds
+
+        monkeypatch.setattr(pool, "acquire_ready_for_request", stop)
+        route = throttle.ThrottleRoute(30, cancel_event=stopped)
+        error, message = ImageRequestError, "stopped before retry"
+    else:
+        async def disable(seconds):
+            updated = config.model_copy(deep=True)
+            updated.image.openai.enabled = False
+            backend.get_config = lambda: updated
+
+        monkeypatch.setattr(throttle, "sleep", disable)
+        route = throttle.ThrottleRoute(30, wait_first=True)
+        error, message = ImageBackendUnavailableError, "disabled"
+
+    with throttle.throttle_scope(route), pytest.raises(error, match=message):
+        await backend.generate(prompt="p")
+    assert _accounts(backend) == ["a"]
+
+
 async def test_image_single_login_waits_and_rebinds_lease_after_reload(tmp_path, monkeypatch):
     from src.llm import codex_throttle as throttle
 

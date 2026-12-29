@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -174,6 +175,22 @@ async def test_listener_isolated_and_checkpointed_before_main_retry(tools, answe
     assert "not eleven" not in json.dumps(chat) and "quiet" not in json.dumps(chat)
     assert client.listener_usage.get_by_tool()["audio_listener"]["input_tokens"] == 123
     assert client.listener_usage.get_by_user()["one"]["output_tokens"] == 77
+
+
+async def test_listener_throttle_shares_step_deadline_but_not_main_exclusions(monkeypatch):
+    waits = AsyncMock()
+    monkeypatch.setattr("src.llm.codex_throttle.sleep", waits)
+    client, wire = _client_and_wire(
+        FakeResp(429, headers={"Retry-After": "60"}), _ok(), auth=_mem_pool(1),
+    )
+    answer = await generate_with_recovery(
+        lambda: client.chat([_user(_clip())], "", model=SOL),
+        policy=RecoveryPolicy(deadline_seconds=120), step_deadline=time.monotonic() + 10,
+    )
+    waits.assert_not_awaited()
+    assert answer == "answer"
+    assert [w["model"] for w in wire] == [listener.ASTRA, SOL]
+    assert "Audio unavailable" in json.dumps(wire[1])
 
 
 async def test_owners_never_share_listener_and_bad_sibling_is_local():
@@ -481,7 +498,9 @@ async def test_clear_audio_throttle_uses_another_account_for_one_send(route, str
     pool = _mem_pool(2)
     await pool.set_active(0)
     item = _clip()
-    refusal = (_stream_throttle({"type": "response.created", "response": {}}) if stream
+    refusal = (_stream_throttle({"type": "response.created", "response": {}},
+                                {"type": "response.in_progress",
+                                 "response": {"usage": None, "output": []}}) if stream
                else FakeResp(429, headers={"Retry-After": "99999"}))
     accounts = []
     client, wire = _client_and_wire(
@@ -501,12 +520,32 @@ async def test_clear_audio_throttle_uses_another_account_for_one_send(route, str
 
 
 @pytest.mark.parametrize("tools", [False, True])
-@pytest.mark.parametrize("output", ["delta", "usage"])
+async def test_untyped_event_before_answer_is_skipped(tools):
+    client, wire = _client_and_wire(FakeResp(200, sse_lines=_sse([
+        {"response": {}},
+        {"type": "response.output_text.delta", "delta": "answer"},
+        {"type": "response.completed", "response": {}},
+    ])))
+    assert await _chat(client, [_user(_clip())], tools, listener.ASTRA) == "answer"
+    assert len(wire) == 1
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("output", ["delta", "usage", "input", "output", "item", "flat"])
 async def test_throttle_after_output_never_replays_first_audio_send(tools, output, caplog):
     if output == "delta":
         failure = _stream_throttle({"type": "response.output_text.delta", "delta": "partial"})
-    else:
+    elif output == "usage":
         failure = _stream_throttle(usage={"input_tokens": 5, "output_tokens": 1})
+    elif output == "flat":
+        failure = FakeResp(200, sse_lines=_sse([
+            {"type": "error", "code": "rate_limit_exceeded", "usage": {"input_tokens": 5}},
+        ]))
+    else:
+        response = ({"output": [{"type": "message"}]} if output == "item"
+                    else {"usage": {f"{output}_tokens": 5}})
+        failure = _stream_throttle({"type": "response.in_progress", "response": response},
+                                   {"type": "response.in_progress", "response": {}})
     item = _clip()
     messages = [_user(item)]
     client, wire = _client_and_wire(failure, _ok(), auth=_mem_pool(2))
