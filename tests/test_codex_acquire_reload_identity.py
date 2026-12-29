@@ -8,7 +8,7 @@ import pytest
 from src.llm import codex_auth as ca
 from tests.test_codex_account_mutation_regressions import creds, setup
 from tests.test_codex_refresh_chain_reload import SingleUseOAuth
-from tests.test_codex_reliability import TEXT_OK_SSE, FakeResp, _client
+from tests.test_codex_reliability import QUOTA_BODY, TEXT_OK_SSE, FakeResp, _client
 
 
 @pytest.fixture(autouse=True)
@@ -220,7 +220,7 @@ async def test_provider_failure_after_reorder_uses_request_owner(
             headers.append(kwargs["headers"])
             self.calls += 1
             if self.calls == 1:
-                return DelayedReply(status, body=b"unauthorized" if status == 401 else b"limited")
+                return DelayedReply(status, body=b"unauthorized" if status == 401 else QUOTA_BODY)
             return FakeResp(200, sse_lines=TEXT_OK_SSE)
 
     session = Session()

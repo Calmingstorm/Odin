@@ -6,9 +6,8 @@ NOT the public Images API). Isolated wire implementation with its own HTTP
 transport, SSE parser, and circuit breaker so image failures never poison chat.
 
 Hard rules enforced here:
-- Once a request receives 2xx (an accepted response), the account is PINNED —
-  no rotation or retry. Account failover happens only on
-  pre-generation failures (usage-limit / auth / pre-response transport).
+- A 200 pins the account unless the stream explicitly refuses the request
+  before image generation starts. Never replay ambiguous or partial work.
 - partial_image frames are discarded; exactly one terminal full image is
   required. Base64 length, decoded byte size, and PNG validity are all bounded.
 - No token, account id, SSE body, base64 fragment, or raw payload is ever put
@@ -20,11 +19,20 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import aiohttp
 
 from ...llm.circuit_breaker import CircuitBreaker, CircuitOpenError
-from ...llm.openai_codex import ODIN_ORIGINATOR, ODIN_USER_AGENT
+from ...llm.codex_refusal import classify_refusal
+from ...llm.codex_throttle import ThrottleRoute, current_route
+from ...llm.errors import CodexThrottleError
+from ...llm.openai_codex import (
+    ODIN_ORIGINATOR,
+    ODIN_USER_AGENT,
+    _parse_structured_error,
+    _read_error_body_bounded,
+)
 from ...odin_log import get_logger
 from .base import (
     ImageBackend,
@@ -42,6 +50,24 @@ CODEX_IMAGE_URL = "https://chatgpt.com/backend-api/codex/responses"
 _INSTRUCTIONS = "You are an image generation assistant. Produce exactly the requested image."
 
 
+@dataclass(frozen=True)
+class _Throttle:
+    delay: float
+    replay: bool = True
+
+
+async def _http_refusal(resp: aiohttp.ClientResponse) -> float | None:
+    # Even if the body is missing, unreadable or truncated, the 429 is known.
+    payload = None
+    try:
+        body, overflowed = await _read_error_body_bounded(resp.content)
+        if not overflowed:
+            payload = _parse_structured_error(body.decode("utf-8", errors="replace"))
+    except (TimeoutError, aiohttp.ClientError, RecursionError):
+        pass
+    return classify_refusal(payload, resp.headers, http_429=True)
+
+
 class OpenAIImageBackend(ImageBackend):
     name = "openai"
 
@@ -53,6 +79,7 @@ class OpenAIImageBackend(ImageBackend):
         self.get_config = get_config
         self.breaker = CircuitBreaker("codex_image")
         self._session: aiohttp.ClientSession | None = None
+        self._in_flight = 0
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -121,12 +148,21 @@ class OpenAIImageBackend(ImageBackend):
         # An open image breaker is a pre-generation transport failure.
         try:
             self.breaker.check()
+            route = current_route.get() or ThrottleRoute(
+                cfg.llm_recovery.generation_deadline_seconds
+            )
+            route.transport = self.breaker
+            return await self._generate(icfg, prompt, pool, route)
         except CircuitOpenError as e:
             raise ImageTransportError(
                 "image endpoint breaker open", pre_generation=True,
                 reason="pre_response_transport",
             ) from e
+        finally:
+            # A cancelled wait or exhausted throttle isn't a failed health probe.
+            self.breaker.abandon()
 
+    async def _generate(self, icfg, prompt: str, pool, route: ThrottleRoute) -> ImageResult:
         body = self._body(icfg, prompt)
         session = await self._get_session()
         timeout = aiohttp.ClientTimeout(
@@ -135,87 +171,115 @@ class OpenAIImageBackend(ImageBackend):
             sock_read=icfg.openai.stream_stall_timeout_seconds,
         )
 
-        # Failover across accounts ONLY on pre-generation failures. The loop is
-        # bounded by the account count; once a POST returns 200 we commit.
-        attempts = max(1, pool.account_count)
-        last_err: ImageQuotaError | ImageTransportError | None = None
-        for _attempt in range(attempts):
+        # Only ordinary failover consumes an attempt. Throttles have their own
+        # per-request deadline and can retry even on a single login.
+        attempts = max(1, getattr(pool, "account_count", 1))
+        refusal = None
+        open_requests = 0
+        while True:
             try:
-                token, account_id, idx = await pool.acquire()
+                if refusal is None:
+                    token, account_id, idx = await route.after_rotation(
+                        pool, get_pool=self._get_auth,
+                    )
+                else:
+                    token, account_id, idx = await route.reroute(
+                        pool, idx, refusal.delay, open_requests,
+                        get_pool=self._get_auth, replay=refusal.replay,
+                    )
+                # The route checks this getter again after every await. Keep
+                # the returned lease paired with its owner for failure marking.
+                pool = self._get_auth()
+            except CodexThrottleError:
+                if refusal is not None and not refusal.replay:
+                    raise ImageRequestError("image generation failed upstream") from None
+                raise ImageQuotaError(
+                    "image generation temporarily throttled; try again later", reason="throttle"
+                ) from None
+            except CircuitOpenError:
+                raise
             except RuntimeError:
-                # Pool exhausted / no healthy account. Never surface the raw pool error.
-                last_err = ImageQuotaError(
+                raise ImageQuotaError(
                     "no healthy Codex account for image generation", reason="pool_exhausted"
-                )
-                break
-            committed = False
+                ) from None
+
+            self._in_flight += 1
             try:
-                async with session.post(
-                    CODEX_IMAGE_URL,
-                    headers=self._headers(token, account_id),
-                    json=body,
-                    timeout=timeout,
-                ) as resp:
-                    if resp.status == 200:
-                        # Accepted — PINNED. Everything from here (stream AND the
-                        # response context manager's own cleanup) is
-                        # post-generation: no failover, no fallback.
-                        committed = True
-                        result = await self._read_stream(resp, icfg)
+                result = await self._post(
+                    session, self._headers(token, account_id), body, timeout, icfg, pool, idx,
+                )
+                if isinstance(result, ImageResult):
+                    return result
+                # Do not hold a response or count a sleeping request as open.
+                refusal = result
+                open_requests = self._in_flight
+            except (ImageQuotaError, ImageTransportError) as err:
+                attempts -= 1
+                if not err.pre_generation or not attempts:
+                    raise
+                refusal = None
+            finally:
+                self._in_flight -= 1
+
+    async def _post(
+        self, session, headers, body, timeout, icfg, pool, idx,
+    ) -> ImageResult | _Throttle:
+        committed = False
+        refusal = None
+        try:
+            async with session.post(
+                CODEX_IMAGE_URL, headers=headers, json=body, timeout=timeout,
+            ) as resp:
+                if resp.status == 200:
+                    committed = True
+                    result = await self._read_stream(resp, icfg)
+                    if isinstance(result, ImageResult):
                         self.breaker.record_success()
                         return result
-
-                    if resp.status == 429:
+                    refusal = result
+                elif resp.status == 429:
+                    delay = await _http_refusal(resp)
+                    if delay is not None:
+                        refusal = _Throttle(delay)
+                    elif hasattr(pool, "mark_limited"):
                         await pool.mark_limited(idx)
-                        last_err = ImageQuotaError(
-                            "usage limit reached (HTTP 429)", reason="quota"
-                        )
-                        continue
-                    if resp.status == 401:
+                    else:
+                        pool.mark_rate_limited()
+                    if refusal is None:
+                        raise ImageQuotaError("usage limit reached (HTTP 429)", reason="quota")
+                elif resp.status == 401:
+                    if hasattr(pool, "mark_auth_failed"):
                         await pool.mark_auth_failed(idx)
-                        last_err = ImageQuotaError(
-                            "account authentication failed (HTTP 401)",
-                            reason="account_unavailable",
-                        )
-                        continue
-                    if resp.status in (500, 502, 503, 504):
-                        # Endpoint health — this one counts against the breaker.
-                        self.breaker.record_failure()
-                        last_err = ImageTransportError(
-                            f"image endpoint HTTP {resp.status}", reason="pre_response_transport"
-                        )
-                        continue
-                    # Other 4xx: request-level (bad params / content policy). Do
-                    # NOT fail over, fall back, OR poison the shared breaker — a
-                    # bad prompt must not disable image generation for everyone.
-                    raise ImageRequestError(f"image request rejected (HTTP {resp.status})")
-            except (TimeoutError, aiohttp.ClientError) as e:
-                if committed:
-                    # A 200 was accepted; this is the response context manager's
-                    # own cleanup failing AFTER the image was produced. Pinned —
-                    # never fail over (that would generate twice). The endpoint
-                    # was healthy, so don't count it against the breaker either.
+                    else:
+                        await pool.mark_current_auth_failed()
+                    raise ImageQuotaError(
+                        "account authentication failed (HTTP 401)", reason="account_unavailable"
+                    )
+                elif resp.status in (500, 502, 503, 504):
+                    self.breaker.record_failure()
                     raise ImageTransportError(
-                        f"image response cleanup error: {type(e).__name__}",
-                        pre_generation=False,
-                    ) from e
-                # Pre-response transport failure (connection/handshake) — a
-                # mid-stream break after 200 is caught inside _read_stream and
-                # re-raised as a non-failover ImageTransportError instead.
-                self.breaker.record_failure()
-                last_err = ImageTransportError(
-                    f"image request transport error: {type(e).__name__}",
-                    reason="pre_response_transport",
-                )
-                continue
+                        f"image endpoint HTTP {resp.status}", reason="pre_response_transport"
+                    )
+                else:
+                    # A bad prompt must not disable image generation for everyone.
+                    raise ImageRequestError(f"image request rejected (HTTP {resp.status})")
+            assert refusal is not None
+            return refusal
+        except (TimeoutError, aiohttp.ClientError) as e:
+            if refusal is not None:
+                return refusal  # response cleanup cannot undo an explicit refusal
+            if committed:
+                # Cleanup after a successful generation is never replayable.
+                raise ImageTransportError(
+                    f"image response cleanup error: {type(e).__name__}", pre_generation=False,
+                ) from e
+            self.breaker.record_failure()
+            raise ImageTransportError(
+                f"image request transport error: {type(e).__name__}",
+                reason="pre_response_transport",
+            ) from e
 
-        if last_err is not None:
-            raise last_err
-        raise ImageQuotaError(
-            "no healthy Codex account for image generation", reason="pool_exhausted"
-        )
-
-    async def _read_stream(self, resp: aiohttp.ClientResponse, icfg) -> ImageResult:
+    async def _read_stream(self, resp: aiohttp.ClientResponse, icfg) -> ImageResult | _Throttle:
         """Parse the SSE stream and return the single terminal image.
 
         Reads raw chunks and splits lines manually — aiohttp's default readline
@@ -228,6 +292,7 @@ class OpenAIImageBackend(ImageBackend):
         # and must be rejected BEFORE it is fully buffered into memory.
         max_line = max_b64 + 65536
         final_b64: str | None = None
+        started = False
         buf = b""
         try:
             async for chunk in resp.content.iter_chunked(65536):
@@ -243,9 +308,30 @@ class OpenAIImageBackend(ImageBackend):
                         break
                     try:
                         ev = json.loads(data)
-                    except (ValueError, TypeError):
+                    except (ValueError, TypeError, RecursionError):
+                        # Preserve successful streams with noise, but don't
+                        # replay if the lost frame might have been a preview.
+                        started = True
+                        continue
+                    if not isinstance(ev, dict):
+                        started = True
                         continue
                     t = ev.get("type", "")
+                    # A refusal can arrive in the same envelope as output. Even
+                    # a discarded preview or a started tool call pins the POST.
+                    item = ev.get("item") or {}
+                    response = ev.get("response") or {}
+                    if not isinstance(item, dict):
+                        started = True
+                        item = {}
+                    output = (response.get("output") or []) if isinstance(response, dict) else None
+                    if not isinstance(output, list) or not all(isinstance(o, dict) for o in output):
+                        started = True
+                        output = []
+                    if (str(t).startswith("response.image_generation_call.")
+                            or item.get("type") == "image_generation_call"
+                            or any(out.get("type") == "image_generation_call" for out in output)):
+                        started = True
                     if t == "response.image_generation_call.partial_image":
                         continue  # discard partial previews in v1
                     if t in (
@@ -257,17 +343,19 @@ class OpenAIImageBackend(ImageBackend):
                             if isinstance(v, str) and len(v) > 100:
                                 final_b64 = v
                     if t in ("response.output_item.done", "response.completed"):
-                        item = ev.get("item") or {}
                         if item.get("type") == "image_generation_call" and isinstance(
                             item.get("result"), str
                         ):
                             final_b64 = item["result"]
-                        for out in (ev.get("response") or {}).get("output", []) or []:
+                        for out in output:
                             if out.get("type") == "image_generation_call" and isinstance(
                                 out.get("result"), str
                             ):
                                 final_b64 = out["result"]
                     if t in ("response.failed", "error", "response.error"):
+                        delay = classify_refusal(ev, resp.headers)
+                        if delay is not None:
+                            return _Throttle(delay, replay=not started)
                         raise ImageRequestError("image generation failed upstream")
                     if final_b64 is not None and len(final_b64) > max_b64:
                         raise ImageRequestError("generated image exceeds the configured size cap")

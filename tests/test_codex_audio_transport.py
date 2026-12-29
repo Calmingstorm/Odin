@@ -13,13 +13,14 @@ from src.agents.image_retention import request_bytes_bound
 from src.audio import AudioEvidence, audio_budget, audio_turn, checkpoint_hook, listener
 from src.audio.delivery import audio_tokens
 from src.audio.prepare import Prepared
+from src.llm import errors
 from src.llm.codex_auth import CodexAuthPool
 from src.llm.context_budget import estimate_request_tokens, resolve_context_budget
 from src.llm.context_compressor import compress_tool_context, emergency_compress_for_window
 from src.llm.errors import LLMCapacityError, LLMRequestError, LLMTransportError
 from src.llm.recovery import RecoveryPolicy, generate_with_recovery
 from src.llm.tool_history import settled_call_ids
-from tests.test_codex_reliability import FakeResp, FakeSession, _client, _sse
+from tests.test_codex_reliability import FakeResp, FakeSession, _client, _mem_pool, _sse
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("audio_worker_available")]
 SOL = "gpt-6.2-sol"
@@ -69,11 +70,13 @@ def _capacity_error(*preceding, **response_fields):
     ]))
 
 
-def _client_and_wire(*script, auth=None):
+def _client_and_wire(*script, auth=None, accounts=None):
     wire: list[dict] = []
 
     class Session(FakeSession):
         def post(self, *args, **kwargs):
+            if accounts is not None:
+                accounts.append(kwargs["headers"]["ChatGPT-Account-Id"])
             wire.append(json.loads(json.dumps(kwargs["json"])))
             assert kwargs.get("allow_redirects") is False
             return super().post(*args, **kwargs)
@@ -452,13 +455,92 @@ async def test_listener_known_rejection_rotates_only_within_same_ready_pool():
     pool = MagicMock(spec=CodexAuthPool)
     pool.acquire = AsyncMock(side_effect=[("x", "a", 0), ("y", "b", 1), ("y", "b", 1)])
     pool.eligible_account_ids_snapshot.return_value = {"a", "b"}
-    client, wire = _client_and_wire(_error("rate_limited", 429), _ok('{"A":"notes"}'),
+    client, wire = _client_and_wire(_error("insufficient_quota", 429), _ok('{"A":"notes"}'),
                                     _ok(), auth=pool)
     item = _clip()
     await client.chat([_user(item)], "", model=SOL)
     assert [w["model"] for w in wire] == [listener.ASTRA, listener.ASTRA, SOL]
     assert item.delivered and pool.acquire.await_count == 3
     pool.mark_limited.assert_awaited_once_with(0)
+
+
+def _stream_throttle(*preceding, **response_fields):
+    return FakeResp(200, sse_lines=_sse([
+        *preceding,
+        {"type": "response.failed", "response": {
+            "error": {"code": "rate_limit_exceeded", "headers": {"Retry-After": "99999"},
+                      "message": "private recording echoed here"},
+            **response_fields,
+        }},
+    ]))
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["http", "sse"])
+@pytest.mark.parametrize("route", ["native", "tools", "listener"])
+async def test_clear_audio_throttle_uses_another_account_for_one_send(route, stream, caplog):
+    pool = _mem_pool(2)
+    await pool.set_active(0)
+    item = _clip()
+    refusal = (_stream_throttle({"type": "response.created", "response": {}}) if stream
+               else FakeResp(429, headers={"Retry-After": "99999"}))
+    accounts = []
+    client, wire = _client_and_wire(
+        refusal, _ok('{"A":"notes"}' if route == "listener" else "answer"), _ok(),
+        auth=pool, accounts=accounts,
+    )
+    model = SOL if route == "listener" else listener.ASTRA
+    messages = [_user(item)]
+    assert await _chat(client, messages, route == "tools", model) == "answer"
+    assert item.delivered and not item.in_flight
+    if route != "listener":
+        assert await _chat(client, messages, route == "tools", model) == "answer"
+    assert accounts == ["acct-0", "acct-1", "acct-0"]
+    assert [json.dumps(w).count("data:audio/ogg;base64,YWJj") for w in wire] == [1, 1, 0]
+    assert pool._manual_active_index == 0 and not pool.current.is_rate_limited()
+    assert "private recording" not in caplog.text
+
+
+@pytest.mark.parametrize("tools", [False, True])
+@pytest.mark.parametrize("output", ["delta", "usage"])
+async def test_throttle_after_output_never_replays_first_audio_send(tools, output, caplog):
+    if output == "delta":
+        failure = _stream_throttle({"type": "response.output_text.delta", "delta": "partial"})
+    else:
+        failure = _stream_throttle(usage={"input_tokens": 5, "output_tokens": 1})
+    item = _clip()
+    messages = [_user(item)]
+    client, wire = _client_and_wire(failure, _ok(), auth=_mem_pool(2))
+    with pytest.raises(errors.LLMRateLimitError) as exc:
+        await _chat(client, messages, tools, listener.ASTRA)
+    assert isinstance(exc.value, errors.CodexThrottleError)
+    assert len(wire) == 1 and item.in_flight and not item.delivered
+    assert client.breaker._failure_count == 0
+    assert "private recording" not in str(exc.value) + caplog.text
+    assert await _chat(client, messages, tools, listener.ASTRA) == "answer"
+    assert [json.dumps(w).count("audio_url") for w in wire] == [1, 0]
+    assert "Audio omitted" in json.dumps(wire[1])
+
+
+@pytest.mark.parametrize("kind", ["quota", "throttle", "body-timeout"])
+async def test_terminal_http_429_releases_first_audio_send(kind):
+    item = _clip()
+    messages = [_user(item)]
+    quota = kind == "quota"
+    refusal = _error("insufficient_quota", 429) if quota else FakeResp(429)
+    refusal.headers["Retry-After"] = "99999"
+    if kind == "body-timeout":
+        refusal.content.read = AsyncMock(side_effect=TimeoutError)
+    client, wire = _client_and_wire(refusal, _ok())
+    with pytest.raises(errors.LLMRateLimitError) as exc:
+        await _chat(client, messages, False, listener.ASTRA)
+    assert len(wire) == 1 and not item.in_flight and not item.delivered
+    assert client.auth.limited is quota
+    assert client.breaker._failure_count == int(quota)
+    expected = errors.LLMRateLimitError if quota else errors.CodexThrottleError
+    assert type(exc.value) is expected
+    assert await _chat(client, messages, False, listener.ASTRA) == "answer"
+    assert [json.dumps(w).count("audio_url") for w in wire] == [1, 1]
+    assert item.delivered and not item.in_flight
 
 
 async def test_no_ready_listener_account_and_no_disclosure_to_retired_client():

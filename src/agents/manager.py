@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Collection
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
+from math import ceil
 from typing import Any, Protocol
 
 from ..audio import audio_budget, audio_turn
@@ -396,6 +397,7 @@ class AgentInfo:
     phase_deadline: float | None = None
     generation_last_wire_at: float | None = None
     generation_last_substantive_at: float | None = None
+    generation_throttle_until: float | None = None  # monotonic, never serialized
     generation_attempt: int = 0
     generation_discarded_text_chars: int = 0
     generation_discarded_tool_argument_chars: int = 0
@@ -511,6 +513,7 @@ class AgentInfo:
         self.phase = phase
         self.phase_started_at = self.last_activity = time.time()
         self.phase_deadline = deadline
+        self.generation_throttle_until = None
         if phase == "generating":
             self.generation_last_wire_at = None
             self.generation_last_substantive_at = None
@@ -526,8 +529,11 @@ class AgentInfo:
         elif event.kind == "substantive":
             self.generation_last_wire_at = now
             self.generation_last_substantive_at = now
+        elif event.kind == "throttle":
+            self.generation_throttle_until = time.monotonic() + event.wait_seconds
         elif event.kind == "retry":
             # Count actual physical attempts across outer recovery calls too.
+            self.generation_throttle_until = None
             self.generation_attempt += 1
         elif event.kind == "discarded":
             self.generation_discarded_text_chars += event.discarded_text_chars
@@ -582,18 +588,26 @@ class AgentInfo:
         now = self.ended_at or time.time()
         seconds = max(0, now - self.phase_started_at)
         activity = f"{self.phase.replace('_', ' ')} for {int(seconds)}s"
+        until = self.generation_throttle_until
+        wait = ceil(until - time.monotonic()) if until is not None else 0
+        if self.phase == "executing_tool" and wait > 0:
+            activity += f"; throttled by Codex, waiting {wait}s to retry"
         if self.phase == "generating":
-            wire = (
-                f"wire {int(max(0, now - self.generation_last_wire_at))}s ago"
-                if self.generation_last_wire_at is not None
-                else "awaiting first wire event"
-            )
-            substantive = (
-                f"substantive {int(max(0, now - self.generation_last_substantive_at))}s ago"
-                if self.generation_last_substantive_at is not None
-                else "awaiting first substantive delta"
-            )
-            activity += f"; attempt {self.generation_attempt}; {wire}; {substantive}"
+            activity += f"; attempt {self.generation_attempt}"
+            if wait > 0:
+                activity += f"; throttled by Codex, waiting {wait}s to retry"
+            else:
+                wire = (
+                    f"wire {int(max(0, now - self.generation_last_wire_at))}s ago"
+                    if self.generation_last_wire_at is not None
+                    else "awaiting first wire event"
+                )
+                substantive = (
+                    f"substantive {int(max(0, now - self.generation_last_substantive_at))}s ago"
+                    if self.generation_last_substantive_at is not None
+                    else "awaiting first substantive delta"
+                )
+                activity += f"; {wire}; {substantive}"
             if (
                 self.generation_discarded_text_chars
                 or self.generation_discarded_tool_argument_chars
@@ -2462,6 +2476,10 @@ async def _call_llm_with_recovery(
         # compaction.
         if first_attempt:
             attempt_budget = call_timeout
+            # Overflow rescues share this wall. Only an edge retry renews it.
+            generation_state["step_deadline"] = iteration_deadline
+            if edge_retries and agent.phase == "generating":
+                agent.phase_deadline = time.time() + call_timeout
             first_attempt = False
         else:
             attempt_budget = iteration_deadline - time.monotonic()

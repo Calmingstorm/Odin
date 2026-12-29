@@ -99,6 +99,10 @@ class LLMRateLimitError(LLMError):
     retryable = False
 
 
+class CodexThrottleError(LLMRateLimitError):
+    """No further safe, in-budget route for a temporary OpenAI refusal."""
+
+
 class LLMTransportError(LLMError):
     """Connection/stream transport failure after the client's own retries."""
 
