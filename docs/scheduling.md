@@ -95,6 +95,9 @@ still replay after an interruption; recurring and trigger schedules retain
 their existing cadence. An interruption may happen after a marker is saved
 but before an effect starts. Quarantine chooses safety over automatic replay.
 
+If Odin stops during a cron or trigger retry, only reminders and digests
+automatically retry again on restart; the next regular run or trigger still stands.
+
 ## Scheduled webhook actions
 
 - Each run sends one request through a shared aiohttp session. Methods are

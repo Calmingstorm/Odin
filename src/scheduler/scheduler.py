@@ -456,6 +456,7 @@ class Scheduler:
                     schedule["run_started_at"] = started
                 elif (
                     current["id"] in self._scheduled_runs and not current.get("one_time")
+                    and current.get("action") not in self.REPLAY_SAFE_ONE_TIME_ACTIONS
                     and schedule.get("retry_at") and current.get("retry_at") == schedule["retry_at"]
                 ):
                     # Arm the existing restart guard only after admission. An explicit
@@ -1776,16 +1777,19 @@ class Scheduler:
         # edit must not revive this run, or a retry expose its masked due slot.
         same_retry = retry_at and current.get("retry_at") == retry_at
         same_slot = due and current.get("one_time") and current.get("next_run") == due
-        if orders.orders or not result.get("last_error"):
+        succeeded = not result.get("last_error")
+        if orders.orders or succeeded:
             result.pop("retry_at", None)
             if same_retry:
                 current.pop("retry_at")
             if same_slot:
                 current.pop("next_run")
-            # A successful run spent its slot even if an edit owns the new policy.
+            # Keep the edit's timing and policy, but not a stale failure.
             if revision != identity:
+                if succeeded:
+                    self._clear_failure_tracking(current)
                 return False
-        elif orders.refused and result.get("last_error"):
+        elif orders.refused:
             # A move of the report alone must not lose the backoff (or reset
             # an exhausted retry budget). Reset, pause and new timing still win.
             identity = self._delivery_identity[current["id"]]
@@ -1922,12 +1926,16 @@ class Scheduler:
                 retry_attempt=retry_attempt if schedule.get("max_retries", 0) > 0 else 0,
             )
 
-    async def _handle_success(self, schedule: dict) -> None:
-        """Reset failure tracking after a successful execution."""
+    @staticmethod
+    def _clear_failure_tracking(schedule: dict) -> None:
         schedule["consecutive_failures"] = 0
         schedule["retry_count"] = 0
         schedule["last_error"] = None
         schedule["last_error_at"] = None
+
+    async def _handle_success(self, schedule: dict) -> None:
+        """Reset failure tracking after a successful execution."""
+        self._clear_failure_tracking(schedule)
         schedule.pop("retry_at", None)
 
     async def _handle_failure(self, schedule: dict, error: Exception) -> None:

@@ -29,12 +29,49 @@ async def test_edit_during_success_does_not_repeat_a_one_time_run(tmp_path, edit
     assert kept.get("next_run") == edit.get("run_at")
 
 
-@pytest.mark.parametrize("timing", [{"cron": "0 8 * * *"}, {"trigger": {"source": "github"}}])
-async def test_interrupted_retry_is_spent_but_regular_timing_survives(tmp_path, timing):
+@pytest.mark.parametrize("timing", [
+    {"run_at": "2000-01-01T00:00:00Z"}, {"cron": "0 8 * * *"}, {"trigger": {"source": "github"}},
+])
+async def test_successful_retry_during_edit_clears_previous_failure(tmp_path, timing):
     path = str(tmp_path / "schedules.json")
     scheduler = Scheduler(path)
     row = await scheduler.add("retry", "workflow", "1", steps=[{"tool_name": "get_time"}],
                               max_retries=1, **timing)
+    calls = []
+
+    async def callback(record):
+        calls.append(record["id"])
+        if len(calls) == 1:
+            raise RuntimeError("retry me")
+        await scheduler.update(record["id"], max_retries=5)
+
+    scheduler._callback = callback
+    scheduler._compute_retry_at = lambda _record: "2000-01-01T00:00:00Z"
+    await scheduler.run_now(row["id"])
+    [failed] = scheduler.list_all()
+    assert failed["last_error"] and failed["last_error_at"]
+    assert failed["consecutive_failures"] == failed["retry_count"] == 1
+    await scheduler._tick()
+    restarted = Scheduler(path)
+    [kept] = restarted.list_all()
+    assert kept["last_error"] is None and kept["last_error_at"] is None
+    assert kept["consecutive_failures"] == kept["retry_count"] == 0
+    assert kept["max_retries"] == 5 and "retry_at" not in kept
+    assert kept.get("next_run") == (None if row["one_time"] else row.get("next_run"))
+    restarted._callback = callback
+    await restarted._tick()
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("timing", [{"cron": "0 8 * * *"}, {"trigger": {"source": "github"}}])
+@pytest.mark.parametrize("action, replay", [
+    ("workflow", False), ("reminder", True), ("digest", True),
+])
+async def test_interrupted_retry_replay_and_regular_timing(tmp_path, timing, action, replay):
+    path = str(tmp_path / "schedules.json")
+    scheduler = Scheduler(path)
+    payload = {"steps": [{"tool_name": "get_time"}]} if action == "workflow" else {}
+    row = await scheduler.add("retry", action, "1", max_retries=1, **payload, **timing)
     entered = asyncio.Event()
     calls = []
 
@@ -56,7 +93,7 @@ async def test_interrupted_retry_is_spent_but_regular_timing_survives(tmp_path, 
     restarted = Scheduler(path)
     restarted._callback = callback
     await restarted._tick()
-    assert len(calls) == 2
+    assert len(calls) == (3 if replay else 2)
     [kept] = restarted.list_all()
     assert "retry_at" not in kept
     assert kept.get("next_run") == row.get("next_run")
@@ -66,7 +103,8 @@ async def test_interrupted_retry_is_spent_but_regular_timing_survives(tmp_path, 
 async def test_cancel_while_publishing_retry_start_keeps_unstarted_retry(tmp_path):
     path = str(tmp_path / "schedules.json")
     scheduler = Scheduler(path)
-    await scheduler.add("retry", "reminder", "1", trigger={"source": "github"})
+    await scheduler.add("retry", "workflow", "1", steps=[{"tool_name": "get_time"}],
+                        trigger={"source": "github"})
     scheduler._schedules[0]["retry_at"] = "2000-01-01T00:00:00Z"
     calls = []
 
