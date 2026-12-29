@@ -33,6 +33,7 @@ from ...config.schema import (
     allowed_efforts_for_model,
     retired_codex_model_error,
 )
+from ...dns import run_dns, threaded_resolver
 from ...llm.window_observer import WindowObserverMutationError
 from ...odin_log import get_logger
 
@@ -1185,21 +1186,23 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
         if lock is None:
             return web.json_response({"error": "provider lock not available"}, status=503)
 
+        # Keep all settings saves in order, but leave the provider free for chats during DNS.
+        async with config_transaction():
+            return await _save_ollama_config(body, lock)
+
+    async def _save_ollama_config(body: dict, lock: asyncio.Lock) -> web.Response:
         try:
-            # config_transaction() is the OUTER lock everywhere; a generic
-            # /api/config save takes it too, so the two paths can no longer
-            # interleave between reading bot.config and rebinding it.
-            async with config_transaction(), lock:
+            source = {"ollama": body}
+            body = resolve_submitted(body)
+            base_url = (
+                await run_dns(_validate_ollama_url, str(body["base_url"]))
+                if body.get("base_url") else None
+            )
+            async with lock:
                 cfg = bot.config.ollama
-                source = {"ollama": body}
-                body = resolve_submitted(body)
                 desired = {
                     "enabled": bool(body["enabled"]) if "enabled" in body else cfg.enabled,
-                    "base_url": (
-                        _validate_ollama_url(str(body["base_url"]))
-                        if body.get("base_url")
-                        else cfg.base_url
-                    ),
+                    "base_url": base_url if base_url is not None else cfg.base_url,
                     "model": str(body["model"]) if body.get("model") else cfg.model,
                     "max_tokens": (
                         _parse_int(body["max_tokens"], "max_tokens", 1, 128000)
@@ -1706,7 +1709,7 @@ def register_ollama_admin(routes: web.RouteTableDef, bot) -> None:
 
         base_url = (body.get("base_url") or "").rstrip("/")
         try:
-            base_url = _validate_ollama_url(base_url)
+            base_url = await run_dns(_validate_ollama_url, base_url)
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
         if not base_url.startswith(("http://", "https://")):
@@ -1716,7 +1719,10 @@ def register_ollama_admin(routes: web.RouteTableDef, bot) -> None:
         try:
             import aiohttp as _aio
 
-            async with _aio.ClientSession(timeout=_aio.ClientTimeout(total=10)) as sess:
+            async with _aio.ClientSession(
+                timeout=_aio.ClientTimeout(total=10),
+                connector=_aio.TCPConnector(resolver=threaded_resolver()),
+            ) as sess:
                 async with sess.get(f"{base_url}/api/tags") as resp:
                     if resp.status != 200:
                         return web.json_response({"error": f"HTTP {resp.status}"}, status=502)

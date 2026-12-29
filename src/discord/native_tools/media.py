@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import discord
 
 from ...async_utils import to_thread_settled
+from ...dns import run_dns
 from ...odin_log import get_logger
 from ...tools.execution_outcome import ToolFailure
 from ...tools.text_content import media_type
@@ -157,7 +158,9 @@ class MediaTools:
         try:
             if not _can_deliver_files(message.channel):
                 # Keep the browser helper's argument errors ahead of refusal.
-                _validate_url(inp["url"], allowed_urls=self.browser_manager.allowed_urls)
+                await run_dns(
+                    _validate_url, inp["url"], allowed_urls=self.browser_manager.allowed_urls
+                )
                 return ToolFailure(_UNDELIVERABLE_FILE)
             text, screenshot_bytes = await handle_browser_screenshot(self.browser_manager, inp)
             if screenshot_bytes:

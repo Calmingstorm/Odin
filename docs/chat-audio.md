@@ -15,8 +15,9 @@ The model handling the turn determines delivery. `gpt-6.3-astra` gets native
 audio. Other Codex models get labelled text from a separate, tool-free Astra
 request on the same pool, with just the recordings, time ranges and question.
 This does not change the selected model. Listener usage is additional to the
-main request. Other providers do not receive recordings. Without Codex or a
-working local audio worker, `analyze_audio` is hidden. Discord and WebUI still
+main request. Other providers do not receive recordings. Without a logged-in
+ChatGPT account, a chat on Codex or a working local audio worker, `analyze_audio`
+is hidden, and the Tools page says why. Discord and WebUI still
 save the original file in the normal attachment workspace, so you can ask
 Odin to move, convert or trim it without listening. With audio enabled, the
 clip receipt appears alongside the saved path. If listening fails, the path

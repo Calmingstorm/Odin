@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from src import restart
+from src.dns import shutdown_dns_pool
 from src.runtime_paths import runtime_install_root
 from src.tools.process_manager import AdoptedZombieReaper
 
@@ -105,7 +106,7 @@ _FINALIZE_STEP_TIMEOUT = 3.0
 
 # Hard process-level ceiling, armed in an isolated helper process BEFORE
 # finalization begins. The ordinary barrier has at most three cooperative 3s
-# phases (task drain, async generators, default executor); the remaining margin
+# phases (task drain, async generators, both executors); the remaining margin
 # covers the final zombie proof and clean close. If the main process blocks
 # anywhere — including with the GIL retained in cancellation/finalization or in
 # loop.close() — the helper SIGKILLs that exact incarnation via pidfd. This is
@@ -149,7 +150,7 @@ def _finalize_loop(loop, zombie_reaper: AdoptedZombieReaper, log) -> str | None:
     """Teardown tail in the exact round-15 §3.3 order.
 
     Drain before close: cancel stragglers, then run the loop's async
-    generator and default-executor shutdown hooks — closing without this
+    generator and executor shutdown hooks — closing without this
     destroys still-pending work mid-await, and an in-place restart would
     exec over half-finished writes. Only AFTER that barrier has every
     subprocess owner provably stopped, so only then may the final
@@ -167,13 +168,18 @@ def _finalize_loop(loop, zombie_reaper: AdoptedZombieReaper, log) -> str | None:
     lets the supervisor start clean and PID 1 reap whatever remains.
 
     Returns None when the owner barrier completed (tasks, async
-    generators and the default executor all provably stopped), else the
+    generators and both executors all provably stopped), else the
     failure reason. An unproven verdict means owners MAY include
     blocked non-daemon threads — the caller must then leave via the
     emergency path, never via ordinary interpreter shutdown (round-17)
     — and the unproven return path itself performs NO synchronous I/O,
     not even logging or the veto record (round-19).
     """
+    async def shutdown_executors() -> None:
+        # DNS joins on a default worker. Both pools share one timeout.
+        await shutdown_dns_pool()
+        await loop.shutdown_default_executor()
+
     owners_stopped = False
     failure = ""
     pending: list = []
@@ -195,7 +201,7 @@ def _finalize_loop(loop, zombie_reaper: AdoptedZombieReaper, log) -> str | None:
         else:
             for label, factory in (
                 ("async-generator", loop.shutdown_asyncgens),
-                ("default-executor", loop.shutdown_default_executor),
+                ("default-executor", shutdown_executors),
             ):
                 hook = loop.create_task(factory())
                 _done, hung = loop.run_until_complete(

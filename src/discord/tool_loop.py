@@ -31,7 +31,7 @@ import json
 import time
 import unicodedata
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -53,6 +53,7 @@ from ..error_presentation import (
 )
 from ..llm import CircuitOpenError
 from ..llm.cache_session import bind_session, turn_session_id
+from ..llm.codex_throttle import ThrottleRoute, throttle_scope
 from ..llm.context_budget import (
     DEFAULT_DENSITY_MILLI,
     ContextBudgetSnapshot,
@@ -286,6 +287,7 @@ class _LoopMessageProxy:
         self.id = 0  # No triggering message
         self.webhook_id = None
         self.author = _LoopAuthorProxy(user_id, user_name)
+        self.cancel_event: asyncio.Event | None = None
 
 
 class _LoopAuthorProxy:
@@ -3620,7 +3622,13 @@ class ToolLoopRunner:
                 outer_timeout,
                 grace_seconds=WAIT_FOR_AGENTS_NATIVE_GRACE_SECONDS,
             )
-        tool_task = asyncio.create_task(self._run_one_tool(st, block))
+        if block.name == "generate_image":
+            route = ThrottleRoute(self._llm_gateway.recovery_policy().deadline_seconds,
+                                  step_deadline=time.monotonic() + t, cancel_event=st._cancel)
+            with throttle_scope(route):
+                tool_task = asyncio.create_task(self._run_one_tool(st, block))
+        else:
+            tool_task = asyncio.create_task(self._run_one_tool(st, block))
         cancel_task: asyncio.Task | None = None
         effect_free = classify_tool_effect(block.name, block.input) == (
             ToolEffectClass.EFFECT_FREE_OBSERVATION
@@ -3955,6 +3963,8 @@ class ToolLoopRunner:
 
         st = self._prepare_loop_turn(prompt, channel, prev_context, user_id, policy)
         st.allow_empty_reply = allow_empty_reply
+        if isinstance(getattr(st, "msg_proxy", None), _LoopMessageProxy):
+            st.msg_proxy.cancel_event = cancel_event
 
         for _iteration in range(st.loop_cap):
             if cancel_event is not None and cancel_event.is_set():
@@ -4316,6 +4326,8 @@ class ToolLoopRunner:
                         policy=policy,
                         breaker=breaker,
                         retry_circuit_open=False,
+                        wait_on_throttle=True,
+                        cancel_event=cancel_event,
                         deadline_seconds=(
                             None if rescue_passes == 0 else generation_deadline - time.monotonic()
                         ),
@@ -4798,6 +4810,22 @@ class ToolLoopRunner:
     # Loop tool dispatch (unchanged by the P1 carve)
     # ------------------------------------------------------------------
 
+    def _image_throttle_scope(self, tool_name, tool_input, msg_proxy):
+        if tool_name != "generate_image":
+            return nullcontext()
+        from ..agents.execution_context import current_agent_dispatch
+
+        dispatch = current_agent_dispatch()
+        timeout = self._outer_tool_timeout(tool_name, tool_input)
+        if dispatch and dispatch.agent.phase_deadline is not None:
+            timeout = min(timeout, dispatch.agent.phase_deadline - time.time())
+        return throttle_scope(ThrottleRoute(
+            self._llm_gateway.recovery_policy().deadline_seconds, wait_first=True,
+            step_deadline=time.monotonic() + timeout,
+            cancel_event=getattr(msg_proxy, "cancel_event", None) if not dispatch else None,
+            observer=dispatch.agent.observe_generation_progress if dispatch else None,
+        ))
+
     async def dispatch_loop_tool(
         self,
         tool_name: str,
@@ -4815,7 +4843,10 @@ class ToolLoopRunner:
         if audit_owned_by_caller:
             # Explicit ownership, not inherited ContextVars: native child tasks
             # must not acquire their parent's call identity or suppress audits.
-            return await self.dispatch_loop_tool_inner(tool_name, tool_input, msg_proxy, user_id)
+            with ToolLoopRunner._image_throttle_scope(self, tool_name, tool_input, msg_proxy):
+                return await self.dispatch_loop_tool_inner(
+                    tool_name, tool_input, msg_proxy, user_id,
+                )
         t0 = time.monotonic()
         attribution = None
         try:
@@ -4844,7 +4875,10 @@ class ToolLoopRunner:
                     )
             except Exception:
                 pass
-            result = await self.dispatch_loop_tool_inner(tool_name, tool_input, msg_proxy, user_id)
+            with ToolLoopRunner._image_throttle_scope(self, tool_name, tool_input, msg_proxy):
+                result = await self.dispatch_loop_tool_inner(
+                    tool_name, tool_input, msg_proxy, user_id,
+                )
             return result
         except BaseException as exc:
             failure = exc

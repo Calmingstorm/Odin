@@ -854,7 +854,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
 
     def audio_provider() -> str | None:
         serving = llm_gateway.capture_serving_identity()
-        return serving.provider if serving.client is not None else None
+        return serving.provider if llm_gateway.codex_logged_in() else None
 
     services.tool_executor.audio_provider = audio_provider
     # OpenAI Sound rides the live Codex pool. Its clip list is in the data directory;
@@ -882,10 +882,10 @@ def build_components(bot, services: BotServices) -> BotComponents:
         # desired hot-saved config. Never advertise an unavailable backend.
         get_email_config=lambda: services.tool_executor._email_config,
         get_audio_provider=audio_provider,
+        codex_logged_in=llm_gateway.codex_logged_in,
         sound_available=sound_tools.studio.available,
     )
-    # A live provider switch must rebuild the tool registry so provider-gated
-    # tools (native image gen is Codex-only) reappear/disappear immediately.
+    # Rebuild provider-specific definitions on a live provider switch.
     llm_gateway.on_provider_switch = tool_catalog.invalidate
 
     # MCP publication transitions invalidate the same catalog. Harmless until

@@ -11,6 +11,7 @@ import ast
 import base64
 import contextlib
 import ctypes
+import errno
 import http.server
 import json
 import os
@@ -20,7 +21,8 @@ import subprocess
 import sys
 import threading
 import types
-from pathlib import Path
+from ctypes import wintypes
+from pathlib import Path, PureWindowsPath
 from unittest.mock import MagicMock
 
 import pytest
@@ -128,9 +130,8 @@ def test_a_program_suits_any_python_from_3_9_on(path):
         exec(compile(source, path.name, "exec"), {"__name__": path.stem})
 
 
-@pytest.fixture
-def on_pc(monkeypatch):
-    """``run_jobs`` and ``run_once`` as they are loaded on the PC, with Windows stubbed."""
+def _load_programs(monkeypatch, sources):
+    """Load the programs by module name as on the PC, with Windows stubbed."""
     windows = MagicMock()
     monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: windows, raising=False)
     for name in ("_winapi", "msvcrt"):
@@ -138,10 +139,10 @@ def on_pc(monkeypatch):
     package = types.ModuleType("odin")
     package.__path__ = []
     monkeypatch.setitem(sys.modules, "odin", package)
-    sources = {"scrub": process_manager._REMOTE_SCRUBBER,
-               **{name: calls.program(name) for name in ("run_once", "apart", "run_jobs")}}
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "win32")
+        # Windows has a 32-bit DWORD even on 64-bit machines, unlike LP64 Linux.
+        patch.setattr(wintypes, "DWORD", ctypes.c_uint32)
         for name, source in sources.items():
             module = types.ModuleType(f"odin.{name}")
             module.__package__ = "odin"
@@ -149,6 +150,180 @@ def on_pc(monkeypatch):
             setattr(package, name, module)
             exec(compile(source, name, "exec"), module.__dict__)
     return package
+
+
+@pytest.fixture
+def on_pc(monkeypatch):
+    return _load_programs(monkeypatch, {
+        "scrub": process_manager._REMOTE_SCRUBBER,
+        **{name: calls.program(name) for name in ("run_once", "apart", "run_jobs")}})
+
+
+@pytest.fixture
+def patch_pc(monkeypatch):
+    on_pc = _load_programs(monkeypatch, {
+        name: calls.program(name) for name in ("win32", "windows_files", "windows_dirfd")})
+    shim = on_pc.windows_dirfd.WindowsOs()
+    shim._folders[1] = PureWindowsPath("C:/" + "long folder/" * 30)
+    shim._created.add(str(shim.folder(1)).lower())
+    on_pc.win32.CreateFileW.return_value = 0x123456789
+    on_pc.win32.ntdll.NtSetInformationFile.return_value = 0
+    return shim, on_pc.win32
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_nested_patch_rollback_finishes_each_delete_before_its_parent(
+        patch_pc, monkeypatch, blocked):
+    shim, api = patch_pc
+    adapter = sys.modules["odin.windows_dirfd"]
+    registry = types.SimpleNamespace()
+    monkeypatch.setattr(adapter, "_shim", lambda: shim)
+    monkeypatch.setattr(shim, "open", lambda *_: 1)
+    monkeypatch.setitem(sys.modules, "odin.tools.apply_patch", MagicMock())
+    shim._folders[2] = shim.folder(1) / "r"
+    shim._folders[3] = shim.folder(2) / "deep"
+    shim._created.update(str(shim.folder(fd)).lower() for fd in (2, 3))
+    closed = []
+    monkeypatch.setattr(adapter, "os", types.SimpleNamespace(close=closed.append))
+    adapter.msvcrt.get_osfhandle.side_effect = lambda fd: fd + 100
+
+    def delete(handle):
+        if handle == 102 and (blocked or 3 not in closed):
+            raise OSError(errno.ENOTEMPTY, "not empty")
+
+    monkeypatch.setattr(api, "delete_by_handle", delete)
+    # As in the shipped package, the adapter is two levels below its root.
+    monkeypatch.setattr(adapter, "__package__", "odin.desktop.platform")
+    adapter.directory_registry_init(registry, "C:/root", rename_noreplace=None)
+    registry._fds.update({("r",): 2, ("r", "deep"): 3})
+    shim.rmdir("deep", dir_fd=2)
+    if blocked:
+        with pytest.raises(OSError, match="not empty"):
+            shim.rmdir("r", dir_fd=1)
+        assert shim.folder(2).name == "r" and closed == [3]
+        runner = MagicMock()
+        runner._entry_info.side_effect = PermissionError("cannot inspect")
+        for fd in (3, 2):
+            adapter._keep_private(shim, runner, {"parent_fd": fd, "name": "stage",
+                                                 "label": str(fd)}, [])
+        runner._entry_info.assert_called_once_with(2, "stage")
+        assert [label for label, _ in shim.unverified] == ["2"]
+    else:
+        shim.rmdir("r", dir_fd=1)
+        assert closed == [3, 2]
+    for fd in reversed(list(registry._fds.values())):
+        shim.close(fd)
+    assert closed == [3, 2, 1]
+
+
+def assert_rename(buffer, size, flags, name):
+    # 64-bit FILE_RENAME_INFORMATION: padded flags, NULL root, byte count, UTF-16 name.
+    encoded = str(name).encode("utf-16-le")
+    data = ctypes.string_at(buffer, size)
+    assert data[:16] == flags.to_bytes(16, "little")
+    assert data[16:20] == len(encoded).to_bytes(4, "little")
+    assert data[20:20 + len(encoded)] == encoded
+
+
+@pytest.mark.parametrize("directory", [True, False])
+def test_patch_rename_does_not_reopen_its_parent(patch_pc, directory):
+    shim, api = patch_pc
+    old = shim.folder(1) / "stage"
+    name = "新 folder 𐐀.txt"
+    if directory:
+        shim._folders[2] = old
+        shim._created.add(str(old).lower())
+        sys.modules["msvcrt"].get_osfhandle.return_value = 0x123456789
+    shim.rename_noreplace("stage", name, src_dir_fd=1, dst_dir_fd=1)
+    api.SetFileInformationByHandle.assert_not_called()
+    native = api.ntdll.NtSetInformationFile
+    native.assert_called_once()
+    handle, iosb, buffer, size, kind = native.call_args.args
+    assert (handle, kind) == (0x123456789, 65)
+    assert ctypes.sizeof(iosb._obj) == 16
+    assert_rename(buffer, size, 2, name)
+    if directory:
+        assert shim.folder(2) == shim.folder(1) / name
+        assert shim._created == {str(shim.folder(fd)).lower() for fd in (1, 2)}
+        api.CloseHandle.assert_not_called()
+    else:
+        assert api.CreateFileW.call_args.args[2] == api.FILE_SHARE_READ | api.FILE_SHARE_WRITE
+        api.CloseHandle.assert_called_once_with(handle)
+
+
+@pytest.mark.parametrize(("status", "code", "number", "exception"), [
+    (0xC0000035, 183, errno.EEXIST, FileExistsError),
+    (0xC0000043, 32, errno.EACCES, PermissionError),
+    (0xC0000022, 5, errno.EACCES, PermissionError),
+    (0xC0000034, 2, errno.ENOENT, FileNotFoundError),
+])
+def test_patch_rename_uses_the_windows_error_and_full_path(
+        patch_pc, status, code, number, exception):
+    shim, api = patch_pc
+    signed = ctypes.c_int32(status).value
+    api.ntdll.NtSetInformationFile.return_value = signed
+    api.ntdll.RtlNtStatusToDosError.return_value = code
+    target = shim.folder(1) / "taken"
+    # Windows OSError selects the subclass from winerror; Linux needs errno instead.
+    api.error = MagicMock(return_value=OSError(number, "error", str(target)))
+    with pytest.raises(exception):
+        shim.rename_noreplace("stage", "taken", src_dir_fd=1, dst_dir_fd=1)
+    api.ntdll.RtlNtStatusToDosError.assert_called_once_with(signed)
+    api.error.assert_called_once_with(code, target)
+    api.SetFileInformationByHandle.assert_not_called()
+    api.CloseHandle.assert_called_once_with(0x123456789)
+
+
+def test_patch_rename_on_windows_without_class_65(patch_pc):
+    shim, api = patch_pc
+    api.ntdll.NtSetInformationFile.return_value = ctypes.c_int32(0xC0000003).value
+    shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+    api.ntdll.NtSetInformationFile.assert_called_once()
+    handle, kind, buffer, size = api.SetFileInformationByHandle.call_args.args
+    assert (handle, kind) == (0x123456789, 22)
+    assert_rename(buffer, size, 2, shim.folder(1) / "new")
+
+
+def test_patch_rename_preserves_the_old_error_if_neither_api_supports_ex(patch_pc):
+    shim, api = patch_pc
+    api.ntdll.NtSetInformationFile.return_value = ctypes.c_int32(0xC0000003).value
+    api.SetFileInformationByHandle.return_value = False
+    api.error = MagicMock(return_value=OSError(errno.EINVAL, "unsupported"))
+    with pytest.raises(OSError, match="unsupported"):
+        shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+    api.ntdll.NtSetInformationFile.assert_called_once()
+    api.SetFileInformationByHandle.assert_called_once()
+    api.error.assert_called_once_with(filename=shim.folder(1) / "new")
+
+
+@pytest.mark.parametrize("code", [32, 5])
+def test_patch_rename_cannot_follow_a_stage_moved_by_another_handle(patch_pc, code):
+    shim, api = patch_pc
+    problem = PermissionError("in use")
+    problem.winerror = code
+    api.CreateFileW.side_effect = [problem, 42]
+    if code == 32:  # An open DELETE handle: only the original full path is safe.
+        shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+        assert api.CreateFileW.call_args.args[2] == 7
+        assert_rename(*api.SetFileInformationByHandle.call_args.args[2:], 2, shim.folder(1) / "new")
+    else:
+        with pytest.raises(PermissionError, match="in use"):
+            shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+        api.CreateFileW.assert_called_once()
+    api.ntdll.NtSetInformationFile.assert_not_called()
+
+
+def test_other_renames_keep_the_full_destination(patch_pc):
+    shim, api = patch_pc
+    shim._folders[2] = PureWindowsPath("C:/elsewhere")
+    shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=2)
+    shim.rename_noreplace("existing", "recovery", src_dir_fd=2, dst_dir_fd=2)
+    sys.modules["odin.windows_files"]._rename(42, shim.folder(1) / "new", replace=True)
+    api.ntdll.NtSetInformationFile.assert_not_called()
+    first, recovery, second = api.SetFileInformationByHandle.call_args_list
+    assert_rename(*first.args[2:], 2, shim.folder(2) / "new")
+    assert_rename(*recovery.args[2:], 2, shim.folder(2) / "recovery")
+    assert_rename(*second.args[2:], 3, shim.folder(1) / "new")
 
 
 @pytest.fixture
