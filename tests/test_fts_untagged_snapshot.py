@@ -48,6 +48,18 @@ def consistent(index, channels):
     return {str(c): not index.channel_needs_reconciliation(str(c)) for c in channels}
 
 
+def check_pass(logger, index, *, indexed, full):
+    statements = []
+    index._conn.set_trace_callback(statements.append)
+    try:
+        assert logger.index_to_fts(index) == indexed
+    finally:
+        index._conn.set_trace_callback(None)
+    assert sum(BATCHED_UNTAGGED in sql for sql in statements) == int(full)
+    if not full:
+        assert not any(PER_CHANNEL_UNTAGGED in sql for sql in statements)
+
+
 def test_snapshot_matches_the_fresh_predicate_in_every_state(tmp_path):
     logger, index = build(tmp_path)
     logger.log_message(msg(901, 7, content=""))  # an empty-content-only channel
@@ -244,10 +256,70 @@ def test_a_closed_index_has_no_snapshot_and_refuses_the_cached_check(tmp_path):
 
     _logger, index = build(tmp_path, channels=(1,))
     index._conn.close()
+    assert index.channel_check_version() is None
     index._conn = None
+    assert index.channel_check_version() is None
     assert index.untagged_channel_snapshot() is None
     with pytest.raises(SearchExecutionError):
         index.channel_needs_reconciliation_cached("1", frozenset())
+
+
+def test_unavailable_version_forces_this_and_the_next_full_check(tmp_path):
+    logger, index = build(tmp_path, channels=(1,))
+    check_pass(logger, index, indexed=0, full=False)
+
+    def deny_version(action, name, value, database, source):
+        if action == sqlite3.SQLITE_PRAGMA and name == "data_version":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    index._conn.set_authorizer(deny_version)
+    try:
+        assert index.channel_check_version() is None
+        check_pass(logger, index, indexed=0, full=True)
+    finally:
+        index._conn.set_authorizer(None)
+    check_pass(logger, index, indexed=0, full=True)
+    check_pass(logger, index, indexed=0, full=False)
+
+
+def test_failed_clear_rolls_back_and_forces_a_full_check(tmp_path):
+    logger, index = build(tmp_path, channels=(1, 2))
+    conn = index._conn
+
+    def tables():
+        return [conn.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid").fetchall()
+                for table in ("channel_log_fts", "channel_log_identity", "channel_log_cursor")]
+
+    conn.execute("CREATE TEMP TRIGGER fail_clear BEFORE DELETE ON channel_log_identity "
+                 "BEGIN SELECT RAISE(ABORT, 'failed after FTS delete'); END")
+    check_pass(logger, index, indexed=0, full=False)
+    before = tables()
+    assert index.clear_channel_logs() is False
+    assert not conn.in_transaction
+    assert tables() == before
+    check_pass(logger, index, indexed=0, full=True)
+
+
+def test_damaged_channel_with_empty_log_retries_until_records_return(tmp_path):
+    logger, index = build(tmp_path, channels=(1, 2))
+    path = tmp_path / "logs" / "1.jsonl"
+    records = path.read_bytes()
+    path.write_bytes(b"")
+    untagged_row(index, 1)
+    before = rowids(index, 1)
+    for identity in (250, 251):
+        logger.log_message(msg(identity, 2))
+        check_pass(logger, index, indexed=1, full=True)
+        assert rowids(index, 1) == before
+        assert consistent(index, (1, 2)) == {"1": False, "2": True}
+    assert len(rowids(index, 2)) == 5
+
+    path.write_bytes(records)
+    check_pass(logger, index, indexed=3, full=True)
+    assert len(rowids(index, 1)) == 3
+    assert consistent(index, (1, 2)) == {"1": True, "2": True}
+    check_pass(logger, index, indexed=0, full=False)
 
 
 def test_restart_finds_stale_index(tmp_path):
