@@ -384,9 +384,12 @@ class WindowsOs:
         """Atomic, and never over an existing entry (``renameat2(RENAME_NOREPLACE)``)."""
         old = self._path(source, src_dir_fd)
         new = self._path(destination, dst_dir_fd)
+        # Even a move publishes a stage made in the destination's own folder.
+        same_parent = src_dir_fd == dst_dir_fd
         held = self._held(old)
         if held is not None:
-            win32.rename_by_handle(msvcrt.get_osfhandle(held), new, replace=False)
+            win32.rename_by_handle(msvcrt.get_osfhandle(held), new, replace=False,
+                                   same_parent=same_parent)
             for fd, folder in list(self._folders.items()):  # the folder and what it holds
                 if folder == old or old in folder.parents:
                     self._folders[fd] = new / folder.relative_to(old)
@@ -398,7 +401,7 @@ class WindowsOs:
         handle = win32.create_file(old, win32.DELETE | win32.FILE_READ_ATTRIBUTES, _ALL_SHARE,
                                    win32.OPEN_EXISTING, _NO_FOLLOW)
         try:
-            win32.rename_by_handle(handle, new, replace=False)
+            win32.rename_by_handle(handle, new, replace=False, same_parent=same_parent)
         finally:
             win32.close(handle)
 

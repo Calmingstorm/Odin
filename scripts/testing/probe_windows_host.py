@@ -207,11 +207,12 @@ async def patches(c: Checks) -> None:
     ok, output = await c.tool("apply_patch", root=c.folder, patch_text=_patch(
         "*** Add File: deep/er/new.txt", "+héllo ✓",
         "*** Update File: keep.txt", "@@", " alpha", "-beta", "+gamma",
-        "*** Update File: old.txt", "*** Move to: moved/New.txt", "@@", "-one", "+three",
+        "*** Update File: old.txt", "*** Move to: moved/新 folder/New é.txt",
+        "@@", "-one", "+three",
         "*** Delete File: gone.txt"))
     c.check("patches: add, update, move and delete", ok and "Applied patch" in output, output)
-    seen = await asyncio.gather(*map(c.content, ("deep\\er\\new.txt", "keep.txt",
-                                                 "moved\\New.txt", "gone.txt", "old.txt")))
+    seen = await asyncio.gather(*map(c.content, (
+        "deep\\er\\new.txt", "keep.txt", "moved\\新 folder\\New é.txt", "gone.txt", "old.txt")))
     c.check("patches: the files hold what they should, line ends kept", seen == [
         "héllo ✓\n".encode(), b"alpha\r\ngamma\r\n", b"three\n", None, None], seen)
     ok, output = await c.tool("apply_patch", root=c.folder, patch_text=_patch(
@@ -219,6 +220,20 @@ async def patches(c: Checks) -> None:
         "*** Update File: missing.txt", "@@", "-a", "+b"))
     c.check("patches: one bad part changes nothing", not ok
             and await c.content("keep.txt") == b"alpha\r\ngamma\r\n", output)
+    # On case-insensitive NTFS both adds validate. The second sees the first
+    # only at commit, after the move and the first add have been published.
+    await c.write("source.txt", b"original\r\n")
+    ok, output = await c.tool("apply_patch", root=c.folder, patch_text=_patch(
+        "*** Update File: source.txt", "*** Move to: rollback/deep/moved.txt",
+        "@@", "-original", "+changed",
+        "*** Add File: rollback/deep/first.txt", "+one",
+        "*** Add File: rollback/deep/FIRST.txt", "+two"))
+    exists = await c.run(f"Test-Path -LiteralPath {ps_quote(c.path('rollback'))}")
+    c.check("patches: a late collision restores the source and removes the new tree",
+            not ok and "commit failed; rollback completed" in output
+            and "target changed before commit: rollback/deep/FIRST.txt" in output
+            and exists.strip() == "False" and await c.content("source.txt") == b"original\r\n",
+            (output, exists))
     left = await c.run(f"@(Get-ChildItem '{c.folder}' -Recurse -Force -Filter '.odin-*').Count")
     c.check("patches: nothing of a patch is left behind", left.strip() == "0", left)
 
