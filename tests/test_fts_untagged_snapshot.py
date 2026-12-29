@@ -1,4 +1,4 @@
-"""One untagged-row scan per indexing pass, with every other consistency check fresh.
+"""One untagged-row scan per full check; idle passes use point lookups.
 
 The per-channel untagged probe scans the whole FTS5 table (``channel_id`` is
 UNINDEXED) once per channel. The pass now takes that predicate from a single
@@ -67,14 +67,20 @@ def test_snapshot_matches_the_fresh_predicate_in_every_state(tmp_path):
     assert [c for c in "1234567" if index.channel_needs_reconciliation(c)] == ["2", "3", "4", "5"]
 
 
-def test_healthy_pass_runs_one_untagged_scan(tmp_path):
-    logger, index = build(tmp_path)
+def test_first_pass_runs_one_untagged_scan_then_skips_it(tmp_path):
+    _, index = build(tmp_path)
+    logger = ChannelLogger(tmp_path / "logs")
     statements = []
     index._conn.set_trace_callback(statements.append)
     assert logger.index_to_fts(index) == 0
     index._conn.set_trace_callback(None)
     assert sum(BATCHED_UNTAGGED in s for s in statements) == 1
     assert not [s for s in statements if PER_CHANNEL_UNTAGGED in s]
+    statements.clear()
+    index._conn.set_trace_callback(statements.append)
+    assert logger.index_to_fts(index) == 0
+    index._conn.set_trace_callback(None)
+    assert not [s for s in statements if "NOT EXISTS" in s]
 
 
 def test_one_pass_repairs_several_channels_including_a_later_dangling_mapping(tmp_path):
@@ -90,7 +96,8 @@ def test_one_pass_repairs_several_channels_including_a_later_dangling_mapping(tm
 
 
 def test_flagged_but_healthy_channel_is_not_rebuilt(tmp_path, monkeypatch):
-    logger, index = build(tmp_path, channels=(1,))
+    _, index = build(tmp_path, channels=(1,))
+    logger = ChannelLogger(tmp_path / "logs")
     before = rowids(index, 1)
     monkeypatch.setattr(index, "untagged_channel_snapshot", lambda: frozenset({"1"}))
     assert logger.index_to_fts(index) == 0  # the in-lock recheck acknowledges "empty"
@@ -128,7 +135,8 @@ def test_fault_after_a_healthy_pass_is_repaired_on_the_next_pass(tmp_path):
 
 
 def test_unavailable_snapshot_uses_fresh_checks_and_keeps_progress_rules(tmp_path, monkeypatch):
-    logger, index = build(tmp_path, channels=(1, 2))
+    _, index = build(tmp_path, channels=(1, 2))
+    logger = ChannelLogger(tmp_path / "logs")
     monkeypatch.setattr(index, "untagged_channel_snapshot", lambda: None)
     fresh = index.channel_needs_reconciliation
     calls = []
@@ -176,12 +184,14 @@ def test_snapshot_query_failure_is_unavailable_not_healthy(tmp_path):
 def test_untagged_row_written_mid_pass_waits_for_the_next_pass(tmp_path, monkeypatch):
     """Boundary: production has one channel-row writer (this indexer). A row inserted by
     an unsupported writer after the snapshot is found by the next pass, not this one."""
-    logger, index = build(tmp_path, channels=(1, 2))
+    _, index = build(tmp_path, channels=(1, 2))
+    logger = ChannelLogger(tmp_path / "logs")
     taken = index.untagged_channel_snapshot
 
     def snapshot_then_foreign_write():
         result = taken()
-        untagged_row(index, 2, "foreign mid-pass write")
+        with sqlite3.connect(tmp_path / "fts.db") as other:
+            other.execute("INSERT INTO channel_log_fts(channel_id, content) VALUES ('2', 'x')")
         return result
 
     monkeypatch.setattr(index, "untagged_channel_snapshot", snapshot_then_foreign_write)
@@ -238,3 +248,66 @@ def test_a_closed_index_has_no_snapshot_and_refuses_the_cached_check(tmp_path):
     assert index.untagged_channel_snapshot() is None
     with pytest.raises(SearchExecutionError):
         index.channel_needs_reconciliation_cached("1", frozenset())
+
+
+def test_restart_finds_stale_index(tmp_path):
+    logger, index = build(tmp_path, channels=(1,))
+    untagged_row(index, 1)
+    index._conn.close()
+    index = FullTextIndex(str(tmp_path / "fts.db"))
+    assert logger.index_to_fts(index) == 3
+    assert not index.channel_needs_reconciliation("1")
+
+
+def test_external_commit_finds_dangling_identity_and_indexes_append(tmp_path):
+    logger, index = build(tmp_path, channels=(1, 2))
+    with sqlite3.connect(tmp_path / "fts.db") as other:
+        other.execute("DELETE FROM channel_log_fts WHERE rowid=?", (rowids(index, 1)[0],))
+    logger.log_message(msg(250, 2))
+    assert logger.index_to_fts(index) == 4
+    assert consistent(index, (1, 2)) == {"1": True, "2": True}
+
+
+def test_failed_local_write_rechecks_even_without_sqlite_changes(tmp_path):
+    logger, index = build(tmp_path, channels=(1,))
+    # Simulate silent damage within a trusted write. Neither data_version nor
+    # untracked changes can detect it; the subsequent failure must invalidate.
+    index._conn.execute("CREATE TEMP TRIGGER damage AFTER INSERT ON channel_log_cursor "
+                        "BEGIN INSERT INTO channel_log_identity VALUES ('1','gone',99999); END")
+    logger.log_message(msg(150, 1))
+    assert logger.index_to_fts(index) == 1
+    index._conn.execute("DROP TRIGGER damage")
+    assert index.channel_needs_reconciliation("1")
+    version = index.channel_check_version()
+    index._conn.execute("CREATE TEMP TRIGGER fail BEFORE INSERT ON channel_log_cursor "
+                        "BEGIN SELECT RAISE(ABORT, 'failure'); END")
+    assert index.index_channel_batch([], channel_id="1", cursor_identity="x").status == "error"
+    index._conn.execute("DROP TRIGGER fail")
+    assert index.channel_check_version() != version
+    assert logger.index_to_fts(index) == 4
+    assert not index.channel_needs_reconciliation("1")
+
+
+def test_idle_sqlite_steps_with_empty_log(tmp_path):
+    def steps(size):
+        root = tmp_path / str(size)
+        logger, index = build(root, channels=(1,), per_channel=size)
+        assert logger.index_to_fts(index) == 0
+        assert index.index_session("s", "text", "1", 1)
+        assert index.index_knowledge_chunk("k", "text", "source", 0)
+        calls = []
+        sql = []
+        index._conn.set_trace_callback(sql.append)
+        index._conn.set_progress_handler(lambda: calls.append(1) or 0, 1)
+        assert logger.index_to_fts(index) == 0
+        index._conn.set_progress_handler(None, 0)
+        # Reconciliation installs its own deadline handler, so use SQL trace
+        # for the empty file case rather than silently counting a partial pass.
+        (root / "logs" / "empty.jsonl").touch()
+        assert logger.index_to_fts(index) == 0
+        sql.clear()
+        assert logger.index_to_fts(index) == 0
+        assert not any("NOT EXISTS" in statement for statement in sql)
+        return len(calls)
+
+    assert 0 < steps(2000) <= steps(10) + 10
