@@ -737,9 +737,8 @@ async def test_http_400_overflow_names_the_account_that_rejected_it_after_rotati
     from src.llm.account_key import opaque_account_key
 
     body = {"error": {"type": "invalid_request_error", "code": "context_length_exceeded"}}
-    client, counts = _client_with(
-        monkeypatch, [_http_error(429, {"error": {"type": "rate_limit"}}), _http_error(400, body)]
-    )
+    quota = _http_error(429, {"error": {"type": "usage_not_included"}})
+    client, counts = _client_with(monkeypatch, [quota, _http_error(400, body)])
     client.auth = _RotatingAuth()
     with pytest.raises(LLMRequestError) as ei:
         await _send(client)

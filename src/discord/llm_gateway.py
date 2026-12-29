@@ -32,6 +32,7 @@ from ..llm import CodexChatClient, OllamaClient, OpenAICompatibleClient
 from ..llm.circuit_breaker import CircuitOpenError
 from ..llm.codex_auth import CodexAuthPool
 from ..llm.errors import (
+    CodexThrottleError,
     LLMCapacityError,
     LLMNotConfiguredError,
     LLMRequestError,
@@ -302,6 +303,10 @@ class LLMGateway:
         """Attach LLM-backed compaction and reflection callbacks using the active provider."""
         codex = self.codex_client
         if codex is not None and hasattr(codex, "audio_enabled"):
+            codex.recovery_policy = self.recovery_policy
+            auxiliary = getattr(self.auxiliary_llm_client, "aux_client", None)
+            if auxiliary is not None and hasattr(auxiliary, "recovery_policy"):
+                auxiliary.recovery_policy = self.recovery_policy
             # A pinned generation can outlive a provider switch or pool swap.
             codex.audio_enabled = lambda: self.active_client is codex
             # The listener records a separate request under audio_listener,
@@ -611,6 +616,7 @@ class LLMGateway:
             request_timeout=build.request_timeout,
             stream_stall_timeout=build.stream_stall_timeout,
         )
+        candidate_client.recovery_policy = self.recovery_policy
         candidate = AuxiliaryLLMClient(
             aux_client=candidate_client,
             primary_client=primary,
@@ -1142,7 +1148,7 @@ class LLMGateway:
                         self.subsystem_guard.mark_degraded_transient(
                             guard_key, str(exc)[:200], expires_in=120.0
                         )
-                    elif not isinstance(exc, LLMRequestError):
+                    elif not isinstance(exc, (LLMRequestError, CodexThrottleError)):
                         self.subsystem_guard.record_failure(guard_key, str(exc))
                 raise
             if self.subsystem_guard is not None:

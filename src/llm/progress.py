@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-ProgressKind = Literal["wire", "substantive", "retry", "discarded"]
+ProgressKind = Literal["wire", "substantive", "retry", "discarded", "throttle"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +22,7 @@ class GenerationProgress:
     discarded_tool_argument_chars: int = 0
     text_chars: int = 0
     tool_argument_chars: int = 0
+    wait_seconds: float = 0.0
 
 
 GenerationProgressObserver = Callable[[GenerationProgress], None]

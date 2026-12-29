@@ -2,7 +2,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -12,6 +12,7 @@ from src.llm.account_key import opaque_account_key
 from src.llm.errors import LLMRateLimitError
 from src.llm.openai_codex import CodexChatClient, CodexStreamError
 from tests.test_codex_account_mutation_regressions import creds, setup
+from tests.test_codex_reliability import QUOTA_BODY
 
 OLD_HEADERS = {
     "x-codex-primary-used-percent": "25",
@@ -157,7 +158,7 @@ async def test_reply_recovers_only_the_serving_account(tmp_path, monkeypatch, re
     session = SimpleNamespace(post=lambda *args, **kwargs: Response())
     monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=session))
     monkeypatch.setattr("src.llm.openai_codex._read_error_body_bounded",
-                        AsyncMock(return_value=(b'{"error":{"message":"slow down"}}', False)))
+                        AsyncMock(return_value=(QUOTA_BODY, False)))
 
     async def reader(response):
         if reply == "stream_failure":
@@ -194,19 +195,25 @@ async def test_reply_recovers_only_the_serving_account(tmp_path, monkeypatch, re
 
 
 @pytest.mark.asyncio
-async def test_429_then_other_account_success_only_clears_successful_account(tmp_path, monkeypatch):
+@pytest.mark.parametrize("quota", [True, False], ids=["quota", "throttle"])
+async def test_429_then_other_account_success_only_clears_successful_account(
+    tmp_path, monkeypatch, quota,
+):
     _, pool, *_ = setup(tmp_path, [creds("A"), creds("B")])
+    await pool.set_active(0)
     mark(pool, 0)
     mark(pool, 1)
     client = CodexChatClient(pool, "synthetic-model", max_retries=2)
+    failures = Mock(wraps=client.breaker.record_failure)
+    monkeypatch.setattr(client.breaker, "record_failure", failures)
     calls = []
 
     class Response:
-        headers = {}
         content = None
 
         def __init__(self, status):
             self.status = status
+            self.headers = {"Retry-After": "99999"} if status == 429 else {}
 
         async def __aenter__(self):
             return self
@@ -220,12 +227,16 @@ async def test_429_then_other_account_success_only_clears_successful_account(tmp
 
     monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=SimpleNamespace(post=post)))
     monkeypatch.setattr("src.llm.openai_codex._read_error_body_bounded",
-                        AsyncMock(return_value=(b'{"error":{"message":"slow down"}}', False)))
+                        AsyncMock(return_value=(QUOTA_BODY if quota else b"", False)))
     monkeypatch.setattr("src.llm.openai_codex.asyncio.sleep", AsyncMock())
     result = await client._send_with_retries(
         {"model": "synthetic-model"}, AsyncMock(return_value="healthy B reply"), lambda r: not r,
     )
     assert result == "healthy B reply"
     assert calls == ["A", "B"]
+    assert failures.call_count == int(quota)  # success resets the breaker's live count
     assert pool.quota_check_failure(0) == "HTTP 401"
     assert pool.quota_check_failure(1) is None
+    assert pool._accounts[0].is_rate_limited() is quota
+    assert pool.get_account_id() == ("B" if quota else "A")
+    assert pool._manual_active_index == (None if quota else 0)

@@ -17,8 +17,14 @@ from typing import TYPE_CHECKING, Any
 
 from ..odin_log import get_logger
 from .circuit_breaker import CircuitOpenError
+from .codex_throttle import ThrottleRoute, throttle_scope
 from .cost_tracker import CostTracker
-from .errors import LLMIncompleteResponseError, LLMRequestError, is_content_refusal
+from .errors import (
+    CodexThrottleError,
+    LLMIncompleteResponseError,
+    LLMRequestError,
+    is_content_refusal,
+)
 
 if TYPE_CHECKING:
     pass
@@ -114,9 +120,18 @@ class AuxiliaryLLMClient:
             aux_lease = getattr(self.aux_client, "generation_lease", None)
             async with aux_lease() if aux_lease else contextlib.nullcontext():
                 async with lease() if lease else contextlib.nullcontext():
-                    return await self._chat_aux(
-                        messages, system, task, max_tokens, primary, primary_model,
+                    # A transport/empty fallback after a throttle must inherit
+                    # outstanding account delays and the time already spent.
+                    policy = getattr(self.aux_client, "recovery_policy", None)
+                    scope = (
+                        throttle_scope(ThrottleRoute(policy().deadline_seconds))
+                        if self.provider == "codex" and policy is not None
+                        else contextlib.nullcontext()
                     )
+                    with scope:
+                        return await self._chat_aux(
+                            messages, system, task, max_tokens, primary, primary_model,
+                        )
 
     async def _chat_aux(
         self,
@@ -127,16 +142,28 @@ class AuxiliaryLLMClient:
         primary_client=None,
         primary_model=None,
     ) -> str:
+        primary = primary_client if primary_client is not None else self.primary_client
+        auth = getattr(self.aux_client, "auth", None)
+        shared = primary is self.aux_client or (
+            auth is not None and getattr(primary, "auth", None) is auth
+        )
         try:
             kwargs: dict[str, Any] = {"max_tokens": max_tokens}
             if self.provider != "codex":
                 kwargs["model"] = self.model
-            result = await self.aux_client.chat(messages, system, **kwargs)
+            # A distinct primary is itself a ready alternative. Try the other
+            # Codex logins first, but don't sleep before using that fallback.
+            immediate = self.provider == "codex" and primary is not None and not shared
+            with throttle_scope(ThrottleRoute(0)) if immediate else contextlib.nullcontext():
+                result = await self.aux_client.chat(messages, system, **kwargs)
             if result:
                 self._aux_calls += 1
                 self._track_cost(task, client=self.aux_client, model=self.model, result=result)
                 return result
             log.warning("Auxiliary LLM returned empty response for %s, falling back", task)
+        except CodexThrottleError:
+            if shared or primary is None:
+                raise  # Don't restart the wait budget on the same accounts.
         except LLMIncompleteResponseError:
             # An accepted partial generation must not be retried away via fallback.
             raise
@@ -156,7 +183,6 @@ class AuxiliaryLLMClient:
             log.warning("Auxiliary LLM error for %s: %s, falling back", task, exc)
 
         self._fallback_calls += 1
-        primary = primary_client if primary_client is not None else self.primary_client
         kwargs = {"max_tokens": max_tokens}
         if primary_model:
             kwargs["model"] = primary_model

@@ -8,7 +8,7 @@ raw page reached chat (boundary side covered in the sanitization tests).
 These pin the settled classification matrix (design-reviewed with Odin,
 2026-08-14):
 
-    401 / 429            -> dedicated branches, control flow bit-exact
+    401 / 429            -> dedicated auth and quota/throttle branches
     500/502/503/504      -> transport, regardless of body shape
     other non-2xx        -> JSON *object* body = request-class fast-fail;
                             anything else (HTML / empty / non-dict JSON /
@@ -24,6 +24,7 @@ import json
 
 import pytest
 
+from src.llm import errors
 from src.llm.errors import (
     LLMAuthError,
     LLMCapacityError,
@@ -46,6 +47,11 @@ HTML_PAGE = (
 JSON_ERROR = json.dumps(
     {"error": {"message": "The model `gpt-bogus` does not exist", "type": "invalid_request_error"}}
 ).encode()
+FULL_WINDOW = {
+    "x-codex-primary-used-percent": "100",
+    "x-codex-primary-window-minutes": "300",
+    "x-codex-primary-reset-after-seconds": "120",
+}
 
 
 class FakeContent:
@@ -372,7 +378,7 @@ class TestDedicatedBranchesUnchanged:
         auth = FakeSingleAuth()
         client = _client(max_retries=1, auth=auth)
         session = FakeSession([
-            FakeResp(429, body=HTML_PAGE, headers={"Content-Type": "text/html"}),
+            FakeResp(429, body=HTML_PAGE, headers={"Content-Type": "text/html", **FULL_WINDOW}),
         ])
         _wire(monkeypatch, client, session)
 
@@ -382,6 +388,23 @@ class TestDedicatedBranchesUnchanged:
         msg = str(ei.value)
         assert "429" in msg
         assert "<html" not in msg.lower()
+
+    async def test_html_429_without_full_window_is_a_clean_throttle(self, monkeypatch, caplog):
+        auth = FakeSingleAuth()
+        client = _client(max_retries=1, auth=auth)
+        session = FakeSession([FakeResp(429, body=HTML_PAGE, headers={
+            "Content-Type": "text/html", "Retry-After": "99999",
+        })])
+        _wire(monkeypatch, client, session)
+
+        with pytest.raises(LLMRateLimitError) as ei:
+            await client._stream_request({"model": "m"})
+        assert session.calls == 1
+        assert not auth.limited and client.breaker._failure_count == 0
+        assert isinstance(ei.value, errors.CodexThrottleError)
+        for text in (str(ei.value), caplog.text):
+            assert "<html" not in text.lower()
+            assert "@everyone" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +432,8 @@ class TestRaiseSiteInvariant:
 
         auth.force_refresh = refresh_fails
         client = _client(max_retries=1, auth=auth)
-        session = FakeSession([FakeResp(status, body=body)])
+        headers = FULL_WINDOW if status == 429 else {}
+        session = FakeSession([FakeResp(status, body=body, headers=headers)])
         _wire(monkeypatch, client, session)
 
         with pytest.raises(exc_type) as ei:

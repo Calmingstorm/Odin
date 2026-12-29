@@ -138,6 +138,9 @@ class CodexAuth:
         self._path = Path(credentials_path)
         self._credentials: dict | None = None
         self._refresh_lock = asyncio.Lock()
+        # Legacy credentials may have no account ID. Follow the auth, never
+        # its reusable slot or a bearer that changes on refresh.
+        self._request_key = uuid.uuid4().hex
         # Called with the new creds dict after every successful _save().
         # OpenAI refresh tokens are single-use, so whoever owns the canonical
         # multi-account file must see every rotation — otherwise a restart
@@ -521,11 +524,13 @@ class _PinnedAccountIndex(int):
 
     _pool: CodexAuthPool
     _auth: CodexAuth
+    _request_account: tuple[str, str]
 
     def __new__(cls, index: int, pool: CodexAuthPool, auth: CodexAuth) -> _PinnedAccountIndex:
         lease = super().__new__(cls, index)
         lease._pool = pool
         lease._auth = auth
+        lease._request_account = pool.request_account(index)
         return lease
 
 
@@ -1087,6 +1092,68 @@ class CodexAuthPool:
                 raise LLMAuthError("Codex account changed during acquisition.", provider="codex")
             return token, auth.get_account_id(), _PinnedAccountIndex(index, self, auth)
 
+    def request_account(self, index: int) -> tuple[str, str]:
+        """Routing key and display-safe label at acquisition, even after removal.
+
+        Pass the intact lease from acquire, not int(lease). A literal index
+        describes the current occupant. Duplicate logins share a throttle key.
+        """
+        if isinstance(index, _PinnedAccountIndex):
+            return index._request_account
+        auth = self._accounts[index]
+        return self._quota_key(index) or auth._request_key, self.account_display_name(index)
+
+    def _ready_for_request(self, index: int, preferred: str | None) -> bool:
+        auth = self._accounts[index]
+        # Only a retry of the manually selected identity inherits acquire's
+        # override of passive quota. Real exhaustion clears it in mark_limited.
+        manual = (index == getattr(self, "_manual_active_index", None)
+                  and preferred == self.request_account(index)[0])
+        return (auth.is_configured() and not auth.is_rate_limited()
+                and (manual or self._quota_reset(index) is None))
+
+    async def acquire_ready_for_request(
+        self, excluded: set[str], preferred: str | None = None,
+    ) -> tuple[str, str, int] | None:
+        """Borrow a ready login for one request, without rotating or benching.
+
+        Prefer the waited-on identity, then scan from the active account in
+        pool order. Exclusions always win. Unlike acquire(), never probe an
+        exhausted account just because every alternative is unavailable.
+        """
+        attempted: set[CodexAuth] = set()
+        while True:
+            async with self._pool_lock:
+                candidate = None
+                count = len(self._accounts)
+                for offset in range(count):
+                    index = (self._current_index + offset) % count
+                    auth = self._accounts[index]
+                    if auth in attempted or not self._ready_for_request(index, preferred):
+                        continue
+                    key, _ = self.request_account(index)
+                    if key in excluded:
+                        continue
+                    if candidate is None or key == preferred:
+                        candidate = auth
+                    if preferred is None or key == preferred:
+                        break
+                if candidate is None:
+                    return None
+                attempted.add(candidate)
+
+            # A refresh can outlive removal, reorder, or another request's
+            # quota refusal. Rebind the lease, then check the *new* identity
+            # and readiness before handing it out. Rescan on any such race.
+            try:
+                token = await candidate.get_access_token()
+                token, account_id, lease = await self._acquired(token, candidate)
+            except Exception:
+                continue
+            if (self.request_account(lease)[0] not in excluded
+                    and self._ready_for_request(lease, preferred)):
+                return token, account_id or "", lease
+
     async def acquire(self) -> tuple[str, str | None, int]:
         """Pick a healthy account and return (access_token, account_id, index).
 
@@ -1103,7 +1170,7 @@ class CodexAuthPool:
             raise LLMAuthError("No Codex credentials configured.", provider="codex")
         errors: list[tuple[int, str]] = []
         # A WebUI activation is an explicit operator override. Honour it until
-        # that account itself receives an actual 429; passive quota snapshots
+        # that account itself exhausts its allowance; passive quota snapshots
         # must not immediately undo the operator's choice.
         manual_index = getattr(self, "_manual_active_index", None)
         if manual_index is not None:

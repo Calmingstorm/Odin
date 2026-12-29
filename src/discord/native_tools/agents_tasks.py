@@ -1110,6 +1110,7 @@ class AgentTaskTools:
         reasoning_capable: bool = True,
         system_provider: Callable[[], str] | None = None,
         progress_observer=None,
+        step_deadline: float | None = None,
     ):
         """One agent LLM generation through the shared recovery policy.
 
@@ -1171,8 +1172,12 @@ class AgentTaskTools:
                 request_kwargs["apply_reasoning"] = reasoning_capable
             return await client.chat_with_tools(**request_kwargs)
 
+        throttle_options: dict[str, Any] = {}
+        if provider == "codex":
+            throttle_options = {"wait_on_throttle": True, "step_deadline": step_deadline}
         resp = await generate_with_recovery(
             _attempt, policy=policy, breaker=breaker, generation_client=client,
+            **throttle_options,
         )
         # Bypass-path success clears a latched llm_* guard key — provenance
         # only, never the post-await active provider.
@@ -1439,6 +1444,7 @@ class AgentTaskTools:
                     user_id,
                 ),
                 progress_observer=generation_state.get("progress_observer"),
+                step_deadline=generation_state.get("step_deadline"),
             )
             return {
                 "text": resp.text,
