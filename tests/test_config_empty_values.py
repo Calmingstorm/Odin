@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from src.config.persistence import _load_document, _patch_config_paths
+from src.config.webhook_text import _content_end, _entry, _source_nodes, _yaml
 
 
 def _save(tmp_path, text, keys, value):
@@ -82,6 +83,125 @@ def test_anchored_router_value(tmp_path, anchored, replace_block):
     router = yaml.safe_load(text)["openai_compatible"]["openrouter"]
     updated = {"sort": None} if replace_block else {**router, "reasoning_effort": "low"}
     _save(tmp_path, text, ("openai_compatible", "openrouter"), updated)
+
+
+PINS = """openai_compatible:
+  openrouter:
+    sort: latency   # quick first
+    reasoning_effort: high  # my note
+    model_pins:
+      a/one: &provider
+        - x
+        - y
+      b/two: *provider
+    data_collection: deny
+"""
+NULLS = """openai_compatible:
+  openrouter:
+    sort: &unset%s
+    reasoning_effort: high  # my note
+    data_collection: *unset
+    allow_fallbacks:
+"""
+FLOW = """openai_compatible:
+  openrouter: {sort: &unset , reasoning_effort: high, data_collection: *unset}
+"""
+LISTS = """agents:
+  auto_model_allowlist:
+    - &m gpt-6-luna
+    - gpt-6.2-sol
+  model_selection_hints: {}
+tools:
+  tool_timeouts: &t
+    run_command:
+    web_search: 30
+"""
+ROUTER_PATH = ("openai_compatible", "openrouter")
+TIMEOUTS = ("tools", "tool_timeouts")
+PIN_NOTES = ("&provider", "*provider", "# my note", "# quick first")
+UNSET_NOTES = ("&unset", "*unset", "# my note")
+
+
+def _pin(key, provider):
+    return lambda d: {**d, "model_pins": {**d["model_pins"], key: [provider]}}
+
+
+@pytest.mark.parametrize(
+    "text,keys,change,keep",
+    [
+        (PINS, ROUTER_PATH, lambda d: dict(d, reasoning_effort="low"), PIN_NOTES),
+        (PINS, ROUTER_PATH, lambda d: {k: v for k, v in d.items() if k != "sort"}, PIN_NOTES[:-1]),
+        (PINS, ROUTER_PATH, _pin("c/three", "z"), PIN_NOTES),
+        # Replacing the definition itself can require a round-trip dump, as in 4.46.1.
+        (PINS, ROUTER_PATH, _pin("a/one", "q"), ()),
+        (PINS, ROUTER_PATH, _pin("b/two", "q"), ("&provider", "# my note", "# quick first")),
+        *[
+            (NULLS % filler, ROUTER_PATH, edit, keep)
+            for filler in ("", " latency")
+            for edit, keep in [
+                (lambda d: dict(d, reasoning_effort="low"), UNSET_NOTES),
+                (lambda d: {"sort": d["sort"]}, ("&unset",)),
+                (lambda d: dict(d, sort="price"), ()),
+                (lambda d: dict(d, data_collection="deny"), ("&unset", "# my note")),
+                (lambda d: dict(d, allow_fallbacks=True), UNSET_NOTES),
+            ]
+        ],
+        (FLOW, ROUTER_PATH, lambda d: dict(d, reasoning_effort="low"), ()),
+        (FLOW, ROUTER_PATH, lambda d: dict(d, sort="price"), ()),
+        # An unused anchor on the edited block can also be dropped by 4.46.1.
+        (LISTS, TIMEOUTS, lambda d: dict(d, web_search=45), ()),
+        (LISTS, TIMEOUTS, lambda d: dict(d, run_command=45), ()),
+        (LISTS, ("agents", "auto_model_allowlist"), lambda d: [*d, "gpt-6.3-astra"], ("&m",)),
+    ],
+    ids=[
+        "pins-effort",
+        "remove-sort",
+        "add-pin",
+        "replace-definition",
+        "replace-alias",
+        *[
+            f"{kind}-{edit}"
+            for kind in ("blank", "filled")
+            for edit in ("effort", "sort-only", "sort", "alias", "fallbacks")
+        ],
+        "flow-effort",
+        "flow-sort",
+        "block-timeout",
+        "block-blank",
+        "append-model",
+    ],
+)
+def test_anchor_edits(tmp_path, text, keys, change, keep):
+    text += "timezone: UTC\n"
+    old = yaml.safe_load(text)
+    for key in keys:
+        old = old[key]
+    saved = _save(tmp_path, text, keys, change(old)).decode()
+    for fragment in keep:
+        assert saved.count(fragment) == 1
+
+
+def test_anchor_source_positions():
+    text = """base: &base
+  &name sort: !!null &empty
+  other: &tagged !!null
+copy:
+  <<: *base
+  *name :
+  nested: &items [*empty, *tagged, *items]
+"""
+    root = _source_nodes(text, list(_yaml().scan(text)))
+    _, base = _entry(root, "base")
+    _, copy = _entry(root, "copy")
+    assert _entry(base, "sort")[1].end_mark.index == text.index("\n  other")
+    assert _entry(base, "other")[1].end_mark.index == text.index("\ncopy")
+    _, merge = _entry(copy, "<<")
+    key, empty = _entry(copy, "sort")
+    assert empty.end_mark.index == text.index("\n  nested")
+    _, items = _entry(copy, "nested")
+    aliases = [merge, key, *items.value]
+    spans = [text[n.start_mark.index : _content_end(n)] for n in aliases]
+    assert spans == ["*base", "*name", "*empty", "*tagged", "*items"]
 
 
 HOST = "tools:\n  hosts:\n    a:\n      address: 192.0.2.1\n      description:\n      ssh_user: x\n"

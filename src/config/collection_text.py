@@ -11,7 +11,7 @@ from typing import Any
 
 from ruamel.yaml.nodes import MappingNode, SequenceNode
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
-from ruamel.yaml.tokens import AliasToken, AnchorToken, BlockEntryToken, FlowEntryToken
+from ruamel.yaml.tokens import BlockEntryToken, FlowEntryToken
 
 from .schema import _ENV_PLACEHOLDER
 from .webhook_text import _content_end, _entry, _implicit_null, _render, _source_nodes, _yaml
@@ -23,22 +23,11 @@ class CollectionText:
         masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
         tokens = list(_yaml().scan(masked))
         self.root = _source_nodes(masked, tokens)
-        self.anchors = [
-            t.start_mark.index for t in tokens if isinstance(t, (AnchorToken, AliasToken))
-        ]
         self.dashes = [t.start_mark for t in tokens if isinstance(t, BlockEntryToken)]
         self.commas = [t.start_mark.index for t in tokens if isinstance(t, FlowEntryToken)]
         self.edits: list[tuple[int, int, str]] = []
         self.additions: dict[Any, dict] = {}
         self.removals: dict[Any, set] = {}
-
-    def _check_span(self, node: Any) -> None:
-        # Aliases share the defining node's marks. Let the round-trip writer
-        # handle the edit rather than splice at another entry's position.
-        if node.anchor or any(
-            node.start_mark.index <= at < node.end_mark.index for at in self.anchors
-        ):
-            raise ValueError("anchored YAML requires round-trip editing")
 
     def _end(self, node: Any) -> int:
         end = _content_end(node)
@@ -202,7 +191,6 @@ class CollectionText:
                 break
             if index < len(path) - 1:
                 parent = node
-        self._check_span(node)
         if _implicit_null(node):
             at = node.end_mark.index
             prefix = ": " if at == key.end_mark.index else " "
@@ -228,7 +216,6 @@ class CollectionText:
         for index, (key, node) in enumerate(parent.value):
             if key.value not in keys:
                 continue
-            self._check_span(node)
             if parent.flow_style:
                 start, end = key.start_mark.index, node.end_mark.index
                 self.edits.append((start, end, ""))

@@ -56,8 +56,10 @@ def _entry(node: Any, key: str) -> tuple[Any, Any]:
 
 
 def _source_nodes(text: str, tokens: list) -> Any:
-    """Locate empty values at their own delimiter, not the next YAML token."""
+    """Give empty values and alias occurrences their own source positions."""
     root = _yaml().compose(text)
+    if root is None:
+        return None
     # ruamel marks a bare '-' at the end of the dash, but can put both
     # marks of an empty mapping value on the NEXT key or after a trailer.
     # Use the actual colon (allow spaces before it), or the key itself for
@@ -67,22 +69,36 @@ def _source_nodes(text: str, tokens: list) -> Any:
         for prev, token in pairwise(tokens)
         if isinstance(token, ValueToken)
     }
-    pending = [root]
+    # ruamel reuses the defining node for every alias. Visit keys before
+    # values in source order and stop at each reference, including cycles.
+    aliases = (token for token in tokens if isinstance(token, AliasToken))
     seen = set()
-    while pending:
-        node = pending.pop()
-        if node in seen:  # aliases can form cycles
-            continue
-        seen.add(node)
+
+    def placed(node: Any) -> Any:
+        if node in seen:
+            alias = next(aliases)
+            if alias.value != node.anchor:
+                raise ValueError("alias does not match YAML source")
+            # A scalar key still needs its resolved spelling for _entry.
+            value = node.value if isinstance(node, ScalarNode) else alias.value
+            return ScalarNode("!alias", value, alias.start_mark, alias.end_mark)
+        if node.anchor:
+            seen.add(node)
         if isinstance(node, MappingNode):
-            for key, value in node.value:
+            for i, (key, value) in enumerate(node.value):
+                key, value = placed(key), placed(value)
                 if _implicit_null(value):
-                    value.start_mark = value.end_mark = colons.get(key.end_mark.index, key.end_mark)
-                else:
-                    pending.append(value)
+                    # A nonempty span already ends after the anchor and/or
+                    # tag, whichever came last. Only bare nulls need a colon.
+                    if value.start_mark.index == value.end_mark.index:
+                        value.end_mark = colons.get(key.end_mark.index, key.end_mark)
+                    value.start_mark = value.end_mark
+                node.value[i] = key, value
         elif isinstance(node, SequenceNode):
-            pending.extend(node.value)
-    return root
+            node.value = [placed(item) for item in node.value]
+        return node
+
+    return placed(root)
 
 
 def _content_end(node: Any) -> int:
@@ -112,8 +128,7 @@ class WebhookTextPatch:
         root = _source_nodes(self.text, tokens)
         _, section = _entry(root, "outbound_webhooks")
         key, sequence = _entry(section, "targets")
-        # Aliases point at the original node's source marks, not the alias's
-        # location. Refuse rather than accidentally edit its shared definition.
+        # Editing a shared definition could change another webhook implicitly.
         if section is not None:
             start, end = section.start_mark.index, section.end_mark.index
             if any(
