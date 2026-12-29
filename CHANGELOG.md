@@ -6,7 +6,8 @@ Each GitHub release body is the matching section of this file.
 
 ## [4.46.1] - 2026-12-29
 
-One fix for installs where many agents work at once. No settings change or migration is needed.
+Two fixes for moments in which everything stood still: WebUI pages, API calls, chats and running commands. No settings
+change or migration is needed.
 
 ### Fixed
 - **Everything waited for the audit log:** each entry was written with four forced disk writes, and nothing else could
@@ -15,6 +16,12 @@ One fix for installs where many agents work at once. No settings change or migra
   beside everything else, and entries that arrive at the same moment share one write. With a disk that takes 50 ms per
   write, the longest pause fell from 332 ms to 17 ms. The log keeps its format, its order and its signatures. A log file
   can exceed its size limit by one such shared write (#951).
+- **Everything waited for the five-minute cleanup:** every five minutes Odin removes old data, and nothing else moves
+  meanwhile. On a busy install that took half a second each time, and many seconds while another program used the disk.
+  Two of its checks read whole databases, although they almost never found anything. The check for old finished turns now
+  looks only at those that are old enough. The channel index is checked completely once after a start, and again when
+  another program has changed it or a write has failed. What is deleted, and when, stays the same. The first start after
+  the update adds small indexes to the turn database once (#954).
 - **Stopping Odin while entries are being written:** they are now written first, within the usual three seconds. A stop at
   such a moment could leave the log marked as damaged, with the last entries missing (#951).
 
