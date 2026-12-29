@@ -351,12 +351,13 @@ def load(name):
         return None
 ready=load("ready.json")
 matched=isinstance(ready,dict) and ready.get("token")==token
+record=load("exit.json") if matched else None
 # For an unsettled start only the supervisor may have seen ready.json.
 expected=globals().get("expected_boot",_boot_uuid(ready.get("boot_id")) if matched else "")
-boot=current_boot() if expected else ""
+boot=current_boot() if expected and record is None else ""
 restarted=bool(boot and boot!=expected)
 settled=globals().get("settled_restart",False)
-if restarted or settled:
+if restarted or (settled and record is None):
     expected_machine=globals().get("expected_machine",_machine_digest(ready.get("machine_digest")) if matched else "")
     machine=machine_digest(token)
     if not machine or machine!=expected_machine:
@@ -406,7 +407,7 @@ def cleanup_proven(record):
     return record.get("containment")=="process_group_only" and record.get("group_empty") is True
 if op=="status":
     end=time.monotonic()+max(0.0,float(wait_s))
-    exit_record=load("exit.json")
+    exit_record=record
     while exit_record is None and not (restarted or settled) and time.monotonic()<end:
         time.sleep(.2); exit_record=load("exit.json")
     request=json.loads(payload) if payload.startswith("{") else {"offset":int(payload or "0"),"limit":4000}
@@ -458,7 +459,6 @@ if op=="status":
     cleanup_unknown=exit_record is not None and not cleanup_proven(exit_record)
     emit(ok=True,status="unknown" if cleanup_unknown else "exited" if exit_record is not None else "running",unknown=cleanup_unknown,cleanup_error="remote process group cleanup could not be verified" if cleanup_unknown else None,exit=exit_record,output=base64.b64encode(data).decode(),start=cursor,cursor=cursor+len(data),size=total,emitted=emitted,tail_withheld=tail_withheld,capture_error=capture_error,identity=identity(),ready=ready)
 elif op=="expire":
-    record=load("exit.json")
     if record is None:
         expired=settled and globals().get("retention_elapsed",False)
     else:
@@ -468,7 +468,7 @@ elif op=="expire":
     shutil.rmtree(root)
     emit(ok=True,expired=True)
 elif op=="write":
-    if load("exit.json") is not None: emit(ok=False,error="process is not running"); raise SystemExit(5)
+    if record is not None: emit(ok=False,error="process is not running"); raise SystemExit(5)
     if not identity(): emit(ok=False,unknown=True,error="remote process identity changed; stdin not written"); raise SystemExit(6)
     data=base64.b64decode(payload)
     fd=None; written=0; deadline=time.monotonic()+2
@@ -489,7 +489,6 @@ elif op=="write":
         emit(ok=False,unknown=True,written=written,error="partial stdin delivery: %d of %d bytes accepted"%(written,len(data))); raise SystemExit(7)
     emit(ok=True,written=written,ready=ready)
 elif op=="kill":
-    record=load("exit.json")
     if record is not None:
         if cleanup_proven(record):
             emit(ok=True,killed=False,already_exited=True,empty=True,group_empty=record.get("group_empty"),containment=record["containment"],exit=record,ready=ready); raise SystemExit(0)
