@@ -8,8 +8,30 @@ import threading
 import time
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
+
 from src.audit.logger import AuditLogger
-from src.audit.tool_context import start_observer
+from src.audit.tool_context import _pending_observers, start_observer
+
+
+@pytest.fixture(scope="module")
+def closed_loop_observer():
+    # Seed the previous test's leftover before function-scoped autouse fixtures run.
+    loop = asyncio.new_event_loop()
+    try:
+        task = loop.create_task(asyncio.sleep(0))
+        loop.run_until_complete(task)
+        _pending_observers.add(task)
+    finally:
+        loop.close()
+    yield task
+    _pending_observers.discard(task)
+
+
+async def test_closed_loop_observer_is_dropped_before_gather(closed_loop_observer):
+    start_observer(asyncio.sleep(0))
+    await asyncio.gather(*_pending_observers)
+    assert closed_loop_observer not in _pending_observers
 
 
 def _event(audit, index):
