@@ -332,10 +332,14 @@ def _config(*, provider="codex", codex=False, image_enabled=True):
     ],
 )
 def test_native_visibility_gate(config, expected):
-    assert image_tool_available(config) is expected
+    assert not image_tool_available(config)
+    assert image_tool_available(config, logged_in=True) is expected
 
 
 class _RecordingBackend:
+    def is_configured(self):
+        return True
+
     def __init__(self, error=None):
         self.error = error
         self.calls: list[dict] = []

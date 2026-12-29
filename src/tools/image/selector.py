@@ -2,8 +2,7 @@
 
 Availability is STRUCTURAL (config + Codex authentication) so the tool definition does
 not appear/disappear on transient health (a cooling-down account or open
-breaker). Only a provider/config change flips it — and that
-rebuilds the registry + system prompt.
+breaker). A login can change without a config save or registry rebuild.
 """
 
 from __future__ import annotations
@@ -13,19 +12,15 @@ from collections.abc import Callable
 from .base import ImageBackendUnavailableError, ImageResult
 
 
-def _native_possible(config) -> bool:
+def image_tool_available(config, *, logged_in: bool = False) -> bool:
     """Native image generation rides Codex auth, not the chat provider."""
     oc = getattr(config, "openai_codex", None)
     return bool(
         oc
         and getattr(oc, "enabled", False)
+        and logged_in
         and config.image.openai.enabled
     )
-
-
-def image_tool_available(config) -> bool:
-    """Whether native Codex image generation should appear in the registry."""
-    return _native_possible(config)
 
 
 class ImageBackendSelector:
@@ -34,14 +29,13 @@ class ImageBackendSelector:
         self.openai = openai_backend  # OpenAIImageBackend | None
 
     def tool_available(self, config=None) -> bool:
-        return image_tool_available(config or self.get_config())
+        return image_tool_available(
+            config or self.get_config(),
+            logged_in=self.openai is not None and self.openai.is_configured(),
+        )
 
     async def generate(self, *, prompt: str) -> ImageResult:
-        config = self.get_config()
-        native = self.openai is not None and _native_possible(config) and (
-            not hasattr(self.openai, "is_configured") or self.openai.is_configured()
-        )
-        if not native:
+        if not self.tool_available():
             raise ImageBackendUnavailableError(
                 "Native OpenAI image generation requires enabled, authenticated Codex "
                 "image configuration"

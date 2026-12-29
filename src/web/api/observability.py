@@ -143,7 +143,8 @@ def register_tools_meta(routes: web.RouteTableDef, bot) -> None:
         config = bot.config
         disabled = set(normalize_disabled_tools(config.tools.disabled_tools))
         catalog = getattr(bot, "tool_catalog", None)
-        hidden = catalog.backend_hidden_names(config) if catalog else set()
+        reasons: dict[str, str] = {}
+        hidden = catalog.backend_hidden_names(config, reasons=reasons) if catalog else set()
         globally_on = bool(config.tools.enabled)
         tools = []
         from ...tools.defs.agent_only import agent_only_definitions
@@ -168,6 +169,8 @@ def register_tools_meta(routes: web.RouteTableDef, bot) -> None:
                     "is_core": tool.get("is_core", False),
                     "enabled": enabled,
                     "state": state,
+                    **({"unavailable_reason": reasons[name]}
+                       if state == "unavailable" and name in reasons else {}),
                     # Single inventory source for the panel's Parameters
                     # detail (audit 1.3) — /api/tools stays schema-free.
                     "input_schema": tool.get("input_schema", {}),

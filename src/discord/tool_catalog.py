@@ -34,6 +34,7 @@ class ToolCatalog:
         get_usage_rollup: Callable | None = None,
         get_email_config: Callable | None = None,
         get_audio_provider: Callable[[], str | None] | None = None,
+        codex_logged_in: Callable[[], bool] | None = None,
         sound_available: Callable[[], bool] | None = None,
     ) -> None:
         self.get_config = get_config
@@ -42,6 +43,7 @@ class ToolCatalog:
         self.get_usage_rollup = get_usage_rollup
         self.get_email_config = get_email_config
         self.get_audio_provider = get_audio_provider
+        self.codex_logged_in = codex_logged_in
         self.sound_available = sound_available
         # Published MCP tool definitions (MCP campaign P3). None keeps the
         # catalog MCP-free; the provider returns ONLY tools satisfying the
@@ -102,12 +104,8 @@ class ToolCatalog:
         operator_disabled = set(normalize_disabled_tools(config.tools.disabled_tools))
         if operator_disabled:
             builtin = [t for t in builtin if t["name"] not in operator_disabled]
-        # Filter out tools that require unconfigured backends
-        hidden = self.backend_hidden_names(config)
-        # Audio routing is live and also consumer-specific, and a ChatGPT login
-        # comes and goes without a config save. Do not cache those decisions in
-        # the shared main/agent/loop catalog.
-        hidden -= {"analyze_audio", *_SOUND_TOOLS}
+        # Never bake login or per-consumer routing into the shared cache.
+        hidden = self._static_hidden_names(config)
         if hidden:
             builtin = [t for t in builtin if t["name"] not in hidden]
         # Per-spawn agent model/effort catalogue: expose each axis's field +
@@ -137,30 +135,45 @@ class ToolCatalog:
             self.cached = merged
         return apply_shell_contracts(self._live_filter(merged), config.tools.command_shell)
 
-    def audio_available(self) -> bool:
+    def _live_hidden_names(self, config, reasons: dict[str, str] | None = None) -> set[str]:
+        """One live decision for both model requests and the operator inventory."""
         from ..audio import enabled
+        from ..tools.image.selector import image_tool_available
 
-        return enabled(self.get_audio_provider() if self.get_audio_provider is not None else None)
-
-    def _live_hidden_names(self) -> set[str]:
-        """What is hidden right now, asked at every request."""
-        hidden = set() if self.audio_available() else {"analyze_audio"}
+        media: dict[str, str] = {}
+        if not getattr(getattr(config, "openai_codex", None), "enabled", False):
+            media["generate_image"] = media["analyze_audio"] = "Codex is switched off."
+        elif self.codex_logged_in is None or not self.codex_logged_in():
+            media["generate_image"] = media["analyze_audio"] = "No ChatGPT account is logged in."
+        else:
+            if not image_tool_available(config, logged_in=True):
+                media["generate_image"] = "Native image generation is switched off."
+            route = self.get_audio_provider() if self.get_audio_provider else None
+            if route != "codex":
+                media["analyze_audio"] = "Audio input requires a Codex chat."
+            elif not enabled(route):
+                media["analyze_audio"] = "The FFmpeg audio worker is unavailable."
+        if reasons is not None:
+            reasons.update(media)
+        hidden = set(media)
         if self.sound_available is None or not self.sound_available():
             hidden |= _SOUND_TOOLS
         return hidden
 
     def _live_filter(self, definitions: list[dict]) -> list[dict]:
-        hidden = self._live_hidden_names()
+        hidden = self._live_hidden_names(self.get_config())
         return [tool for tool in definitions if tool["name"] not in hidden]
 
-    def backend_hidden_names(self, config=None) -> set[str]:
-        """Built-ins hidden because their backend is not configured or their
-        optional dependency is absent — shared by catalog assembly and the
-        Tools-management inventory (state ``unavailable``). Behavior-identical
-        to the historical inline filters."""
+    def backend_hidden_names(
+        self, config=None, *, reasons: dict[str, str] | None = None,
+    ) -> set[str]:
+        """All unavailable built-ins, optionally explaining live media requirements."""
         if config is None:
             config = self.get_config()
-        hidden = self._live_hidden_names()
+        return self._static_hidden_names(config) | self._live_hidden_names(config, reasons)
+
+    def _static_hidden_names(self, config) -> set[str]:
+        hidden: set[str] = set()
         email = self.get_email_config() if self.get_email_config else getattr(config, "email", None)
         if not email or not email.enabled:
             hidden.update({"email_send", "email_search", "email_read", "email_list_recent"})
@@ -175,12 +188,6 @@ class ToolCatalog:
             self.computer_available is not None and not self.computer_available()
         ):
             hidden.update({"computer_session", "computer_observe", "computer_act"})
-        # generate_image: visible only when native generation is structurally
-        # available (Codex provider selected and native generation enabled).
-        from ..tools.image.selector import image_tool_available
-
-        if not image_tool_available(config):
-            hidden.add("generate_image")
         # analyze_pdf: PyMuPDF lives in the optional `pdf` extra, and no
         # install path used to install extras — so the tool was advertised on
         # every install while its dependency was present on none of them, and
