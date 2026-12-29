@@ -4,6 +4,22 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.46.2] - 2026-12-29
+
+### Fixed
+- **Editing OpenRouter options or model profiles could block every later save.** Since 4.43.0, saving a section
+  again could duplicate the line after a blank value in `config.yml`. Odin leaves `sort` and `data_collection`
+  blank by default in OpenRouter options. On any OpenAI-compatible server, adding a profile for your own model
+  under `openai_compatible.model_profiles` and then editing it could trigger the same bug because Odin writes a
+  blank `selection_hint:` by default. Odin now keeps each blank value on its own line and checks the new file
+  before replacing the original (#955).
+
+If you already see `config file unreadable or malformed`, Odin still starts and uses the last copy of each repeated
+key, but it refuses saves. Back up `config.yml`, then edit it by hand. Within the same section, delete the earlier
+copies of repeated keys and keep the last one. For example, under `openai_compatible` → `openrouter`, if you see
+`data_collection:` twice and `reasoning_effort: high` followed by `reasoning_effort: low`, delete the first
+`data_collection:` and `reasoning_effort: high`. Leave single blank entries alone. Save the file and retry in the WebUI.
+
 ## [4.46.1] - 2026-12-29
 
 Two fixes for moments in which everything stood still: WebUI pages, API calls, chats and running commands. No settings

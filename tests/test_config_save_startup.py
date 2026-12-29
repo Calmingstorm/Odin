@@ -278,6 +278,57 @@ async def test_renamed_hint_key_preserves_placeholder(config_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/config", "/api/openai-compatible/config"])
+async def test_repeated_openrouter_saves_allow_unrelated_setting(config_path, route):
+    # General settings patches leaves; the WebUI's advanced panel saves the whole block.
+    config_path.write_text(
+        MINIMAL + "openai_compatible:\n  base_url: https://openrouter.ai/api/v1\n"
+    )
+    app, bot = _app(register_provider_config, register_discord_config)
+    bot.config = _preview(config_path)
+    _gw(bot)
+    async with TestClient(TestServer(app)) as client:
+        for effort in ("high", "low"):
+            options = bot.config.openai_compatible.openrouter.model_dump()
+            options["reasoning_effort"] = effort
+            endpoint = {"openrouter": options}
+            payload = {"openai_compatible": endpoint} if route == "/api/config" else endpoint
+            response = await client.put(route, json=payload)
+            assert response.status == 200, await response.text()
+            if effort == "high":
+                assert "sort:\n    data_collection:\n" in config_path.read_text()
+        response = await client.put("/api/config", json={"timezone": "Europe/Paris"})
+        assert response.status == 200, await response.text()
+
+    saved, _ = persistence._load_document(config_path)
+    assert saved["openai_compatible"]["openrouter"]["reasoning_effort"] == "low"
+    assert saved["timezone"] == "Europe/Paris"
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
+async def test_edit_model_profile_with_blank_selection_hint(config_path):
+    config_path.write_text(MINIMAL + "openai_compatible:\n  base_url: http://localhost:8000/v1\n")
+    app, bot = _app(register_provider_config)
+    bot.config = _preview(config_path)
+    _gw(bot)
+    async with TestClient(TestServer(app)) as client:
+        for limit in (2000, 3000):
+            profile = {"total_window_tokens": 8000, "max_output_tokens": limit}
+            response = await client.put(
+                "/api/openai-compatible/config", json={"model_profiles": {"local": profile}}
+            )
+            assert response.status == 200, await response.text()
+            assert "selection_hint:\n" in config_path.read_text()
+
+    saved, _ = persistence._load_document(config_path)
+    model = saved["openai_compatible"]["model_profiles"]["local"]
+    assert model["max_output_tokens"] == 3000
+    assert model["selection_hint"] is None
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/openai-compatible/config", "/api/config"])
 async def test_renamed_pin_key_preserves_placeholder(config_path, monkeypatch, route):
     monkeypatch.setenv("PR_PIN", "private-fixture-pin")

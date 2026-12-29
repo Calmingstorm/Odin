@@ -6,6 +6,7 @@ entry's line, not the YAML collection end mark, ends a block replacement.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from typing import Any
 
 from ruamel.yaml.nodes import MappingNode, SequenceNode
@@ -13,15 +14,15 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 from ruamel.yaml.tokens import BlockEntryToken, FlowEntryToken
 
 from .schema import _ENV_PLACEHOLDER
-from .webhook_text import _content_end, _entry, _implicit_null, _render, _yaml
+from .webhook_text import _content_end, _entry, _implicit_null, _render, _source_nodes, _yaml
 
 
 class CollectionText:
     def __init__(self, text: str):
         self.text = text
         masked = _ENV_PLACEHOLDER.sub(lambda m: "x" * len(m[0]), text)
-        self.root = _yaml().compose(masked)
         tokens = list(_yaml().scan(masked))
+        self.root = _source_nodes(masked, tokens)
         self.dashes = [t.start_mark for t in tokens if isinstance(t, BlockEntryToken)]
         self.commas = [t.start_mark.index for t in tokens if isinstance(t, FlowEntryToken)]
         self.edits: list[tuple[int, int, str]] = []
@@ -123,7 +124,8 @@ class CollectionText:
                 new = str(new)
         if getattr(node, "flow_style", False) and node.start_mark.line != node.end_mark.line:
             return self._flow(node, old, new) + suffix
-        return _render(new, flow=True, style=self._style(node, new)) + suffix
+        prefix = " " if _implicit_null(node) else ""
+        return prefix + _render(new, flow=True, style=self._style(node, new)) + suffix
 
     @staticmethod
     def _style(node: Any, new: Any) -> str | None:
@@ -135,9 +137,21 @@ class CollectionText:
         mapping = isinstance(node, MappingNode)
         rows = node.value if mapping else [(item, item) for item in node.value]
         keys = list(old) if mapping else list(range(len(old)))
-        gaps = [self.text[v.end_mark.index:next_start].lstrip(",")
-                for (_, v), next_start in zip(rows, [k.start_mark.index for k, _ in rows[1:]]
-                                               + [node.end_mark.index - 1])]
+        gaps = []
+        for i, (_, value) in enumerate(rows):
+            end = value.end_mark.index
+            stop = rows[i + 1][0].start_mark.index if i + 1 < len(rows) else node.end_mark.index - 1
+            if not _implicit_null(value):
+                gaps.append(self.text[end:stop].lstrip(","))
+                continue
+            # An empty value ends at the colon. Its comma can follow spaces
+            # or a comment containing commas, so remove only the separator.
+            pos = bisect_left(self.commas, end)
+            if pos < len(self.commas) and self.commas[pos] < stop:
+                comma = self.commas[pos]
+                gaps.append(self.text[end:comma] + self.text[comma + 1 : stop])
+            else:
+                gaps.append(self.text[end:stop])
         start = node.start_mark.index
         result = self.text[start:rows[0][0].start_mark.index if rows else node.end_mark.index - 1]
         remaining = list(enumerate(keys))
@@ -152,6 +166,9 @@ class CollectionText:
                 i, k = match
                 if _same_literal(old[k], new[key]):
                     fragment = self.text[rows[i][0].start_mark.index:rows[i][1].end_mark.index]
+                    # Without separation ruamel reads `key:,` as the key `key:`.
+                    if mapping and _implicit_null(rows[i][1]) and fragment.endswith(":"):
+                        fragment += " "
                 gap = gaps[i]
             result += fragment + ("," if pos + 1 < len(new) else "")
             result += gap if "#" in gap else (" " if pos + 1 < len(new) else "")
@@ -175,8 +192,9 @@ class CollectionText:
             if index < len(path) - 1:
                 parent = node
         if _implicit_null(node):
-            at = self.text.index(":", key.end_mark.index) + 1
-            self.edits.append((at, at, " " + _render(new, flow=True)))
+            at = node.end_mark.index
+            prefix = ": " if at == key.end_mark.index else " "
+            self.edits.append((at, at, prefix + _render(new, flow=True)))
         elif parent.flow_style:
             value = (self._flow(node, old, new) if getattr(node, "flow_style", False)
                      and node.start_mark.line != node.end_mark.line
@@ -210,7 +228,7 @@ class CollectionText:
                         self.edits.append((at, at + 1, ""))
             else:
                 start = key.start_mark.index - key.start_mark.column
-                end = self._end(key if _implicit_null(node) else node) + 1
+                end = self._end(node) + 1
                 replacement = " " * key.start_mark.column + "{}\n" if empty and not index else ""
                 self.edits.append((start, end, replacement))
 

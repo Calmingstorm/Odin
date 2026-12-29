@@ -8,12 +8,13 @@ The caller validates the complete parsed document before the atomic commit.
 from __future__ import annotations
 
 import io
+from itertools import pairwise
 from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, SingleQuotedScalarString
-from ruamel.yaml.tokens import AliasToken, AnchorToken, BlockEntryToken, FlowEntryToken
+from ruamel.yaml.tokens import AliasToken, AnchorToken, BlockEntryToken, FlowEntryToken, ValueToken
 
 
 def _yaml() -> YAML:
@@ -54,15 +55,56 @@ def _entry(node: Any, key: str) -> tuple[Any, Any]:
     return None, None
 
 
+def _source_nodes(text: str, tokens: list) -> Any:
+    """Give empty values and alias occurrences their own source positions."""
+    root = _yaml().compose(text)
+    if root is None:
+        return None
+    # ruamel marks a bare '-' at the end of the dash, but can put both
+    # marks of an empty mapping value on the NEXT key or after a trailer.
+    # Use the actual colon (allow spaces before it), or the key itself for
+    # a colonless flow entry. Fix the source tree once, including nested rows.
+    colons = {
+        prev.end_mark.index: token.end_mark
+        for prev, token in pairwise(tokens)
+        if isinstance(token, ValueToken)
+    }
+    # ruamel reuses the defining node for every alias. Visit keys before
+    # values in source order and stop at each reference, including cycles.
+    aliases = (token for token in tokens if isinstance(token, AliasToken))
+    seen = set()
+
+    def placed(node: Any) -> Any:
+        if node in seen:
+            alias = next(aliases)
+            if alias.value != node.anchor:
+                raise ValueError("alias does not match YAML source")
+            # A scalar key still needs its resolved spelling for _entry.
+            value = node.value if isinstance(node, ScalarNode) else alias.value
+            return ScalarNode("!alias", value, alias.start_mark, alias.end_mark)
+        if node.anchor:
+            seen.add(node)
+        if isinstance(node, MappingNode):
+            for i, (key, value) in enumerate(node.value):
+                key, value = placed(key), placed(value)
+                if _implicit_null(value):
+                    # A nonempty span already ends after the anchor and/or
+                    # tag, whichever came last. Only bare nulls need a colon.
+                    if value.start_mark.index == value.end_mark.index:
+                        value.end_mark = colons.get(key.end_mark.index, key.end_mark)
+                    value.start_mark = value.end_mark
+                node.value[i] = key, value
+        elif isinstance(node, SequenceNode):
+            node.value = [placed(item) for item in node.value]
+        return node
+
+    return placed(root)
+
+
 def _content_end(node: Any) -> int:
     """Exclude comments attached to block containers, including nested ones."""
     if isinstance(node, MappingNode) and not node.flow_style:
-        return max(
-            # Implicit nulls can start AFTER the trailer. The colon is the
-            # last syntax belonging to such an entry, not that null's mark.
-            key.end_mark.index + 1 if _implicit_null(value) else _content_end(value)
-            for key, value in node.value
-        )
+        return max(_content_end(value) for _, value in node.value)
     if isinstance(node, SequenceNode) and not node.flow_style:
         return max(_content_end(value) for value in node.value)
     return int(node.end_mark.index)
@@ -82,18 +124,17 @@ class WebhookTextPatch:
     def _nodes(self) -> tuple[Any, Any, Any, Any]:
         from .persistence import ConfigPersistError
 
-        parser = _yaml()
-        root = parser.compose(self.text)
+        tokens = list(_yaml().scan(self.text))
+        root = _source_nodes(self.text, tokens)
         _, section = _entry(root, "outbound_webhooks")
         key, sequence = _entry(section, "targets")
-        # Aliases point at the original node's source marks, not the alias's
-        # location. Refuse rather than accidentally edit its shared definition.
+        # Editing a shared definition could change another webhook implicitly.
         if section is not None:
             start, end = section.start_mark.index, section.end_mark.index
             if any(
                 isinstance(token, (AnchorToken, AliasToken))
                 and start <= token.start_mark.index < end
-                for token in parser.scan(self.text)
+                for token in tokens
             ):
                 raise ConfigPersistError("cannot safely edit anchored webhook config")
         return root, section, key, sequence
@@ -226,8 +267,9 @@ class WebhookTextPatch:
     def _replace_value(self, key: Any, value: Any, replacement: Any) -> None:
         rendered = _render(replacement, flow=True, style=getattr(value, "style", None))
         if _implicit_null(value):
-            position = self.text.index(":", key.end_mark.index) + 1
-            self._splice(position, position, " " + rendered)
+            position = value.end_mark.index
+            prefix = ": " if position == key.end_mark.index else " "
+            self._splice(position, position, prefix + rendered)
             return
         start, end = value.start_mark.index, _content_end(value)
         # Literal/folded scalar spans include their final newline. Preserve the

@@ -330,12 +330,21 @@ def _assert_not_shared(node: Any, path: tuple[str, ...]) -> None:
 
 def _load_document(config_path: Path, *, for_dump: bool = False) -> tuple[Any, int]:
     """Round-trip load the config file. Returns (document, original mode)."""
+    try:
+        text = config_path.read_text()
+    except (OSError, UnicodeError) as exc:
+        log.warning("config file read failed: %s", type(exc).__name__)
+        raise ConfigPersistError("config file unreadable or malformed") from None
+    return _parse_document(text, for_dump=for_dump), os.stat(config_path).st_mode & 0o777
+
+
+def _parse_document(text: str, *, for_dump: bool = False) -> Any:
+    """Use the same strict, binding-aware reader for input and finished output."""
     from ruamel.yaml import YAML
 
     ry = YAML()
     ry.preserve_quotes = True
     try:
-        text = config_path.read_text()
         # Preserve YAML-escaped dollars through later round-trip dumps. A
         # literal password must never turn into a live environment binding.
         dollar = f"odin-dollar-{uuid.uuid4().hex}"
@@ -378,7 +387,7 @@ def _load_document(config_path: Path, *, for_dump: bool = False) -> tuple[Any, i
         raise ConfigPersistError("config file unreadable or malformed") from None
     if existing is None:
         raise ConfigPersistError("config file is empty")
-    return existing, os.stat(config_path).st_mode & 0o777
+    return existing
 
 
 def _dump_atomic(
@@ -423,6 +432,14 @@ def _dump_atomic(
 
 
 def _publish_config(config_path: Path, text: str, orig_mode: int, private: bool) -> None:
+    # PyYAML silently takes the last duplicate. Both source edits and dumps
+    # must also be readable by the next save, before any publication I/O.
+    try:
+        _parse_document(text)
+    except ConfigPersistError:
+        raise ConfigPersistError(
+            "refusing to save: the new config file would not load back"
+        ) from None
     # copystat briefly restores the old public permissions, including ACLs.
     # Keep the new password inaccessible until chmod and the atomic rename.
     if private:
