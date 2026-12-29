@@ -175,7 +175,35 @@ def _scrub_process_tail(data: bytes, emitted: int) -> bytes:
         data = data[boundary.end():] if boundary else b""
     return _scrub_process_bytes(data)
 
+_RESTART_REASON = "remote machine was restarted"
+_OUTPUT_GONE = "output is gone after the remote machine was restarted"
+
+
+def _boot_uuid(value: object) -> str:
+    pattern = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+    if isinstance(value, str) and re.fullmatch(pattern, value) and value.strip("0-"):
+        return value.lower()
+    return ""
+
+
+# Sent to both ends of the remote job. No wall clocks: sleep is not a reboot.
+_REMOTE_BOOT = inspect.getsource(_boot_uuid) + r'''
+def current_boot():
+    try:
+        if sys.platform == "darwin":
+            value=subprocess.check_output(["/usr/sbin/sysctl","-n","kern.bootsessionuuid"],stderr=subprocess.DEVNULL,timeout=2).decode("ascii")
+        elif sys.platform.startswith("linux"):
+            with open("/proc/sys/kernel/random/boot_id") as handle:
+                value=handle.read()
+        else:
+            return ""
+        return _boot_uuid(value.strip())
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return ""
+'''
+
 _REMOTE_SUPERVISOR = r'''import base64,json,os,re,signal,subprocess,sys,threading,time
+__REMOTE_BOOT__
 PATTERNS=__PROCESS_SECRET_PATTERNS__
 __PROCESS_SCRUBBER__
 root,token,encoded,lifetime=sys.argv[1:]
@@ -210,6 +238,7 @@ def start_id(value):
         except Exception:
             return ""
 ready={"token":token,"supervisor_pid":os.getpid(),"pid":pid,"pgid":pgid,"sid":sid,"start_id":start_id(pid)}
+ready["boot_id"]=current_boot()
 tmp=ready_path+".tmp"
 open(tmp,"w").write(json.dumps(ready,separators=(",",":")))
 os.replace(tmp,ready_path)
@@ -286,6 +315,7 @@ os.replace(tmp,exit_path)
 # ruff: noqa: E501
 _REMOTE_CONTROLLER = r'''# noqa: E501
 import base64,json,os,re,shutil,signal,subprocess,sys,time
+__REMOTE_BOOT__
 PATTERNS=__PROCESS_SECRET_PATTERNS__
 __PROCESS_SCRUBBER__
 root,token,op,payload,wait_s=sys.argv[1:]
@@ -297,9 +327,27 @@ def load(name):
     except Exception:
         return None
 ready=load("ready.json")
-if not isinstance(ready,dict) or ready.get("token")!=token:
+matched=isinstance(ready,dict) and ready.get("token")==token
+# For an unsettled start only the supervisor may have seen ready.json.
+expected=globals().get("expected_boot",_boot_uuid(ready.get("boot_id")) if matched else "")
+boot=current_boot() if expected else ""
+restarted=bool(boot and boot!=expected)
+settled=globals().get("settled_restart",False)
+proof={"boot_id":boot,"token":token} if restarted else {}
+if not matched:
+    if (restarted or settled) and op!="expire":
+        emit(ok=True,status="restarted",gone=True,**proof)
+        raise SystemExit(0)
     emit(ok=False,unknown=True,error="remote process identity is unavailable")
     raise SystemExit(3)
+if restarted and "expected_boot" not in globals() and op=="kill":
+    emit(ok=True,empty=True,containment="owned_descendants")
+    raise SystemExit(0)
+if restarted and op in ("kill","write"):
+    try: size=min(os.stat(root+"/out").st_size,4194304)
+    except OSError: size=0
+    emit(ok=True,status="restarted",exit=load("exit.json"),size=size,**proof)
+    raise SystemExit(0)
 pid=int(ready["pid"]); pgid=int(ready["pgid"]); sid=int(ready["sid"])
 def start_id(value):
     try:
@@ -330,7 +378,7 @@ def cleanup_proven(record):
 if op=="status":
     end=time.monotonic()+max(0.0,float(wait_s))
     exit_record=load("exit.json")
-    while exit_record is None and time.monotonic()<end:
+    while exit_record is None and not (restarted or settled) and time.monotonic()<end:
         time.sleep(.2); exit_record=load("exit.json")
     request=json.loads(payload) if payload.startswith("{") else {"offset":int(payload or "0"),"limit":4000}
     cursor=max(0,int(request.get("offset",0))); limit=max(4,min(8000,int(request.get("limit",4000)))); data=b""; total=0
@@ -345,7 +393,7 @@ if op=="status":
             total=len(snapshot)
             captured=total; emitted=max(emitted,captured)
             if captured<min(emitted,4194304): capture_error="process output capture incomplete"
-            if exit_record is None and not request.get("tail"):
+            if exit_record is None and not (restarted or settled) and not request.get("tail"):
                 snapshot=snapshot[:max(snapshot.rfind(c) for c in b" \t\n\r\x0b\x0c")+1]; total=len(snapshot)
             # Withhold only an incomplete final UTF-8 sequence, not malformed bytes.
             for width in range(1,min(4,total)+1):
@@ -366,12 +414,27 @@ if op=="status":
                         data=b""; cursor=0; tail_withheld=True
             else:
                 data=snapshot[cursor:cursor+limit]
-    except FileNotFoundError: pass
+    except FileNotFoundError:
+        if restarted or settled:
+            if tail.get("tail"):
+                capture_error="process output capture incomplete"
+                if request.get("tail"):
+                    data=base64.b64decode(tail["tail"])
+                    if not tail.get("masked"): data=_scrub_process_tail(data,emitted)
+                    cursor=emitted-len(data)
+            else: proof["gone"]=True
+    if restarted or settled:
+        emit(ok=True,status="restarted",exit=exit_record,output=base64.b64encode(data).decode(),start=cursor,cursor=cursor+len(data),size=total,emitted=emitted,tail_withheld=tail_withheld,capture_error=capture_error,**proof)
+        raise SystemExit(0)
     cleanup_unknown=exit_record is not None and not cleanup_proven(exit_record)
     emit(ok=True,status="unknown" if cleanup_unknown else "exited" if exit_record is not None else "running",unknown=cleanup_unknown,cleanup_error="remote process group cleanup could not be verified" if cleanup_unknown else None,exit=exit_record,output=base64.b64encode(data).decode(),start=cursor,cursor=cursor+len(data),size=total,emitted=emitted,tail_withheld=tail_withheld,capture_error=capture_error,identity=identity(),ready=ready)
 elif op=="expire":
     record=load("exit.json")
-    if record is None or time.time()<float(record.get("finished_at",time.time()))+86400:
+    if record is None:
+        expired=settled and globals().get("retention_elapsed",False)
+    else:
+        expired=time.time()>=float(record.get("finished_at",time.time()))+86400
+    if not expired:
         emit(ok=False,error="retention has not expired"); raise SystemExit(10)
     shutil.rmtree(root)
     emit(ok=True,expired=True)
@@ -428,12 +491,14 @@ _REMOTE_SCRUBBER = (
     + "\n_scrub_process_bytes = scrub_process_secrets\n"
     + "\n" + inspect.getsource(_scrub_process_tail)
 )
-_REMOTE_CONTROLLER = _REMOTE_CONTROLLER.replace("__PROCESS_SCRUBBER__", _REMOTE_SCRUBBER).replace(
-    "__PROCESS_SECRET_PATTERNS__", "()",
-)
-_REMOTE_SUPERVISOR = _REMOTE_SUPERVISOR.replace("__PROCESS_SCRUBBER__", _REMOTE_SCRUBBER).replace(
-    "__PROCESS_SECRET_PATTERNS__", "()",
-)
+def _embed_remote_helpers(program: str) -> str:
+    return (program.replace("__REMOTE_BOOT__", _REMOTE_BOOT)
+            .replace("__PROCESS_SCRUBBER__", _REMOTE_SCRUBBER)
+            .replace("__PROCESS_SECRET_PATTERNS__", "()"))
+
+
+_REMOTE_CONTROLLER = _embed_remote_helpers(_REMOTE_CONTROLLER)
+_REMOTE_SUPERVISOR = _embed_remote_helpers(_REMOTE_SUPERVISOR)
 
 _PR_SET_CHILD_SUBREAPER = 36
 _PR_GET_CHILD_SUBREAPER = 37
@@ -1561,6 +1626,7 @@ class ProcessInfo:
     remote_pgid: int | None = None
     remote_sid: int | None = None
     remote_start_id: str = ""
+    remote_boot_id: str = ""
     remote_token: str = ""
     remote_cursor: int = 0
     remote_lease: HostLease | None = field(default=None, repr=False)
@@ -1711,6 +1777,10 @@ class ProcessRegistry:
             "containment",
             "effective_shell", "shell_executable", "termination_reason",
         )}
+        # 4.45.1 passes every key to ProcessInfo. Its unused-on-restore
+        # remote_start_id accepts this boot identity; a new key would drop the job.
+        if info.remote_boot_id:
+            record["remote_start_id"] = "boot:" + info.remote_boot_id
         if info.output_tail_masked:
             record["masked_tail"] = base64.b64encode(info.output_tail).decode("ascii")
         path = self._retention_dir / (info.generation + ".json")
@@ -1767,6 +1837,9 @@ class ProcessRegistry:
                     continue
                 masked_tail = record.pop("masked_tail", None)
                 info = ProcessInfo(command="(retained output)", **record)
+                if info.remote and info.remote_start_id.startswith("boot:"):
+                    info.remote_boot_id = _boot_uuid(info.remote_start_id[5:])
+                    info.remote_start_id = ""
                 if masked_tail is not None:
                     info.output_tail = base64.b64decode(masked_tail, validate=True)
                     info.output_tail_masked = True
@@ -2380,6 +2453,7 @@ class ProcessRegistry:
             remote_pgid=remote_pgid,
             remote_sid=remote_sid,
             remote_start_id=remote_start_id,
+            remote_boot_id="" if windows else _boot_uuid(ready.get("boot_id")),
             remote_token=token,
             remote_lease=lease,
             owner_id=owner_id,
@@ -2687,6 +2761,8 @@ class ProcessRegistry:
                 if info.transport_unknown:
                     status += " outcome_unknown=true"
                 status += f" uptime={runtime_seconds(info):.0f}s output_bytes={info.total_output_bytes}"
+                if info.capture_error == _OUTPUT_GONE:
+                    text = _OUTPUT_GONE
                 return status + "\n" + (text or "(no output yet)") + "\n[output retention] " + json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
             meta["text"] = text
             return json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
@@ -2728,6 +2804,8 @@ class ProcessRegistry:
             async with info._remote_lock:
                 if authorized is not None and not authorized(info):
                     return "Error: process access denied."
+                if info.termination_reason == _RESTART_REASON:
+                    return f"Process {pid} already failed: {_RESTART_REASON}."
                 return await self._write_remote(info, text)
         if not info.process or not info.process.stdin:
             return f"Process {pid} has no stdin."
@@ -2754,6 +2832,8 @@ class ProcessRegistry:
             async with info._remote_lock:
                 if authorized is not None and not authorized(info):
                     return "Error: process access denied."
+                if info.termination_reason == _RESTART_REASON:
+                    return f"Process {pid} already failed: {_RESTART_REASON}."
                 return await self._kill_remote(info)
 
         try:
@@ -2791,6 +2871,8 @@ class ProcessRegistry:
             # mark a cut so commands sharing a prefix don't read as identical.
             command = " ".join(safe_text(info.command).split())
             cmd_short = command if len(command) <= 60 else command[:59] + "…"
+            if info.termination_reason == _RESTART_REASON:
+                cmd_short += f" ({_RESTART_REASON})"
             lines.append(
                 f"{pid:<8} {info.host[:15]:<16} {info.status:<12} {uptime:<10} {cmd_short}"
             )
@@ -2820,8 +2902,12 @@ class ProcessRegistry:
                 payload=payload, wait=float(wait_seconds),
             )
         controller = base64.b64encode(_REMOTE_CONTROLLER.encode()).decode("ascii")
+        expired = info.finished_at is not None and time.time() >= info.finished_at + OUTPUT_RETENTION_SECONDS
         execute_controller = (
             "import base64;"
+            f"expected_boot={info.remote_boot_id!r};"
+            f"settled_restart={info.termination_reason == _RESTART_REASON!r};"
+            f"retention_elapsed={expired!r};"
             f"exec(compile(base64.b64decode({controller!r}),"
             "'<odin-remote-controller>','exec'))"
         )
@@ -2875,6 +2961,60 @@ class ProcessRegistry:
             return None
         return value if isinstance(value, dict) else None
 
+    def _accept_restart(self, info: ProcessInfo, reply: dict) -> bool:
+        """Only a successful, job-bound change of boot can settle without group proof."""
+        current = _boot_uuid(reply.get("boot_id"))
+        if reply.get("ok") is not True or reply.get("unknown") or reply.get("error"):
+            return False
+        if info.termination_reason != _RESTART_REASON and not (
+            info.remote_boot_id and current and current != info.remote_boot_id
+            and reply.get("token") == info.remote_token
+        ):
+            return False
+        record = reply.get("exit")
+        size = reply.get("size", 0)
+        if type(size) is not int or not 0 <= size <= OUTPUT_CAPTURE_BYTES:
+            return False
+        if not info.session_confirmed_empty:
+            # A supervisor may have finished before the restart, even if it
+            # could not prove cleanup then. A reboot settles that question.
+            if record is not None:
+                if (not isinstance(record, dict) or type(record.get("exit_code")) is not int
+                        or type(record.get("finished_at")) not in (int, float)
+                        or not math.isfinite(record["finished_at"])):
+                    return False
+                info.exit_code = record["exit_code"]
+                info.runtime_s = _measured_runtime(record)
+                info.finished_at = info.finished_at or float(record["finished_at"])
+                info.termination_reason = None
+            elif info.exit_code is None:
+                info.termination_reason = _RESTART_REASON
+            info.status = "completed" if info.exit_code == 0 else "failed"
+            info.finished_at = info.finished_at or time.time()
+            info.session_confirmed_empty = True
+            info.containment = "owned_descendants"
+            if record and self._remote_cleanup_proven({"ok": True, **record}):
+                info.containment = record["containment"]
+            info.retained_bytes = size
+            info.reserved_bytes = 0
+            self._retire_execution_lease(info)
+        info.transport_unknown = False
+        if reply.get("gone"):
+            info.capture_error = _OUTPUT_GONE
+            info.retained_bytes = 0
+        elif info.capture_error == _OUTPUT_GONE:
+            info.capture_error = None
+        return True
+
+    def _restart_effect(self, info: ProcessInfo, code: int, reply: dict, action: str) -> str:
+        if code or not self._accept_restart(info, reply):
+            info.transport_unknown = True
+            return f"Failed to {action} PID {info.pid}: invalid restart proof; outcome_unknown=true."
+        self._persist_output(info)
+        if info.termination_reason == _RESTART_REASON:
+            return f"Process {info.pid} already failed: {_RESTART_REASON}."
+        return f"Process {info.pid} already exited; poll to collect its outcome."
+
     async def _poll_remote(
         self, info: ProcessInfo, wait_seconds: float, *, offset: int | None = None,
         limit: int = OUTPUT_PAGE_DEFAULT, max_chars: int = 12000,
@@ -2909,6 +3049,13 @@ class ProcessRegistry:
         except (ValueError, TypeError):
             info.transport_unknown = True
             return f"[PID {info.pid}] status=unknown outcome_unknown=true\ninvalid reply"
+        if reply.get("status") == "restarted":
+            if not self._accept_restart(info, reply):
+                info.transport_unknown = True
+                return f"[PID {info.pid}] status=unknown outcome_unknown=true\ninvalid restart proof"
+            if reply.get("gone"):
+                self._persist_output(info)
+                return self._output_page(info, b"", 0, limit, max_chars, preview=offset is None)
         info.remote_cursor = int(reply.get("cursor", info.remote_cursor))
         info.retained_bytes = int(reply.get("size", info.remote_cursor))
         info.total_output_bytes = int(reply.get("emitted", info.retained_bytes))
@@ -2987,6 +3134,8 @@ class ProcessRegistry:
                 f"outcome unknown outcome_unknown=true: {safe_error(exc)}"
             )
         reply = self._parse_remote_reply(output)
+        if reply and reply.get("status") == "restarted":
+            return self._restart_effect(info, code, reply, "write to")
         if (code != 0 or reply is None or reply.get("ok") is not True
                 or reply.get("written") != len(text.encode("utf-8"))):
             info.transport_unknown = True
@@ -3009,6 +3158,8 @@ class ProcessRegistry:
                 f"outcome unknown outcome_unknown=true: {safe_error(exc)}"
             )
         reply = self._parse_remote_reply(output)
+        if reply and reply.get("status") == "restarted":
+            return self._restart_effect(info, code, reply, "kill")
         if code != 0 or not self._remote_cleanup_proven(reply):
             info.transport_unknown = True
             detail = safe_error(
