@@ -384,12 +384,13 @@ class WindowsOs:
         """Atomic, and never over an existing entry (``renameat2(RENAME_NOREPLACE)``)."""
         old = self._path(source, src_dir_fd)
         new = self._path(destination, dst_dir_fd)
-        # Even a move publishes a stage made in the destination's own folder.
-        same_parent = src_dir_fd == dst_dir_fd
+        # Only a patch-created parent is held with DELETE. Even a move publishes
+        # a stage made in the destination's own folder.
+        use_leaf = src_dir_fd == dst_dir_fd and ntpath.normcase(str(old.parent)) in self._created
         held = self._held(old)
         if held is not None:
             win32.rename_by_handle(msvcrt.get_osfhandle(held), new, replace=False,
-                                   same_parent=same_parent)
+                                   same_parent=use_leaf)
             for fd, folder in list(self._folders.items()):  # the folder and what it holds
                 if folder == old or old in folder.parents:
                     self._folders[fd] = new / folder.relative_to(old)
@@ -398,10 +399,20 @@ class WindowsOs:
                              if created == old_key or created.startswith(old_key + "\\")
                              else created for created in self._created}
             return
-        handle = win32.create_file(old, win32.DELETE | win32.FILE_READ_ATTRIBUTES, _ALL_SHARE,
-                                   win32.OPEN_EXISTING, _NO_FOLLOW)
+        # Keep a bare rename beside the stage even if another process tries to
+        # move it. If another handle already has DELETE, retain the old full-path
+        # operation rather than resolving the leaf against a movable entry.
+        access = win32.DELETE | win32.FILE_READ_ATTRIBUTES
         try:
-            win32.rename_by_handle(handle, new, replace=False, same_parent=same_parent)
+            handle = win32.create_file(old, access, _HELD_SHARE if use_leaf else _ALL_SHARE,
+                                       win32.OPEN_EXISTING, _NO_FOLLOW)
+        except PermissionError as exc:
+            if not use_leaf or exc.winerror != win32.ERROR_SHARING_VIOLATION:
+                raise
+            use_leaf = False
+            handle = win32.create_file(old, access, _ALL_SHARE, win32.OPEN_EXISTING, _NO_FOLLOW)
+        try:
+            win32.rename_by_handle(handle, new, replace=False, same_parent=use_leaf)
         finally:
             win32.close(handle)
 

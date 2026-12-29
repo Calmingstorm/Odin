@@ -130,9 +130,8 @@ def test_a_program_suits_any_python_from_3_9_on(path):
         exec(compile(source, path.name, "exec"), {"__name__": path.stem})
 
 
-@pytest.fixture
-def on_pc(monkeypatch):
-    """``run_jobs`` and ``run_once`` as they are loaded on the PC, with Windows stubbed."""
+def _load_programs(monkeypatch, sources):
+    """Load the programs by module name as on the PC, with Windows stubbed."""
     windows = MagicMock()
     monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: windows, raising=False)
     for name in ("_winapi", "msvcrt"):
@@ -140,10 +139,10 @@ def on_pc(monkeypatch):
     package = types.ModuleType("odin")
     package.__path__ = []
     monkeypatch.setitem(sys.modules, "odin", package)
-    sources = {"scrub": process_manager._REMOTE_SCRUBBER,
-               **{name: calls.program(name) for name in ("run_once", "apart", "run_jobs")}}
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "win32")
+        # Windows has a 32-bit DWORD even on 64-bit machines, unlike LP64 Linux.
+        patch.setattr(wintypes, "DWORD", ctypes.c_uint32)
         for name, source in sources.items():
             module = types.ModuleType(f"odin.{name}")
             module.__package__ = "odin"
@@ -154,19 +153,19 @@ def on_pc(monkeypatch):
 
 
 @pytest.fixture
-def patch_pc(on_pc, monkeypatch):
-    """Run the shipped patch adapter with Windows' 32-bit DWORD even on LP64 Linux."""
-    with monkeypatch.context() as patch:
-        patch.setattr(sys, "platform", "win32")
-        patch.setattr(wintypes, "DWORD", ctypes.c_uint32)
-        for name in ("win32", "windows_files", "windows_dirfd"):
-            module = types.ModuleType(f"odin.{name}")
-            module.__package__ = "odin"
-            monkeypatch.setitem(sys.modules, module.__name__, module)
-            setattr(on_pc, name, module)
-            exec(compile(calls.program(name), str(ON_PC / f"{name}.py"), "exec"), module.__dict__)
+def on_pc(monkeypatch):
+    return _load_programs(monkeypatch, {
+        "scrub": process_manager._REMOTE_SCRUBBER,
+        **{name: calls.program(name) for name in ("run_once", "apart", "run_jobs")}})
+
+
+@pytest.fixture
+def patch_pc(monkeypatch):
+    on_pc = _load_programs(monkeypatch, {
+        name: calls.program(name) for name in ("win32", "windows_files", "windows_dirfd")})
     shim = on_pc.windows_dirfd.WindowsOs()
     shim._folders[1] = PureWindowsPath("C:/" + "long folder/" * 30)
+    shim._created.add(str(shim.folder(1)).lower())
     on_pc.win32.CreateFileW.return_value = 0x123456789
     on_pc.win32.ntdll.NtSetInformationFile.return_value = 0
     return shim, on_pc.win32
@@ -200,9 +199,10 @@ def test_patch_rename_does_not_reopen_its_parent(patch_pc, directory):
     assert_rename(buffer, size, 2, name)
     if directory:
         assert shim.folder(2) == shim.folder(1) / name
-        assert shim._created == {str(shim.folder(2)).lower()}
+        assert shim._created == {str(shim.folder(fd)).lower() for fd in (1, 2)}
         api.CloseHandle.assert_not_called()
     else:
+        assert api.CreateFileW.call_args.args[2] == api.FILE_SHARE_READ | api.FILE_SHARE_WRITE
         api.CloseHandle.assert_called_once_with(handle)
 
 
@@ -239,14 +239,45 @@ def test_patch_rename_on_windows_without_class_65(patch_pc):
     assert_rename(buffer, size, 2, shim.folder(1) / "new")
 
 
-def test_other_renames_keep_the_full_destination(patch_pc, on_pc):
+def test_patch_rename_preserves_the_old_error_if_neither_api_supports_ex(patch_pc):
+    shim, api = patch_pc
+    api.ntdll.NtSetInformationFile.return_value = ctypes.c_int32(0xC0000003).value
+    api.SetFileInformationByHandle.return_value = False
+    api.error = MagicMock(return_value=OSError(errno.EINVAL, "unsupported"))
+    with pytest.raises(OSError, match="unsupported"):
+        shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+    api.ntdll.NtSetInformationFile.assert_called_once()
+    api.SetFileInformationByHandle.assert_called_once()
+    api.error.assert_called_once_with(filename=shim.folder(1) / "new")
+
+
+@pytest.mark.parametrize("code", [32, 5])
+def test_patch_rename_cannot_follow_a_stage_moved_by_another_handle(patch_pc, code):
+    shim, api = patch_pc
+    problem = PermissionError("in use")
+    problem.winerror = code
+    api.CreateFileW.side_effect = [problem, 42]
+    if code == 32:  # An open DELETE handle: only the original full path is safe.
+        shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+        assert api.CreateFileW.call_args.args[2] == 7
+        assert_rename(*api.SetFileInformationByHandle.call_args.args[2:], 2, shim.folder(1) / "new")
+    else:
+        with pytest.raises(PermissionError, match="in use"):
+            shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=1)
+        api.CreateFileW.assert_called_once()
+    api.ntdll.NtSetInformationFile.assert_not_called()
+
+
+def test_other_renames_keep_the_full_destination(patch_pc):
     shim, api = patch_pc
     shim._folders[2] = PureWindowsPath("C:/elsewhere")
     shim.rename_noreplace("stage", "new", src_dir_fd=1, dst_dir_fd=2)
-    on_pc.windows_files._rename(42, shim.folder(1) / "new", replace=True)
+    shim.rename_noreplace("existing", "recovery", src_dir_fd=2, dst_dir_fd=2)
+    sys.modules["odin.windows_files"]._rename(42, shim.folder(1) / "new", replace=True)
     api.ntdll.NtSetInformationFile.assert_not_called()
-    first, second = api.SetFileInformationByHandle.call_args_list
+    first, recovery, second = api.SetFileInformationByHandle.call_args_list
     assert_rename(*first.args[2:], 2, shim.folder(2) / "new")
+    assert_rename(*recovery.args[2:], 2, shim.folder(2) / "recovery")
     assert_rename(*second.args[2:], 3, shim.folder(1) / "new")
 
 

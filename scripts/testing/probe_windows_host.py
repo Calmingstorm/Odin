@@ -234,6 +234,26 @@ async def patches(c: Checks) -> None:
             and "target changed before commit: rollback/deep/FIRST.txt" in output
             and exists.strip() == "False" and await c.content("source.txt") == b"original\r\n",
             (output, exists))
+    # A patch normally spots an occupied name before the syscall. Exercise the
+    # shipped primitive directly too, with two disposable files in our folder.
+    await c.write("from.txt", b"from")
+    await c.write("taken.txt", b"taken")
+    script = calls.program("win32") + f'''
+from pathlib import Path
+folder = Path({c.folder!r})
+handle = create_file(folder / "from.txt", DELETE | FILE_READ_ATTRIBUTES,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL)
+try:
+    rename_by_handle(handle, folder / "taken.txt", replace=False, same_parent=True)
+except FileExistsError as exc:
+    print(exc.winerror)
+finally:
+    close(handle)
+'''
+    ok, output = await c.tool("run_script", interpreter="python", script=script)
+    c.check("patches: native collision raises FileExistsError and keeps both files",
+            ok and output.strip() in {"80", "183"} and await c.content("from.txt") == b"from"
+            and await c.content("taken.txt") == b"taken", output)
     left = await c.run(f"@(Get-ChildItem '{c.folder}' -Recurse -Force -Filter '.odin-*').Count")
     c.check("patches: nothing of a patch is left behind", left.strip() == "0", left)
 
