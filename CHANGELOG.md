@@ -4,6 +4,38 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.45.1] - 2026-12-27
+
+One correction to a tool description. No settings change or migration is needed.
+
+### Fixed
+- **`apply_patch` on Windows PCs:** Odin picks a tool by its description, and this one still named only Linux and macOS.
+  It now names Windows too: the files have to be on one of that PC's own fixed NTFS drives. Patches on Windows hosts
+  already worked in 4.45.0, and how a patch is applied has not changed on any system.
+
+## [4.45.0] - 2026-12-26
+
+Odin can work on a Windows PC over SSH. Linux and macOS hosts and Odin's own machine are reached exactly as before. No
+settings change or migration is needed.
+
+### Added
+- **Windows PCs as remote hosts:** System → Hosts has a third operating system, **Windows**. The PC needs Windows' own
+  OpenSSH Server and Python 3.9 or newer; Odin installs nothing there. The page shows the command that installs Odin's key,
+  and the connection test says whether Python was found.
+  - **Tools:** commands, scripts, background jobs, reading files and PDFs, patches, web and validation checks, posting files,
+    and looking at images and recordings. Commands and scripts run in Windows PowerShell 5.1; scripts can also be Python,
+    Node, Ruby or Perl.
+  - **Stopping:** a command that is cancelled, runs out of time or loses its connection is ended together with what it
+    started.
+  - **Safety:** the command governor reads PowerShell for these hosts, with the same block settings and admin override.
+  - **Without Python** only short commands and file reads work, and nothing can be stopped cleanly. The rest is refused with
+    the command that installs Python.
+  - Computer use, PowerShell 7 and WSL are not supported there. Details: `docs/managed-host-platforms.md`.
+
+### Changed
+- **`os: windows` in config.yml:** a host with this value typed in by hand was treated like Linux until now. It now gets
+  PowerShell.
+
 ## [4.44.1] - 2026-12-25
 
 The whole WebUI was checked for text that runs off its card, is cut off or is hard to read, at widths from a small phone

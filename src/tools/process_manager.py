@@ -33,6 +33,8 @@ from ..observability.diagnostics import command_display, safe_error, safe_text
 from ..odin_log import get_logger
 from .input_defaults import default_if_empty
 from .ssh import is_connect_stage_failure
+from .windows_host import runs_windows
+from .windows_host.calls import failed_start, job_call
 from .workspace import WorkspaceError, workspace_env
 
 if TYPE_CHECKING:
@@ -159,6 +161,7 @@ def _retrieve_exception(task: asyncio.Task) -> None:
 
 
 _UNKNOWN = object()  # "could not determine" — never means "absent"
+_WINDOWS_SHELL = "powershell"  # what a job on a Windows PC runs in, and only such a job
 
 
 def _scrub_process_tail(data: bytes, emitted: int) -> bytes:
@@ -2270,6 +2273,13 @@ class ProcessRegistry:
             "do sleep .1; i=$((i+1)); done; "
             "test -f \"$d/ready.json\"; cat \"$d/ready.json\""
         )
+        windows = runs_windows(lease.target)
+        if windows:
+            root = f"odin-process-{token}"  # in the PC's own %TEMP%
+            script = job_call(
+                "start", root, token, scrubber=_REMOTE_SCRUBBER, text=command,
+                lifetime=MAX_LIFETIME_SECONDS,
+            )
         start_exec = self._remote_exec_once or self._remote_exec
         try:
             code, output = await lease.run(
@@ -2320,6 +2330,19 @@ class ProcessRegistry:
                 f"Failed to start process: could not connect to {lease.target.alias}; "
                 f"nothing was started, so retrying is safe: {output.strip()[:500]}"
             )
+        failed = failed_start(output) if windows and code != 0 else None
+        if failed is not None:
+            reason, began = failed
+            if not began:
+                lease.release()
+                return f"Failed to start process: {reason[:1000]}"
+            # The PC has ended it, and with it everything it had started.
+            retained = self._retain_failed_remote_start(agent_start, lease, root, token)
+            self._resolve_failed_remote_start(agent_start, retained, lease, "stopped")
+            return (
+                f"Failed to start process: {reason[:1000]}. It was ended, but it may have begun; "
+                "outcome unknown outcome_unknown=true"
+            )
         if code != 0 or not identity_ok:
             retained = self._retain_failed_remote_start(agent_start, lease, root, token)
             cleaned = await self._teardown_unsettled_remote(lease, root, token)
@@ -2349,8 +2372,8 @@ class ProcessRegistry:
             start_time=time.time(),
             # The remote supervisor launches /bin/sh explicitly, independent
             # of both the SSH login shell and local command-shell config.
-            effective_shell="sh",
-            shell_executable="/bin/sh",
+            effective_shell=_WINDOWS_SHELL if windows else "sh",
+            shell_executable="powershell.exe" if windows else "/bin/sh",
             remote=True,
             remote_dir=root,
             remote_pid=remote_pid,
@@ -2791,6 +2814,11 @@ class ProcessRegistry:
     def _remote_controller_command(
         self, info: ProcessInfo, operation: str, payload: str = "", wait_seconds: float = 0
     ) -> str:
+        if info.effective_shell == _WINDOWS_SHELL:
+            return job_call(
+                operation, info.remote_dir, info.remote_token, controller=_REMOTE_CONTROLLER,
+                payload=payload, wait=float(wait_seconds),
+            )
         controller = base64.b64encode(_REMOTE_CONTROLLER.encode()).decode("ascii")
         execute_controller = (
             "import base64;"
@@ -2822,6 +2850,8 @@ class ProcessRegistry:
             f"python3 -c {shlex.quote(execute_controller)} "
             f"{quoted_root} {shlex.quote(token)} kill '' 0"
         )
+        if runs_windows(lease.target):
+            command = job_call("kill", root, token)
         try:
             code, output = await self._remote_exec(lease.target, command, 15)
             reply = self._parse_remote_reply(output)

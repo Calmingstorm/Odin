@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from ..bulkhead import BulkheadFullError
 from ..tool_text import _truncate_lines
+from ..windows_host import runs_windows
+from ..windows_host.calls import curl_text
 from .deps import HandlerBase
 
 _BROWSER_DISABLED = (
@@ -114,6 +116,8 @@ class BrowserWebTools(HandlerBase):
                 return f"Unknown or disallowed host: {host}"
             target = lease.target
             address, ssh_user = target.address, target.ssh_user
+            if runs_windows(target):
+                cmd = curl_text(cmd)
         else:
             lease = None
             target = None

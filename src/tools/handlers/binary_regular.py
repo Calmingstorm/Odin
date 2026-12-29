@@ -1,4 +1,4 @@
-"""Read a bounded, verified regular file on a managed Linux or macOS host.
+"""Read a bounded, verified regular file on a managed host.
 
 On Linux, O_PATH pins the inode before /proc/self/fd opens it for I/O.
 macOS has no O_PATH: check the path with lstat, open without following a
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from ..hosts import HostTarget
 
 HOST_AUDIO_MAX_BYTES = 256 * 1024 * 1024
+_WINDOWS_READ_SECONDS = 3600  # the tool's own limit ends a read before this
 
 
 def _check_regular(info: os.stat_result, max_bytes: int) -> None:
@@ -84,9 +85,18 @@ async def read_regular_binary(
             return await asyncio.to_thread(local_reader, path, max_bytes)
         except OSError:
             raise ValueError("Could not read regular audio file on managed host.") from None
+    if target.os == "windows":
+        from ..windows_host.windows_read import read_windows_file
+
+        data, error = await read_windows_file(
+            target, path, max_bytes=max_bytes, timeout=_WINDOWS_READ_SECONDS, unchanged=True)
+        if not data:
+            raise ValueError(f"Could not read regular audio file on managed host: {error}"
+                             if error else "Audio source must be a non-empty regular file.")
+        return data
     reader = {"linux": _read_regular, "macos": _read_regular_macos}.get(target.os)
     if reader is None:
-        raise ValueError("Managed audio file reads require a Linux or macOS host.")
+        raise ValueError("Managed audio file reads require a Linux, macOS or Windows host.")
     # Constant Python program, fixed argv (no caller-controlled program text).
     # Isolated Python prevents cwd/user-site imports and PYTHON* inheritance.
     script = ("import os, stat, sys\n"

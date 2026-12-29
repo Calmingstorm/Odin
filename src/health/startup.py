@@ -293,7 +293,7 @@ def check_host_inventory_compat(tools_config: Any) -> DiagnosticResult:
     for alias, host in hosts.items():
         if not alias_pattern.fullmatch(alias):
             issues.append(f"tools.hosts alias {alias!r} is not editable in the Hosts panel")
-        if getattr(host, "os", "linux") not in {"linux", "macos"}:
+        if getattr(host, "os", "linux") not in {"linux", "macos", "windows"}:
             issues.append(
                 f"tools.hosts.{alias}.os={getattr(host, 'os', '')!r} is legacy-only"
             )

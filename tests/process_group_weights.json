@@ -263,6 +263,7 @@
  "tests/test_main_exit_codes.py": 41.1,
  "tests/test_main_scratch_randr.py": 0.2,
  "tests/test_main_scratch_support.py": 0.2,
+ "tests/test_managed_host_commands_parity.py": 1.2,
  "tests/test_mcp_client_eras.py": 30.5,
  "tests/test_mcp_transport_stdio.py": 19.4,
  "tests/test_monitor_script.py": 0.0,
@@ -321,5 +322,9 @@
  "tests/test_update_job.py": 0.2,
  "tests/test_update_package_request.py": 0.2,
  "tests/test_web_api_self_update.py": 0.1,
- "tests/test_window_observer.py": 0.8
+ "tests/test_window_observer.py": 0.8,
+ "tests/test_windows_host_calls.py": 5.4,
+ "tests/test_windows_host_tools.py": 3.7,
+ "tests/test_windows_host_transport.py": 6.0,
+ "tests/windows_pc.py": 0.0
 }

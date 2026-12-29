@@ -29,6 +29,7 @@ from ..tools.nested_payload import validate_nested_payload
 from ..tools.output_authorization import request_host_authorizer, tool_scope_allows
 from ..tools.output_delivery import DeliveredOutput
 from ..tools.runtime_delivery import complete_output_text
+from ..tools.windows_host import runs_windows
 from .background_task import _check_condition, _is_error_output
 from .fences import truncated_copy
 from .mcp_dispatch import uncertain_outcome as mcp_uncertain_outcome
@@ -70,6 +71,14 @@ _DIGEST_PROBES = {
     "macos": (
         "df -h -I -l -T nodevfs,autofs",
         "t=$(top -l 1 -n 0) && printf '%s\\n' \"$t\" | grep '^PhysMem' && sysctl vm.swapusage",
+    ),
+    "windows": (
+        "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop | "
+        "ForEach-Object { '{0} {1:N0} GB, {2:N0} GB free' -f "
+        "$_.DeviceID, ($_.Size / 1GB), ($_.FreeSpace / 1GB) }",
+        "$o = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; "
+        "'Memory {0:N1} GB, {1:N1} GB free' -f "
+        "($o.TotalVisibleMemorySize / 1MB), ($o.FreePhysicalMemory / 1MB)",
     ),
 }
 
@@ -268,9 +277,10 @@ class ScheduledEventHandlers:
         if self._host_registry is not None:
             get = getattr(self._host_registry, "get", None)
             target = get(alias) if callable(get) else None
-            return getattr(target, "os", None)
-        entry = legacy_hosts.get(alias) if isinstance(legacy_hosts, dict) else None
-        return getattr(entry, "os", None)
+        else:
+            target = legacy_hosts.get(alias) if isinstance(legacy_hosts, dict) else None
+        host_os = getattr(target, "os", None)
+        return host_os if host_os != "windows" or runs_windows(target) else None
 
     def _resolve_mentions(self, text: str) -> str:
         """Replace @username with proper Discord <@ID> mentions."""

@@ -60,7 +60,7 @@ EXPECTED_TOOL_HASHES = {
     "run_command_multi": "e671605db0c26dd0",  # R5: remove timeout description additions
     "read_file": "627d738ddf708a6d",
     # #655/#657: native Linux/macOS no-replace, Python 3.9 and case-only move support.
-    "apply_patch": "ef2d5df0f3e3b668",
+    "apply_patch": "62e4d5a6b3f0b13f",  # names Windows hosts too
     "purge_messages": "db35efc321c205b1",
     "post_file": "0d67044a093fdf6c",
     "generate_file": "2f4687a63e985fdd",

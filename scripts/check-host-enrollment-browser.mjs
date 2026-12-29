@@ -48,6 +48,7 @@ try {
     else if (path === '/api/hosts/public-key') body = {
       public_key: 'ssh-ed25519 AAAA', fingerprint: 'SHA256:fixture',
       authorized_keys_command: 'fixture installation command', permissions: 'fixture permissions',
+      windows_authorized_keys_command: 'fixture Windows command', windows_permissions: 'fixture Windows note',
     };
     else if (path === '/api/hosts/candidates') body = { candidate_token: 'fixture', fingerprints: [], tested: false };
     else if (path === '/api/hosts/candidates/fixture/test') { body = reply; responseStatus = status; }
@@ -63,6 +64,28 @@ try {
   await page.getByRole('button', { name: 'Load public key', exact: true }).click();
   await page.waitForFunction(() => hostView.keyInfo !== null);
   assert.match(await page.locator('#app').innerText(), /ssh-ed25519 AAAA/);
+
+  // Each system gets its own way to install the key and to look up the host key.
+  const systems = {
+    linux: ['fixture installation command', 'fixture permissions', '/etc/ssh/ssh_host_ed25519_key.pub'],
+    macos: ['fixture installation command', 'fixture permissions', '/etc/ssh/ssh_host_ed25519_key.pub'],
+    windows: ['fixture Windows command', 'fixture Windows note', 'C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub'],
+  };
+  const system = page.locator('label', { hasText: 'Operating system' }).locator('select');
+  for (const [name, wanted] of Object.entries(systems)) {
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await system.selectOption(name);
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    let text = await page.locator('#app').innerText();
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    text += await page.locator('#app').innerText();
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    const all = new Set(Object.values(systems).flat());
+    assert.deepEqual([...all].filter(part => text.includes(part)), wanted, name);
+  }
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await system.selectOption('linux');
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   await page.evaluate(() => { hostView.form.trust_mode = 'ca'; });
   assert.match(await page.locator('#app').innerText(), /signing CA fingerprint/);
@@ -126,6 +149,11 @@ try {
   await page.getByRole('button', { name: 'Test connection', exact: true }).click();
   await page.waitForFunction(() => hostView.step === 5);
   assert.equal(await page.getByRole('button', { name: 'Save and activate' }).isEnabled(), true);
+  // A Windows PC without Python passes, so what that means is said before it is saved.
+  assert.doesNotMatch(await page.locator('#app').innerText(), /Connection test:/);
+  await page.evaluate(() => { hostView.form.os = 'windows'; });
+  assert.match(await page.locator('#app').innerText(), /Connection test: authentication and platform verified/);
+  await page.evaluate(() => { hostView.form.os = 'linux'; });
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   reply = { tested: false, last_test: { ok: false, detail: 'connection test timed out' } };
   status = 424;
@@ -136,7 +164,7 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Save and activate' }).count(), 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpected, [], 'never commit or contact other API endpoints');
-  console.log('host-enrollment-browser: public key, 424 diagnostics, OS mismatch, sanitised/escaped text, fallbacks and retry gates passed');
+  console.log('host-enrollment-browser: public key, 424 diagnostics, per-system key commands, OS mismatch, sanitised/escaped text, fallbacks and retry gates passed');
 } finally {
   await browser?.close();
   await server.close();
