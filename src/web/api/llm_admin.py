@@ -36,7 +36,6 @@ from ...config.schema import (
 from ...dns import run_dns, threaded_resolver
 from ...llm.window_observer import WindowObserverMutationError
 from ...odin_log import get_logger
-from ..api_common import ollama_save_order
 
 log = get_logger("web.api")
 
@@ -1187,20 +1186,19 @@ def register_provider_config(routes: web.RouteTableDef, bot) -> None:
         if lock is None:
             return web.json_response({"error": "provider lock not available"}, status=503)
 
-        async with ollama_save_order():
+        # Keep all settings saves in order, but leave the provider free for chats during DNS.
+        async with config_transaction():
             return await _save_ollama_config(body, lock)
 
     async def _save_ollama_config(body: dict, lock: asyncio.Lock) -> web.Response:
         try:
-            # Only the submitted address needs DNS. Don't hold either write
-            # lock while waiting for it; read live defaults inside both locks.
             source = {"ollama": body}
             body = resolve_submitted(body)
             base_url = (
                 await run_dns(_validate_ollama_url, str(body["base_url"]))
                 if body.get("base_url") else None
             )
-            async with config_transaction(), lock:
+            async with lock:
                 cfg = bot.config.ollama
                 desired = {
                     "enabled": bool(body["enabled"]) if "enabled" in body else cfg.enabled,
@@ -1780,7 +1778,7 @@ def register_ollama_admin(routes: web.RouteTableDef, bot) -> None:
 
         # config_transaction() is the OUTER lock everywhere (see the config
         # routes) so a generic /api/config save cannot interleave with this one.
-        async with ollama_save_order(), config_transaction(), lock:
+        async with config_transaction(), lock:
             client = getattr(getattr(bot, "llm_gateway", None), "ollama_client", None)
             if client is None:
                 return web.json_response({"error": "Ollama not configured"}, status=503)
