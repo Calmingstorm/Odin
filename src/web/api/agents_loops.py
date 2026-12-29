@@ -567,7 +567,10 @@ def register_processes(routes: web.RouteTableDef, bot) -> None:
         already_stopped = result in {
             f"Process {pid} already {state}."
             for state in ("completed", "exited", "killed", "failed")
-        } or result == f"Process {pid} already exited; poll to collect its outcome."
+        } or result in {
+            f"Process {pid} already exited; poll to collect its outcome.",
+            f"Process {pid} already failed: remote machine was restarted.",
+        }
         success = killed or already_stopped
         status = 200 if success else 404 if result.startswith("No process") else 409
         return web.json_response(

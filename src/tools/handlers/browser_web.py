@@ -9,6 +9,7 @@ etc.). Browser-session and static-HTTP tools deliberately share one module
 
 from __future__ import annotations
 
+from ...dns import run_dns
 from ..bulkhead import BulkheadFullError
 from ..tool_text import _truncate_lines
 from ..windows_host import runs_windows
@@ -105,7 +106,7 @@ class BrowserWebTools(HandlerBase):
         # Validate before acquiring a generation lease: refused construction
         # has no transport and must not pin the host generation.
         try:
-            cmd = build_http_probe_command(inp)
+            cmd = await run_dns(build_http_probe_command, inp)
         except ValueError as e:
             return f"http_probe error: {e}", 1
 

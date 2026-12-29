@@ -368,9 +368,10 @@ image:
 The `generate_image` tool uses the native OpenAI `image_generation` tool on the
 Codex ChatGPT OAuth backend, riding the **same account Odin uses for chat** (no
 separate auth; subscription-quota-backed, so it draws on that account's usage
-limit). It is available only while the active provider is `codex` and native
-image generation is enabled. The tool accepts only a prompt; output dimensions
-and aspect ratio are selected by the provider.
+limit). It is offered only while `openai_codex.enabled` is on, a ChatGPT account
+is logged in and native image generation is enabled; the chat model can come from
+any provider. The Tools page says which of these is missing. The tool accepts only
+a prompt; output dimensions and aspect ratio are selected by the provider.
 
 `outer_model` is pinned here
 rather than following your chat model, so changing the chat model (Sol/Terra/…)
@@ -515,8 +516,13 @@ service also recovers from crashes and reboots.
 Model-capacity errors (e.g. `server_is_overloaded`, which arrives inside an
 HTTP 200 as an SSE error event) are retried with a deadline-based policy
 shared by chat, agents, and autonomous loops, coordinated by a per-model
-circuit breaker. Quota handling is unchanged: HTTP 429 still rotates
-accounts inside the provider client; capacity never does.
+circuit breaker. A used-up Codex allowance rotates accounts as before.
+Temporary throttles do not change the active account or count as outages.
+Agents and autonomous loops wait for OpenAI's retry time plus jitter, then
+retry the same account. If the wait won't fit, they try another ready
+account just for that request. Chat and background requests try other ready
+accounts first, then wait if necessary. This also applies to images. Waits
+share `generation_deadline_seconds` and respect shorter caller deadlines.
 
 ```yaml
 llm_recovery:

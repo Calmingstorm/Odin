@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 from ..config.schema import input_budget_floor_for_model
+from ..llm.codex_throttle import ThrottleRoute, current_route, throttle_scope
 from ..llm.context_budget import DEFAULT_DENSITY_MILLI, estimate_request_tokens
 from ..llm.cost_tracker import estimate_tokens
 from ..llm.errors import LLMIncompleteResponseError, LLMRequestError
@@ -319,8 +320,17 @@ async def _listen(client: CodexChatClient, group: list[tuple[AudioEvidence, bool
     try:
         if active(body):
             # No public chat recursion, conversation, cache key, tools or model mutation.
-            async with asyncio.timeout(180):
-                result = await client._stream_request(body)
+            # Listener refusals say nothing about the main model's ready accounts.
+            parent = current_route.get()
+            route = ThrottleRoute(
+                # Never sleep while the main request holds the only recovery probe.
+                parent.remaining if parent.model is None or parent.model.is_closed else 0,
+                step_deadline=parent.deadline, wait_first=parent.wait_first,
+                cancel_event=parent.cancel_event, observer=parent.observer,
+            ) if parent else None
+            with throttle_scope(route):
+                async with asyncio.timeout(180):
+                    result = await client._stream_request(body)
             answers = _answers(result, active(body))
     except LLMIncompleteResponseError as exc:
         result = exc.partial_text

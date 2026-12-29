@@ -8,6 +8,7 @@ import string
 import time
 import unicodedata
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
 
@@ -21,6 +22,8 @@ from .cache_session import current_session_id
 from .circuit_breaker import CircuitBreaker, breaker_call
 from .client_lifecycle import ClientLifecycle, leased_call
 from .codex_auth import CodexAuth, CodexAuthPool
+from .codex_refusal import classify_refusal
+from .codex_throttle import ThrottleRoute, current_route
 from .cost_tracker import CostTracker, estimate_tokens
 from .errors import (
     LLMAuthError,
@@ -32,6 +35,7 @@ from .errors import (
     is_refusal_code,
 )
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
+from .recovery import RecoveryPolicy
 from .secret_scrubber import scrub_output_secrets
 from .strict_tool_adapter import RequestToolAdapter
 from .tool_replay import CODEX_ARGUMENT_LIMIT, CodexReplay, codex_arguments
@@ -153,7 +157,7 @@ def _parse_structured_error(error_body: str) -> dict | None:
         return None
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -246,11 +250,20 @@ _CAPACITY_ERROR_MARKERS = frozenset(
 
 
 # Output can start before either reader has usable text (e.g. reasoning or a
-# function call). Lifecycle events like created/in_progress are not output.
+# function call). Lifecycle event names alone are not evidence of delivery.
 _OUTPUT_EVENT_PREFIXES = (
     "response.output_", "response.content_part.", "response.function_call_arguments.",
     "response.reasoning", "response.refusal.",
 )
+
+
+class _ThrottleRetryError(Exception):
+    """Leave the response context before borrowing an account or sleeping."""
+
+    def __init__(self, delay: float, active: int, *, replay: bool = True):
+        self.delay = delay
+        self.active = active
+        self.replay = replay
 
 
 class CodexStreamError(RuntimeError):
@@ -283,6 +296,7 @@ class CodexStreamError(RuntimeError):
         # carried one (strictly parsed; None otherwise — never an estimate).
         self.server_input_tokens = server_input_tokens
         self.before_output = before_output
+        self.throttle_delay: float | None = None
 
     @property
     def is_capacity(self) -> bool:
@@ -332,8 +346,24 @@ def _server_input_tokens_from_usage(usage: object) -> int | None:
     return _usage_token_from_field(usage, "input_tokens")
 
 
+def _shows_delivery(event_type: str, event: dict) -> bool:
+    """Even a lifecycle event or a flat error can acknowledge the recording."""
+    if event_type.startswith(_OUTPUT_EVENT_PREFIXES):
+        return True
+    for payload in (event, event.get("response")):
+        if not isinstance(payload, dict):
+            continue
+        usage = payload.get("usage")
+        if payload.get("output") or any(
+            _usage_token_from_field(usage, field)
+            for field in ("input_tokens", "output_tokens", "total_tokens")
+        ):
+            return True
+    return False
+
+
 def _stream_error_from_event(
-    event_type: str, event: dict, *, before_output: bool = False,
+    event_type: str, event: dict, *, before_output: bool = False, headers=None,
 ) -> CodexStreamError:
     """Build a classified CodexStreamError from a terminal SSE event.
 
@@ -370,17 +400,16 @@ def _stream_error_from_event(
                and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", value)}
     fields = _sanitized_error_fields({"error": err})
     detail = "; ".join(fields)[:400] if fields else "unstructured stream error event"
-    return CodexStreamError(
+    exc = CodexStreamError(
         f"{event_type}: {detail}",
         error_type=error_type if isinstance(error_type, str) else None,
         error_code=error_code if isinstance(error_code, str) else None,
-        retry_after=float(retry_after) if isinstance(retry_after, (int, float)) else None,
+        retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
         server_input_tokens=server_input_tokens,
-        before_output=before_output and not (
-            response.get("output") or server_input_tokens
-            or _usage_token_from_field(usage, "output_tokens")
-        ),
+        before_output=before_output,
     )
+    exc.throttle_delay = classify_refusal(event, headers)
+    return exc
 
 
 class _EmptyFinalEvidence:
@@ -993,6 +1022,8 @@ class CodexChatClient(ClientLifecycle):
         self.request_timeout = request_timeout
         self.stream_stall_timeout = stream_stall_timeout
         self.breaker = CircuitBreaker("codex_api")
+        self.recovery_policy: Callable[[], RecoveryPolicy] = RecoveryPolicy
+        self._open_requests = 0
         self._session: aiohttp.ClientSession | None = None
         self._total_requests: int = 0
         self._total_reused: int = 0
@@ -1051,13 +1082,20 @@ class CodexChatClient(ClientLifecycle):
             log.exception("Could not resolve eligible Codex account keys")
             return frozenset()
 
+    @asynccontextmanager
+    async def _open_request(self):
+        self._open_requests += 1
+        try:
+            yield
+        finally:
+            self._open_requests -= 1
+
     def get_pool_metrics(self) -> dict:
         """Return HTTP connection pool metrics for observability."""
         active = 0
         if self._session and not self._session.closed and self._session.connector:
             try:
-                conns = self._session.connector._conns  # type: ignore[union-attr]
-                active = sum(len(v) for v in conns.values()) if conns else 0
+                active = len(self._session.connector._acquired)
             except (AttributeError, TypeError):
                 pass
         return {
@@ -1084,12 +1122,6 @@ class CodexChatClient(ClientLifecycle):
             tracker.record_headers(opaque_account_key(account_id), headers)
         except Exception:
             log.debug("Codex quota header capture failed (non-fatal)", exc_info=True)
-
-    async def _acquire_auth(self) -> tuple[str, str | None, int]:
-        """Return (access_token, account_id, account_index) for this request."""
-        if isinstance(self.auth, CodexAuthPool):
-            return await self.auth.acquire()
-        return await self.auth.get_access_token(), self.auth.get_account_id(), 0
 
     async def _token_for(self, index: int) -> tuple[str, str | None]:
         """Re-fetch the (token, account_id) pair for a pinned account."""
@@ -1709,7 +1741,8 @@ class CodexChatClient(ClientLifecycle):
         loop, which is how the 429/5xx breaker double-count crept in (the
         status branch recorded a failure, then the terminal path fell through
         to a second record_failure). Invariant here: each failed attempt
-        records exactly ONE breaker failure.
+        records exactly ONE breaker failure for infrastructure errors or
+        exhausted quota. Temporary throttles do not consume these attempts.
 
         The account serving the request is pinned by the pool's int-compatible
         ownership lease at acquire time (preserved through retries/reloads), so
@@ -1729,14 +1762,21 @@ class CodexChatClient(ClientLifecycle):
         session = await self._get_session()
         self._total_requests += 1
         last_error = None
-        token, account_id, acct_idx = await self._acquire_auth()
+        route = current_route.get() or ThrottleRoute(self.recovery_policy().deadline_seconds)
+        route.transport = self.breaker
+        token, account_id, acct_idx = await route.after_rotation(
+            self.auth, observer=progress_observer,
+        )
 
         # max_retries counts total attempts here (historical semantics: 3 ⇒
         # three tries); clamp so a configured 0 means "one attempt, no
         # retries" — the sibling providers' meaning — instead of "make no
         # request at all", which would silently suppress every Codex call
         # now that the retry config is actually plumbed.
-        for attempt in range(max(1, self.max_retries)):
+        attempts = max(1, self.max_retries)
+        attempt = -1
+        while attempt + 1 < attempts:
+            attempt += 1
             emit_progress(
                 progress_observer,
                 GenerationProgress("retry", "codex", attempt=attempt + 1),
@@ -1758,7 +1798,7 @@ class CodexChatClient(ClientLifecycle):
                         raise LLMRateLimitError("No ready Codex audio account", provider="codex")
                     # aiohttp's default JSON serializer uses the same encoding.
                     log.debug("Codex audio request: wire_bytes=%d", len(json.dumps(body)))
-                async with session.post(
+                async with self._open_request(), session.post(
                     CODEX_API_URL,
                     headers=headers,
                     json=body,
@@ -1796,6 +1836,13 @@ class CodexChatClient(ClientLifecycle):
                             # A rejection code alone isn't proof of non-delivery
                             # once the stream has started producing output.
                             release_audio = bool(audio) and e.before_output
+                            if e.throttle_delay is not None and not is_refusal_code(e.error_code):
+                                if release_audio:
+                                    await listener.flight(audio, False)
+                                raise _ThrottleRetryError(
+                                    e.throttle_delay, self._open_requests,
+                                    replay=not first_send or e.before_output,
+                                ) from e
                             if audio and e.error_code == "audio_too_large":
                                 if release_audio:
                                     await listener.flight(audio, False)
@@ -1913,17 +1960,22 @@ class CodexChatClient(ClientLifecycle):
                         return result
 
                     retryable_server_status = resp.status in (500, 502, 503, 504)
-                    if audio and retryable_server_status:
+                    if audio and (retryable_server_status or resp.status == 429):
                         # The status alone is enough; reading the error body
                         # can itself time out.
                         await listener.flight(audio, False)
-                    raw_error, body_overflowed = await _read_error_body_bounded(resp.content)
+                    try:
+                        raw_error, body_overflowed = await _read_error_body_bounded(resp.content)
+                    except (TimeoutError, aiohttp.ClientError):
+                        if resp.status != 429:
+                            raise
+                        raw_error, body_overflowed = b"", True
                     error_body = raw_error.decode("utf-8", errors="replace")
                     structured = None if body_overflowed else _parse_structured_error(error_body)
                     descriptor = "audio request failed" if private else _describe_error_body(
                         resp.headers.get("Content-Type"), raw_error, structured
                     )
-                    if audio and (resp.status in (401, 429) or (
+                    if audio and resp.status != 429 and (resp.status == 401 or (
                         400 <= resp.status < 500 and structured is not None
                     )):
                         await listener.flight(audio, False)
@@ -1956,7 +2008,8 @@ class CodexChatClient(ClientLifecycle):
                         rotated = await self._mark_auth_failed(acct_idx)
                         if rotated and attempt < self.max_retries - 1:
                             log.warning("Codex 401: skipped failed account, retrying on next...")
-                            token, account_id, acct_idx = await self._acquire_auth()
+                            token, account_id, acct_idx = await route.after_rotation(
+                                self.auth, observer=progress_observer)
                             continue
                         self.breaker.record_failure()
                         raise LLMAuthError(
@@ -1966,6 +2019,9 @@ class CodexChatClient(ClientLifecycle):
                         )
 
                     if resp.status == 429:
+                        delay = classify_refusal(structured, resp.headers, http_429=True)
+                        if delay is not None:
+                            raise _ThrottleRetryError(delay, self._open_requests)
                         await self._mark_limited(acct_idx)
                         self.breaker.record_failure()
                         last_error = f"HTTP 429: {descriptor}"
@@ -1986,7 +2042,8 @@ class CodexChatClient(ClientLifecycle):
                                 wait,
                             )
                             await asyncio.sleep(wait)
-                            token, account_id, acct_idx = await self._acquire_auth()
+                            token, account_id, acct_idx = await route.after_rotation(
+                                self.auth, observer=progress_observer)
                             continue
                         # Internal rotation is exhausted at this point (every
                         # attempt marked its account limited and re-acquired).
@@ -2057,6 +2114,12 @@ class CodexChatClient(ClientLifecycle):
                         account_key=opaque_account_key(account_id),
                     )
 
+            except _ThrottleRetryError as refusal:
+                token, account_id, acct_idx = await route.reroute(
+                    self.auth, acct_idx, refusal.delay, refusal.active,
+                    observer=progress_observer, replay=refusal.replay,
+                )
+                attempt -= 1  # Clear refusal, not a transport attempt.
             except (TimeoutError, aiohttp.ClientError) as e:
                 # asyncio.TimeoutError: the total/sock_read timeouts can fire
                 # mid-stream; TimeoutError is not an aiohttp.ClientError and
@@ -2276,7 +2339,7 @@ class CodexChatClient(ClientLifecycle):
 
             event_type = event.get("type", "")
             event_types_seen.append(event_type)
-            output_started |= event_type.startswith(_OUTPUT_EVENT_PREFIXES)
+            output_started = output_started or _shows_delivery(event_type, event)
             if (
                 event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
@@ -2472,13 +2535,15 @@ class CodexChatClient(ClientLifecycle):
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(
                     event_type, event, before_output=not (output_started or sse.malformed),
+                    headers=getattr(resp, "headers", None),
                 )
                 refused = refusal_done or _response_has_refusal_text(event)
                 if refused and exc.error_code != "context_length_exceeded":
                     # Definitive refusal evidence wins: this attempt's text is
                     # thrown away, so it cannot be the answer.
                     exc.error_code = "refusal"
-                log.warning("Codex stream terminal failure %s", exc)
+                if exc.throttle_delay is None:
+                    log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
             # Incomplete (length-capped / filtered): keep the partial output
@@ -2725,7 +2790,7 @@ class CodexChatClient(ClientLifecycle):
 
             # Handle different SSE event types
             event_type = event.get("type", "")
-            output_started |= event_type.startswith(_OUTPUT_EVENT_PREFIXES)
+            output_started = output_started or _shows_delivery(event_type, event)
             if (
                 event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
@@ -2763,13 +2828,15 @@ class CodexChatClient(ClientLifecycle):
             elif event_type in ("response.failed", "error"):
                 exc = _stream_error_from_event(
                     event_type, event, before_output=not (output_started or sse.malformed),
+                    headers=getattr(resp, "headers", None),
                 )
                 refused = refusal_done or _response_has_refusal_text(event)
                 if refused and exc.error_code != "context_length_exceeded":
                     # Definitive refusal evidence wins: this attempt's text is
                     # thrown away, so it cannot be the answer.
                     exc.error_code = "refusal"
-                log.warning("Codex stream terminal failure %s", exc)
+                if exc.throttle_delay is None:
+                    log.warning("Codex stream terminal failure %s", exc)
                 raise exc
 
             elif event_type == "response.incomplete":

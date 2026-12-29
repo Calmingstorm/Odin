@@ -6,6 +6,7 @@ exercises decoded-image validation.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -16,6 +17,7 @@ from PIL import Image
 
 from src.config.schema import Config
 from src.llm.circuit_breaker import CircuitOpenError
+from src.llm.codex_auth import CodexAuth, CodexAuthPool
 from src.tools.image.base import (
     ImageBackendUnavailableError,
     ImageQuotaError,
@@ -31,6 +33,7 @@ _png_buffer = io.BytesIO()
 Image.new("RGBA", (1, 1), (255, 0, 0, 255)).save(_png_buffer, format="PNG")
 PNG_1X1 = _png_buffer.getvalue()
 PNG_1X1_B64 = base64.b64encode(PNG_1X1).decode()
+_QUOTA = b'{"error":{"type":"usage_limit_reached"}}'
 
 
 def _sse(*events: dict) -> bytes:
@@ -46,24 +49,28 @@ def _final_image_event(value: str = PNG_1X1_B64) -> dict:
 
 
 class _FakeResponse:
-    def __init__(self, status: int, chunks: tuple[bytes, ...] = (), body: bytes = b""):
+    def __init__(self, status: int, chunks: tuple[bytes, ...] = (), body: bytes = b"", *,
+                 headers=None):
         self.status = status
+        self.headers = headers or {}
         self._chunks = chunks
-        self._body = body
+        self._body = io.BytesIO(body)
         self.content = self
+        self.released = False
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *_args):
+        self.released = True
         return False
 
     async def iter_chunked(self, _size):
         for chunk in self._chunks:
             yield chunk
 
-    async def read(self):
-        return self._body
+    async def read(self, size=-1):
+        return self._body.read(size)
 
 
 class _RaiseContext:
@@ -181,11 +188,346 @@ async def test_native_backend_rotates_accounts_only_before_generation():
     pool = _FakePool(count=2)
     backend, _ = _backend(
         pool,
-        [_FakeResponse(429), _FakeResponse(200, (_sse(_final_image_event()),))],
+        [_FakeResponse(429, body=_QUOTA), _FakeResponse(200, (_sse(_final_image_event()),))],
     )
     assert (await backend.generate(prompt="p")).backend == "openai"
     assert pool.limited == [0]
     assert backend._session.posts == 2
+
+
+def _real_pool(tmp_path, *names):
+    path = tmp_path / "accounts.json"
+    path.write_text(json.dumps([
+        {"account_id": name, "access_token": f"test-{name}", "refresh_token": f"refresh-{name}",
+         "expires_at": 9_999_999_999}
+        for name in names
+    ]))
+    return CodexAuthPool(str(path))
+
+
+def _accounts(backend):
+    return [call["headers"]["ChatGPT-Account-Id"] for call in backend._session.calls]
+
+
+def _ok():
+    return _FakeResponse(200, (_sse(_final_image_event()),))
+
+
+async def test_image_throttles_borrow_accounts_only_for_this_request(tmp_path):
+    pool = _real_pool(tmp_path, "a", "b", "c")
+    await pool.set_active(1)
+    backend, _ = _backend(pool, [
+        _FakeResponse(429, headers={"Retry-After": "900"}),
+        _FakeResponse(200, (_sse({"type": "error", "code": "slow_down"}),)),
+        _ok(), _ok(),
+    ])
+    assert (await backend.generate(prompt="first")).data == PNG_1X1
+    assert (await backend.generate(prompt="next")).data == PNG_1X1
+    assert _accounts(backend) == ["b", "c", "a", "b"]
+    assert pool._current_index == pool._manual_active_index == 1
+    assert not any(account.is_rate_limited() for account in pool._accounts)
+
+
+@pytest.mark.parametrize("status", [401, 429])
+async def test_image_real_limit_on_borrowed_login_skips_original_throttle(tmp_path, status):
+    pool = _real_pool(tmp_path, "a", "b", "c")
+    await pool.set_active(0)
+    backend, _ = _backend(pool, [
+        _FakeResponse(429, headers={"Retry-After": "900"}),
+        _FakeResponse(status, body=_QUOTA), _ok(),
+    ])
+    await backend.generate(prompt="p")
+    assert _accounts(backend) == ["a", "b", "c"]
+    assert pool._current_index == pool._manual_active_index == 0
+    assert [a.is_rate_limited() for a in pool._accounts] == [False, True, False]
+
+
+@pytest.mark.parametrize("event,expected", [
+    ({"type": "response.failed", "response": {"error": {
+        "code": "rate_limit_exceeded", "headers": {"retry-after": "11.5"},
+    }}}, 11.5),
+    ({"type": "response.error", "error": {
+        "type": "slow_down", "message": "please try again in 3.5s",
+    }}, 3.5),
+    ({"type": "error", "code": "slow_down", "retry_after": 0}, 0),
+])
+async def test_image_agent_retries_explicit_sse_refusal_on_same_login(
+    tmp_path, monkeypatch, event, expected,
+):
+    from src.llm import codex_throttle as throttle
+
+    stream = _sse({"type": "response.created"}, event)
+    refusal = _FakeResponse(200, (stream[:39], stream[39:]))
+    pool = _real_pool(tmp_path, "a", "b")
+    backend, _ = _backend(pool, [refusal, _ok()])
+    waits = []
+
+    async def wait(seconds):
+        assert refusal.released and not backend._in_flight
+        waits.append(seconds)
+
+    monkeypatch.setattr(throttle, "sleep", wait)
+    monkeypatch.setattr(throttle, "uniform", lambda *_: 1.0)
+    with throttle.throttle_scope(throttle.ThrottleRoute(30, wait_first=True)):
+        assert (await backend.generate(prompt="p")).data == PNG_1X1
+    assert waits == pytest.approx([expected + 1], abs=0.1)
+    assert _accounts(backend) == ["a", "a"]
+    assert not pool._accounts[0].is_rate_limited()
+
+
+@pytest.mark.parametrize("progress", [
+    {"type": "response.image_generation_call.partial_image"},
+    {"type": "response.image_generation_call.generating"},
+    {"type": "response.output_item.added", "item": {"type": "image_generation_call"}},
+    _final_image_event(),
+    None,  # first evidence of generation in the terminal error envelope itself
+])
+async def test_image_never_replays_late_throttle(tmp_path, progress):
+    pool = _real_pool(tmp_path, "a", "b")
+    response = {"error": {"code": "slow_down", "message": "private payload"}}
+    if progress is None:
+        response["output"] = [_final_image_event()["item"]]
+    stream = _sse(progress or {}, {"type": "response.failed", "response": response})
+    backend, _ = _backend(pool, [_FakeResponse(200, (stream,)), _ok()])
+    with pytest.raises(ImageRequestError, match="^image generation failed upstream$") as err:
+        await backend.generate(prompt="p")
+    assert not err.value.pre_generation
+    assert _accounts(backend) == ["a"]
+    assert backend.breaker._failure_count == 0
+
+
+async def test_image_non_throttle_sse_error_stays_pinned():
+    stream = _sse({"type": "error", "error": {"type": "usage_limit_reached"}})
+    pool = _FakePool()
+    backend, _ = _backend(pool, [_FakeResponse(200, (stream,)), _ok()])
+    with pytest.raises(ImageRequestError, match="generation failed upstream"):
+        await backend.generate(prompt="p")
+    assert not pool.limited and backend._session.posts == 1
+
+
+@pytest.mark.parametrize("ambiguous", [
+    b"not-json", b"[]", b'{"item":"invalid"}', b'{"response":{"output":[42]}}',
+])
+async def test_image_corrupt_stream_before_throttle_is_not_replayed(tmp_path, ambiguous):
+    stream = b"data: " + ambiguous + b"\n" + _sse({"type": "error", "code": "slow_down"})
+    backend, _ = _backend(_real_pool(tmp_path, "a", "b"), [_FakeResponse(200, (stream,)), _ok()])
+    with pytest.raises(ImageRequestError, match="generation failed upstream"):
+        await backend.generate(prompt="p")
+    assert _accounts(backend) == ["a"]
+
+
+async def test_image_stop_signal_ends_wait_without_resending(tmp_path):
+    from src.llm.codex_throttle import ThrottleRoute, throttle_scope
+
+    stopped = asyncio.Event()
+    stopped.set()
+    pool = _real_pool(tmp_path, "a")
+    backend, _ = _backend(pool, [_FakeResponse(429), _ok()])
+    with throttle_scope(ThrottleRoute(30, cancel_event=stopped)):
+        with pytest.raises(ImageQuotaError, match="temporarily throttled"):
+            await backend.generate(prompt="p")
+    assert _accounts(backend) == ["a"] and not pool._accounts[0].is_rate_limited()
+
+
+@pytest.mark.parametrize("change", ["stop-during-acquire", "disable-during-wait"])
+async def test_image_rechecks_before_throttle_retry(tmp_path, monkeypatch, change):
+    from src.llm import codex_throttle as throttle
+
+    pool = _real_pool(tmp_path, "a", "b")
+    backend, config = _backend(pool, [_FakeResponse(429, headers={"Retry-After": "1"}), _ok()])
+    if change == "stop-during-acquire":
+        stopped = asyncio.Event()
+        acquire = pool.acquire_ready_for_request
+
+        async def stop(excluded, preferred=None):
+            creds = await acquire(excluded, preferred)
+            stopped.set()
+            return creds
+
+        monkeypatch.setattr(pool, "acquire_ready_for_request", stop)
+        route = throttle.ThrottleRoute(30, cancel_event=stopped)
+        error, message = ImageRequestError, "stopped before retry"
+    else:
+        async def disable(seconds):
+            updated = config.model_copy(deep=True)
+            updated.image.openai.enabled = False
+            backend.get_config = lambda: updated
+
+        monkeypatch.setattr(throttle, "sleep", disable)
+        route = throttle.ThrottleRoute(30, wait_first=True)
+        error, message = ImageBackendUnavailableError, "disabled"
+
+    with throttle.throttle_scope(route), pytest.raises(error, match=message):
+        await backend.generate(prompt="p")
+    assert _accounts(backend) == ["a"]
+
+
+async def test_image_single_login_waits_and_rebinds_lease_after_reload(tmp_path, monkeypatch):
+    from src.llm import codex_throttle as throttle
+
+    old = _real_pool(tmp_path, "old")
+    live = old
+    refusal = _FakeResponse(429, body=b"gateway", headers={"Retry-After": "7"})
+    backend, _ = _backend(old, [refusal, _FakeResponse(429, body=_QUOTA)])
+    backend._get_auth = lambda: live
+    waits = []
+
+    async def reload(seconds):
+        nonlocal live
+        assert refusal.released and not backend._in_flight
+        waits.append(seconds)
+        live = _real_pool(tmp_path, "new")
+
+    monkeypatch.setattr(throttle, "sleep", reload)
+    monkeypatch.setattr(throttle, "uniform", lambda *_: 1.0)
+    with pytest.raises(ImageQuotaError, match="usage limit reached") as err:
+        await backend.generate(prompt="p")
+    assert err.value.reason == "quota"
+    assert waits == pytest.approx([8.0], abs=0.1)
+    assert _accounts(backend) == ["old", "new"]
+    assert live._accounts[0].is_rate_limited() and not old._accounts[0].is_rate_limited()
+
+
+async def test_image_rebinds_during_initial_acquisition(tmp_path, monkeypatch):
+    old = _real_pool(tmp_path, "old")
+    live = old
+    backend, _ = _backend(old, [_ok()])
+    backend._get_auth = lambda: live
+    acquire = old.acquire
+
+    async def reload():
+        nonlocal live
+        creds = await acquire()
+        live = _real_pool(tmp_path, "new")
+        return creds
+
+    monkeypatch.setattr(old, "acquire", reload)
+    await backend.generate(prompt="p")
+    assert _accounts(backend) == ["new"]
+
+
+@pytest.mark.parametrize("status,reason", [(401, "account_unavailable"), (429, "quota")])
+async def test_image_bare_auth_throttle_does_not_spend_failover_attempt(
+    tmp_path, monkeypatch, status, reason,
+):
+    auth = CodexAuth(str(tmp_path / "bare.json"))
+    auth._credentials = {"account_id": "a", "access_token": "test-a", "expires_at": 9_999_999_999}
+    backend, _ = _backend(auth, [_FakeResponse(429), _FakeResponse(status, body=_QUOTA)])
+
+    async def wait(seconds):
+        assert seconds > 0 and not auth.is_rate_limited()
+
+    monkeypatch.setattr("src.llm.codex_throttle.sleep", wait)
+    with pytest.raises(ImageQuotaError) as err:
+        await backend.generate(prompt="p")
+    assert err.value.reason == reason
+    assert _accounts(backend) == ["a", "a"]
+    assert auth.is_rate_limited() == (status == 429)
+
+
+async def test_breaker_opened_by_another_request_during_wait(tmp_path, monkeypatch):
+    backend, _ = _backend(_real_pool(tmp_path, "a"), [_FakeResponse(429)])
+
+    async def reopen(delay):
+        backend.breaker.failure_threshold = 1
+        backend.breaker.record_failure()
+
+    monkeypatch.setattr("src.llm.codex_throttle.sleep", reopen)
+    with pytest.raises(ImageTransportError, match="breaker open"):
+        await backend.generate(prompt="p")
+
+
+async def test_image_throttle_exhaustion_is_safe_and_releases_breaker_probe(tmp_path):
+    pool = _real_pool(tmp_path, "a")
+    refusal = _FakeResponse(429, body=b'{"error":{"message":"private payload"}}',
+                            headers={"Retry-After": "45"})
+    backend, cfg = _backend(pool, [refusal, _ok()])
+    cfg.llm_recovery.generation_deadline_seconds = 10.0
+    backend.breaker.failure_threshold = 1
+    backend.breaker.recovery_timeout = 0
+    backend.breaker.record_failure()
+    with pytest.raises(ImageQuotaError, match="temporarily throttled") as err:
+        await backend.generate(prompt="p")
+    assert err.value.reason == "throttle" and err.value.pre_generation
+    assert "private" not in str(err.value)
+    assert not pool._accounts[0].is_rate_limited()
+    assert refusal.released and backend.breaker._failure_count == 1
+    assert (await backend.generate(prompt="again")).data == PNG_1X1
+
+
+async def test_image_cancel_wait_after_release_counts_only_live_posts(tmp_path, monkeypatch):
+    from src.llm import codex_throttle as throttle
+
+    opened = asyncio.Event()
+    blocked = asyncio.Event()
+
+    class _SlowResponse(_FakeResponse):
+        async def __aenter__(self):
+            opened.set()
+            await blocked.wait()
+            return self
+
+    pool = _real_pool(tmp_path, "a")
+    refusal = _FakeResponse(429)
+    first = _SlowResponse(200, (_sse(_final_image_event()),))
+    backend, _ = _backend(pool, [first, refusal])
+    warnings = []
+    sleeping = asyncio.Event()
+
+    async def wait(seconds):
+        sleeping.set()
+        await blocked.wait()
+
+    monkeypatch.setattr(throttle, "sleep", wait)
+    monkeypatch.setattr(throttle.log, "warning", lambda fmt, *args: warnings.append(fmt % args))
+    running = asyncio.create_task(backend.generate(prompt="first"))
+    try:
+        await asyncio.wait_for(opened.wait(), 2)
+        waiting = asyncio.create_task(backend.generate(prompt="second"))
+        try:
+            await asyncio.wait_for(sleeping.wait(), 2)
+            assert refusal.released and backend._in_flight == 1
+            assert len(warnings) == 1 and "2 open requests" in warnings[0]
+        finally:
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+    finally:
+        blocked.set()
+        await running
+    assert backend._in_flight == 0 and backend._session.posts == 2
+    assert not pool._accounts[0].is_rate_limited()
+
+
+async def test_image_429_unreadable_body_still_honors_full_quota_window():
+    class _BrokenBody(_FakeResponse):
+        async def read(self, size):
+            raise aiohttp.ClientPayloadError("private")
+
+    headers = {"x-codex-primary-used-percent": "100", "x-codex-primary-window-minutes": "300"}
+    pool = _FakePool(count=2)
+    backend, _ = _backend(pool, [_BrokenBody(429, headers=headers), _ok()])
+    await backend.generate(prompt="p")
+    assert pool.limited == [0] and not backend.breaker._failure_count
+
+
+@pytest.mark.parametrize("status", [200, 429])
+async def test_image_response_cleanup_never_undoes_success_or_refusal(tmp_path, status):
+    class _BrokenCleanup(_FakeResponse):
+        async def __aexit__(self, *_args):
+            raise aiohttp.ClientError("private")
+
+    pool = _real_pool(tmp_path, "a", "b")
+    response = _BrokenCleanup(status, (_sse(_final_image_event()),), body=b"x" * 65537)
+    backend, _ = _backend(pool, [response, _ok()])
+    if status == 429:
+        assert (await backend.generate(prompt="p")).data == PNG_1X1
+        assert _accounts(backend) == ["a", "b"]
+    else:
+        with pytest.raises(ImageTransportError, match="cleanup error") as err:
+            await backend.generate(prompt="p")
+        assert not err.value.pre_generation and backend._session.posts == 1
+    assert not backend.breaker._failure_count
 
 
 async def test_native_backend_does_not_retry_after_accepted_response():
@@ -238,6 +580,32 @@ async def test_native_backend_configuration_and_close():
     assert backend._session.closed
 
 
+async def test_native_backend_reopens_closed_transport_without_network(monkeypatch):
+    backend, config = _backend(_FakePool(), [])
+    await backend.close()
+    session = _FakeSession([_ok()])
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda: session)
+    await backend.generate(prompt="p")
+    assert session.posts == 1
+    # Stale live config must still fail before the next POST.
+    stale = config.image.openai.model_copy(update={"outer_model": "gpt-5.5"})
+    with pytest.raises(ValueError, match="is retired"):
+        backend._body(config.image.model_copy(update={"openai": stale}), "p")
+
+
+@pytest.mark.parametrize("limit,payload,match", [
+    (1, _sse(_final_image_event()), "size cap"),
+    (len(PNG_1X1) - 1, _sse(_final_image_event()), "size cap"),
+    (1, b"data: " + b"x" * 65550, "unterminated"),
+])
+async def test_image_stream_size_limits_never_replay(limit, payload, match):
+    backend, _ = _backend(_FakePool(), [_FakeResponse(200, (payload,)), _ok()],
+                          max_image_bytes=limit)
+    with pytest.raises(ImageRequestError, match=match):
+        await backend.generate(prompt="p")
+    assert backend._session.posts == 1
+
+
 async def test_native_backend_disabled_and_open_breaker_are_unavailable():
     backend, config = _backend(_FakePool(), [], enabled=False)
     with pytest.raises(ImageBackendUnavailableError):
@@ -284,7 +652,7 @@ async def test_native_backend_rotates_pre_response_transport_failure():
 async def test_native_backend_parses_terminal_sse_envelopes_and_noise():
     completed = {
         "type": "response.image_generation_call.completed",
-        "result": PNG_1X1_B64,
+        "result": "a" * 104,  # superseded by authoritative response.completed below
     }
     response_completed = {
         "type": "response.completed",
@@ -332,10 +700,14 @@ def _config(*, provider="codex", codex=False, image_enabled=True):
     ],
 )
 def test_native_visibility_gate(config, expected):
-    assert image_tool_available(config) is expected
+    assert not image_tool_available(config)
+    assert image_tool_available(config, logged_in=True) is expected
 
 
 class _RecordingBackend:
+    def is_configured(self):
+        return True
+
     def __init__(self, error=None):
         self.error = error
         self.calls: list[dict] = []

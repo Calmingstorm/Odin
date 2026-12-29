@@ -30,6 +30,8 @@ _WAIT_SECONDS = 240.0  # a tool call has 300 s by default
 _CATALOG_SECONDS = 3600.0
 _CATCH_UP_SECONDS = 5.0
 _VOICE = re.compile(r"voice_[A-Za-z0-9_-]+")
+_NO_SAMPLE = "A saved voice has no sample. Order a short line with it to hear it."
+_INVALID_PREVIEW = "OpenAI Sound refused: McpServerError: get_voice received invalid arguments."
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,22 +392,31 @@ class SoundStudio:
     async def voices(self) -> list[Voice]:
         """The ready-made voices, then those saved with any connected login."""
         self._check()
+        return await self._ready_voices() + await self._personal_voices()
+
+    async def _ready_voices(self) -> list[Voice]:
         read, ready = self._catalog
         if not ready or time.monotonic() - read > _CATALOG_SECONDS:
             reply = await self._backend.call("list_voices", {"source": "voicecaster"})
             ready = [Voice(voice, words) for voice, words in _listed(reply)]
             self._catalog = (time.monotonic(), ready)
-        saved = await asyncio.gather(
-            *(self._saved_voices(account) for account in self._backend.accounts()),
-            return_exceptions=True)
-        return ready + [voice for found in saved if isinstance(found, list) for voice in found]
+        return ready
 
-    async def _saved_voices(self, account: str) -> list[Voice]:
+    async def _personal_voices(self, only: str | None = None) -> list[Voice]:
+        saved = await asyncio.gather(
+            *(self._saved_voices(account, only) for account in self._backend.accounts()),
+            return_exceptions=True)
+        return [voice for found in saved if isinstance(found, list) for voice in found]
+
+    async def _saved_voices(self, account: str, only: str | None) -> list[Voice]:
         found: list[Voice] = []
         page: dict[str, Any] = {"source": "personal", "limit": 10}
         for _ in range(20):
             reply = await self._backend.call("list_voices", page, account=account)
-            found += [Voice(voice, words, saved=True) for voice, words in _listed(reply)]
+            found += [Voice(voice, words, saved=True) for voice, words in _listed(reply)
+                      if only is None or voice == only]
+            if only is not None and found:
+                break
             after = reply.data.get("next_after")
             if not isinstance(after, str) or not after:
                 break
@@ -416,15 +427,38 @@ class SoundStudio:
         return found
 
     async def try_voice(self, voice_id: str) -> Clip:
-        """The sample of a voice, saved as a file."""
+        """The sample of a ready-made voice, saved as a file."""
         self._check()
+        owner = await self._list(self._library.voice_owner, voice_id)
+        if owner is not None:
+            if owner not in self._backend.accounts():
+                raise SoundError("The ChatGPT login that made this is no longer connected to Odin.")
+            raise SoundError(_NO_SAMPLE)
+        try:
+            ready = await self._ready_voices()
+        except SoundError:
+            ready = []  # A failed list must not prevent a working preview.
+        ready_made = any(voice.id == voice_id for voice in ready)
+        if not ready_made and await self._personal_voices(voice_id):
+            raise SoundError(_NO_SAMPLE)
+
         clip_id = new_id()
         path = await self._new_path(clip_id, "voice sample")
-        account = await self._list(self._library.voice_owner, voice_id)
-        clip = Clip(clip_id, time.time(), account, (), "voice sample", path, True, voice_id)
+        clip = Clip(clip_id, time.time(), None, (), "voice sample", path, True, voice_id)
         await self._list(self._library.add, clip)
-        reply = await self._backend.call(
-            "get_voice", {"voice_id": voice_id, "include_preview": True}, account=account)
+        try:
+            reply = await self._backend.call(
+                "get_voice", {"voice_id": voice_id, "include_preview": True})
+        except SoundError as error:
+            if ready_made or str(error) != _INVALID_PREVIEW:
+                raise
+            # A personal list may be incomplete. Check the ID without the preview
+            # before attributing an invalid argument to a saved voice.
+            try:
+                await self._backend.call("get_voice", {"voice_id": voice_id})
+            except SoundError:
+                raise error from None
+            raise SoundError(_NO_SAMPLE) from None
         return await self._keep_sample(reply, replace(clip, account=reply.account))
 
     async def _keep_sample(self, reply: Reply, clip: Clip) -> Clip:

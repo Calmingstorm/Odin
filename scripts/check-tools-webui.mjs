@@ -104,6 +104,25 @@ assert.equal(
 );
 assert.equal(state.stateBadge({ source: 'mcp', state: 'disabled' }), '');
 
+// The inventory supplies the reason; it must never override a different state.
+state.applyInventory({
+  global_enabled: true,
+  tools: [
+    { name: 'generate_image', state: 'unavailable', unavailable_reason: 'A ChatGPT login is required.' },
+    { name: 'analyze_audio', state: 'unavailable', unavailable_reason: 'Codex is off.' },
+  ],
+}, []);
+const [image, audio] = state.tools.value;
+assert.equal(state.stateBadge(image), 'Unavailable — A ChatGPT login is required.');
+assert.equal(state.stateBadge(audio), 'Unavailable — Codex is off.');
+assert.equal(state.stateBadge({ ...image, state: 'available' }), '');
+assert.equal(state.stateBadge({ ...image, state: 'disabled' }), 'Disabled by operator');
+assert.equal(state.stateBadge({ ...image, state: 'global_disabled' }), 'Global tools disabled');
+assert.equal(state.stateBadge({ ...image, source: 'skill' }), '');
+const fallback = 'Unavailable — required backend is not configured';
+assert.equal(state.stateBadge({ source: 'builtin', state: 'unavailable' }), fallback);
+assert.equal(state.stateBadge({ ...audio, unavailable_reason: '  ' }), fallback);
+
 // One dedicated POST; canonical inventory adoption (no optimistic state).
 state.tools.value = inventory.tools.map(t => ({ ...t, source: 'builtin' }));
 await state.toggleBuiltinTool(state.tools.value[0], { target: { checked: false } });

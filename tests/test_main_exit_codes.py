@@ -888,6 +888,32 @@ class TestUncleanBarrierExit:
         assert b"UNREACHABLE" not in proc.stderr  # os._exit, not a return
         assert b"default-executor shutdown did not finish" in proc.stderr
 
+    def test_blocked_dns_worker_cannot_hold_process_exit(self):
+        import subprocess
+
+        # Cancelling the asyncio caller does not stop a running libc lookup.
+        proc = subprocess.run(
+            [sys.executable, "-c", """
+import asyncio, logging, threading
+from src import __main__ as entry
+from src.dns import run_dns
+
+loop = asyncio.new_event_loop()
+started = asyncio.Event()
+def lookup():
+    loop.call_soon_threadsafe(started.set)
+    threading.Event().wait()
+
+loop.create_task(run_dns(lookup))
+loop.run_until_complete(started.wait())
+entry._FINALIZE_STEP_TIMEOUT = 0.25
+entry._finalize_and_exit(loop, entry.AdoptedZombieReaper(), logging.getLogger('test'), 0)
+"""],
+            capture_output=True, timeout=6,
+        )
+        assert proc.returncode == 1
+        assert b"executor shutdown did not finish" in proc.stderr
+
     def test_failing_drain_with_blocking_logger_exits_promptly(self, tmp_path):
         """Round-20 #1, process level (Odin's repro shape): owners are
         PROVEN, the drain fails, and the root logger blocks — the old

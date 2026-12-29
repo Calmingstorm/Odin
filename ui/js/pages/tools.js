@@ -242,6 +242,10 @@ export default {
     };
     function stateBadge(t) {
       if (t.source !== 'builtin') return '';
+      if (t.state === 'unavailable' && typeof t.unavailable_reason === 'string') {
+        const reason = t.unavailable_reason.trim();
+        if (reason) return `Unavailable — ${reason}`;
+      }
       return STATE_BADGES[t.state] || '';
     }
 

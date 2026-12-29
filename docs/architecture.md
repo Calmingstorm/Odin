@@ -123,8 +123,11 @@ The optional Codex integration has a dedicated [`CodexAuthPool`][auth-pool]:
   account rather than overwriting them with stale copies.
 - Acquisition pins an account index to the request. Refresh runs outside the
   pool lock so one slow refresh does not serialize unrelated requests.
-- Rate-limit and authentication failures are marked against the account that
-  served the request, with rotation/backoff and typed errors on exhaustion.
+- A used-up allowance and authentication failures are marked against the account
+  that served the request, with rotation/backoff and typed errors on exhaustion.
+- A short refusal ("too many requests") marks nothing. `src/llm/codex_refusal.py`
+  tells it apart from a used-up allowance, and `src/llm/codex_throttle.py` waits on
+  the same account or borrows another one for that single request.
 
 See [acquisition][auth-acquire], [failure marking][auth-failures], and
 [per-account refresh locking][auth-refresh]. No credential values or configured

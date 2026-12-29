@@ -388,7 +388,7 @@ class Scheduler:
     def _resolve_interrupted_run(self, schedule: dict) -> bool:
         ordering = schedule.pop("_ordering_retry_at", None)
         if ordering and ordering == schedule.get("retry_at"):
-            # The order may have gone through. Keep the next cron slot or trigger.
+            # The retry may have had effects. Keep the next cron slot or trigger.
             schedule.pop("retry_at")
             return True
         started = schedule.pop("run_started_at", None)
@@ -425,16 +425,19 @@ class Scheduler:
             for current in candidate:
                 if current.get("id") != sid or current.get("retry_at") != retry_at:
                     continue
-                if bool(orders.orders) == (current.get("_ordering_retry_at") == retry_at):
+                guard = bool(orders.orders) or (
+                    sid in self._scheduled_runs and orders.other_step_started
+                )
+                if guard == (current.get("_ordering_retry_at") == retry_at):
                     return
-                if orders.orders:
+                if guard:
                     current["_ordering_retry_at"] = retry_at
                 else:
                     current.pop("_ordering_retry_at", None)
                 await self._publish(candidate)
                 return
 
-    async def _admit_reserved_execution(self, schedule: dict) -> bool:
+    async def _admit_reserved_execution(self, schedule: dict, reservation: str) -> bool:
         """Fence queued work against acknowledged CRUD before effects start.
 
         A manual run can override an existing pause, but a new pause changes
@@ -450,10 +453,35 @@ class Scheduler:
                 if current.get("paused") and not schedule.get("paused"):
                     return False
                 if self._tracks_run_start(schedule):
-                    started = datetime.now(UTC).isoformat()
-                    current["run_started_at"] = started
+                    marker = "run_started_at"
+                    current[marker] = datetime.now(UTC).isoformat()
+                elif (
+                    current["id"] in self._scheduled_runs and not current.get("one_time")
+                    and current.get("action") not in self.REPLAY_SAFE_ONE_TIME_ACTIONS
+                    and schedule.get("retry_at") and current.get("retry_at") == schedule["retry_at"]
+                ):
+                    # Arm the existing restart guard only after admission. An explicit
+                    # refusal can still clear it through _mark_ordering_retry.
+                    marker = "_ordering_retry_at"
+                    current[marker] = current["retry_at"]
+                else:
+                    return True
+                try:
                     await self._publish(candidate)
-                    schedule["run_started_at"] = started
+                    epoch = self._gate_reservations[reservation]["epoch"]
+                    if epoch is not None:
+                        snapshot = self._require_connection()
+                        if snapshot.epoch != epoch:
+                            raise ScheduleConnectionUnavailableError(snapshot)
+                except (asyncio.CancelledError, ScheduleConnectionUnavailableError):
+                    # _publish finishes the write even on cancellation. No callback
+                    # began, so undo the marker and reservation under the same lock.
+                    current.pop(marker)
+                    self._rollback_reservation_in_place(current, reservation)
+                    await self._publish(candidate)
+                    raise
+                if marker == "run_started_at":
+                    schedule[marker] = current[marker]
                 return True
             return False
 
@@ -1159,7 +1187,7 @@ class Scheduler:
         return [public_schedule(s) for s in self._schedules]
 
     def is_running(self, schedule_id: str) -> bool:
-        """Include replay-safe actions and retries, which have no durable start marker."""
+        """Include replay-safe actions, which have no durable start marker."""
         return schedule_id in self._in_flight
 
     async def reset_failures(self, schedule_id: str) -> dict | None:
@@ -1675,7 +1703,7 @@ class Scheduler:
                     await self._restore_unstarted_reservation(schedule, reservation)
                     raise ScheduleConnectionUnavailableError(snapshot)
             if reservation is not None:
-                if not await self._admit_reserved_execution(schedule):
+                if not await self._admit_reserved_execution(schedule, reservation):
                     await self._restore_unstarted_reservation(schedule, reservation)
                     return False
             elif self._tracks_run_start(schedule):
@@ -1761,13 +1789,19 @@ class Scheduler:
         # edit must not revive this run, or a retry expose its masked due slot.
         same_retry = retry_at and current.get("retry_at") == retry_at
         same_slot = due and current.get("one_time") and current.get("next_run") == due
-        if orders.orders:
+        succeeded = not result.get("last_error")
+        if orders.orders or succeeded:
             result.pop("retry_at", None)
             if same_retry:
                 current.pop("retry_at")
             if same_slot:
                 current.pop("next_run")
-        elif orders.refused and result.get("last_error"):
+            # Keep the edit's timing and policy, but not a stale failure.
+            if revision != identity:
+                if succeeded:
+                    self._clear_failure_tracking(current)
+                return False
+        elif orders.refused:
             # A move of the report alone must not lose the backoff (or reset
             # an exhausted retry budget). Reset, pause and new timing still win.
             identity = self._delivery_identity[current["id"]]
@@ -1904,12 +1938,16 @@ class Scheduler:
                 retry_attempt=retry_attempt if schedule.get("max_retries", 0) > 0 else 0,
             )
 
-    async def _handle_success(self, schedule: dict) -> None:
-        """Reset failure tracking after a successful execution."""
+    @staticmethod
+    def _clear_failure_tracking(schedule: dict) -> None:
         schedule["consecutive_failures"] = 0
         schedule["retry_count"] = 0
         schedule["last_error"] = None
         schedule["last_error_at"] = None
+
+    async def _handle_success(self, schedule: dict) -> None:
+        """Reset failure tracking after a successful execution."""
+        self._clear_failure_tracking(schedule)
         schedule.pop("retry_at", None)
 
     async def _handle_failure(self, schedule: dict, error: Exception) -> None:

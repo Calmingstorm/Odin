@@ -52,6 +52,7 @@ from ..config.schema import effort_incompatibility_error
 from ..odin_log import get_logger
 from .backoff import compute_backoff
 from .circuit_breaker import CircuitOpenError
+from .codex_throttle import ThrottleRoute, current_route, throttle_scope
 from .errors import (
     LLMAuthError,
     LLMCapacityError,
@@ -181,14 +182,19 @@ async def generate_with_recovery(
     on_wait: Callable[[float, float, BaseException], None] | None = None,
     retry_circuit_open: bool = True,
     generation_client=None,
+    wait_on_throttle: bool = False,
+    step_deadline: float | None = None,
 ) -> T:
     """Hold one concrete client generation through all attempts and backoff."""
     lease = getattr(generation_client, "generation_lease", None)
     async with lease() if lease else contextlib.nullcontext():
-        return await _generate_with_recovery(
-            attempt, policy=policy, breaker=breaker, deadline_seconds=deadline_seconds,
-            cancel_event=cancel_event, on_wait=on_wait, retry_circuit_open=retry_circuit_open,
-        )
+        budget = policy.deadline_seconds if deadline_seconds is None else deadline_seconds
+        with throttle_scope(ThrottleRoute(budget, wait_first=wait_on_throttle,
+                                          step_deadline=step_deadline)):
+            return await _generate_with_recovery(
+                attempt, policy=policy, breaker=breaker, deadline_seconds=deadline_seconds,
+                cancel_event=cancel_event, on_wait=on_wait, retry_circuit_open=retry_circuit_open,
+            )
 
 
 async def _generate_with_recovery(
@@ -256,8 +262,16 @@ async def _generate_with_recovery(
             token = admission
 
         # -- one attempt (raced against /stop) ------------------------
+        route = current_route.get()
+        if route is not None:
+            route.model, route.admission = breaker, token
         try:
-            result = await _attempt_cancellable(attempt, cancel_event)
+            try:
+                result = await _attempt_cancellable(attempt, cancel_event)
+            finally:
+                # A throttle wait can release and reacquire the probe.
+                if route is not None:
+                    token = route.admission
         except asyncio.CancelledError:
             if breaker is not None and token is not None:
                 breaker.abandon(token)
@@ -266,6 +280,8 @@ async def _generate_with_recovery(
             if breaker is not None and token is not None:
                 breaker.attempt_failed_capacity(token)
             last_error = exc
+        # Codex has already waited/rerouted inside this attempt. Only terminal
+        # throttles reach here; never retry them under the capacity 90s cap.
         except (LLMAuthError, LLMRequestError, LLMRateLimitError):
             if breaker is not None and token is not None:
                 breaker.abandon(token)

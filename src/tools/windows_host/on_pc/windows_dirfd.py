@@ -182,6 +182,8 @@ class WindowsOs:
 
     def __init__(self) -> None:
         self._folders: dict[int, Path] = {}  # directory descriptor -> the folder it holds
+        self._registered: dict[tuple[str, ...], int] = {}  # the directory registry's live fds
+        self._removed: set[int] = set()  # registered folders already removed in rollback
         self._chains: dict[int, list[int]] = {}  # root descriptor -> the folders above it
         self._created: set[str] = set()  # folders this run made, by normalized path
         self._original_security: dict[tuple[int, int, int], bytes] = {}  # entry -> DACL before
@@ -375,7 +377,16 @@ class WindowsOs:
                 win32.close(handle)
 
     def rmdir(self, path, *, dir_fd=None) -> None:
+        held = self._held(self._path(path, dir_fd))
         self._delete(path, dir_fd, directory=True)
+        # Windows 10 can keep the deleted child in its parent until this handle
+        # closes. Retire it before rollback visits the parent. An unpublished
+        # stage isn't registered: its creator still owns and closes that fd.
+        if held is not None and held in self._registered.values():
+            prefix = next(key for key, fd in self._registered.items() if fd == held)
+            del self._registered[prefix]
+            self._removed.add(held)
+            self.close(held)
 
     def unlink(self, path, *, dir_fd=None) -> None:
         self._delete(path, dir_fd, directory=False)
@@ -384,9 +395,13 @@ class WindowsOs:
         """Atomic, and never over an existing entry (``renameat2(RENAME_NOREPLACE)``)."""
         old = self._path(source, src_dir_fd)
         new = self._path(destination, dst_dir_fd)
+        # Only a patch-created parent is held with DELETE. Even a move publishes
+        # a stage made in the destination's own folder.
+        use_leaf = src_dir_fd == dst_dir_fd and ntpath.normcase(str(old.parent)) in self._created
         held = self._held(old)
         if held is not None:
-            win32.rename_by_handle(msvcrt.get_osfhandle(held), new, replace=False)
+            win32.rename_by_handle(msvcrt.get_osfhandle(held), new, replace=False,
+                                   same_parent=use_leaf)
             for fd, folder in list(self._folders.items()):  # the folder and what it holds
                 if folder == old or old in folder.parents:
                     self._folders[fd] = new / folder.relative_to(old)
@@ -395,10 +410,20 @@ class WindowsOs:
                              if created == old_key or created.startswith(old_key + "\\")
                              else created for created in self._created}
             return
-        handle = win32.create_file(old, win32.DELETE | win32.FILE_READ_ATTRIBUTES, _ALL_SHARE,
-                                   win32.OPEN_EXISTING, _NO_FOLLOW)
+        # Keep a bare rename beside the stage even if another process tries to
+        # move it. If another handle already has DELETE, retain the old full-path
+        # operation rather than resolving the leaf against a movable entry.
+        access = win32.DELETE | win32.FILE_READ_ATTRIBUTES
         try:
-            win32.rename_by_handle(handle, new, replace=False)
+            handle = win32.create_file(old, access, _HELD_SHARE if use_leaf else _ALL_SHARE,
+                                       win32.OPEN_EXISTING, _NO_FOLLOW)
+        except PermissionError as exc:
+            if not use_leaf or exc.winerror != win32.ERROR_SHARING_VIOLATION:
+                raise
+            use_leaf = False
+            handle = win32.create_file(old, access, _ALL_SHARE, win32.OPEN_EXISTING, _NO_FOLLOW)
+        try:
+            win32.rename_by_handle(handle, new, replace=False, same_parent=use_leaf)
         finally:
             win32.close(handle)
 
@@ -521,6 +546,7 @@ def directory_registry_init(self, root_value, *, rename_noreplace) -> None:
         ) from exc
     self.root_value = root_value.rstrip("\\/") or root_value
     self._fds = {(): root_fd}
+    shim._registered = self._fds
     self._flags = flags
     self._rename_noreplace = rename_noreplace
     self._created = []
@@ -563,6 +589,8 @@ def same_inode_as_fd(parent_fd: int, name: str, fd: int) -> bool:
 
 
 def _keep_private(shim: WindowsOs, apply_patch, artifact, paths: list[str]) -> None:
+    if artifact["parent_fd"] in shim._removed:
+        return  # Its folder was empty and removed. Never inspect a reused path or fd.
     try:
         info = apply_patch._entry_info(artifact["parent_fd"], artifact["name"])
         if isinstance(info, Refused):

@@ -25,6 +25,7 @@ import discord
 from ..odin_log import get_logger
 from ..scheduler.scheduler import NonRetryableScheduleError
 from ..tools import ToolResult
+from ..tools.execution_outcome import order_evidence
 from ..tools.nested_payload import validate_nested_payload
 from ..tools.output_authorization import request_host_authorizer, tool_scope_allows
 from ..tools.output_delivery import DeliveredOutput
@@ -501,6 +502,13 @@ class ScheduledEventHandlers:
 
             try:
                 req_name = schedule.get("requester") or schedule.get("created_by") or "scheduler"
+                run = order_evidence.get()
+                if run and run.mark_retry and tool_name not in {"generate_audio", "audio_library"}:
+                    # A prior refusal may have disarmed this retry. Restore its
+                    # guard before another step can act, even with on_failure=continue.
+                    run.other_step_started = True
+                    if run.refused:
+                        await run.mark_retry(run)
                 result = await self._execute_scheduled_tool(
                     tool_name,
                     tool_input,

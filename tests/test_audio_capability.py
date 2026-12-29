@@ -224,7 +224,9 @@ async def test_same_gate_drives_startup_catalogue_and_discord_voice(
     monkeypatch.chdir(tmp_path)
     fake = FakeLLM([])
     fake.provider_name = "codex"
+    fake.auth = SimpleNamespace(is_configured=lambda: True)
     bot = make_bot(fake_llm=fake, config_overrides={
+        "openai_codex": {"enabled": True},
         "attachments": {"temp_directory": str(tmp_path / "workspaces")},
     })
     bot._connection.user = FakeClientUser()

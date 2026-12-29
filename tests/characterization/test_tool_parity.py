@@ -134,7 +134,7 @@ EXPECTED_TOOL_HASHES = {
     "generate_image": "e9347378f7e4ccbb",
     # OpenAI Sound. The texts were chosen in live runs: did the model pick the tool?
     "generate_audio": "d91ae834aeff7810",  # 12-25: no advice when to use it
-    "audio_library": "bd1e4ac8e23a7cfb",
+    "audio_library": "829b9dacc8556c46",
     "validate_action": "30730425312ab5f3",  # #655: describe launchd targets/states
     "email_send": "1282279440e34e6f",
     "email_search": "3a7584b725d1c134",
@@ -211,7 +211,7 @@ class TestBackendGatedVisibility:
         installed = any(importlib.util.find_spec(name) for name in ("pymupdf", "fitz"))
         return set() if installed else {"analyze_pdf"}
 
-    def _catalog_names(self, *, audio_provider=None, **config_kwargs) -> set[str]:
+    def _catalog_names(self, *, audio_provider=None, logged_in=False, **config_kwargs) -> set[str]:
         from src.config.schema import Config
         from src.discord.client import OdinBot
 
@@ -219,6 +219,7 @@ class TestBackendGatedVisibility:
             Config(discord={"token": "pin"}, permissions={"default_tier": "admin"},
                    **config_kwargs)
         )
+        bot.tool_catalog.codex_logged_in = lambda: logged_in
         if audio_provider is not None:
             bot.tool_catalog.get_audio_provider = lambda: audio_provider
         return {t["name"] for t in bot.tool_catalog.merged_definitions()}
@@ -249,19 +250,21 @@ class TestBackendGatedVisibility:
     @pytest.mark.usefixtures("audio_worker_available")
     def test_analyze_audio_follows_the_live_codex_route(self):
         assert "analyze_audio" in self._catalog_names(
-            audio_provider="codex",
+            audio_provider="codex", logged_in=True, openai_codex={"enabled": True},
         )
         assert "analyze_audio" not in self._catalog_names(
-            audio_provider="ollama",
+            audio_provider="ollama", logged_in=True, openai_codex={"enabled": True},
         )
 
     def test_generate_image_follows_codex_auth_not_chat_provider(self):
         native = self._catalog_names(
+            logged_in=True,
             openai_codex={"enabled": True},
             llm_provider={"active_provider": "codex"},
             image={"openai": {"enabled": True}},
         )
         non_codex = self._catalog_names(
+            logged_in=True,
             openai_codex={"enabled": True},
             llm_provider={"active_provider": "kimi"},
             image={"openai": {"enabled": True}},
