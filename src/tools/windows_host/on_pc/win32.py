@@ -61,12 +61,14 @@ FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 FILE_ATTRIBUTE_TAG_INFO_CLASS = 9
 FILE_DISPOSITION_INFO_EX_CLASS = 21
 FILE_RENAME_INFO_EX_CLASS = 22
+FILE_RENAME_INFORMATION_EX = 65  # Native FILE_INFORMATION_CLASS, not Win32's class 22.
 FILE_DISPOSITION_FLAG_DELETE = 0x1
 FILE_DISPOSITION_FLAG_POSIX_SEMANTICS = 0x2
 FILE_RENAME_FLAG_REPLACE_IF_EXISTS = 0x1
 FILE_RENAME_FLAG_POSIX_SEMANTICS = 0x2
 
 # Errors.
+STATUS_INVALID_INFO_CLASS = ctypes.c_int32(0xC0000003).value
 ERROR_FILE_NOT_FOUND = 2
 ERROR_PATH_NOT_FOUND = 3
 ERROR_ACCESS_DENIED = 5
@@ -157,6 +159,11 @@ class FILE_ATTRIBUTE_TAG_INFO(ctypes.Structure):  # noqa: N801 - the Windows API
 
 class FILE_DISPOSITION_INFO_EX(ctypes.Structure):  # noqa: N801 - the Windows API's own name
     _fields_ = [("Flags", DWORD)]
+
+
+class IO_STATUS_BLOCK(ctypes.Structure):  # noqa: N801 - the Windows API's own name
+    # The first slot is a union of NTSTATUS and a pointer. Neither result is read here.
+    _fields_ = [("StatusOrPointer", PVOID), ("Information", ctypes.c_size_t)]
 
 
 class OVERLAPPED(ctypes.Structure):
@@ -359,6 +366,10 @@ Thread32Next = _declare(kernel32.Thread32Next, [HANDLE, ctypes.POINTER(THREADENT
 PeekNamedPipe = _declare(
     kernel32.PeekNamedPipe,
     [HANDLE, PVOID, DWORD, ctypes.POINTER(DWORD), ctypes.POINTER(DWORD), ctypes.POINTER(DWORD)])
+NtSetInformationFile = _declare(
+    ntdll.NtSetInformationFile,
+    [HANDLE, ctypes.POINTER(IO_STATUS_BLOCK), PVOID, DWORD, ctypes.c_int], ctypes.c_int32)
+RtlNtStatusToDosError = _declare(ntdll.RtlNtStatusToDosError, [ctypes.c_int32], DWORD)
 NtQuerySystemInformation = _declare(
     ntdll.NtQuerySystemInformation,
     [ctypes.c_int, PVOID, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)],
@@ -635,16 +646,10 @@ def write_all(handle, data: bytes) -> None:
         view = view[written.value:]
 
 
-def rename_by_handle(handle, target, *, replace: bool) -> None:
-    """Rename the open file to ``target``, a full path in the same folder.
-
-    ``SetFileInformationByHandle`` resolves a bare name against the current
-    directory (its drive), so callers pass the full path. They hold the folder
-    chain, so that path names the held folder.
-    """
-    encoded = str(target).encode("utf-16-le")
-    # FILE_RENAME_INFO: a DWORD of flags (padded to the handle's alignment), the root
-    # directory handle (NULL: the name is a full path), the name's byte length, then the name.
+def _rename_info(name, replace: bool):
+    encoded = str(name).encode("utf-16-le")
+    # Both APIs take flags padded to handle alignment, NULL RootDirectory, then
+    # the name's byte length and the name itself.
     offset = ctypes.sizeof(ctypes.c_void_p) * 2 + ctypes.sizeof(DWORD)
     # Room for the terminating null and the structure's own trailing padding.
     size = offset + len(encoded) + 8
@@ -656,7 +661,26 @@ def rename_by_handle(handle, target, *, replace: bool) -> None:
     ctypes.memmove(ctypes.addressof(buffer) + offset - ctypes.sizeof(DWORD),
                    len(encoded).to_bytes(4, "little"), 4)
     ctypes.memmove(ctypes.addressof(buffer) + offset, encoded, len(encoded))
-    check(SetFileInformationByHandle(handle, FILE_RENAME_INFO_EX_CLASS, buffer, size), target)
+    return buffer
+
+
+def rename_by_handle(handle, target, *, replace: bool, same_parent: bool = False) -> None:
+    """Use the leaf only when the caller knows both entries have the same parent."""
+    if same_parent:
+        # On Windows 10 a full path reopens the parent, conflicting with DELETE
+        # on a patch-created folder. Only the native API resolves a bare name
+        # beside the open entry rather than against the current directory.
+        buffer = _rename_info(target.name, replace)
+        status = NtSetInformationFile(handle, ctypes.byref(IO_STATUS_BLOCK()), buffer,
+                                      ctypes.sizeof(buffer), FILE_RENAME_INFORMATION_EX)
+        if status >= 0:
+            return
+        if status != STATUS_INVALID_INFO_CLASS:
+            raise error(RtlNtStatusToDosError(status), target)
+        # Older Windows: keep the original Ex call, including any refusal.
+    buffer = _rename_info(target, replace)
+    check(SetFileInformationByHandle(handle, FILE_RENAME_INFO_EX_CLASS, buffer,
+                                     ctypes.sizeof(buffer)), target)
 
 
 def delete_by_handle(handle) -> None:
