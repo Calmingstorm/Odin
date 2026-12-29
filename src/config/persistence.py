@@ -434,7 +434,12 @@ def _dump_atomic(
 def _publish_config(config_path: Path, text: str, orig_mode: int, private: bool) -> None:
     # PyYAML silently takes the last duplicate. Both source edits and dumps
     # must also be readable by the next save, before any publication I/O.
-    _parse_document(text)
+    try:
+        _parse_document(text)
+    except ConfigPersistError:
+        raise ConfigPersistError(
+            "refusing to save: the new config file would not load back"
+        ) from None
     # copystat briefly restores the old public permissions, including ACLs.
     # Keep the new password inaccessible until chmod and the atomic rename.
     if private:

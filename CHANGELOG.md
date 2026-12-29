@@ -7,10 +7,12 @@ Each GitHub release body is the matching section of this file.
 ## [4.46.2] - 2026-12-29
 
 ### Fixed
-- **Saving OpenRouter settings twice could block every later save.** Since 4.43.0, saving a section with a blank
-  value could copy the next line twice in `config.yml`. OpenRouter leaves `sort` and `data_collection` blank by
-  default. This could also affect settings you left blank by hand, such as a host's `description` or an MCP server's
-  `env`. Odin now keeps each blank value on its own line and checks the finished file before replacing the original (#955).
+- **Editing OpenRouter options or model profiles could block every later save.** Since 4.43.0, saving a section
+  again could duplicate the line after a blank value in `config.yml`. Odin leaves `sort` and `data_collection`
+  blank by default in OpenRouter options. On any OpenAI-compatible server, adding a profile for your own model
+  under `openai_compatible.model_profiles` and then editing it could trigger the same bug because Odin writes a
+  blank `selection_hint:` by default. Odin now keeps each blank value on its own line and checks the new file
+  before replacing the original (#955).
 
 If you already see `config file unreadable or malformed`, Odin still starts and uses the last copy of each repeated
 key, but it refuses saves. Back up `config.yml`, then edit it by hand. Within the same section, delete the earlier

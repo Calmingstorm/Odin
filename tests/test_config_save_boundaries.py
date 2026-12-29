@@ -24,7 +24,9 @@ def test_duplicate_from_renderer_aborts_save_instead_of_retrying(tmp_path, monke
             "result",
             lambda self: "section:\n  first: 1\n  next: private-value\n  next: 3\n",
         )
-        with pytest.raises(ConfigPersistError, match="^config file unreadable or malformed$"):
+        with pytest.raises(
+            ConfigPersistError, match="^refusing to save: the new config file would not load back$"
+        ):
             patch_config_paths([(("section",), {"first": 1, "next": 3})], path=path)
     assert path.read_bytes() == original and path.stat().st_ino == before.st_ino
     patch_config_paths([(("section", "next"), 4)], path=path)
@@ -37,7 +39,9 @@ def test_atomic_writer_rejects_repeated_keys_even_with_bare_bindings(tmp_path, g
     text = "section: [${ITEM:-foo}]\nkept: 1\n"
     path.write_text(text)
     guard = (text, [], []) if guarded else None
-    with pytest.raises(ConfigPersistError, match="^config file unreadable or malformed$"):
+    with pytest.raises(
+        ConfigPersistError, match="^refusing to save: the new config file would not load back$"
+    ):
         _dump_atomic(None, path, 0o600, raw_text=text + "kept: 1\n", guard=guard)
     assert path.read_text() == text
 

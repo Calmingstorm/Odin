@@ -307,6 +307,28 @@ async def test_repeated_openrouter_saves_allow_unrelated_setting(config_path, ro
 
 
 @pytest.mark.asyncio
+async def test_edit_model_profile_with_blank_selection_hint(config_path):
+    config_path.write_text(MINIMAL + "openai_compatible:\n  base_url: http://localhost:8000/v1\n")
+    app, bot = _app(register_provider_config)
+    bot.config = _preview(config_path)
+    _gw(bot)
+    async with TestClient(TestServer(app)) as client:
+        for limit in (2000, 3000):
+            profile = {"total_window_tokens": 8000, "max_output_tokens": limit}
+            response = await client.put(
+                "/api/openai-compatible/config", json={"model_profiles": {"local": profile}}
+            )
+            assert response.status == 200, await response.text()
+            assert "selection_hint:\n" in config_path.read_text()
+
+    saved, _ = persistence._load_document(config_path)
+    model = saved["openai_compatible"]["model_profiles"]["local"]
+    assert model["max_output_tokens"] == 3000
+    assert model["selection_hint"] is None
+    assert bot.config == _preview(config_path)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["/api/openai-compatible/config", "/api/config"])
 async def test_renamed_pin_key_preserves_placeholder(config_path, monkeypatch, route):
     monkeypatch.setenv("PR_PIN", "private-fixture-pin")
