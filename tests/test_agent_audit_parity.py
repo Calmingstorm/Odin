@@ -317,6 +317,8 @@ async def test_dispatch_preserves_input_and_result_identity(tmp_path):
     assert runner.dispatch_loop_tool_inner.call_args.args[1] is arguments
     assert arguments == {"script": "sensitive input", "nested": {"token": "opaque"}}
     assert returned.output == "exact\nbytes"
+    # Loop teardown can no longer rely on cancelled writers waiting for disk.
+    await asyncio.wait_for(asyncio.gather(*list(_pending_observers)), DISK_BOUND)
 
 
 @pytest.mark.parametrize("tool,uncertain", [("run_script", True), ("wait_for_agents", False)])

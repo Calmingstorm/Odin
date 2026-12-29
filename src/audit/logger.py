@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import threading
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from copy import copy
 from dataclasses import dataclass
@@ -291,7 +292,7 @@ class AuditLogger:
         # this lock.
         self._persist_lock = asyncio.Lock()
         self._pending: tuple[list[_PendingEntry], asyncio.Task] | None = None
-        self._callback_lock = asyncio.Lock()
+        self._callback_queue: deque[list[_PendingEntry]] | None = None
         self._repair_marker = self.path.with_name(self.path.name + ".repair-required")
         self.repair_required = self._repair_marker.exists()
         self.durability_degraded = self.repair_required
@@ -461,7 +462,12 @@ class AuditLogger:
             self._pending = batch, start_observer(self._append_durable(batch))
         else:
             self._pending[0].append(item)
-        await _settle(self._pending[1])
+        # The observer owns the append. A cancelled caller must not wait for
+        # disk, even when logging a final entry from its cleanup handler.
+        caller = asyncio.current_task()
+        if caller is not None and caller.cancelling():
+            return
+        await asyncio.shield(self._pending[1])
         if item.error is not None:
             raise item.error
 
@@ -479,17 +485,26 @@ class AuditLogger:
                     item.data["audit_durability"] = mark
                 log.error("Audit append failed (%s); durability=%s", type(exc).__name__, mark)
 
-        # Keep live events in file order, but never hold up the next disk
-        # transaction or a reader while the callback is running.
-        if self._event_callback:
-            async with self._callback_lock:
-                for item in batch:
+        # No yield between releasing the disk lock and queuing in file order.
+        # Only the first observer drains: a listener can await another write
+        # without that write waiting in turn for the listener to return.
+        if not self._event_callback:
+            return
+        if self._callback_queue is not None:
+            self._callback_queue.append(batch)
+            return
+        self._callback_queue = deque([batch])
+        try:
+            while self._callback_queue:
+                for item in self._callback_queue.popleft():
                     if item.error is not None:
                         continue
                     try:
                         await self._event_callback(item.data)
                     except Exception:
                         pass
+        finally:
+            self._callback_queue = None
 
     def _write_batch(self, batch: list[_PendingEntry]) -> None:
         if not self._chain_initialized:

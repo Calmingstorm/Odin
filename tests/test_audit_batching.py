@@ -74,7 +74,7 @@ async def test_cancel_middle_caller_during_shared_log_fsync(tmp_path, monkeypatc
         assert marker.exists() and len(audit.path.read_bytes().splitlines()) == 3
         tasks[1].cancel()
         await asyncio.sleep(0)
-        assert not any(task.done() for task in tasks)
+        assert tasks[1].cancelled() and not tasks[0].done() and not tasks[2].done()
     finally:
         release.set()
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -82,6 +82,52 @@ async def test_cancel_middle_caller_during_shared_log_fsync(tmp_path, monkeypatc
     assert isinstance(results[1], asyncio.CancelledError)
     assert not marker.exists()
     assert [row["action"] for row in await audit.search()] == ["2", "1", "0"]
+    await _verified(audit, 3)
+
+
+async def test_cancelled_writer_leaves_queued_entry_and_cleanup_to_observer(tmp_path):
+    audit = AuditLogger(str(tmp_path / "audit.jsonl"), hmac_key="fixture")
+    seen = []
+
+    async def notify(row):
+        seen.append(row["action"])
+
+    async def dispatch():
+        try:
+            await _event(audit, "start")
+        finally:
+            await _event(audit, "end")
+
+    audit.set_event_callback(notify)
+    async with audit._persist_lock:  # Another transaction has not settled yet.
+        writer = asyncio.create_task(dispatch())
+        await asyncio.sleep(0)
+        writer.cancel()
+        await asyncio.sleep(0)
+        detached = writer.cancelled()
+    await asyncio.gather(writer, return_exceptions=True)
+    await _event(audit, "after")
+    assert detached
+    assert seen == ["start", "end", "after"]
+    await _verified(audit, 3)
+
+
+async def test_listener_can_await_nested_write_in_file_order(tmp_path):
+    audit = AuditLogger(str(tmp_path / "audit.jsonl"), hmac_key="fixture")
+    seen = []
+
+    async def notify(row):
+        if row["action"] == "outer":
+            await _event(audit, "nested")
+        seen.append(row["action"])
+
+    audit.set_event_callback(notify)
+    writes = [asyncio.create_task(_event(audit, name)) for name in ("outer", "peer")]
+    _, pending = await asyncio.wait(writes, timeout=3)
+    assert not pending, "listener blocked on its own nested audit entry"
+    await asyncio.gather(*writes)
+    assert seen == ["outer", "peer", "nested"]
+    assert [row["action"] for row in await audit.search()] == seen[::-1]
     await _verified(audit, 3)
 
 

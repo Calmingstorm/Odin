@@ -163,7 +163,7 @@ async def test_cancelled_append_retains_lock_until_worker_settles(tmp_path):
         await asyncio.sleep(0)
         first.cancel()
         await asyncio.sleep(0)
-        assert not first.done() and not second.done()
+        assert first.cancelled() and not second.done() and logger._persist_lock.locked()
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await first
