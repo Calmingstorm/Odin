@@ -604,6 +604,25 @@ async def test_remote_failover_is_not_a_reboot(reboot_job):
     assert (await _finish_job(root))["exit_code"] == 17
 
 
+async def test_remote_exit_survives_missing_machine_id(reboot_job):
+    reg, info, lease, boot, root = reboot_job
+    record = await _finish_job(root)
+    boot.write_text(str(uuid4()))
+    boot.with_name("machine-id").unlink()
+    result = await reg.poll(-1)
+    assert "status=failed exit_code=17" in result and "before-reboot\n" in result
+    assert lease.release_count == 1 and reg._active_count() == 0
+    boot.with_name("machine-id").write_text(uuid4().hex)
+    page = await reg.poll(-1, cursor=info.generation + ":0", output_lease=_Lease())
+    assert json.loads(page)["text"] == "before-reboot\n"
+    record["finished_at"] -= process_manager.OUTPUT_RETENTION_SECONDS + 1
+    (root / "exit.json").write_text(json.dumps(record))
+    info.finished_at = record["finished_at"]
+    reg._acquire_output_lease = lambda _: _Lease()
+    await reg._expire_output_at_deadline(info)
+    assert not root.exists()
+
+
 async def test_remote_reboot_deleted_folder_needs_positive_proof(reboot_job):
     reg, info, lease, boot, root = reboot_job
     assert "before-reboot\n" in await reg.poll(-1)
@@ -630,16 +649,16 @@ async def test_remote_reboot_keeps_unpolled_real_exit(reboot_job, action):
     await _finish_job(root)
     boot.write_text(f"{uuid4()}\n")
     if action == "write":
-        assert "already exited" in await reg.write(-1, "late")
+        assert "process is not running" in await reg.write(-1, "late")
     elif action == "kill":
-        assert "already exited" in await reg.kill(-1)
+        result = await reg.kill(-1)
+        assert "already exited" in result and "containment=process_group_only" in result
     elif action == "lifetime":
         await reg._enforce_lifetime(info, 0)
-    if action != "poll":
-        assert info.retained_bytes == len(b"before-reboot\n")
     result = await reg.poll(-1, output_lease=_Lease())
     assert "status=failed exit_code=17" in result and "before-reboot\n" in result
-    assert info.termination_reason is None and info.exit_code == 17
+    assert info.retained_bytes == len(b"before-reboot\n") and info.exit_code == 17
+    assert info.termination_reason == ("timeout" if action == "lifetime" else None)
     assert lease.release_count == 1
 
 
@@ -760,10 +779,13 @@ async def test_reboot_settles_unverified_group_at_lifetime_limit(reboot_job):
     assert "status=unknown" in await reg.poll(-1)
     assert not info.session_confirmed_empty and not lease.release_count
     boot.write_text(f"{uuid4()}\n")
+    assert "status=unknown" in await reg.poll(-1)
+    (root / "exit.json").unlink()
     await reg._enforce_lifetime(info, 0)
     assert info.session_confirmed_empty and lease.release_count == 1
     assert info.status == "failed" and info.exit_code == 17
     assert info.termination_reason is None
+    (root / "exit.json").write_text(json.dumps(record))
 
 
 async def test_reboot_rejects_incomplete_or_contradictory_evidence(no_lifetime_tasks):
