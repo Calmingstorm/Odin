@@ -4,6 +4,50 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.46.0] - 2026-12-29
+
+Seven fixes. The largest: when OpenAI refuses requests for a moment because too many run at once, Odin stays on the same
+ChatGPT account and waits. Thank you to @Lazarus-coder, whose pull request (#945) is part of the fix for schedules. No
+settings change or migration is needed.
+
+### Changed
+- **"Too many requests" from OpenAI:** OpenAI refuses requests for two reasons. The account's allowance is used up, or too
+  many requests run at the same moment. Odin treated both as used up: one short refusal moved all traffic to the next
+  ChatGPT account, and it stayed there. Now only a used-up allowance does that, as before. After a short refusal (#950):
+  - The active account stays active, also one you activated by hand.
+  - Agents and autonomous loops wait as long as OpenAI asks, plus a few seconds, and try again on the same account. After
+    five minutes of waiting, that one request goes through another account.
+  - Chats and background requests send that one request through another ready account at once. If there is none, they wait
+    up to five minutes. With a single account they used to fail within seconds.
+  - Image requests follow the same rule and no longer move the chats to another account.
+  - `list_agents` and `wait_for_agents` show that an agent is waiting and for how long. The log names the account, the wait
+    and the number of open requests.
+  - The five minutes are `llm_recovery.generation_deadline_seconds`.
+- **`generate_image` and `analyze_audio`** are offered only while Codex is switched on and a ChatGPT account is logged in.
+  They used to be offered without a login too, and then failed. After a login they are back with the next message, without
+  a restart. The Tools page says why one of them is unavailable (#938).
+
+### Fixed
+- **Schedules that ran twice:** a one-time schedule that was edited while its run was still going ran again afterwards. And
+  when Odin was restarted while it repeated a failed cron or trigger run, that repeat began again after the restart. Now
+  the schedule goes on at its next regular time. Reminders and digests are still sent after a restart (#937).
+- **Background jobs on a machine that was restarted:** `manage_process` went on listing them as running. They could not be
+  ended and kept their place among the 20 jobs until Odin itself was restarted. They now count as failed, with the reason
+  "remote machine was restarted". Their output is still shown if that machine kept it; many systems empty `/tmp` when they
+  start. This works for Linux and macOS (#947).
+- **Patches on Windows 10:** `apply_patch` can put new and moved files into a folder that the same patch creates. Windows 10
+  refused that with a sharing violation; Windows 11 was not affected. If a later part of a patch fails, new folders inside
+  new folders are removed again as well (#949).
+- **Slow name servers:** while Odin looked up the host name of a web address, everything else stood still, other chats and
+  the Discord connection included. The lookup now runs beside everything else. This concerned `fetch_url`, the browser
+  tools, `http_probe`, PDFs and knowledge imports by address, the web requests of skills and the check of an Ollama address
+  in the WebUI (#939).
+- **Samples of saved voices:** OpenAI has samples only for its ready-made voices. Asked for the sample of a voice you saved,
+  `audio_library` answered with an unclear error. It now says how to hear that voice: order a short line with it. A search
+  for `saved` lists your saved voices (#943).
+- **Connection count:** Health and Internals counted the idle connections to OpenAI and showed 0 while all of them were busy.
+  They now count the busy ones (#950).
+
 ## [4.45.1] - 2026-12-27
 
 One correction to a tool description. No settings change or migration is needed.

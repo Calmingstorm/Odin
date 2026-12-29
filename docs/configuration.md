@@ -368,9 +368,10 @@ image:
 The `generate_image` tool uses the native OpenAI `image_generation` tool on the
 Codex ChatGPT OAuth backend, riding the **same account Odin uses for chat** (no
 separate auth; subscription-quota-backed, so it draws on that account's usage
-limit). It is available only while the active provider is `codex` and native
-image generation is enabled. The tool accepts only a prompt; output dimensions
-and aspect ratio are selected by the provider.
+limit). It is offered only while `openai_codex.enabled` is on, a ChatGPT account
+is logged in and native image generation is enabled; the chat model can come from
+any provider. The Tools page says which of these is missing. The tool accepts only
+a prompt; output dimensions and aspect ratio are selected by the provider.
 
 `outer_model` is pinned here
 rather than following your chat model, so changing the chat model (Sol/Terra/…)

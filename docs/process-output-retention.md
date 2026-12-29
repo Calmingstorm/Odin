@@ -39,6 +39,16 @@ lines: it is withheld with explicit `tail_status` and a retrieval cursor for the
 safely masked retained prefix. No tail bytes or fabricated intervals are shown
 on that failure path. Ordinary complete-capture newest-50 behavior is unchanged.
 
+## A remote machine that was restarted
+
+A remote job stores the boot ID of its Linux or macOS host. When a later poll, wait,
+kill or write finds another boot ID there, the job cannot be running any more: it
+settles as failed with the reason `remote machine was restarted`, or with its real exit
+code if it had already ended. It no longer holds a slot or stands in the way of a
+shutdown. Its output stays on that machine, so it can be read as long as the machine
+kept it; many systems empty `/tmp` when they start. A lost connection alone proves
+nothing, and the job stays unknown.
+
 ## Capacity
 
 Each remote start reserves 4 MiB before dispatch against the combined 128 MiB
