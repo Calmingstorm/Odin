@@ -528,6 +528,16 @@ async def test_a_local_save_needs_no_lookup_or_sample_path(studio, openai, tmp_p
         await studio.try_voice(voice)
 
 
+async def test_a_saved_voice_reports_its_removed_login_even_if_another_remains(studio, openai):
+    voice = await studio.save_voice("A robot", "Beep.")
+    openai.logins = ("two",)
+    openai.asked.clear()
+    with pytest.raises(SoundError) as caught:
+        await studio.try_voice(voice)
+    assert str(caught.value) == "The ChatGPT login that made this is no longer connected to Odin."
+    assert not openai.asked
+
+
 async def test_an_unlisted_save_on_another_login_never_requests_a_preview(studio, openai):
     openai.saved["two"] = {f"voice_{n}": "A robot" for n in range(25)}
     openai.fail["list_voices"] = [SoundError("catalog unavailable"), SoundError("one down")]
