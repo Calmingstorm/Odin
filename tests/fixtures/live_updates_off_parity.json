@@ -797,7 +797,7 @@
    }
   ],
   "tasks": {
-   "AuditLogger._append_durable": 5,
+   "AuditLogger._append_durable": 6,
    "Event.wait": 2,
    "ToolLoopRunner._call_llm.<locals>._attempt": 2,
    "ToolLoopRunner._run_one_tool": 2,
@@ -2918,7 +2918,7 @@
    }
   ],
   "tasks": {
-   "AuditLogger._append_durable": 5,
+   "AuditLogger._append_durable": 6,
    "Event.wait": 2,
    "ToolLoopRunner._call_llm.<locals>._attempt": 2,
    "ToolLoopRunner._run_one_tool": 2,
