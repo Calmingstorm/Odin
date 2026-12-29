@@ -250,7 +250,7 @@ _CAPACITY_ERROR_MARKERS = frozenset(
 
 
 # Output can start before either reader has usable text (e.g. reasoning or a
-# function call). Lifecycle events like created/in_progress are not output.
+# function call). Lifecycle event names alone are not evidence of delivery.
 _OUTPUT_EVENT_PREFIXES = (
     "response.output_", "response.content_part.", "response.function_call_arguments.",
     "response.reasoning", "response.refusal.",
@@ -346,6 +346,22 @@ def _server_input_tokens_from_usage(usage: object) -> int | None:
     return _usage_token_from_field(usage, "input_tokens")
 
 
+def _shows_delivery(event_type: str, event: dict) -> bool:
+    """Even a lifecycle event or a flat error can acknowledge the recording."""
+    if event_type.startswith(_OUTPUT_EVENT_PREFIXES):
+        return True
+    for payload in (event, event.get("response")):
+        if not isinstance(payload, dict):
+            continue
+        usage = payload.get("usage")
+        if payload.get("output") or any(
+            _usage_token_from_field(usage, field)
+            for field in ("input_tokens", "output_tokens", "total_tokens")
+        ):
+            return True
+    return False
+
+
 def _stream_error_from_event(
     event_type: str, event: dict, *, before_output: bool = False, headers=None,
 ) -> CodexStreamError:
@@ -390,10 +406,7 @@ def _stream_error_from_event(
         error_code=error_code if isinstance(error_code, str) else None,
         retry_after=retry_after if isinstance(retry_after, (int, float)) else None,
         server_input_tokens=server_input_tokens,
-        before_output=before_output and not (
-            response.get("output") or server_input_tokens
-            or _usage_token_from_field(usage, "output_tokens")
-        ),
+        before_output=before_output,
     )
     exc.throttle_delay = classify_refusal(event, headers)
     return exc
@@ -2326,7 +2339,7 @@ class CodexChatClient(ClientLifecycle):
 
             event_type = event.get("type", "")
             event_types_seen.append(event_type)
-            output_started |= event_type.startswith(_OUTPUT_EVENT_PREFIXES)
+            output_started = output_started or _shows_delivery(event_type, event)
             if (
                 event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))
@@ -2777,7 +2790,7 @@ class CodexChatClient(ClientLifecycle):
 
             # Handle different SSE event types
             event_type = event.get("type", "")
-            output_started |= event_type.startswith(_OUTPUT_EVENT_PREFIXES)
+            output_started = output_started or _shows_delivery(event_type, event)
             if (
                 event_type in _REFUSAL_EVENTS
                 or _has_refusal(event.get("item"))

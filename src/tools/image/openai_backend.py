@@ -176,6 +176,7 @@ class OpenAIImageBackend(ImageBackend):
         attempts = max(1, getattr(pool, "account_count", 1))
         refusal = None
         open_requests = 0
+        retry = False
         while True:
             try:
                 if refusal is None:
@@ -193,6 +194,11 @@ class OpenAIImageBackend(ImageBackend):
             except CodexThrottleError:
                 if refusal is not None and not refusal.replay:
                     raise ImageRequestError("image generation failed upstream") from None
+                if route.cancel_event is not None and route.cancel_event.is_set():
+                    raise ImageQuotaError(
+                        "image generation temporarily throttled; stopped before retry",
+                        reason="throttle",
+                    ) from None
                 raise ImageQuotaError(
                     "image generation temporarily throttled; try again later", reason="throttle"
                 ) from None
@@ -203,6 +209,13 @@ class OpenAIImageBackend(ImageBackend):
                     "no healthy Codex account for image generation", reason="pool_exhausted"
                 ) from None
 
+            # Account acquisition and throttle waits both yield to /stop and reloads.
+            if retry:
+                if route.cancel_event is not None and route.cancel_event.is_set():
+                    raise ImageRequestError("image generation stopped before retry")
+                if not self.get_config().image.openai.enabled:
+                    raise ImageBackendUnavailableError("Native OpenAI image backend is disabled")
+            retry = True
             self._in_flight += 1
             try:
                 result = await self._post(
