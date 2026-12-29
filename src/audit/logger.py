@@ -3,7 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
+from collections import deque
 from collections.abc import AsyncIterator, Callable
+from copy import copy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, Literal, cast
@@ -16,7 +20,8 @@ from ..observability.failure_classes import classify_failure
 from ..odin_log import get_logger
 from ..permissions.persistence import write_private_atomic
 from .keyword import record_contains
-from .signer import GENESIS_HASH, AuditSigner, verify_log, verify_segment
+from .signer import GENESIS_HASH, AuditSigner, verify_segment
+from .tool_context import start_observer
 
 log = get_logger("audit")
 
@@ -30,6 +35,47 @@ DEFAULT_TOOL_INPUT_CAP = 4000
 # Without rotation the file grew unbounded (48 MB / 65k lines observed).
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024  # 100 MB
 DEFAULT_MAX_FILES = 5
+_BATCH_SIZE = 64
+
+
+@dataclass
+class _PendingEntry:
+    data: dict
+    error: Exception | None = None
+
+
+async def _settle(future: asyncio.Future) -> None:
+    """Keep ownership through repeated cancellation, then propagate it."""
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancelled = True
+    future.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+async def _run_disk(operation: Callable[[], None]) -> None:
+    """One worker per locked transaction, independent of the shared pool.
+
+    A daemon has no executor exit join if the finalizer times out. Normally
+    the owning task stays visible to shutdown until all disk work is done.
+    """
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[None] = loop.create_future()
+
+    def run() -> None:
+        try:
+            operation()
+        except BaseException as exc:
+            loop.call_soon_threadsafe(done.set_exception, exc)
+        else:
+            loop.call_soon_threadsafe(done.set_result, None)
+
+    threading.Thread(target=run, name="odin-audit", daemon=True).start()
+    await _settle(done)
 
 
 # Block size for reverse reads. Big enough that a limit-10 dashboard query
@@ -39,7 +85,7 @@ _REVERSE_BLOCK_SIZE = 64 * 1024
 
 
 async def _iter_lines_reverse(
-    path: Path | int, block_size: int = _REVERSE_BLOCK_SIZE
+    path: Path | int, block_size: int = _REVERSE_BLOCK_SIZE, *, size: int | None = None,
 ) -> AsyncIterator[bytes]:
     """Yield the file's non-empty lines newest-first without a full scan.
 
@@ -56,7 +102,7 @@ async def _iter_lines_reverse(
     else:
         opened = aiofiles.open(path, "rb")
     async with opened as f:
-        pos = await f.seek(0, os.SEEK_END)
+        pos = size if size is not None else await f.seek(0, os.SEEK_END)
         tail = b""
         while pos > 0:
             read_size = min(block_size, pos)
@@ -245,6 +291,8 @@ class AuditLogger:
         # _maybe_rotate (as called from persist), and initialize_chain all hold
         # this lock.
         self._persist_lock = asyncio.Lock()
+        self._pending: tuple[list[_PendingEntry], asyncio.Task] | None = None
+        self._callback_queue: deque[list[_PendingEntry]] | None = None
         self._repair_marker = self.path.with_name(self.path.name + ".repair-required")
         self.repair_required = self._repair_marker.exists()
         self.durability_degraded = self.repair_required
@@ -354,9 +402,9 @@ class AuditLogger:
         collected: list[dict] = []
         snapshot = await self._open_read_snapshot()
         try:
-            for handle, _stat in snapshot:
+            for handle, stat in snapshot:
                 try:
-                    async for raw in _iter_lines_reverse(handle.fileno()):
+                    async for raw in _iter_lines_reverse(handle.fileno(), size=stat.st_size):
                         try:
                             entry = json.loads(raw)
                         except json.JSONDecodeError:
@@ -380,9 +428,9 @@ class AuditLogger:
         """
         snapshot = await self._open_read_snapshot()
         try:
-            for handle, _stat in snapshot:
+            for handle, stat in snapshot:
                 try:
-                    async for raw in _iter_lines_reverse(handle.fileno()):
+                    async for raw in _iter_lines_reverse(handle.fileno(), size=stat.st_size):
                         try:
                             yield json.loads(raw)
                         except json.JSONDecodeError:
@@ -398,76 +446,103 @@ class AuditLogger:
         self._event_callback = callback
 
     async def _persist(self, entry: dict) -> None:
-        """Rotate, sign, append, and fan out one entry.
-
-        Rotation happens BEFORE signing so that when a rotation occurs the entry
-        being written becomes the first line of the fresh file and its
-        _prev_hmac is GENESIS (the signer is reset in _maybe_rotate). Signing
-        after rotation was the bug: the first post-rotation entry chained to the
-        old file and verify_integrity() failed.
-
-        Rotate → sign → append run under _persist_lock so the chain's write
-        order matches its sign order (see __init__). The event fan-out is a
-        best-effort side effect and runs AFTER the lock — the signed append has
-        already durably happened, so a slow or failing callback can neither
-        stall other persists nor affect the persisted result."""
+        """Join the next append without a timer or a per-entry disk wait."""
         # Generic string scrubbing can invalidate JSON credential assignments.
         # These fields are scrubbed structurally and serialized *after* that pass.
         texts = {key: entry[key] for key in ("result_summary", "detail") if key in entry}
         entry = scrub_diagnostic(entry)
         for key, value in texts.items():
             entry[key] = _cap_audit_text(value, self._result_cap)
-        if not self._chain_initialized:
-            await self.initialize_chain()
-        async with self._persist_lock:
-            if self.repair_required:
-                entry["audit_durability"] = "repair_required"
-            elif not self._chain_initialized:
-                entry["audit_durability"] = "not_persisted"
-            else:
-                self._maybe_rotate()
-                if self._signer:
-                    self._signer.prepare(entry)
-                line = json.dumps(entry, default=str) + "\n"
-                append = asyncio.create_task(self._append_durable(line))
-                cancelled = False
-                try:
-                    # aiofiles delegates writes to threads. Cancellation must not
-                    # release chain ownership while one can still append bytes.
-                    while not append.done():
-                        try:
-                            await asyncio.shield(append)
-                        except asyncio.CancelledError:
-                            cancelled = True
-                    append.result()
-                except BaseException as exc:
-                    self.durability_degraded = True
-                    entry["audit_durability"] = (
-                        "repair_required" if self.repair_required else "not_persisted"
-                    )
-                    log.error(
-                        "Audit append failed (%s); durability=%s",
-                        type(exc).__name__, entry["audit_durability"],
-                    )
-                    if not isinstance(exc, Exception):
-                        raise
-                else:
-                    if self._signer:
-                        self._signer.commit(entry)
-                    self.durability_degraded = self._historical_break
-                if cancelled:
-                    raise asyncio.CancelledError
-        if self._event_callback:
-            try:
-                await self._event_callback(entry)
-            except Exception:
-                pass
+        # Loop-only, no yield between admission and ownership. Even while a
+        # previous group is flushing, arrivals can join the next one.
+        item = _PendingEntry(entry)
+        if (self._pending is None or self._pending[1].done()
+                or len(self._pending[0]) == _BATCH_SIZE):
+            batch = [item]
+            self._pending = batch, start_observer(self._append_durable(batch))
+        else:
+            self._pending[0].append(item)
+        # The observer owns the append. A cancelled caller must not wait for
+        # disk, even when logging a final entry from its cleanup handler.
+        caller = asyncio.current_task()
+        if caller is not None and caller.cancelling():
+            return
+        await asyncio.shield(self._pending[1])
+        if item.error is not None:
+            raise item.error
 
-    async def _append_durable(self, line: str) -> None:
+    async def _append_durable(self, batch: list[_PendingEntry]) -> None:
+        """Freeze the group under the FIFO lock before handing it to disk."""
+        async with self._persist_lock:
+            if self._pending is not None and self._pending[0] is batch:
+                self._pending = None
+            try:
+                await _run_disk(lambda: self._write_batch(batch))
+            except Exception as exc:
+                self.durability_degraded = True
+                mark = "repair_required" if self.repair_required else "not_persisted"
+                for item in batch:
+                    item.data["audit_durability"] = mark
+                log.error("Audit append failed (%s); durability=%s", type(exc).__name__, mark)
+
+        # No yield between releasing the disk lock and queuing in file order.
+        # Only the first observer drains: a listener can await another write
+        # without that write waiting in turn for the listener to return.
+        if not self._event_callback:
+            return
+        if self._callback_queue is not None:
+            self._callback_queue.append(batch)
+            return
+        self._callback_queue = deque([batch])
+        try:
+            while self._callback_queue:
+                for item in self._callback_queue.popleft():
+                    if item.error is not None:
+                        continue
+                    try:
+                        await self._event_callback(item.data)
+                    except Exception:
+                        pass
+        finally:
+            self._callback_queue = None
+
+    def _write_batch(self, batch: list[_PendingEntry]) -> None:
+        if not self._chain_initialized:
+            self._initialize_chain()
+        if self.repair_required or not self._chain_initialized:
+            for item in batch:
+                item.data["audit_durability"] = (
+                    "repair_required" if self.repair_required else "not_persisted"
+                )
+            return
+
+        self._maybe_rotate()
+        # Rotation establishes the real predecessor. Advance only a private
+        # copy until the entire append (including marker removal) settles.
+        tentative = copy(self._signer)
+        lines = []
+        for item in batch:
+            try:
+                if tentative:
+                    tentative.prepare(item.data)
+                lines.append(json.dumps(item.data, default=str) + "\n")
+            except Exception as exc:
+                item.error = exc
+                continue
+            if tentative:
+                tentative.commit(item.data)
+        if not lines:
+            return
+        self._append_sync("".join(lines))
+        if self._signer and tentative:
+            self._signer.prev_hmac = tentative.prev_hmac
+        self.durability_degraded = self._historical_break
+
+    def _append_sync(self, line: str) -> None:
         """Persist intent before the first byte; remove it only after settlement."""
         intent = False
         try:
-            async with aiofiles.open(self.path, "a", encoding="utf-8") as f:
+            with open(self.path, "a", encoding="utf-8") as f:
                 if not write_private_atomic(
                     self._repair_marker,
                     "Audit append pending or uncertain; operator repair required.\n",
@@ -475,23 +550,26 @@ class AuditLogger:
                     self.repair_required = True
                     raise OSError("Audit intent durability unproven")
                 intent = True
-                written = await f.write(line)
+                written = f.write(line)
                 if written != len(line):
                     raise OSError("Short audit append")
-                await f.flush()
+                f.flush()
                 os.fsync(f.fileno())
-            self._repair_marker.unlink()
-            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            self._clear_marker(missing_ok=False)
         except BaseException:
             if intent:
                 self._quarantine_uncertain_append()
             elif self._repair_marker.exists():
                 self.repair_required = True
             raise
+
+    def _clear_marker(self, *, missing_ok: bool) -> None:
+        self._repair_marker.unlink(missing_ok=missing_ok)
+        directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def _quarantine_uncertain_append(self) -> None:
         """Fence further appends, preserving every uncertain byte for repair."""
@@ -837,9 +915,9 @@ class AuditLogger:
 
         snapshot = await self._open_read_snapshot()
         try:
-            for handle, _stat in snapshot:
+            for handle, stat in snapshot:
                 try:
-                    async for line in _iter_lines_reverse(handle.fileno()):
+                    async for line in _iter_lines_reverse(handle.fileno(), size=stat.st_size):
                         try:
                             entry = json.loads(line)
                         except json.JSONDecodeError:
@@ -920,70 +998,65 @@ class AuditLogger:
         writes. A restart can settle a stale intent without rewriting history.
         """
         async with self._persist_lock:
-            if self._chain_initialized:
-                return
-            if not self.path.exists():
-                self._chain_initialized = True
-                return
-            try:
-                async with aiofiles.open(self.path, encoding="utf-8") as f:
-                    lines = await f.readlines()
-                    if self.repair_required:
-                        os.fsync(f.fileno())
-            except Exception as exc:
-                # An unreadable file proves neither a broken chain nor a torn
-                # append. Retry initialization before the next persist.
-                self.durability_degraded = True
-                log.error("Audit tail unavailable (%s); durability=degraded", type(exc).__name__)
-                return
+            if not self._chain_initialized:
+                await _run_disk(self._initialize_chain)
 
-            if self._signer:
-                result = await verify_log(self.path, self._signer._key.decode())
-                self._historical_break = not result["valid"]
-                if self._historical_break:
-                    log.error(
-                        "Audit historical chain break at line %s; durability=degraded; "
-                        "resuming from the actual tail", result["first_bad"],
-                    )
-            self.durability_degraded = self._historical_break
-            try:
-                predecessor = GENESIS_HASH
-                # Do not stop at the first historical verification failure: the
-                # next append links to the tail actually present on disk.
-                for line in reversed(lines):
-                    if not line.strip():
-                        continue
-                    if not line.endswith("\n"):
-                        raise ValueError("Unsettled audit tail")
-                    entry = json.loads(line)
-                    tail_hmac = entry.get("_hmac") if isinstance(entry, dict) else None
-                    if isinstance(tail_hmac, str) and tail_hmac:
-                        predecessor = tail_hmac
-                    break
-                if self._signer:
-                    self._signer.prev_hmac = predecessor
-            except Exception as exc:
-                log.error(
-                    "Audit tail unsettled (%s); durability=repair_required", type(exc).__name__,
-                )
-                self._quarantine_uncertain_append()
-            else:
-                if self.repair_required:
-                    try:
-                        self._repair_marker.unlink(missing_ok=True)
-                        directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                        try:
-                            os.fsync(directory)
-                        finally:
-                            os.close(directory)
-                    except OSError:
-                        self._quarantine_uncertain_append()
-                    else:
-                        self.repair_required = False
-                        log.info(
-                            "Cleared stale audit append marker; tail is complete and parseable",
-                        )
+    def _initialize_chain(self) -> None:
+        if not self.path.exists():
             self._chain_initialized = True
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                lines = f.readlines()
+                if self.repair_required:
+                    os.fsync(f.fileno())
+                if self._signer:
+                    f.seek(0)
+                    result = verify_segment(
+                        f.buffer, os.fstat(f.fileno()).st_size, self._signer._key,
+                    )
+                    self._historical_break = not result["valid"]
+                    if self._historical_break:
+                        log.error(
+                            "Audit historical chain break at line %s; durability=degraded; "
+                            "resuming from the actual tail", result["first_bad"],
+                        )
+        except Exception as exc:
+            # Retry initialization before the next append.
+            self.durability_degraded = True
+            log.error("Audit tail unavailable (%s); durability=degraded", type(exc).__name__)
+            return
+        self.durability_degraded = self._historical_break
+        try:
+            predecessor = GENESIS_HASH
+            # Resume from the actual tail even after a historical break.
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                if not line.endswith("\n"):
+                    raise ValueError("Unsettled audit tail")
+                entry = json.loads(line)
+                tail_hmac = entry.get("_hmac") if isinstance(entry, dict) else None
+                if isinstance(tail_hmac, str) and tail_hmac:
+                    predecessor = tail_hmac
+                break
+            if self._signer:
+                self._signer.prev_hmac = predecessor
+        except Exception as exc:
+            log.error(
+                "Audit tail unsettled (%s); durability=repair_required", type(exc).__name__,
+            )
+            self._quarantine_uncertain_append()
+        else:
+            if self.repair_required:
+                try:
+                    self._clear_marker(missing_ok=True)
+                except OSError:
+                    self._quarantine_uncertain_append()
+                else:
+                    self.repair_required = False
+                    log.info("Cleared stale audit append marker; tail is complete and parseable")
+        self._chain_initialized = True
 
     async def _open_verify_snapshot(self) -> list[dict]:
         """Open bounded descriptors of every retained generation under the append lock.

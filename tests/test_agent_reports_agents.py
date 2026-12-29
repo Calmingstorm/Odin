@@ -512,6 +512,7 @@ class TestThroughTheAgentDispatchPath:
     async def test_receipts_and_typed_failures_survive_delivery_and_the_transcript(self):
         bot = make_bot()
         agent, inbox = await self._run_reporting_agent(bot)
+        await asyncio.gather(*list(_pending_observers))
         results = agent.messages[2]["content"]
         assert results[0]["status"] == "succeeded"
         assert results[0]["content"].startswith("Report queued for the conversation")

@@ -8,7 +8,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -46,6 +47,8 @@ class FullTextIndex:
         #     ``InterfaceError: bad parameter or other API misuse``. The name
         #     is kept; RLock lets same-thread nested queries proceed.
         self._write_lock = threading.RLock()
+        self._channel_epoch = 0
+        self._known_changes = 0
         try:
             conn = sqlite3.connect(db_path, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
@@ -98,6 +101,7 @@ class FullTextIndex:
             }:
                 conn.execute("ALTER TABLE channel_log_cursor ADD COLUMN position TEXT")
             self._conn = conn
+            self._known_changes = conn.total_changes
             log.info("FTS5 index initialized at %s", db_path)
         except Exception as e:
             log.error("FTS5 init failed: %s", e)
@@ -105,6 +109,39 @@ class FullTextIndex:
     @property
     def available(self) -> bool:
         return self._conn is not None
+
+    def _notice_untracked_changes(self) -> None:
+        # data_version ignores this connection. Don't let a subsequent trusted
+        # write hide a direct edit made outside the normal write paths.
+        assert self._conn is not None
+        if self._conn.total_changes != self._known_changes:
+            self._channel_epoch += 1
+            self._known_changes = self._conn.total_changes
+
+    @contextmanager
+    def _writing(self) -> Iterator[None]:
+        """Account for successful local writes without invalidating channel checks."""
+        with self._write_lock:
+            assert self._conn is not None
+            self._notice_untracked_changes()
+            try:
+                yield
+                self._known_changes = self._conn.total_changes
+            except BaseException:
+                self._channel_epoch += 1
+                raise
+
+    def channel_check_version(self) -> tuple[int, int] | None:
+        """Sample before scanning so a concurrent commit forces another check."""
+        with self._write_lock:
+            if self._conn is None:
+                return None
+            try:
+                self._notice_untracked_changes()
+                row = self._conn.execute("PRAGMA data_version").fetchone()
+                return (row[0], self._channel_epoch) if row else None
+            except sqlite3.Error:
+                return None
 
     def _rollback_after_failure(self) -> None:
         """Discard an uncommitted replacement without masking its cause.
@@ -125,7 +162,7 @@ class FullTextIndex:
         if not self._conn:
             return False
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     # Delete existing then insert (FTS5 doesn't support upsert)
                     self._conn.execute(
@@ -204,7 +241,7 @@ class FullTextIndex:
         if not self._conn:
             return False
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     self._conn.execute(
                         "DELETE FROM knowledge_fts WHERE chunk_id = ?", (chunk_id,),
@@ -232,7 +269,7 @@ class FullTextIndex:
         if not self._conn:
             return False
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     self._conn.execute("DELETE FROM knowledge_fts WHERE source = ?", (source,))
                     for chunk_id, content, chunk_index in rows:
@@ -263,7 +300,7 @@ class FullTextIndex:
         if not self._conn or not rows:
             return 0
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     self._conn.executemany(
                         "INSERT INTO knowledge_fts (chunk_id, content, source, chunk_index) "
@@ -323,7 +360,7 @@ class FullTextIndex:
         if not self._conn or not chunk_ids:
             return 0
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     placeholders = ",".join("?" for _ in chunk_ids)
                     cursor = self._conn.execute(
@@ -343,7 +380,7 @@ class FullTextIndex:
         if not self._conn:
             return 0
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     cursor = self._conn.execute(
                         "DELETE FROM knowledge_fts WHERE source = ?", (source,),
@@ -415,11 +452,15 @@ class FullTextIndex:
         if not self._conn:
             return False
         try:
-            with self._write_lock:
-                self._conn.execute("DELETE FROM channel_log_fts")
-                self._conn.execute("DELETE FROM channel_log_identity")
-                self._conn.execute("DELETE FROM channel_log_cursor")
-                self._conn.commit()
+            with self._writing():
+                try:
+                    self._conn.execute("DELETE FROM channel_log_fts")
+                    self._conn.execute("DELETE FROM channel_log_identity")
+                    self._conn.execute("DELETE FROM channel_log_cursor")
+                    self._conn.commit()
+                except BaseException:
+                    self._rollback_after_failure()
+                    raise
             return True
         except Exception as e:
             log.error("FTS channel log clear failed: %s", e)
@@ -482,10 +523,12 @@ class FullTextIndex:
         with self._write_lock:
             return self._channel_needs_reconciliation(channel_id, untagged=untagged)
 
-    def _channel_needs_reconciliation(
-        self, channel_id: str, *, untagged: frozenset | None = None,
-    ) -> bool:
-        """Caller holds the connection lock; also rechecked before replacement."""
+    def channel_anchor_missing(self, channel_id: str) -> bool:
+        """Only point lookups on the steady-state path."""
+        with self._write_lock:
+            return self._channel_anchor_missing(channel_id)
+
+    def _channel_anchor_missing(self, channel_id: str) -> bool:
         assert self._conn is not None
         cursor = self._conn.execute(
             "SELECT identity, position FROM channel_log_cursor WHERE channel_id=?",
@@ -502,6 +545,15 @@ class FullTextIndex:
                 (channel_id, cursor[0]),
             ).fetchone():
                 return True
+        return False
+
+    def _channel_needs_reconciliation(
+        self, channel_id: str, *, untagged: frozenset | None = None,
+    ) -> bool:
+        """Caller holds the connection lock; also rechecked before replacement."""
+        assert self._conn is not None
+        if self._channel_anchor_missing(channel_id):
+            return True
         if untagged is not None:
             if channel_id in untagged:
                 return True
@@ -550,7 +602,7 @@ class FullTextIndex:
         if not self._conn:
             return ChannelIndexAck("error")
         try:
-            with self._write_lock:
+            with self._writing():
                 try:
                     if deadline is not None:
                         # Bound long SQLite statements as well as the source loop.
@@ -616,6 +668,9 @@ class FullTextIndex:
                                     "INSERT INTO channel_log_identity VALUES (?, ?, ?)",
                                     (row[2], message_id, cursor.lastrowid),
                                 )
+                            else:
+                                # Compatibility imports can create untagged rows.
+                                self._channel_epoch += 1
                         if reconcile:
                             cursor_identity = messages[-1]["log_identity"]
                     if deadline is not None and time.monotonic() >= deadline:
@@ -642,23 +697,26 @@ class FullTextIndex:
         """Remove only identity-tagged derived rows; never infer legacy identity."""
         if not self._conn or not message_id:
             return False
-        with self._write_lock:
-            try:
-                self._conn.execute(
-                    "DELETE FROM channel_log_fts WHERE rowid IN "
-                    "(SELECT fts_rowid FROM channel_log_identity "
-                    "WHERE channel_id=? AND message_id=?)",
-                    (channel_id, message_id),
-                )
-                self._conn.execute(
-                    "DELETE FROM channel_log_identity WHERE channel_id=? AND message_id=?",
-                    (channel_id, message_id),
-                )
-                self._conn.commit()
-                return True
-            except Exception:
-                self._rollback_after_failure()
-                return False
+        try:
+            with self._writing():
+                try:
+                    self._conn.execute(
+                        "DELETE FROM channel_log_fts WHERE rowid IN "
+                        "(SELECT fts_rowid FROM channel_log_identity "
+                        "WHERE channel_id=? AND message_id=?)",
+                        (channel_id, message_id),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM channel_log_identity WHERE channel_id=? AND message_id=?",
+                        (channel_id, message_id),
+                    )
+                    self._conn.commit()
+                except BaseException:
+                    self._rollback_after_failure()
+                    raise
+            return True
+        except Exception:
+            return False
 
     def search_channel_logs(
         self, query: str, limit: int = 20, channel_id: str | None = None,

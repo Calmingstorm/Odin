@@ -82,6 +82,9 @@ class _FailingBatchConnection:
         self.real = real
         self.rolled_back = False
 
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
     def executemany(self, sql, rows):
         self.real.execute(sql, next(iter(rows)))
         raise sqlite3.OperationalError("synthetic mid-batch failure")

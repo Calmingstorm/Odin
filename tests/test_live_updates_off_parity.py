@@ -291,6 +291,13 @@ def _session_records() -> list:
     return records
 
 
+def _golden(path: Path, key: str) -> dict:
+    expected = json.loads(path.read_text())[key]
+    # Older recordings counted one append task per audit row.
+    expected["tasks"].pop("AuditLogger._append_durable", None)
+    return expected
+
+
 @contextmanager
 def _observe(bot):
     """Count existing effects too, so even a short-lived extra task is visible."""
@@ -387,6 +394,8 @@ def _observe(bot):
     effects.update(tasks=dict(Counter(t.get_name() if not t.get_name().startswith("Task-") else name
                                       for name, t in tasks)), timers=dict(timers),
                    sleeps=sleeps, logs=dict(logs))
+    # Both suites compare the ordered audit rows, not how the disk batched them.
+    effects["tasks"].pop("AuditLogger._append_durable", None)
     if not effects.get("live_segments"):
         effects.pop("live_segments", None)
 
@@ -489,6 +498,24 @@ async def _run_case(name: str, provider: str, entry: str, setting: str, patch) -
         return ToolResult(output=f"{tool_input.get('host')}: ok", tool_name=tool_name)
 
     bot.tool_executor.execute = execute
+    if name == "unmarked_text_two_calls":
+        # Release both fake tools in request order once both RUNNING writes
+        # finish. Otherwise a fast flush can let the first tool finish its
+        # entire audit trail before the second even starts executing.
+        before_tool = tool_loop.TurnDurability.before_tool
+        second_ready = asyncio.Event()
+        first_released = asyncio.Event()
+
+        async def start_together(durability, block):
+            await before_tool(durability, block)
+            if block.id == "call-1":
+                await second_ready.wait()
+                first_released.set()
+            else:
+                second_ready.set()
+                await first_released.wait()
+
+        patch.setattr(tool_loop.TurnDurability, "before_tool", start_together)
     if spec.get("handoff"):
         patch.setattr(bot.skill_manager, "should_handoff_to_codex", lambda n: n == "run_command")
     if spec.get("skill_refresh"):
@@ -641,8 +668,7 @@ def _frozen(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("name", "provider", "entry"), _cases())
 async def test_off_path_matches_master(name, provider, entry):
-    goldens = json.loads(_GOLDEN.read_text())
-    expected = goldens[_key(name, provider, entry)]
+    expected = _golden(_GOLDEN, _key(name, provider, entry))
     for setting in ("missing", "false"):
         actual = await _run_isolated(name, provider, entry, setting)
         assert actual == expected, f"{setting}: {_key(name, provider, entry)} differs from master"
@@ -653,7 +679,6 @@ async def test_off_path_matches_master(name, provider, entry):
 ])
 async def test_callers_without_the_capability_ignore_the_setting(name, entry):
     """Web and API chat call ``tool_loop.run`` directly: on changes nothing there."""
-    goldens = json.loads(_GOLDEN.read_text())
-    expected = goldens[_key(name, "codex", entry)]
+    expected = _golden(_GOLDEN, _key(name, "codex", entry))
     actual = await _run_isolated(name, "codex", entry, "on")
     assert actual == expected

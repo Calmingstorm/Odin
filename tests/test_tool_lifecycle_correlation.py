@@ -148,6 +148,7 @@ async def test_adapter_marker_reaches_native_dispatch_by_identity(tmp_path, rout
             agent, accepted_calls, execute, [],
             timeouts={}, default_timeout=1,
         )
+        await asyncio.gather(*list(_pending_observers))
     invoked = getattr(owner, f"_handle_{name}")
     invoked.assert_awaited_once()
     assert isinstance(invoked.await_args.args[-1], ValidatedNestedPayload)

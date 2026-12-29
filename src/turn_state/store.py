@@ -157,7 +157,11 @@ def effect_fingerprint(tool_name: str, tool_input: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8", "replace")).hexdigest()
 
 
-_DDL = """
+# SQLite must see the same literal predicate in the partial index and DELETE.
+# Only code-owned state constants belong here, never input or retention limits.
+_EXPIRABLE = "state NOT IN (" + ", ".join(map(repr, sorted(OpState.NEVER_EXPIRE))) + ")"
+
+_DDL = f"""
 CREATE TABLE IF NOT EXISTS turns (
     source TEXT NOT NULL,
     channel_id TEXT NOT NULL,
@@ -184,6 +188,10 @@ CREATE TABLE IF NOT EXISTS turns (
     PRIMARY KEY (source, channel_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_turns_status ON turns(status);
+CREATE INDEX IF NOT EXISTS idx_turns_suspended_time ON turns(last_progress_at)
+    WHERE status='SUSPENDED';
+CREATE INDEX IF NOT EXISTS idx_turns_payload_time ON turns(status, last_progress_at)
+    WHERE payload IS NOT NULL AND status != 'ACTIVE';
 CREATE TABLE IF NOT EXISTS operations (
     source TEXT NOT NULL,
     channel_id TEXT NOT NULL,
@@ -203,6 +211,7 @@ CREATE TABLE IF NOT EXISTS operations (
                  generation_seq, tool_call_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ops_state ON operations(state);
+CREATE INDEX IF NOT EXISTS idx_ops_expiry ON operations(updated_at) WHERE {_EXPIRABLE};
 """
 
 
@@ -1189,26 +1198,28 @@ class TurnStateStore:
                 # Clock 1: resumable window — 24h from last REAL progress.
                 expiring_rows = conn.execute(
                     "SELECT source, channel_id, message_id FROM turns "
-                    "WHERE status=? AND last_progress_at < ?",
-                    [TurnStatus.SUSPENDED, now - resume_ttl_hours * 3600.0],
+                    "INDEXED BY idx_turns_suspended_time "
+                    "WHERE status='SUSPENDED' AND last_progress_at < ? ORDER BY rowid",
+                    [now - resume_ttl_hours * 3600.0],
                 ).fetchall()
                 # Audio listener notes are private to resumable work, not
                 # part of the terminal diagnostic payload retention clock.
                 audio_marker = f"{json.dumps(AUDIO_CHECKPOINT_FIELD)}:"
                 cur = conn.execute(
-                    "UPDATE turns SET status=?, "
+                    "UPDATE turns INDEXED BY idx_turns_suspended_time SET status=?, "
                     "payload_digest=CASE WHEN instr(payload, ?) > 0 THEN NULL "
                     "ELSE payload_digest END, "
                     "payload=CASE WHEN instr(payload, ?) > 0 THEN NULL ELSE payload END "
-                    "WHERE status=? AND last_progress_at < ?",
-                    [TurnStatus.TERMINAL_EXPIRED, audio_marker, audio_marker, TurnStatus.SUSPENDED,
+                    "WHERE status='SUSPENDED' AND last_progress_at < ?",
+                    [TurnStatus.TERMINAL_EXPIRED, audio_marker, audio_marker,
                      now - resume_ttl_hours * 3600.0],
                 )
                 expired = cur.rowcount
                 # Clock 2: diagnostic payload retention — 7d, then tombstone.
                 cur = conn.execute(
-                    "UPDATE turns SET payload=NULL, payload_digest=NULL "
-                    "WHERE payload IS NOT NULL "
+                    "UPDATE turns INDEXED BY idx_turns_payload_time "
+                    "SET payload=NULL, payload_digest=NULL "
+                    "WHERE payload IS NOT NULL AND status != 'ACTIVE' "
                     "AND status IN (?, ?, ?, ?, ?) AND last_progress_at < ?",
                     [*sorted(TurnStatus.TERMINAL),
                      now - payload_retention_days * 86400.0],
@@ -1216,13 +1227,14 @@ class TurnStateStore:
                 payloads = cur.rowcount
                 # Clock 3: ledger — ≥90d for rows of terminal turns, EXCEPT
                 # OUTCOME_UNKNOWN / MANUAL_RESOLUTION_REQUIRED (never expire).
+                # Probe the parent key only for old candidates. IN materialized
+                # every terminal turn even when no operations were due.
                 cur = conn.execute(
-                    "DELETE FROM operations WHERE state NOT IN (?, ?) "
-                    "AND updated_at < ? AND (source, channel_id, message_id) IN "
-                    "(SELECT source, channel_id, message_id FROM turns "
-                    " WHERE status IN (?, ?, ?, ?, ?))",
-                    [*sorted(OpState.NEVER_EXPIRE),
-                     now - ledger_retention_days * 86400.0,
+                    f"DELETE FROM operations INDEXED BY idx_ops_expiry WHERE {_EXPIRABLE} "
+                    "AND updated_at < ? AND EXISTS (SELECT 1 FROM turns AS t "
+                    "WHERE t.source=operations.source AND t.channel_id=operations.channel_id "
+                    "AND t.message_id=operations.message_id AND t.status IN (?, ?, ?, ?, ?))",
+                    [now - ledger_retention_days * 86400.0,
                      *sorted(TurnStatus.TERMINAL)],
                 )
                 ledger = cur.rowcount

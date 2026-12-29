@@ -47,6 +47,9 @@ class ChannelLogger:
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._dir_exists = True  # track dir state to avoid per-message stat()
         self._index_lock = threading.Lock()
+        self._checked_index: FullTextIndex | None = None
+        self._checked_version: tuple[int, int] | None = None
+        self._checked_channels: set[str] = set()
         # Per log file: (device, inode, line-start offset, line number, identity)
         # of the last record handed to FTS. A pass resumes there once that line
         # still holds that identity, instead of re-parsing the whole old prefix.
@@ -117,41 +120,59 @@ class ChannelLogger:
             return 0
         total = 0
         with self._index_lock:
-            # One untagged-row scan per pass instead of one per channel; the other
-            # consistency predicates stay fresh. Unavailable means per-channel checks.
-            snapshot = getattr(fts, "untagged_channel_snapshot", None)
-            try:
-                untagged = snapshot() if callable(snapshot) else None
-            except Exception:
-                untagged = None
-            if not isinstance(untagged, frozenset):
-                untagged = None
-            for path in self._log_dir.glob("*.jsonl"):
+            paths = list(self._log_dir.glob("*.jsonl"))
+            channels = {path.stem for path in paths}
+            version = fts.channel_check_version()
+            full = (version is None or fts is not self._checked_index
+                    or version != self._checked_version or not channels <= self._checked_channels)
+            # Only remember a completed pass, and only its START version. A
+            # foreign commit or failed local write during it must not be lost.
+            self._checked_version = None
+            untagged = None
+            if full:
+                try:
+                    untagged = fts.untagged_channel_snapshot()
+                except Exception:
+                    pass  # use fresh per-channel checks instead
+            for path in paths:
                 channel_id = path.stem
                 try:
                     cursor = fts.channel_cursor(channel_id)
-                    if cursor is None or (
-                        fts.channel_needs_reconciliation(channel_id) if untagged is None
-                        else fts.channel_needs_reconciliation_cached(channel_id, untagged)
-                    ):
+                    if cursor is None:
+                        rebuild = True
+                    elif not full:
+                        rebuild = fts.channel_anchor_missing(channel_id)
+                    elif isinstance(untagged, frozenset):
+                        rebuild = fts.channel_needs_reconciliation_cached(channel_id, untagged)
+                    else:
+                        rebuild = fts.channel_needs_reconciliation(channel_id)
+                    if rebuild:
                         deadline = time.monotonic() + self.FTS_RECONCILE_SECONDS
                         ack = fts.reconcile_channel_batches(
                             channel_id, self._initial_index_batches(path, deadline),
                             deadline=deadline,
                         )
-                        if ack.status != "error":
-                            total += ack.count
-                        continue
-                    batch = self._index_batch(path, cursor)
-                    if batch:
+                        if (cursor is not None and ack.status == "empty"
+                                and fts.channel_needs_reconciliation(channel_id)):
+                            version = None  # no complete source record to repair from yet
+                    else:
+                        batch = self._index_batch(path, cursor)
+                        if not batch:
+                            continue
                         ack = fts.index_channel_batch(
                             batch, channel_id=channel_id,
                             cursor_identity=batch[-1]["log_identity"],
                         )
-                        if ack.status != "error":
-                            total += ack.count
+                    if ack.status == "error":
+                        version = None
+                    else:
+                        total += ack.count
                 except Exception:
+                    version = None
                     log.debug("Channel indexing failed; progress retained for retry", exc_info=True)
+            self._checked_index = fts
+            self._checked_version = version
+            self._checked_channels = channels
         if total:
             log.info("Indexed %d channel log messages into FTS", total)
         return total

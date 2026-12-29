@@ -46,6 +46,7 @@ from tests.test_live_updates_off_parity import (
     _db_rows,
     _digest,
     _freeze_clocks,
+    _golden,
     _make_codex_parity_bot,
     _norm,
     _observe,
@@ -400,7 +401,7 @@ def _frozen(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name", _cases())
 async def test_off_path_matches_master(name):
-    expected = json.loads(_GOLDEN.read_text())[name]
+    expected = _golden(_GOLDEN, name)
     for setting in ("missing", "false"):
         actual = await _run_isolated(name, setting)
         differs = sorted(
@@ -411,5 +412,5 @@ async def test_off_path_matches_master(name):
 
 async def test_on_with_no_running_turn_matches_master():
     """On, a message that finds the channel idle takes today's path."""
-    expected = json.loads(_GOLDEN.read_text())["idle_single_message"]
+    expected = _golden(_GOLDEN, "idle_single_message")
     assert await _run_isolated("idle_single_message", "on") == expected

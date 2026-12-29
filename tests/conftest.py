@@ -155,6 +155,16 @@ def _no_live_github_release_lookups(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _drop_closed_loop_audit_observers():
+    """A previous test's loop may close before its observer callbacks run."""
+    from src.audit.tool_context import _pending_observers
+
+    for task in tuple(_pending_observers):
+        if task.get_loop().is_closed():
+            _pending_observers.discard(task)
+
+
+@pytest.fixture(autouse=True)
 def _reset_restart_intent():
     """Restart intent (src/restart.py) is process-global state — never let
     one test's requested restart leak into another (or toward a real exec)."""
