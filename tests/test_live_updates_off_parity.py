@@ -35,7 +35,7 @@ from types import SimpleNamespace
 import pytest
 
 import discord
-from src.discord import intake_pipeline, tool_loop
+from src.discord import completion, intake_pipeline, tool_loop
 from src.discord.native_tools.registry import NativeToolEffects
 from src.llm import cache_session
 from src.llm.errors import LLMCapacityError
@@ -214,6 +214,20 @@ def _json_bytes(value) -> bytes:
 
 def _digest(value) -> str:
     return hashlib.sha256(_json_bytes(value)).hexdigest()
+
+
+def _plain_request_digest(request: bytes) -> str:
+    # Master predates #959. Check the exact addition, then hash the original
+    # bytes without it. Other plain requests (e.g. summaries) stay untouched.
+    if json.loads(request)["system"] == completion.CLASSIFIER_SYSTEM_PROMPT:
+        prefix = (
+            b"Current date: 2026-01-01. Tools can return facts newer than your training, so a "
+            b"newer date, version or event alone is not evidence of fabrication.\\n\\n"
+        )
+        assert request.count(prefix) == 1
+        assert b'"content":"' + prefix in request
+        request = request.replace(prefix, b"", 1)
+    return hashlib.sha256(request).hexdigest()
 
 
 class _RecordingLLM(FakeLLM):
@@ -596,7 +610,7 @@ async def _run_case(name: str, provider: str, entry: str, setting: str, patch) -
         effects[key] = _digest(_norm(effects[key]))
     return {
         "requests": [hashlib.sha256(request).hexdigest() for request in fake.requests],
-        "plain_requests": [hashlib.sha256(request).hexdigest() for request in fake.plain_requests],
+        "plain_requests": [_plain_request_digest(request) for request in fake.plain_requests],
         "outcome": _digest(_norm(outcome)),
         "sessions": _digest(_session_records()),
         "trajectories": _digest(_norm(trajectories)),
@@ -613,6 +627,9 @@ def _freeze_clocks(setattr_) -> None:
     import src.turn_state.durability as durability
 
     setattr_(helpers, "current_request_time", lambda: _FROZEN_REQUEST_TIME)
+    setattr_(completion, "datetime", SimpleNamespace(
+        now=lambda tz: datetime(2026, 1, 1, tzinfo=tz),
+    ))
     setattr_(system_prompt, "_format_datetime", lambda _tz: _FROZEN_PROMPT_CLOCK)
     # The prompt names the checkout path; goldens must not depend on it.
     setattr_(system_prompt, "runtime_install_root", lambda: Path("/srv/odin"))

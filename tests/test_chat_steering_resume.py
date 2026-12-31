@@ -12,6 +12,7 @@ import asyncio
 import pytest
 
 from src.discord.channel_state import ChatTurnInbox
+from src.discord.mcp_dispatch import ToolSources
 from src.discord.response_guards import StuckLoopTracker
 from src.discord.tool_loop import CHAT_POLICY, _ChatTurn
 from src.llm.context_compressor import (
@@ -194,8 +195,10 @@ async def test_run_resumed_seeds_sequence_after_consumed_checkpoint_directives()
     assert _queue(bot, "first correction").startswith("Message queued")
     assert _queue(bot, "second correction").startswith("Message queued")
     assert original.drain_inbox() is True
+    original.sources = ToolSources("before suspension", {"mcp_old": None})
 
     payload = snapshot_chat_turn(original, store_blob=lambda _data: "unused", generation_seq=1)
+    assert "sources" not in payload["fields"]
     restored = restore_field_values(
         payload, load_blob=lambda _ref: b"", stuck_tracker_cls=StuckLoopTracker
     )
@@ -211,11 +214,13 @@ async def test_run_resumed_seeds_sequence_after_consumed_checkpoint_directives()
     )
 
     def queue_third_directive():
+        assert resumed.sources is not None and "mcp_old" not in resumed.sources.routes
         receipt = _queue(bot, "third correction")
         assert receipt == "Message queued (sequence 3; not yet consumed)."
         return text_response("stale answer")
 
     fake.responses[:] = [queue_third_directive, text_response("replanned answer")]
+    assert resumed.sources is None
     result = await runner.run_resumed(resumed)
 
     assert result[0] == "replanned answer"
