@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from src.agents.manager import AgentInfo, AgentManager, AgentState, _run_agent
-from src.discord.completion import CompletionClassifier
+from src.discord.completion import CLASSIFIER_SYSTEM_PROMPT, CompletionClassifier
 from src.discord.native_tools.agents_tasks import AgentTaskTools
 from src.llm.auxiliary import AuxiliaryLLMClient
 from src.llm.ollama import OllamaClient
@@ -328,6 +329,40 @@ async def test_completion_classifier_uses_live_auxiliary_client_without_output_c
     primary.chat.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_judge_reads_local_date_and_timezone_on_every_check(monkeypatch):
+    from src.discord import completion
+
+    clock = datetime(2027, 1, 1, 4, 59, tzinfo=UTC)
+    zone = "America/New_York"
+    monkeypatch.setattr(completion, "datetime", SimpleNamespace(
+        now=lambda tz: clock.astimezone(tz),
+    ))
+    client = SimpleNamespace(chat=AsyncMock(return_value="INCOMPLETE: missing artifact"))
+    judge = CompletionClassifier(get_llm_client=lambda: client, get_timezone=lambda: zone)
+
+    async def check(expected):
+        verdict = await judge.classify("latest release", "Published yesterday", ["fetch_url"])
+        assert verdict == (False, "missing artifact")
+        kwargs = client.chat.await_args.kwargs
+        assert kwargs["system"] == CLASSIFIER_SYSTEM_PROMPT
+        assert kwargs["messages"][0]["content"] == (
+            f"Current date: {expected}. "
+            "Tools can return facts newer than your training, so a newer date, version or event "
+            "alone is not evidence of fabrication.\n\n"
+            "User's task: latest release\n\nTools called: fetch_url\n\n"
+            "Assistant's response: Published yesterday"
+        )
+
+    await check("2026-12-31")
+    clock = clock.replace(hour=5)
+    await check("2027-01-01")
+    zone = "America/Los_Angeles"
+    await check("2026-12-31")
+    zone = "Unknown/Zone"
+    await check("2027-01-01")
+
+
 class _JudgeTestAuth:
     async def get_access_token(self):
         return "test-only"
@@ -338,15 +373,20 @@ class _JudgeTestAuth:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("aux_failure", ["none", "empty", "error"])
-async def test_codex_judge_wire_bytes_unchanged_auxiliary_and_fallback(
+async def test_codex_judge_wire_bytes_except_date_context_auxiliary_and_fallback(
     monkeypatch, aux_failure,
 ):
-    """Pin actual HTTP request bytes captured from the pre-fix judge on both routes.
+    """Pin all HTTP request bytes except the new date context on both routes.
 
     SHA-256 constants were recorded from the 128-token-cap baseline before
     removing it. They include the prompt, input, ordering and JSON serialization.
     """
+    from src.discord import completion
     from src.llm import openai_codex
+
+    monkeypatch.setattr(completion, "datetime", SimpleNamespace(
+        now=lambda tz: datetime(2027, 1, 2, tzinfo=tz),
+    ))
 
     captured = []
 
@@ -385,7 +425,12 @@ async def test_codex_judge_wire_bytes_unchanged_auxiliary_and_fallback(
             await auxiliary_client.close()
             await primary_client.close()
 
-    assert [hashlib.sha256(body).hexdigest() for body in captured] == (
+    prefix = (
+        b"Current date: 2027-01-02. Tools can return facts newer than your training, so a newer "
+        b"date, version or event alone is not evidence of fabrication.\\n\\n"
+    )
+    assert all(body.count(prefix) == 1 for body in captured)
+    assert [hashlib.sha256(body.replace(prefix, b"")).hexdigest() for body in captured] == (
         ["a9ac2b229cb52b4e62e8293bf9d0e3a75133fd5354c08f849f48f83a4a8689e6",
          "6c21e5c550a70cd5dd7c2c1299ea81d56c6a8ec94f2606c9f3e770f9eaed323a"]
         if aux_failure != "none" else
@@ -600,6 +645,8 @@ def test_agent_manager_receives_completion_classifier_from_composition_root():
 
     bot = OdinBot(Config(discord={"token": "[REDACTED]"}))
     assert bot.agent_manager._completion_classifier is bot.completion_classifier
+    bot.config.timezone = "Asia/Tokyo"
+    assert bot.completion_classifier.get_timezone() == "Asia/Tokyo"
     assert (
         bot.completion_classifier.get_auxiliary_llm_client()
         is bot.llm_gateway.auxiliary_llm_client
