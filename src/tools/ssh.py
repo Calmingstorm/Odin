@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
+import errno
 import os
 import re
 import secrets
@@ -31,6 +32,11 @@ OutputCallback = Callable[[str], Awaitable[None]]
 log = get_logger("ssh")
 
 MAX_OUTPUT_CHARS = 16000
+
+
+class SSHCommandTooLong(CommandUnavailable):
+    """The local OS refused the command line before any dispatch attempt."""
+
 
 # Addresses considered "local" — commands run via subprocess, not SSH.
 _LOCAL_ADDRESSES = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -737,6 +743,9 @@ async def run_ssh_command(
                 mark_dispatch_uncertain()
                 await _cleanup_settled(proc)
             log.error("SSH command failed: %s", safe_error(e))
+            # A failed retry cannot tell us whether a previous attempt ran.
+            if attempt == 0 and proc is None and isinstance(e, OSError) and e.errno == errno.E2BIG:
+                return 1, SSHCommandTooLong("The SSH command line is too long. Nothing was sent.")
             return 1, CommandUnavailable(f"SSH error: {safe_error(e)}")
         finally:
             stdin = getattr(proc, "stdin", None) if proc is not None else None
