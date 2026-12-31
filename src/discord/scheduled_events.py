@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import discord
 
+from ..llm.short_job import VisibleTokens
 from ..odin_log import get_logger
 from ..scheduler.scheduler import NonRetryableScheduleError
 from ..tools import ToolResult
@@ -173,7 +174,7 @@ class ScheduledEventHandlers:
                 summary = await self._llm_gateway.active_client.chat(
                     messages=digest_messages,
                     system=digest_system,
-                    max_tokens=500,
+                    max_tokens=VisibleTokens(500),
                 )
             else:
                 log.warning("No Codex client for digest summary, using raw")

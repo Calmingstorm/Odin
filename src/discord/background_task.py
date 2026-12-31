@@ -19,6 +19,7 @@ import discord
 from ..audit.diff_tracker import DIFF_TOOLS, DiffTracker
 from ..error_presentation import INCOMPLETE_RESPONSE_NOTE
 from ..llm.secret_scrubber import scrub_output_secrets
+from ..llm.short_job import VisibleTokens
 from ..odin_log import get_logger
 from ..search.errors import InvalidSearchQuery
 from ..search.hybrid import match_label
@@ -988,7 +989,7 @@ async def _send_conversational_followup(
     )
 
     try:
-        response = await codex_callback(messages, system, 200)
+        response = await codex_callback(messages, system, VisibleTokens(200))
         # A cancel may have won while the callback ran — e.g. a callback that
         # swallows CancelledError and returns normally. Never post a follow-up
         # after cancellation.

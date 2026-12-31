@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..odin_log import get_logger
 
@@ -49,9 +51,11 @@ class CompletionClassifier:
         *,
         get_llm_client: Callable,
         get_auxiliary_llm_client: Callable | None = None,
+        get_timezone: Callable[[], str] = lambda: "UTC",
     ) -> None:
         self.get_llm_client = get_llm_client
         self.get_auxiliary_llm_client = get_auxiliary_llm_client
+        self.get_timezone = get_timezone
 
     async def classify(
         self,
@@ -114,7 +118,14 @@ class CompletionClassifier:
             )
             return True, ""
 
+        try:
+            today = datetime.now(ZoneInfo(self.get_timezone())).date()
+        except (ZoneInfoNotFoundError, ValueError):
+            today = datetime.now(UTC).date()
         classifier_user_msg = (
+            f"Current date: {today}. "
+            "Tools can return facts newer than your training, so a newer date, version or event "
+            "alone is not evidence of fabrication.\n\n"
             f"User's task: {user_message}\n\n"
             f"Tools called: {', '.join(tools_used)}\n\n"
             f"Assistant's response: {response_text}"
