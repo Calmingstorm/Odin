@@ -32,7 +32,7 @@ from ..llm.secret_scrubber import scrub_process_secrets as _scrub_process_bytes
 from ..observability.diagnostics import command_display, safe_error, safe_text
 from ..odin_log import get_logger
 from .input_defaults import default_if_empty
-from .ssh import is_connect_stage_failure
+from .ssh import SSHCommandTooLong, is_connect_stage_failure
 from .windows_host import runs_windows
 from .windows_host.calls import failed_start, job_call
 from .workspace import WorkspaceError, workspace_env
@@ -2411,6 +2411,9 @@ class ProcessRegistry:
                 "Failed to start process: SSH transport failed after dispatch; "
                 f"outcome unknown outcome_unknown=true: {safe_error(exc)}"
             )
+        if isinstance(output, SSHCommandTooLong):
+            lease.release()
+            return f"Failed to start process: {output}"
         try:
             ready = json.loads(output.strip().splitlines()[-1])
             remote_pid = int(ready["pid"])
@@ -2933,7 +2936,12 @@ class ProcessRegistry:
                 operation, info.remote_dir, info.remote_token, controller=_REMOTE_CONTROLLER,
                 payload=payload, wait=float(wait_seconds),
             )
-        controller = base64.b64encode(_REMOTE_CONTROLLER.encode()).decode("ascii")
+        source = _REMOTE_CONTROLLER
+        if operation == "write":
+            # A write never reads output. Leave the output-only helpers off the
+            # SSH command line to make room for stdin on Windows, even without zlib.
+            source = source.replace(_REMOTE_SCRUBBER, "", 1)
+        controller = base64.b64encode(source.encode()).decode("ascii")
         expired = info.finished_at is not None and time.time() >= info.finished_at + OUTPUT_RETENTION_SECONDS
         execute_controller = (
             "import base64;"
@@ -3073,6 +3081,8 @@ class ProcessRegistry:
                 f"[PID {info.pid}] status=unknown outcome_unknown=true\n"
                 f"SSH transport failed: {safe_error(exc)}"
             )
+        if isinstance(output, SSHCommandTooLong):
+            return f"Error: could not poll PID {info.pid}: {output}"
         reply = self._parse_remote_reply(output)
         if code != 0 or reply is None or not reply.get("ok"):
             info.transport_unknown = True
@@ -3167,6 +3177,8 @@ class ProcessRegistry:
                 f"Failed to write to PID {info.pid}: SSH transport failed; "
                 f"outcome unknown outcome_unknown=true: {safe_error(exc)}"
             )
+        if isinstance(output, SSHCommandTooLong):
+            return f"Failed to write to PID {info.pid}: {output}"
         reply = self._parse_remote_reply(output)
         if reply and reply.get("status") == "restarted":
             return self._restart_effect(info, code, reply, "write to")
@@ -3191,6 +3203,8 @@ class ProcessRegistry:
                 f"Failed to kill PID {info.pid}: SSH transport failed; "
                 f"outcome unknown outcome_unknown=true: {safe_error(exc)}"
             )
+        if isinstance(output, SSHCommandTooLong):
+            return f"Failed to kill PID {info.pid}: {output}"
         reply = self._parse_remote_reply(output)
         if reply and reply.get("status") == "restarted":
             return self._restart_effect(info, code, reply, "kill")

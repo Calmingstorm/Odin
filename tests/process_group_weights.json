@@ -300,6 +300,7 @@
  "tests/test_remote_foreground_coordinator.py": 14.4,
  "tests/test_remote_foreground_transport.py": 12.6,
  "tests/test_remote_process_cleanup.py": 2.6,
+ "tests/test_remote_process_input.py": 3.4,
  "tests/test_remote_process_streaming.py": 5.3,
  "tests/test_remote_processes.py": 0.1,
  "tests/test_restart.py": 0.1,
