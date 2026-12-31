@@ -4,6 +4,43 @@ All notable changes to Odin are recorded here, written for operators rather than
 from commit subjects. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each GitHub release body is the matching section of this file.
 
+## [4.46.3] - 2026-12-31
+
+Six fixes. The one you will notice most: Odin no longer redoes correct answers about recent things. No settings change or
+migration is needed. If you wrote your own systemd service, add one line to it (see the third entry).
+
+### Fixed
+- **Correct answers about recent things were rejected as made up.** Before Odin delivers an answer, a second request
+  checks whether the work is finished. It didn't know today's date, so whatever was newer than the model's training could
+  count as invented: this month's release, last night's backup, even the current date. Odin then did the work again. The
+  check now gets the date in your time zone and is told that tools can return newer facts. In our test with GPT-6.3 Astra
+  it accepts 24 of 24 correct answers (before: 15) and still catches all 21 unfinished ones (#959).
+- **Long chats lost their summary with models that think before they write.** When a chat gets long, or you return to it
+  after a break, Odin has its older part summarized. With OpenAI-compatible providers and Ollama the model's thinking used
+  up the room meant for the summary, and only short excerpts were kept: 5 of the 26 facts in our test chat instead of 21
+  or more. Thinking now has its own room, up to 24,576 tokens and always within the model's limits. Digests and the
+  messages after background tasks get it too. The one answer that waits for such a summary takes as long as the model
+  thinks: 7 to 58 seconds with three of our four test models, up to three minutes with gpt-oss-120b set to high
+  thinking. ChatGPT logins were not affected (#958).
+- **One command that used up the memory could take Odin down.** When Linux ended a process for lack of memory, systemd
+  stopped the whole service with it: every chat, agent and command. The services of the package and of the Incus script
+  now keep running, and the command is reported as ended by signal 9. Odin also marks commands, background jobs, local MCP
+  servers, skill installs and audio tools, so that Linux picks those before Odin himself. If you wrote your own service
+  file, add `OOMPolicy=continue` under `[Service]`; Odin's log reminds you at every start. See "Custom systemd services"
+  in `docs/install.md` (#957).
+- **A waiting call could reach a different MCP server.** If you replaced an MCP server by another one with the same name
+  while a background task was waiting or the model was still answering, the call went to the new server. Now nothing is
+  sent, and the chat or the task says that the server has changed. Reconnecting, switching a server off and on, or a new
+  time limit doesn't count as a change (Calmingstorm/Odin-Desktop#189).
+- **Saving one entry of a list could change others that come from a variable.** This affected `tools.disabled_tools`, the
+  arguments of an MCP server and `email.allowed_attachment_dirs`. Odin wrote the variable's current value into
+  `config.yml`, so changing the variable later had no effect. An entry submitted as `${NAME}` could also be read
+  differently after the next start when its value had quotes or spaces around it. Entries you don't touch now stay as you
+  wrote them, including the variable (Calmingstorm/Odin-Desktop#194).
+- **Too much text for a background job on another machine:** if the system refuses such a long command line, Odin now says
+  that nothing was sent instead of "outcome unknown", and the job stays usable. A bit more text fits than before
+  (Calmingstorm/Odin-Desktop#195).
+
 ## [4.46.2] - 2026-12-29
 
 ### Fixed
