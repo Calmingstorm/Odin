@@ -1085,7 +1085,7 @@ class TestBackgroundFollowupRouting:
         from src.discord.background_task import _send_conversational_followup
         from src.llm.ollama import OllamaClient
 
-        client = OllamaClient(max_tokens=16000)
+        client = OllamaClient(max_tokens=32000)
         client._request_with_retry = AsyncMock(
             return_value={"message": {"content": "Done. " * 300}},
         )
@@ -1096,7 +1096,7 @@ class TestBackgroundFollowupRouting:
             channel=SimpleNamespace(send=AsyncMock()), _cancel_event=asyncio.Event(),
         )
         await _send_conversational_followup(task, cb)
-        assert client._request_with_retry.await_args.args[0]["options"]["num_predict"] == 8392
+        assert client._request_with_retry.await_args.args[0]["options"]["num_predict"] == 24_776
         posted = task.channel.send.await_args.args[0]
         assert posted == ("Done. " * 300).strip()
 

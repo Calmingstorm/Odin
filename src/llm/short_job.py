@@ -3,7 +3,8 @@
 from .context_budget import DEFAULT_DENSITY_MILLI
 from .context_compressor import estimate_message_chars
 
-_REASONING_ALLOWANCE = 8192
+# Smaller reserves still cut off reasoning on long chat summaries.
+_REASONING_ALLOWANCE = 24_576
 
 
 class VisibleTokens(int):

@@ -86,6 +86,17 @@ async def test_compatible_probe_keeps_existing_limit(deepseek):
     assert client._request_with_retry.await_args.args[0]["max_tokens"] == (1024 if deepseek else 1)
 
 
+async def test_large_window_summary_has_the_full_reasoning_allowance():
+    profile = SimpleNamespace(total_window_tokens=128_000, max_output_tokens=32_768)
+    client = OpenAICompatibleClient("test", "main", model_profiles={"main": profile})
+    client._request_with_retry = AsyncMock(return_value=_reply("All complete."))
+    gateway = _gw(_cfg("compat"), kimi=client)
+    gateway.wire_callbacks()
+    callback = gateway.sessions.set_compaction_fn.call_args.args[0]
+    assert await callback([{"role": "user", "content": "x" * 15_000}], "sys") == "All complete."
+    assert client._request_with_retry.await_args.args[0]["max_tokens"] == 1500 + 24_576
+
+
 async def test_short_job_respects_small_ollama_window():
     client = OllamaClient(num_ctx=4096)
     client._request_with_retry = AsyncMock(return_value={"message": {"content": "OK"}})
