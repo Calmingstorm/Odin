@@ -45,6 +45,24 @@ def test_argument_reorder_keeps_quoted_and_bare_bindings_distinct(tmp_path):
     assert _lookup(_startup_view(saved, env), keys) == wanted
 
 
+@pytest.mark.parametrize("first", ["here", "${FROM}"])
+@pytest.mark.parametrize("flow", [True, False])
+def test_equal_argument_values_do_not_move_a_binding_to_another_flag(tmp_path, first, flow):
+    keys = ("mcp", "servers", "stub", "args")
+    path = tmp_path / "config.yml"
+    args = ["--from", first, "--to", "${DEST}"]
+    entries = " [" + ", ".join(args) + "]" if flow else "".join(f"\n        - {a}" for a in args)
+    path.write_text("mcp:\n  servers:\n    stub:\n      args:" + entries + "\n")
+    source = "here" if first == "here" else "changed"
+    wanted = ["--from", source, "--to", "here", "--verbose"]
+    patch_config_paths([(keys, wanted)], path=path, staged_env={"FROM": "here", "DEST": "here"})
+    saved = path.read_text()
+    assert "${DEST}" in saved and "${FROM}" not in saved
+    assert _lookup(_startup_view(saved, {"DEST": "there"}), keys) == [
+        "--from", source, "--to", "there", "--verbose",
+    ]
+
+
 def test_restate_then_remove_bound_rows(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
     keys = ("email", "allowed_attachment_dirs")
