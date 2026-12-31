@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from src.discord.wiring import start_mcp
-from tests.fakes import FakeChannel, make_bot, text_response
-from tests.test_background_task_tools import _chat_starts_task
+from tests.fakes import FakeChannel, make_bot, text_response, tool_call_response
+from tests.test_background_task_tools import _as_codex_sends, _chat_starts_task
 from tests.test_mcp_token_tools import TOOL, _agent, _chat, _echo, _Model
 
 SERVER = str(Path(__file__).parent / "fakes" / "mcp_stdio_server.py")
@@ -190,6 +190,51 @@ async def test_schedule_uses_the_server_at_start_not_at_creation(pair):
         await change(pair, action)
         assert await bot.scheduled_events._run_scheduled_workflow(FakeChannel(id=777), schedule)
     assert received(first) == received(second) == ["run"]
+
+
+@pytest.mark.parametrize("surface", ["chat", "workflow", "check"])
+@pytest.mark.parametrize("action", ["replace", "reconnect"])
+async def test_delegating_does_not_rebind_a_waiting_call(pair, monkeypatch, surface, action):
+    bot, first, second = pair
+    payload = _as_codex_sends(bot, [(TOOL, {"text": "waiting"})])
+    if surface == "chat":
+        model = bot.llm_gateway.codex_client
+        original = model.chat_with_tools
+
+        async def pending(*args, **kwargs):
+            reply = await original(*args, **kwargs)
+            if len(model.calls) == 1:
+                await change(pair, action)
+            return reply
+
+        monkeypatch.setattr(model, "chat_with_tools", pending)
+        await _chat(bot, tool_call_response(("delegate_task", payload)))
+    else:
+        handler = bot.scheduled_events
+        channel = FakeChannel(id=777)
+        monkeypatch.setattr(handler, "_get_channel", lambda _: channel)
+
+        async def audit(**event):
+            if event["event_type"] == "schedule_execution":
+                await change(pair, action)
+
+        monkeypatch.setattr(handler._audit, "log_event", audit)
+        call = {"tool_name": "delegate_task", "tool_input": dict(payload)}
+        schedule = {
+            "id": "job", "description": "echo", "channel_id": "777", "action": surface,
+            "requester_id": "1",
+            "_nested_payload_validated": True,
+            **(call if surface == "check" else {"steps": [call]}),
+        }
+        await handler._on_scheduled_task(schedule)
+    [task] = bot.channel_state.background_tasks.values()
+    await task._asyncio_task
+    assert received(second) == []
+    assert received(first) == (["waiting"] if action == "reconnect" else [])
+    if action == "replace":
+        assert task.status == "failed" and "nothing was sent" in task.results[0].output
+    else:
+        assert task.status == "completed"
 
 
 async def test_check_is_bound_before_the_first_await(pair, monkeypatch):

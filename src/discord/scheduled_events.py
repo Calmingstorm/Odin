@@ -654,8 +654,15 @@ class ScheduledEventHandlers:
             log.warning("Failed to send schedule failure alert for %s: %s", schedule.get("id"), e)
 
     def _schedule_sources(self, schedule: dict) -> ToolSources:
-        names = [step.get("tool_name") or "" for step in schedule.get("steps") or ()]
-        names.append(schedule.get("tool_name") or "")
+        names: list[str] = []
+        calls = [schedule, *(schedule.get("steps") or ())]
+        for call in (c for c in calls if isinstance(c, dict)):
+            name = call.get("tool_name") or ""
+            names.append(name)
+            payload = call.get("tool_input")
+            if name == "delegate_task" and isinstance(payload, dict):
+                names.extend(step.get("tool_name") or "" for step in payload.get("steps") or ()
+                             if isinstance(step, dict))
         return ToolSources.capture(self._tool_loop, names, "this run started")
 
     async def _on_scheduled_task(self, schedule: dict) -> None:

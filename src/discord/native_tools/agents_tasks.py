@@ -844,9 +844,7 @@ class AgentTaskTools:
             requester=str(message.author),
             requester_id=str(message.author.id),
             current_tools=self._tool_catalog.merged_definitions if nested_validated else None,
-            sources=ToolSources.capture(
-                self, (step["tool_name"] for step in steps), "this task was created"
-            ),
+            sources=ToolSources.for_task(self, steps),
         )
 
         # Prune old completed tasks

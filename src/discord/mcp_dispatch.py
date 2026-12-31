@@ -63,7 +63,7 @@ class ToolSources:
     ) -> ToolSources:
         routes: dict[str, tuple[str, bytes] | None] = {}
         for name in names:
-            if not name.startswith("mcp_"):
+            if not isinstance(name, str) or not name.startswith("mcp_"):
                 continue
             if owner._skill_manager.is_enabled(name):
                 routes[name] = None  # A skill wins a catalog collision, even after an edit.
@@ -72,6 +72,19 @@ class ToolSources:
                 if source is not None:
                     routes[name] = source
         return cls(since, routes)
+
+    @classmethod
+    def for_task(cls, owner, steps: list[dict]) -> ToolSources:
+        # Delegation is not a fresh model request or a new schedule run. Keep
+        # the original route even if it is temporarily offline at handoff.
+        parent = loop_sources.get()
+        names = [step["tool_name"] for step in steps]
+        task = cls.capture(owner, names, "this task was created")
+        if parent is not None:
+            inherited = {name: parent.routes[name] for name in names if name in parent.routes}
+            if any(task.routes.get(name, ()) != route for name, route in inherited.items()):
+                return cls(parent.since, task.routes | inherited)
+        return task
 
     def refusal(
         self, name: str, skills: SkillManager, manager: MCPManager | None,

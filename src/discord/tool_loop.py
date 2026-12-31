@@ -3185,6 +3185,9 @@ class ToolLoopRunner:
                             "content": f"Permission denied: {denial}",
                         }
                     return await self._run_one_tool_captured(st, block)
+            if block.name == "delegate_task":
+                with bind_sources(getattr(st, "sources", None)):
+                    return await self._run_one_tool_captured(st, block)
             return await self._run_one_tool_captured(st, block)
 
     async def _run_one_tool_captured(self, st: _ChatTurn, block) -> dict:
