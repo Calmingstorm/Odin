@@ -76,6 +76,8 @@ def test_namespace_refusal_warns_once_until_recovery(cache, native, monkeypatch,
     denied = [True]
 
     class Process:
+        pid = 2**23
+
         def wait(self, timeout):
             return 1
 
@@ -178,6 +180,8 @@ async def test_start_failure_invalidates_success_but_bad_media_does_not(cache, m
     assert audio.enabled("codex")
 
     class Process:
+        pid = 2**23
+
         def wait(self, timeout):
             return 1
 

@@ -22,6 +22,31 @@ import pytest
 from src.discord.connection_supervisor import ConnectionSupervisor
 
 
+@pytest.mark.parametrize("response", [b"stop\n", b"continue\n", FileNotFoundError()])
+def test_oom_policy_notice_only_for_confirmed_stop(monkeypatch, response):
+    from unittest.mock import Mock
+
+    from src import __main__ as entry
+
+    log = Mock()
+    run = Mock()
+    run.return_value.stdout = response
+    if isinstance(response, Exception):
+        run.side_effect = response
+    monkeypatch.setattr(entry.subprocess, "run", run)
+    monkeypatch.delenv("SYSTEMD_EXEC_PID", raising=False)
+    entry._warn_oom_policy(log)
+    monkeypatch.setenv("SYSTEMD_EXEC_PID", str(entry.os.getpid()))
+    with patch.object(entry.Path, "read_bytes", side_effect=[
+        b"0::/user.slice/session.scope\n", b"0::/custom.slice/custom.service\n",
+    ]):
+        entry._warn_oom_policy(log)
+        run.assert_not_called()
+        entry._warn_oom_policy(log)
+    assert run.call_args.args[0][-1] == "custom.service"
+    assert log.warning.call_count == int(response == b"stop\n")
+
+
 class _FakeHealthServer:
     """Stands in for src.health.HealthServer; records lifecycle calls."""
 

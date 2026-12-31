@@ -30,6 +30,23 @@ The package installs a dedicated `odin` system user, a Python virtual environmen
 | Logs | systemd journal (`sudo journalctl -u odin`); `/var/log/odin` is created but not written |
 | Systemd unit | `/usr/lib/systemd/system/odin.service` |
 
+### Custom systemd services
+
+The package and Incus units use `OOMPolicy=continue`. If you wrote your own unit,
+check `systemctl show odin.service -p OOMPolicy`. With `stop` or `kill`, systemd
+can take down all chats when Linux kills just one command for lack of memory.
+Use `sudo systemctl edit odin.service` to add this override, then restart the
+service when idle (substitute your unit name throughout):
+
+```ini
+[Service]
+OOMPolicy=continue
+```
+
+On Linux, Odin also makes local workloads more likely OOM victims than the
+engine and its command supervisors. This is a preference, not a memory limit
+or protection against a whole cgroup being killed.
+
 ## First-time setup
 
 1. Open `http://127.0.0.1:3000/ui/`. For a remote host, run `ssh -L 3000:127.0.0.1:3000 user@odin-host` on your workstation and open that local URL, rather than publishing pending setup through a proxy.

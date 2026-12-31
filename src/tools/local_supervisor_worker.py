@@ -19,6 +19,7 @@ import selectors
 import signal
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from typing import Never
@@ -68,6 +69,24 @@ def dead(pin: Pin) -> bool:
     poller = select.poll()
     poller.register(pin.fd, select.POLLIN)
     return bool(poller.poll(0))
+
+
+def prefer_oom_victim(pid: int | None = None) -> None:
+    """Bias Linux toward reclaiming task memory before the reporting processes."""
+    if sys.platform != "linux":
+        return
+    try:
+        # A single open pins the proc entry across the read and write. For
+        # asyncio children, check parentage too: the watcher may already have
+        # reaped a short-lived child before its start coroutine resumes.
+        with open(f"/proc/{pid or 'self'}/oom_score_adj", "r+b", buffering=0) as score:
+            if pid is not None and (not (identity := stat(pid)) or identity[0] != os.getpid()):
+                return
+            adjusted = min(1000, int(score.read()) + 500)
+            score.seek(0)
+            score.write(str(adjusted).encode("ascii"))
+    except (OSError, ValueError, IndexError):
+        pass  # Restricted or missing procfs must not change command behavior.
 
 
 def subreaper() -> None:
@@ -343,10 +362,12 @@ class Worker:
     def run(self, command: str, shell: str = "sh", executable: str = "/bin/sh") -> int:
         try:
             subreaper()
+            # This isolated worker is single-threaded. Never use a Python
+            # preexec_fn in the threaded engine. Only the payload inherits it.
             self.leader = subprocess.Popen(
                 [executable, *(["--norc", "--noprofile"] if shell == "bash" else []),
                  "-c", command],
-                start_new_session=True, close_fds=True
+                start_new_session=True, close_fds=True, preexec_fn=prefer_oom_victim,
             )
             fd = os.pidfd_open(self.leader.pid)
             try:
