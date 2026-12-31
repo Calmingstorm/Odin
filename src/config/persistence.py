@@ -699,6 +699,86 @@ def _first_change_outside(old: Any, new: Any, edited: list[tuple], path: tuple =
     return None if type(old) is type(new) and old == new else path
 
 
+def _bound_list(path: tuple, old: Any, new: Any, bindings: dict) -> bool:
+    return (
+        (path in (("tools", "disabled_tools"), ("email", "allowed_attachment_dirs"))
+         or (len(path) == 4 and path[:2] == ("mcp", "servers") and path[-1] == "args"))
+        and isinstance(old, list) and isinstance(new, list)
+        and any(isinstance(v, str) and _has_placeholder(bindings.get(v, v)) for v in old)
+    )
+
+
+def _retain_list_items(old, new, bindings, staged_env, *, tools):
+    """Keep the source scalar for rendering, its startup value for the guard.
+
+    Pages can return either the spelling or the effective text. A bare flow
+    marker can stand for several consecutive entries, unlike a quoted scalar.
+    Match each occurrence once, even if entries have moved.
+    """
+    from ruamel.yaml.comments import CommentedSeq
+
+    from .env_text import bare_text
+    from .schema import ToolsConfig
+
+    # (source scalar, expected startup entries, original row if retained)
+    rows: list[tuple[Any, list, int | None]] = [(v, [v], None) for v in _yaml11_safe(new)]
+    for index, item in enumerate(old):
+        spelling = bindings.get(item, item) if isinstance(item, str) else None
+        if not spelling or not _has_placeholder(spelling):
+            continue
+        try:
+            if item in bindings:
+                # Use the startup text-list reader, including splice separators.
+                values = _startup_view("tools: {disabled_tools: [" + spelling + "]}",
+                                       staged_env)["tools"]["disabled_tools"]
+            else:
+                text = _substitute_env_vars(spelling, staged_env=staged_env)
+                if not getattr(item, "style", None):
+                    text = (bare_text(text) if _ENV_PLACEHOLDER.fullmatch(item)
+                            else text.strip(" \t"))
+                values = [text]
+        except ValueError:
+            continue  # an offline edit may remove an unset reference
+        if tools and all(isinstance(v, str) for v in values):
+            values = ToolsConfig._normalize_disabled_tools(values)
+        available = [v if origin is None else _MISSING for v, _, origin in rows]
+        if item in bindings and not values:
+            # An empty bare splice must expand to a trailing comma, never
+            # a leading or doubled one. Only one can occupy that position.
+            if spelling in available:
+                rows.pop(available.index(spelling))
+            if not rows or rows[-1][1]:
+                rows.append((item, values, index))
+            continue
+        if spelling in available:
+            pos, width = available.index(spelling), 1
+        elif not values:
+            pos, width = min(index, len(rows)), 0
+        else:
+            width = len(values)
+            pos = next((i for i in range(len(rows)) if available[i:i + width] == values), -1)
+            if pos < 0:
+                continue
+        rows[pos:pos + width] = [(item, values, index)]
+    # Retain literal neighbours too (in particular their quotes and notes
+    # when the round-trip fallback has to re-emit the entire sequence).
+    remaining = [i for i, item in enumerate(old)
+                 if isinstance(item, str) and not _has_placeholder(bindings.get(item, item))]
+    for pos, (v, values, origin) in enumerate(rows):
+        if origin is None:
+            match = next((i for i in remaining if old[i] == v), None)
+            if match is not None:
+                remaining.remove(match)
+                rows[pos] = (old[match], values, match)
+    rendered = CommentedSeq(v for v, _, _ in rows)
+    for pos, (_, _, origin) in enumerate(rows):
+        if origin in old.ca.items:
+            rendered.ca.items[pos] = old.ca.items[origin]
+    if old.fa.flow_style():
+        rendered.fa.set_flow_style()
+    return rendered, [v for _, values, _ in rows for v in values]
+
+
 def _loads_as(now: Any, value: Any) -> bool:
     """True when the startup reader's *now* is the saved *value*.
 
@@ -809,6 +889,15 @@ def _assert_lossless(old_text: str, new_text: str, edited: list[tuple],
     removed = []
     for spellings, value in expected:
         found = [(path, _lookup(new, path)) for path in spellings]
+        if (len(spellings) == 1 and spellings[0][:2] == ("tools", "disabled_tools")
+                and _has_placeholder(old_text) and not _loads_as(found[0][1], value)):
+            path = spellings[0]
+            names = _lookup(new, path[:2])
+            if (len(path) == 3 and isinstance(names, list)
+                    and all(isinstance(n, str) for n in names)):
+                from .schema import ToolsConfig
+
+                found = [(path, _lookup(ToolsConfig._normalize_disabled_tools(names), path[2:]))]
         if value is DELETE_CONFIG_PATH:
             kept = [path for path, now in found if now is not _MISSING]
             # An image follow may legitimately restore a field's default.
@@ -1354,6 +1443,10 @@ def _patch_config_paths(
                 # Reported as already set: startup must read it that way too
                 # (the writer's reader and the startup reader can disagree,
                 # for example on 010).
+                if _bound_list(tuple(segments), previous, value, bindings):
+                    _, value = _retain_list_items(
+                        previous, value, bindings, staged_env, tools=segments[0] == "tools"
+                    )
                 for sub, leaf_value in _flatten(value):
                     expected.append((tuple((*s, *sub) for s in spellings), leaf_value))
             continue
@@ -1475,6 +1568,10 @@ def _patch_config_paths(
                     node[target] = DoubleQuotedScalarString(value.replace("${", dollar + "{"))
                     bindings[dollar] = r"\x24"
                     document._odin_bindings = bindings  # also restore in the round-trip fallback
+                elif _bound_list(written, old, value, bindings):
+                    node[target], value = _retain_list_items(
+                        old, value, bindings, staged_env, tools=written[0] == "tools"
+                    )
                 else:
                     node[target] = value if migrating else _yaml11_safe(value)
                 for sub, leaf_value in _flatten(value):

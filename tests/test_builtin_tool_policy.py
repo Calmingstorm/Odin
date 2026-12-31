@@ -296,6 +296,31 @@ def _disk_disabled(config_path: Path) -> list:
 
 
 class TestToolsManagementRoutes:
+    @pytest.mark.parametrize("entries", [
+        " [${OLD_TOOL}, run_command]", "\n    - ${OLD_TOOL}\n    - run_command",
+    ])
+    async def test_bound_tool_after_restart(self, tools_api, monkeypatch, entries):
+        client, bot, path = tools_api
+        monkeypatch.setenv("OLD_TOOL", '"parse_time"')
+        path.write_text(SEED_CONFIG.replace(" []", entries))
+
+        def reload_tools():
+            data = persistence_mod._startup_view(path.read_text())
+            bot.config.tools = ToolsConfig(**data["tools"])
+
+        reload_tools()
+        assert bot.builtin_tool_policy.is_disabled("parse_time")
+        response = await client.post(
+            "/api/tools/builtins/read_file/enabled", json={"enabled": False}
+        )
+        assert response.status == 200
+        reload_tools()
+        assert bot.config.tools.disabled_tools == ["parse_time", "run_command", "read_file"]
+        assert "${OLD_TOOL}" in path.read_text()
+        monkeypatch.setenv("OLD_TOOL", "  fetch_url  ")
+        reload_tools()
+        assert bot.builtin_tool_policy.is_disabled("fetch_url")
+
     @pytest.mark.parametrize("name", ["computer_session", "computer_observe", "computer_act"])
     async def test_computer_toggle_is_accepted_and_enforced(self, tools_api, name):
         client, bot, config_path = tools_api
