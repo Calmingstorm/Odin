@@ -294,6 +294,21 @@ class TestFatalStartupExitsNonzero:
 
 
 class TestCleanStopsExitZero:
+    def test_policy_probe_runs_off_the_startup_path(self, entry_point, monkeypatch):
+        import threading
+
+        from src import __main__ as entry
+
+        calls = []
+        ready = threading.Event()
+        monkeypatch.setenv("SYSTEMD_EXEC_PID", str(entry.os.getpid()))
+        monkeypatch.setattr(_FakeHealthServer, "set_ready", lambda _, value: value and ready.set())
+        monkeypatch.setattr(entry, "_warn_oom_policy", lambda log: calls.append(
+            (ready.is_set(), threading.current_thread() is threading.main_thread())
+        ))
+        assert entry_point() is None
+        assert calls == [(True, False)]
+
     def test_clean_return_does_not_exit(self, entry_point):
         # bot.start() returning (close-triggered) is a clean stop: main()
         # returns normally instead of raising SystemExit.

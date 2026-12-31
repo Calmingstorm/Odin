@@ -595,7 +595,6 @@ def main() -> None:
             initialization_provisioning_error,
         )
     containment = _enable_process_containment(log)
-    _warn_oom_policy(log)
     # Containment makes escaped descendants OURS, so we owe them a reaper:
     # nothing else will wait on an adopted orphan, and without this they
     # accumulate as zombies for the process lifetime (PR #244 soak).
@@ -757,6 +756,10 @@ def main() -> None:
                 loop.add_signal_handler(sig, handle_signal)
 
             health.set_ready(True)
+            # An optional systemctl lookup must not hold up readiness or
+            # block the gateway. Normal shutdown drains the default executor.
+            if os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid()):
+                loop.run_in_executor(None, _warn_oom_policy, log)
             from src.config.schema import usable_discord_token
 
             # The old .env.example placeholder is no token: logging in with it

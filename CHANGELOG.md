@@ -18,16 +18,17 @@ migration is needed. If you wrote your own systemd service, add one line to it (
 - **Long chats lost their summary with models that think before they write.** When a chat gets long, or you return to it
   after a break, Odin has its older part summarized. With OpenAI-compatible providers and Ollama the model's thinking used
   up the room meant for the summary, and only short excerpts were kept: 5 of the 26 facts in our test chat instead of 21
-  or more. Thinking now has its own room, up to 24,576 tokens and always within the model's limits. Digests and the
-  messages after background tasks get it too. The one answer that waits for such a summary takes as long as the model
+  or more. Odin now adds up to 24,576 tokens for thinking, limited by the output cap and estimated space left in a
+  known context window. It never cuts the original text budget. Digests and messages after background tasks get it
+  too. The one answer that waits for such a summary takes as long as the model
   thinks: 7 to 58 seconds with three of our four test models, up to three minutes with gpt-oss-120b set to high
   thinking. ChatGPT logins were not affected (#958).
 - **One command that used up the memory could take Odin down.** When Linux ended a process for lack of memory, systemd
   stopped the whole service with it: every chat, agent and command. The services of the package and of the Incus script
   now keep running, and the command is reported as ended by signal 9. Odin also marks commands, background jobs, local MCP
-  servers, skill installs and audio tools, so that Linux picks those before Odin himself. If you wrote your own service
-  file, add `OOMPolicy=continue` under `[Service]`; Odin's log reminds you at every start. See "Custom systemd services"
-  in `docs/install.md` (#957).
+  servers, skill installs and audio tools to make Linux more likely to pick those first. If you wrote your own service
+  file, add `OOMPolicy=continue` under `[Service]`. Odin logs a warning if it detects `OOMPolicy=stop` at startup.
+  See "Custom systemd services" in `docs/install.md` (#957).
 - **A waiting call could reach a different MCP server.** If you replaced an MCP server by another one with the same name
   while a background task was waiting or the model was still answering, the call went to the new server. Now nothing is
   sent, and the chat or the task says that the server has changed. Reconnecting, switching a server off and on, or a new
