@@ -742,6 +742,14 @@ def _retain_list_items(old, new, bindings, staged_env, *, tools):
         if tools and all(isinstance(v, str) for v in values):
             values = ToolsConfig._normalize_disabled_tools(values)
         available = [v if origin is None else _MISSING for v, _, origin in rows]
+        if item in bindings and not values:
+            # An empty bare splice must expand to a trailing comma, never
+            # a leading or doubled one. Only one can occupy that position.
+            if spelling in available:
+                rows.pop(available.index(spelling))
+            if not rows or rows[-1][1]:
+                rows.append((item, values, index))
+            continue
         if spelling in available:
             pos, width = available.index(spelling), 1
         elif not values:
