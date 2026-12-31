@@ -97,6 +97,17 @@ async def test_large_window_summary_has_the_full_reasoning_allowance():
     assert client._request_with_retry.await_args.args[0]["max_tokens"] == 1500 + 24_576
 
 
+@pytest.mark.parametrize("length", [81_000, 100_000])
+async def test_long_chat_never_loses_the_original_summary_budget(length):
+    client = OllamaClient(num_ctx=32_768)
+    client._request_with_retry = AsyncMock(return_value={"message": {"content": "OK"}})
+    gateway = _gw(_cfg("ollama"), ollama=client)
+    gateway.wire_callbacks()
+    callback = gateway.sessions.set_compaction_fn.call_args.args[0]
+    await callback([{"role": "user", "content": "x" * length}], "sys")
+    assert client._request_with_retry.await_args.args[0]["options"]["num_predict"] == 1500
+
+
 async def test_short_job_respects_small_ollama_window():
     client = OllamaClient(num_ctx=4096)
     client._request_with_retry = AsyncMock(return_value={"message": {"content": "OK"}})

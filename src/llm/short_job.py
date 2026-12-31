@@ -22,4 +22,6 @@ class VisibleTokens(int):
             chars = estimate_message_chars(messages)
             prompt = -(-chars * 1000 // DEFAULT_DENSITY_MILLI) + 8 * (len(messages) + 1)
             limit = min(limit, window - prompt)
-        return max(1, limit)
+        # Only the extra allowance is optional. A conservative prompt estimate
+        # must never take away the text budget these jobs already requested.
+        return max(int(self), limit)
