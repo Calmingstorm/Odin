@@ -968,6 +968,7 @@ def build_components(bot, services: BotServices) -> BotComponents:
     completion_classifier = CompletionClassifier(
         get_llm_client=lambda: llm_gateway.active_client,
         get_auxiliary_llm_client=lambda: llm_gateway.auxiliary_llm_client,
+        get_timezone=lambda: bot.config.timezone,
     )
     services.agent_manager.set_completion_classifier(completion_classifier)
     # Narrow-deps components (RFC-002 P3/P4). Construction order notes:

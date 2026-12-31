@@ -103,6 +103,24 @@ def test_io_failure(worker, monkeypatch, mode):
     assert worker.failed if mode == 'oversize' else not worker.connected
 
 
+def test_oom_bias_is_capped_and_best_effort(monkeypatch):
+    from unittest.mock import mock_open
+
+    proc = mock_open(read_data=b'900\n')
+    monkeypatch.setattr(w, 'open', proc, raising=False)
+    monkeypatch.setattr(w, 'sys', SimpleNamespace(platform='darwin'))
+    w.prefer_oom_victim()
+    proc.assert_not_called()
+    monkeypatch.setattr(w, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(w, 'stat', lambda pid: (w.os.getpid() + 1, 1))
+    w.prefer_oom_victim(123)
+    proc().write.assert_not_called()
+    w.prefer_oom_victim()
+    proc().write.assert_called_once_with(b'1000')
+    proc.side_effect = PermissionError()
+    w.prefer_oom_victim()
+
+
 def test_proc_parsers(monkeypatch):
     fields = [b'S', b'42'] + [b'0'] * 17 + [b'123']
     monkeypatch.setattr(w, 'open', lambda *a, **k:
@@ -322,7 +340,8 @@ def test_run_state_machine(worker, monkeypatch, mode):
         worker.selector.register.assert_any_call(110, w.selectors.EVENT_READ)
         worker.selector.unregister.assert_any_call(110)
         spawn.assert_called_once_with(
-            ['/bin/sh', '-c', 'harmless-placeholder'], start_new_session=True, close_fds=True)
+            ['/bin/sh', '-c', 'harmless-placeholder'], start_new_session=True, close_fds=True,
+            preexec_fn=w.prefer_oom_victim)
         assert worker.exit_reported
 
 

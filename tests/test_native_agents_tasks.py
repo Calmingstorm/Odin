@@ -1081,6 +1081,25 @@ class TestBackgroundFollowupRouting:
             await asyncio.sleep(0)
         return captured["cb"]
 
+    async def test_followup_leaves_room_for_thinking(self):
+        from src.discord.background_task import _send_conversational_followup
+        from src.llm.ollama import OllamaClient
+
+        client = OllamaClient(max_tokens=32000)
+        client._request_with_retry = AsyncMock(
+            return_value={"message": {"content": "Done. " * 300}},
+        )
+        gateway = SimpleNamespace(active_client=client, auxiliary_llm_client=None, chat=client.chat)
+        cb = await self._capture_cb(gateway)
+        task = SimpleNamespace(
+            results=[], description="Check", status="completed", requester="user",
+            channel=SimpleNamespace(send=AsyncMock()), _cancel_event=asyncio.Event(),
+        )
+        await _send_conversational_followup(task, cb)
+        assert client._request_with_retry.await_args.args[0]["options"]["num_predict"] == 24_776
+        posted = task.channel.send.await_args.args[0]
+        assert posted == ("Done. " * 300).strip()
+
     async def test_routes_cheap_when_enabled(self):
         aux = SimpleNamespace(is_enabled=lambda t: t == "background_followup",
                               chat=AsyncMock(return_value="cheap"))

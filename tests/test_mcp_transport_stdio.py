@@ -43,6 +43,25 @@ async def _wait_for_process_exit(pid: int, *, timeout: float = 2.0) -> None:
 
 
 class TestChildEnv:
+    @pytest.mark.skipif(sys.platform != "linux", reason="Linux OOM selection")
+    async def test_oom_score_inside_stdio_server(self, tmp_path):
+        score = Path("/proc/self/oom_score_adj")
+        before = int(score.read_text())
+        conn = MCPServerConnection(
+            "score", "stdio", command=sys.executable,
+            args=["-c", "import runpy, sys, pathlib; "
+                  "pathlib.Path('score').write_bytes(pathlib.Path('/proc/self/oom_score_adj')"
+                  ".read_bytes()); "
+                  "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+                  FAKE, "legacy"], cwd=str(tmp_path),
+        )
+        await conn.connect()
+        try:
+            assert int(score.read_text()) == before
+            assert int((tmp_path / "score").read_text()) == min(before + 500, 1000)
+        finally:
+            await conn.disconnect()
+
     def test_allowlist_only(self, monkeypatch):
         monkeypatch.setenv("ODIN_FAKE_SECRET", "credential")
         monkeypatch.setenv("PATH", "/usr/bin")

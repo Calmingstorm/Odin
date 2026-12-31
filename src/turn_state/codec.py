@@ -131,6 +131,7 @@ RECONSTRUCTED_FIELDS: frozenset[str] = frozenset({
     # promise; consumed human_steer messages persist in `messages` already.
     "_steer_inbox",
     "tools",
+    "sources",  # Process-local tool routes, captured again at the next model request.
     "policy",
     "trace",
     "_generation_budget_snapshot",

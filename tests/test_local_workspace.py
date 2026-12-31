@@ -1765,6 +1765,7 @@ _CLASSIFIED_SPAWN_SITES: dict[str, str] = {
     "src/tools/local_supervisor.py": "fixed absolute -I helper; forwards validated cwd/env",
     "src/tools/local_supervisor_worker.py": "shell owner inherits caller-validated cwd/env",
     # --- deliberately does not ----------------------------------------------
+    "src/__main__.py": "fixed systemctl show of the current service's OOM policy",
     "src/audio/_worker.py": (
         "fixed bubblewrap argv and cwd=/; only anonymous media descriptors, no user paths"
     ),

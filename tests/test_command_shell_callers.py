@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from dataclasses import MISSING, fields
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -44,10 +46,58 @@ POSIX_PROBE = (
 BASH_PROBE = '[[ -n "${BASH_VERSION-}" ]] && printf shell-probe-bash'
 
 
+def test_oom_pip_score_and_timeout(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from src.tools import skill_manager as skills
+
+    spawn = MagicMock()
+    process = spawn.return_value.__enter__.return_value
+    process.pid = 123
+    process.returncode = 0
+    process.communicate.return_value = ("installed", "\n")
+    adjust = MagicMock()
+    monkeypatch.setattr(skills.subprocess, "Popen", spawn)
+    monkeypatch.setattr(skills, "prefer_oom_victim", adjust)
+    assert skills._install_packages(["example"]) == (True, "installed")
+    adjust.assert_called_once_with(123)
+    process.communicate.side_effect = skills.subprocess.TimeoutExpired("pip", 2)
+    assert skills._install_packages(["example"], timeout=2) == (
+        False, "pip install timed out after 2s",
+    )
+    process.kill.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux OOM selection")
+@pytest.mark.parametrize("route", ["run_command", "manage_process"])
+async def test_oom_score_only_raised_for_command_and_descendants(runtime, route):
+    score = Path("/proc/self/oom_score_adj")
+    before = int(score.read_text())
+    output, ok = await _call(runtime, route, (
+        'printf "scores: "; cat /proc/$PPID/oom_score_adj /proc/$$/oom_score_adj '
+        '/proc/self/oom_score_adj; printf end'
+    ), "")
+    assert ok, output
+    owner, shell, child = map(int, output.split("scores: ")[1].split("end")[0].split())
+    assert owner == before == int(score.read_text())
+    assert shell == child == min(before + 500, 1000)
+
+
+async def test_oom_signal_is_a_known_failure_and_the_next_call_works(runtime):
+    async def run(command):
+        return await runtime.executor.execute(
+            "run_command", {"host": HOST, "command": command}, user_id=USER,
+        )
+
+    result = await run("printf before; kill -KILL $$")
+    assert not result.ok and not result.uncertain_outcome and result.exit_code == -9
+    assert result.output == "Command failed (exit -9):\nbefore\n[command execution] signal=SIGKILL"
+    assert (await run("printf after")).output == "after"
+
+
 @pytest.mark.parametrize("mode", ["sh", "bash"])
 async def test_timeout_clean_term_handler_is_still_failed(runtime, mode):
     import shlex
-    import sys
 
     runtime.config.command_shell = mode
     script = (

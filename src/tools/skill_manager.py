@@ -35,6 +35,7 @@ from ..odin_log import get_logger
 from .defs.agent_only import AGENT_ONLY_TOOL_NAMES
 from .execution_outcome import ToolFailure
 from .executor import ToolExecutor
+from .local_supervisor_worker import prefer_oom_victim
 from .registry import TOOLS
 from .skill_context import ResourceTracker, SkillContext
 
@@ -297,15 +298,18 @@ def _is_package_installed(spec: str, _seen: set[str] | None = None) -> bool:
 def _install_packages(specs: list[str], timeout: int = _PIP_INSTALL_TIMEOUT) -> tuple[bool, str]:
     """Install pip packages. Returns ``(success, output)``."""
     try:
-        result = subprocess.run(
+        with subprocess.Popen(
             [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
             + specs,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        output = (result.stdout + result.stderr).strip()
-        return result.returncode == 0, output
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as process:
+            prefer_oom_victim(process.pid)
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except BaseException:
+                process.kill()
+                raise
+            return process.returncode == 0, (stdout + stderr).strip()
     except subprocess.TimeoutExpired:
         return False, f"pip install timed out after {timeout}s"
     except Exception as e:

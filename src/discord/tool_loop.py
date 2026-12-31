@@ -106,7 +106,7 @@ from .delivery import DISCORD_MAX_LEN, TOOL_STATUS_LABELS
 from .fences import truncated_copy
 from .live_updates import LiveUpdateSegment
 from .llm_gateway import LLMServingIdentity
-from .mcp_dispatch import dispatch_mcp_tool, is_mcp_tool
+from .mcp_dispatch import ToolSources, bind_sources, dispatch_mcp_tool, is_mcp_tool, loop_sources
 from .mcp_dispatch import uncertain_outcome as _mcp_uncertain
 from .response_guards import (
     _CODE_HEDGING_RETRY_MSG,
@@ -437,6 +437,7 @@ class _ChatTurn:
     _ch_id: str
     _req_id: str
     iteration: int = 0
+    sources: ToolSources | None = field(default=None, repr=False)
     tools_used_in_loop: list = field(default_factory=list)
     continuation_count: int = 0
     max_continuations: int = 3
@@ -581,6 +582,7 @@ class _LoopTurn:
     channel_id_str: str
     loop_cap: int
     _loop_details: list = field(default_factory=list)
+    sources: ToolSources | None = field(default=None, repr=False)
     pending_image_blocks: list = field(default_factory=list)
     final_text: str = ""
     completed_naturally: bool = False  # True only when a tool-free turn ended the loop
@@ -2324,6 +2326,7 @@ class ToolLoopRunner:
                 cache_result=False,
                 request_config=request_config,
             )
+            st.sources = ToolSources.capture(self, (t["name"] for t in st.tools or ()))
             # Frame integrity follows the evidence, not a conversation mode.
             # Desktop admission is per call; it never narrows unrelated tools.
             if self._computer_frames(st):
@@ -3182,6 +3185,9 @@ class ToolLoopRunner:
                             "content": f"Permission denied: {denial}",
                         }
                     return await self._run_one_tool_captured(st, block)
+            if block.name == "delegate_task":
+                with bind_sources(getattr(st, "sources", None)):
+                    return await self._run_one_tool_captured(st, block)
             return await self._run_one_tool_captured(st, block)
 
     async def _run_one_tool_captured(self, st: _ChatTurn, block) -> dict:
@@ -3261,7 +3267,12 @@ class ToolLoopRunner:
         tool_result = None
         # Handle Discord-native tools
         try:
-            if self._native_tools.handles(tool_name):
+            sources = getattr(st, "sources", None)
+            if sources and tool_name in sources.routes:
+                tool_result = sources.refusal(tool_name, self._skill_manager, self._mcp_manager)
+            if tool_result is not None:
+                result = tool_result.output
+            elif self._native_tools.handles(tool_name):
                 result, _effects = await self._native_tools.dispatch(
                     tool_name,
                     tool_input,
@@ -4009,7 +4020,8 @@ class ToolLoopRunner:
 
             if cancel_event is not None and cancel_event.is_set():
                 raise asyncio.CancelledError
-            await self._execute_loop_tools(st, response)
+            with bind_sources(st.sources):
+                await self._execute_loop_tools(st, response)
 
         return await self._finalize_loop(st)
 
@@ -4268,6 +4280,7 @@ class ToolLoopRunner:
                 cache_result=False,
                 request_config=request_config,
             )
+            st.sources = ToolSources.capture(self, (t["name"] for t in st.tools or ()))
             st.system_prompt = self._refresh_learned_prompt(
                 st.system_prompt,
                 getattr(st, "user_id", None),
@@ -5066,6 +5079,11 @@ class ToolLoopRunner:
             log.warning("RBAC gate denied loop tool %s for user %s", tool_name, user_id)
             return _rbac_denial
         # One dispatch table for both pipelines (RFC-001 P5a).
+        sources = loop_sources.get()
+        if sources and tool_name in sources.routes:
+            refusal = sources.refusal(tool_name, self._skill_manager, self._mcp_manager)
+            if refusal is not None:
+                return refusal
         if self._native_tools.handles(tool_name):
             result, _effects = await self._native_tools.dispatch(
                 tool_name,

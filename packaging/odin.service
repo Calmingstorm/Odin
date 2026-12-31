@@ -6,6 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+OOMPolicy=continue
 User=odin
 Group=odin
 WorkingDirectory=/opt/odin

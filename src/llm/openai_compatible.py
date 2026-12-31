@@ -26,6 +26,7 @@ from .errors import (
 )
 from .progress import GenerationProgress, GenerationProgressObserver, emit_progress
 from .provider import LLMProvider
+from .short_job import VisibleTokens
 from .tool_history import parse_tool_arguments
 from .types import ChatText, LLMResponse, ToolCall
 
@@ -404,13 +405,16 @@ class OpenAICompatibleClient(LLMProvider):
         """Resolve the per-request output cap without treating zero as unset."""
         if type(requested) is int and requested > 0:
             return requested
+        cap = compatible_request_output_tokens(self._output_profile(model))
+        return cap if cap is not None else self.max_tokens
+
+    def _output_profile(self, model: str | None) -> object | None:
         canonical = canonical_compatible_model(model or self.model)
         profile = self.model_profiles.get(canonical)
         if profile is None and self.openrouter_routing is not None:
             derived = getattr(self.openrouter_routing, "catalogue_profiles", {}) or {}
             profile = derived.get(canonical)
-        cap = compatible_request_output_tokens(profile)
-        return cap if cap is not None else self.max_tokens
+        return profile
 
     def _preserves_reasoning_content(self) -> bool:
         """Whether this endpoint explicitly requires preserved-thinking replay."""
@@ -1011,12 +1015,22 @@ class OpenAICompatibleClient(LLMProvider):
         *,
         reasoning_effort: str | None = None,
     ) -> str:
+        selected = (
+            self.model if self.tool_quirks.get("ignore_request_model") else model or self.model
+        )
+        converted = self._convert_messages(messages, system)
+        if isinstance(max_tokens, VisibleTokens):
+            profile = self._output_profile(selected)
+            limit = max_tokens.request_limit(
+                converted, compatible_request_output_tokens(profile) or self.max_tokens,
+                getattr(profile, "total_window_tokens", None),
+            )
+        else:
+            limit = self._request_max_tokens(max_tokens, model=model or self.model)
         body = {
-            "model": self.model
-            if self.tool_quirks.get("ignore_request_model")
-            else (model or self.model),
-            "messages": self._convert_messages(messages, system),
-            "max_tokens": self._request_max_tokens(max_tokens, model=model or self.model),
+            "model": selected,
+            "messages": converted,
+            "max_tokens": limit,
             "stream": True,
             "stream_options": {"include_usage": True},
         }

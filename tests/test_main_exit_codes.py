@@ -22,6 +22,31 @@ import pytest
 from src.discord.connection_supervisor import ConnectionSupervisor
 
 
+@pytest.mark.parametrize("response", [b"stop\n", b"continue\n", FileNotFoundError()])
+def test_oom_policy_notice_only_for_confirmed_stop(monkeypatch, response):
+    from unittest.mock import Mock
+
+    from src import __main__ as entry
+
+    log = Mock()
+    run = Mock()
+    run.return_value.stdout = response
+    if isinstance(response, Exception):
+        run.side_effect = response
+    monkeypatch.setattr(entry.subprocess, "run", run)
+    monkeypatch.delenv("SYSTEMD_EXEC_PID", raising=False)
+    entry._warn_oom_policy(log)
+    monkeypatch.setenv("SYSTEMD_EXEC_PID", str(entry.os.getpid()))
+    with patch.object(entry.Path, "read_bytes", side_effect=[
+        b"0::/user.slice/session.scope\n", b"0::/custom.slice/custom.service\n",
+    ]):
+        entry._warn_oom_policy(log)
+        run.assert_not_called()
+        entry._warn_oom_policy(log)
+    assert run.call_args.args[0][-1] == "custom.service"
+    assert log.warning.call_count == int(response == b"stop\n")
+
+
 class _FakeHealthServer:
     """Stands in for src.health.HealthServer; records lifecycle calls."""
 
@@ -269,6 +294,21 @@ class TestFatalStartupExitsNonzero:
 
 
 class TestCleanStopsExitZero:
+    def test_policy_probe_runs_off_the_startup_path(self, entry_point, monkeypatch):
+        import threading
+
+        from src import __main__ as entry
+
+        calls = []
+        ready = threading.Event()
+        monkeypatch.setenv("SYSTEMD_EXEC_PID", str(entry.os.getpid()))
+        monkeypatch.setattr(_FakeHealthServer, "set_ready", lambda _, value: value and ready.set())
+        monkeypatch.setattr(entry, "_warn_oom_policy", lambda log: calls.append(
+            (ready.is_set(), threading.current_thread() is threading.main_thread())
+        ))
+        assert entry_point() is None
+        assert calls == [(True, False)]
+
     def test_clean_return_does_not_exit(self, entry_point):
         # bot.start() returning (close-triggered) is a clean stop: main()
         # returns normally instead of raising SystemExit.

@@ -19,6 +19,7 @@ from .client_lifecycle import leased_call
 from .cost_tracker import estimate_tokens
 from .errors import LLMRequestError, LLMTransportError
 from .provider import LLMProvider
+from .short_job import VisibleTokens
 from .tool_history import parse_tool_arguments
 from .types import LLMResponse, ToolCall
 
@@ -268,9 +269,12 @@ class OllamaClient(LLMProvider):
         max_tokens: int | None = None,
         model: str | None = None,
     ) -> str:
+        converted = self._convert_messages(messages, system)
+        if isinstance(max_tokens, VisibleTokens):
+            max_tokens = max_tokens.request_limit(converted, self.max_tokens, self.num_ctx)
         body = {
             "model": model or self.model,
-            "messages": self._convert_messages(messages, system),
+            "messages": converted,
             "stream": False,
             "options": {
                 "num_predict": max_tokens or self.max_tokens,

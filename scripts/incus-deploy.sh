@@ -131,6 +131,7 @@ After=network.target
 
 [Service]
 Type=simple
+OOMPolicy=continue
 User=odin
 WorkingDirectory=/app
 StateDirectory=odin-workspace

@@ -13,9 +13,11 @@ import asyncio
 import os
 import select
 import signal
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NoReturn
 
 from src import restart
@@ -23,6 +25,27 @@ from src.audit.tool_context import _pending_observers as audit_observers
 from src.dns import shutdown_dns_pool
 from src.runtime_paths import runtime_install_root
 from src.tools.process_manager import AdoptedZombieReaper
+
+
+def _warn_oom_policy(log) -> None:
+    pid = str(os.getpid())
+    if os.environ.get("SYSTEMD_EXEC_PID") != pid:
+        return
+    try:
+        group = Path("/proc/self/cgroup").read_bytes().strip()
+        if not group.startswith(b"0::/") or not group.endswith(b".service"):
+            return
+        unit = os.fsdecode(group.rsplit(b"/", 1)[1])
+        manager = ["--user"] if group.startswith(b"0::/user.slice/") else []
+        policy = subprocess.run(
+            ["/usr/bin/systemctl", *manager, "show", "-p", "OOMPolicy", "--value", "--", unit],
+            capture_output=True, timeout=1,
+        )
+        if policy.stdout.strip() == b"stop":
+            log.warning("OOMPolicy=stop can stop Odin when a command runs out of memory; "
+                        "set OOMPolicy=continue under [Service].")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _wire_observability(health, bot, log) -> None:
@@ -733,6 +756,10 @@ def main() -> None:
                 loop.add_signal_handler(sig, handle_signal)
 
             health.set_ready(True)
+            # An optional systemctl lookup must not hold up readiness or
+            # block the gateway. Normal shutdown drains the default executor.
+            if os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid()):
+                loop.run_in_executor(None, _warn_oom_policy, log)
             from src.config.schema import usable_discord_token
 
             # The old .env.example placeholder is no token: logging in with it

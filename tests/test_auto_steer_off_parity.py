@@ -50,6 +50,7 @@ from tests.test_live_updates_off_parity import (
     _make_codex_parity_bot,
     _norm,
     _observe,
+    _plain_request_digest,
     _read_jsonl,
     _RecordingLLM,
     _session_records,
@@ -348,7 +349,7 @@ async def _run_case(name: str, setting: str, patch) -> dict:
         effects[key] = _digest(_flat(effects[key]))
     return {
         "requests": [hashlib.sha256(request).hexdigest() for request in fake.requests],
-        "plain_requests": [hashlib.sha256(request).hexdigest() for request in fake.plain_requests],
+        "plain_requests": [_plain_request_digest(request) for request in fake.plain_requests],
         "outcome": _digest(_flat(outcome)),
         "sessions": _digest(_untimed(_session_records())),
         "trajectories": _digest(_flat(trajectories)),
