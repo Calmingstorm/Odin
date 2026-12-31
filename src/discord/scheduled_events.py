@@ -171,13 +171,11 @@ class ScheduledEventHandlers:
         digest_system = "You are a concise infrastructure report summarizer. Output a short summary with key findings."  # noqa: E501
         try:
             if self._llm_gateway.active_client:
-                budget = VisibleTokens(500)
                 summary = await self._llm_gateway.active_client.chat(
                     messages=digest_messages,
                     system=digest_system,
-                    max_tokens=budget,
+                    max_tokens=VisibleTokens(500),
                 )
-                summary = budget.bound_prose(scrub_response_secrets(summary))
             else:
                 log.warning("No Codex client for digest summary, using raw")
                 summary = raw[:3000]

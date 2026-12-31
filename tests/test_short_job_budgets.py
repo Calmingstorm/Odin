@@ -63,9 +63,10 @@ async def test_lesson_json_and_model_window(method):
     assert body["model"] == "selected" and 2000 < body["max_tokens"] <= 4000
 
 
-async def test_digest_allows_thinking_but_not_a_longer_post():
+async def test_digest_allows_thinking_and_keeps_the_last_finding():
     client = OpenAICompatibleClient("test", "model")
-    client._request_with_retry = AsyncMock(return_value=_reply("Healthy. " * 900))
+    summary = "Healthy. " * 300 + "Last check failed."
+    client._request_with_retry = AsyncMock(return_value=_reply(summary))
     channel = _channel()
     handler = _handlers(
         get_channel=lambda _: channel, llm_gateway=SimpleNamespace(active_client=client),
@@ -74,14 +75,15 @@ async def test_digest_allows_thinking_but_not_a_longer_post():
     assert client._request_with_retry.await_args.args[0]["max_tokens"] == 4096
     posted = "".join(call.args[0] for call in channel.send.await_args_list)
     prefix = "**Daily Infrastructure Digest**\n\n"
-    assert posted.startswith(prefix + "Healthy.") and len(posted) <= len(prefix) + 2000
+    assert posted == prefix + summary
 
 
-async def test_deepseek_probe_does_not_use_the_reasoning_floor():
-    client = DeepSeekClient("test")
+@pytest.mark.parametrize("deepseek", [True, False])
+async def test_compatible_probe_keeps_existing_limit(deepseek):
+    client = DeepSeekClient("test") if deepseek else OpenAICompatibleClient("test", "model")
     client._request_with_retry = AsyncMock(return_value=_reply("ok"))
     assert await _gw()._probe_aux(client) is None
-    assert client._request_with_retry.await_args.args[0]["max_tokens"] == 1
+    assert client._request_with_retry.await_args.args[0]["max_tokens"] == (1024 if deepseek else 1)
 
 
 async def test_short_job_respects_small_ollama_window():

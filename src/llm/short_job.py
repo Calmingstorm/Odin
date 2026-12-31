@@ -2,7 +2,6 @@
 
 from .context_budget import DEFAULT_DENSITY_MILLI
 from .context_compressor import estimate_message_chars
-from .cost_tracker import CHARS_PER_TOKEN
 
 _REASONING_ALLOWANCE = 8192
 
@@ -23,8 +22,3 @@ class VisibleTokens(int):
             prompt = -(-chars * 1000 // DEFAULT_DENSITY_MILLI) + 8 * (len(messages) + 1)
             limit = min(limit, window - prompt)
         return max(1, limit)
-
-    def bound_prose(self, text: str) -> str:
-        """Bound a scrubbed post, never a JSON document or accounting data."""
-        size = self * CHARS_PER_TOKEN
-        return text if len(text) <= size else text[:size - 1].rstrip() + "…"

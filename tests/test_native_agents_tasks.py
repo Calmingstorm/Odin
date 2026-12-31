@@ -1098,7 +1098,7 @@ class TestBackgroundFollowupRouting:
         await _send_conversational_followup(task, cb)
         assert client._request_with_retry.await_args.args[0]["options"]["num_predict"] == 8392
         posted = task.channel.send.await_args.args[0]
-        assert posted.startswith("Done.") and len(posted) <= 800
+        assert posted == ("Done. " * 300).strip()
 
     async def test_routes_cheap_when_enabled(self):
         aux = SimpleNamespace(is_enabled=lambda t: t == "background_followup",

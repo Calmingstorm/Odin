@@ -1354,7 +1354,7 @@ class DeepSeekClient(OpenAICompatibleClient):
         self, requested: int | None = None, *, model: str | None = None
     ) -> int:
         configured = super()._request_max_tokens(requested, model=model)
-        if requested != 1 and configured < DEEPSEEK_REASONING_OUTPUT_FLOOR:
+        if configured < DEEPSEEK_REASONING_OUTPUT_FLOOR:
             log.warning(
                 "DeepSeek max_tokens=%d is below the reasoning-output floor of %d; "
                 "raising it to avoid an empty final response after reasoning",

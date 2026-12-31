@@ -989,14 +989,13 @@ async def _send_conversational_followup(
     )
 
     try:
-        budget = VisibleTokens(200)
-        response = await codex_callback(messages, system, budget)
+        response = await codex_callback(messages, system, VisibleTokens(200))
         # A cancel may have won while the callback ran — e.g. a callback that
         # swallows CancelledError and returns normally. Never post a follow-up
         # after cancellation.
         if task._cancel_event.is_set():
             return
-        response = budget.bound_prose(scrub_output_secrets(response.strip()))
+        response = scrub_output_secrets(response.strip())
         if response:
             await task.channel.send(response)
     except Exception as e:
