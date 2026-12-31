@@ -10,6 +10,14 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 
 
+def test_oom_does_not_stop_either_service():
+    for name in ("packaging/odin.service", "scripts/incus-deploy.sh"):
+        service = (ROOT / name).read_text().split("[Service]\n")[1].split("[Install]")[0]
+        assert [s for s in service.splitlines() if s.startswith("OOMPolicy=")] == [
+            "OOMPolicy=continue",
+        ], name
+
+
 def test_wheel_declares_import_time_model_catalogue_resource():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert "model_hints_seed.json" in project["tool"]["setuptools"]["package-data"]["src.tools"]

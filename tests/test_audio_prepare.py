@@ -554,6 +554,8 @@ def test_worker_uses_safe_bounded_errors(
     message: str, tmp_path: Path,
 ) -> None:
     class Process:
+        pid = 2**23
+
         def wait(self, timeout: float) -> int:
             return exit_code
 
