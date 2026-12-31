@@ -428,6 +428,9 @@ def handle(msg: dict) -> None:
 
     if method == "tools/call":
         params = msg.get("params") or {}
+        if MODE == "legacy" and len(sys.argv) > 2:
+            with open(sys.argv[2], "a", encoding="utf-8") as log:
+                print(json.dumps(params), file=log)
         name = params.get("name", "")
         if MODE == "dies-mid-call":
             os._exit(9)

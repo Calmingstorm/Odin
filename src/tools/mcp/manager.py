@@ -24,11 +24,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import json
 import random
 import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 from urllib.parse import unquote, unquote_plus, urlsplit
 
@@ -104,6 +106,16 @@ class _ServerRuntime:
     @property
     def enabled(self) -> bool:
         return bool(self.config.get("enabled", True))
+
+    @cached_property
+    def destination(self) -> bytes:
+        # A runtime owns one configuration. Hash once, never retain settings in work items.
+        cfg = self.config
+        fields = (
+            cfg.get("transport", "stdio"), cfg.get("command", ""), cfg.get("args", []),
+            cfg.get("cwd", ""), cfg.get("url", ""), cfg.get("headers", {}), cfg.get("env", {}),
+        )
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).digest()
 
 
 @dataclass(frozen=True)
@@ -333,6 +345,14 @@ class MCPManager:
 
     def has_tool(self, published_name: str) -> bool:
         return published_name in self._published_index
+
+    def tool_source(self, published_name: str) -> tuple[str, bytes] | None:
+        """Identity of the published destination, independent of its connection."""
+        entry = self._published_index.get(published_name)
+        if entry is None:
+            return None
+        server, _ = entry
+        return server, self._servers[server].destination
 
     def get_tool_definitions(self) -> list[dict]:
         """Published tool definitions, catalog-shaped. Only CONNECTED

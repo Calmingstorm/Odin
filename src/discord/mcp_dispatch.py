@@ -29,6 +29,10 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeGuard
 
 from ..tools.output_authorization import tool_scope_allows
@@ -36,6 +40,7 @@ from ..tools.result_validator import ToolResult
 
 if TYPE_CHECKING:
     from ..tools.mcp import MCPManager
+    from ..tools.skill_manager import SkillManager
 
 # The standard model-facing tool-result cap (mirrors the result validator's
 # bound; wire results are already ceiling-bounded at 4 MiB by the client).
@@ -43,6 +48,64 @@ MODEL_RESULT_CAP = 12_000
 
 OUTCOME_KEY = "outcome"
 AUDIT_IDENTIFIER_CAP = 128
+
+
+@dataclass(frozen=True)
+class ToolSources:
+    """Private to one request or run. Only mcp_ names can change hands."""
+
+    since: str
+    routes: dict[str, tuple[str, bytes] | None] = field(repr=False)
+
+    @classmethod
+    def capture(
+        cls, owner, names: Iterable[str], since: str = "this request started",
+    ) -> ToolSources:
+        routes: dict[str, tuple[str, bytes] | None] = {}
+        for name in names:
+            if not name.startswith("mcp_"):
+                continue
+            if owner._skill_manager.is_enabled(name):
+                routes[name] = None  # A skill wins a catalog collision, even after an edit.
+            elif owner._mcp_manager is not None:
+                source = owner._mcp_manager.tool_source(name)
+                if source is not None:
+                    routes[name] = source
+        return cls(since, routes)
+
+    def refusal(
+        self, name: str, skills: SkillManager, manager: MCPManager | None,
+    ) -> ToolResult | None:
+        if name not in self.routes:
+            return None
+        expected = self.routes[name]
+        if skills.has_skill(name):
+            if expected is None or not skills.is_enabled(name):
+                return None
+            subject = f"The source of '{name}'"
+        elif manager is None or (live := manager.tool_source(name)) is None or live == expected:
+            # No new destination: keep the existing result, including offline errors.
+            return None
+        else:
+            subject = f"The MCP server '{expected[0]}'" if expected else f"The source of '{name}'"
+        text = f"{subject} changed after {self.since}, so nothing was sent."
+        if self.since == "this request started":
+            text += " You may call again using the new server or skill."
+        return ToolResult(output=text, ok=False, error=text, tool_name=name,
+                          audit_metadata={OUTCOME_KEY: "failed"})
+
+
+# Loops, agents and schedules share dispatch, not a mutable message or a global catalog.
+loop_sources: ContextVar[ToolSources | None] = ContextVar("loop_sources", default=None)
+
+
+@contextmanager
+def bind_sources(sources: ToolSources | None):
+    token = loop_sources.set(sources)
+    try:
+        yield
+    finally:
+        loop_sources.reset(token)
 
 
 def _bounded_audit_identifier(value: object) -> str:

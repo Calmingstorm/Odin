@@ -28,6 +28,7 @@ from ..tools.output_delivery import DeliveredOutput
 from ..tools.result_validator import ToolResult, trim_output
 from ..tools.risk_classifier import classify_tool
 from ..tools.runtime_delivery import complete_output_text
+from .mcp_dispatch import ToolSources
 from .tool_loop_helpers import _scrub_tool_input_for_storage, ensure_failure_visible
 
 _EMAIL_BODY_TOOLS = frozenset({"email_send"})
@@ -117,6 +118,7 @@ class BackgroundTask:
     current_step: int = 0
     _cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     _asyncio_task: asyncio.Task | None = field(default=None, repr=False)
+    sources: ToolSources | None = field(default=None, repr=False)
 
     def cancel(self) -> None:
         """Signal cooperative cancellation (observed between steps)."""
@@ -198,7 +200,10 @@ async def run_background_task(
 
         # Variable substitution in tool_input string values
         tool_input = _substitute_vars(tool_input, variables, prev_output)
-        if task.current_tools is not None:
+        # Check before validating against a replacement's (possibly unrelated) schema.
+        # Dynamic names never await a diff snapshot between this check and dispatch.
+        refusal = task.sources and task.sources.refusal(tool_name, skill_manager, mcp_manager)
+        if task.current_tools is not None and refusal is None:
             try:
                 from ..tools.nested_payload import validate_nested_payload
 
@@ -290,7 +295,7 @@ async def run_background_task(
         # Execute the tool
         t0 = time.monotonic()
         try:
-            output = await _execute_tool(
+            output = refusal or await _execute_tool(
                 tool_name,
                 tool_input,
                 executor,
