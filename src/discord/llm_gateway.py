@@ -41,6 +41,7 @@ from ..llm.errors import (
 from ..llm.model_breaker import ModelBreakerRegistry, ModelCapacityBreaker
 from ..llm.model_ref import ModelRefProvider, parse_model_ref
 from ..llm.recovery import RecoveryPolicy
+from ..llm.short_job import VisibleTokens
 from ..odin_log import get_logger
 
 log = get_logger("discord")
@@ -330,11 +331,10 @@ class LLMGateway:
         # unchanged because that backend has no corresponding request field.
         # These callbacks resolve the auxiliary pointer at CALL TIME, not wire
         # time — capturing aux.make_chat_fn() here would pin the wrapper and
-        # break the live reload swap. When a named task is enabled on the
-        # CURRENT auxiliary wrapper (and Codex is the active provider), it
-        # routes cheap (with the wrapper's own primary fallback); otherwise
-        # the active client handles it, preserving today's token limits.
+        # break the live reload swap. Sessions bound stored segments and the
+        # reflector bounds individual lessons after parsing complete JSON.
         async def _named_task(task: str, messages: list[dict], system: str, max_tokens: int) -> str:
+            max_tokens = VisibleTokens(max_tokens)
             aux = self.auxiliary_llm_client
             if aux is not None:
                 return await aux.chat(messages, system, task=task, max_tokens=max_tokens)
